@@ -144,7 +144,7 @@ By default, each `Agent`-tool spawn streams its full conversation to a per-subag
 Agent: 56493b20-4d5d-4de
 Transcript: /var/folders/.../tasks/56493b20-4d5d-4de.output
 
-Result:
+---
 
 Found 5 files related to authentication:
 - src/auth.ts
@@ -491,7 +491,7 @@ Each carrying result also records `subagentUsage` on the message itself: a per-a
 
 **Evict after** (`evictAfterMinutes`, default `60`, minimum `1`): how long a settled run stays in memory, resumable with `SendMessage`, before it is evicted. Its session file goes with it unless `persist_session` is set. Also in `/agents` → Settings as *Evict after minutes*.
 
-**Failure preview** (`failurePreviewMaxChars`, default `65536`): caps the `Result:` body of `error`/`stopped` completion notifications, plus the metadata `Error:` line that carries a long truncated error alongside a partial result. The untruncated text remains available via `get_subagent_result` and the session record (and in the transcript when one exists).
+**Failure preview** (`failurePreviewMaxChars`, default `65536`): caps the result body (below the `---` separator) of `error`/`stopped` completion notifications, plus the metadata `Error:` line that carries a long truncated error alongside a partial result. The untruncated text remains available via `get_subagent_result` and the session record (and in the transcript when one exists).
 
 **Tool description** (`toolDescriptionMode`, default `"full"`): which Agent tool description the LLM sees. `"full"` is the rich Claude Code-style prompt (~1,400 tokens with the default agents); `"compact"` is ~75% smaller — one-line agent type list, terse usage notes — for small/local models where tool-spec tokens are expensive. Per-option details stay in the parameter descriptions in every mode (the parameter schema is never customizable). Applies on the next pi session.
 

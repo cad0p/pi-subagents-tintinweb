@@ -262,7 +262,7 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(transcript).toContain("**✓ Agent completed: first bg**");
     expect(transcript).toContain("**✓ Agent completed: second bg**");
     expect(transcript.match(/\*\*[✓✗] Agent completed: /g)?.length).toBe(2);
-    expect(transcript).toContain("Result:");
+    expect(transcript).toContain("\n---\n");
     // Completion order: first bg's report precedes second bg's.
     expect(transcript.indexOf("Agent completed: first bg")).toBeLessThan(
       transcript.indexOf("Agent completed: second bg"),

@@ -244,7 +244,7 @@ function failurePreviewCap(settings: SubagentsSettings): number {
   return cap;
 }
 
-/** Build the `Result:` body. Caps failure-mode bodies; success/aborted/steered uncapped. */
+/** Build the result body (below the `---` separator). Caps failure-mode bodies; success/aborted/steered uncapped. */
 function buildResultPreview(record: AgentRecord, settings: SubagentsSettings): string {
   const isFailure = record.status === "error" || record.status === "stopped" || record.status === "interrupted";
   // Terminal-safety strip only: markdown structure and XML-ish text pass
@@ -326,7 +326,7 @@ export function formatTaskNotification(record: AgentRecord, settings: SubagentsS
     metadata.push(`Error: ${fullError}`);
   }
 
-  return [header, "", metadata.join("\n"), "", "Result:", "", body].join("\n");
+  return [header, "", metadata.join("\n"), "", "---", "", body].join("\n");
 }
 
 export default function (pi: ExtensionAPI) {

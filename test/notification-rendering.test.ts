@@ -53,12 +53,15 @@ describe("default custom-message rendering", () => {
     expect(rendered).toContain("[subagent-notification]");
     expect(rendered).toContain("Agent completed: Find auth files");
     expect(rendered).toContain("Agent: 56493b20-4d5d-4de");
-    expect(rendered).toContain("Result:");
     expect(rendered).toContain("Found 5 files related to authentication:");
 
     // Markdown transform: the bold markers are consumed by the renderer, and
     // the report carries no collapse affordance.
     const stripped = stripAnsi(rendered);
+    // The `---` separator renders as a horizontal rule between metadata and body.
+    const ruleIndex = stripped.search(/^\s*─{20,}\s*$/m);
+    expect(ruleIndex).toBeGreaterThan(stripped.indexOf("Agent: 56493b20-4d5d-4de"));
+    expect(ruleIndex).toBeLessThan(stripped.indexOf("Found 5 files related to authentication:"));
     expect(stripped).toContain("✓ Agent completed: Find auth files");
     expect(stripped).not.toContain("**✓");
     expect(stripped).not.toContain("ctrl+O");
@@ -76,9 +79,12 @@ describe("default custom-message rendering", () => {
     const rendered = renderCustomMessage(report);
     expect(rendered).toContain("Agent: 56493b20-4d5d-4de");
     expect(rendered).toContain("Transcript: /tmp/tasks/56493b20-4d5d-4de.output");
-    expect(rendered).toContain("Result:");
     expect(rendered).toContain("Heading");
-    expect(stripAnsi(rendered)).toContain("✓ Agent completed: Find auth files");
+    const stripped = stripAnsi(rendered);
+    expect(stripped).toContain("✓ Agent completed: Find auth files");
+    // Two rules: the separator, then the body's own `---` line.
+    expect(stripped.match(/^\s*─{20,}\s*$/gm)?.length).toBe(2);
+    expect(stripped).not.toContain("Result:");
   });
 
   it("renders a markdown table and list body", () => {
