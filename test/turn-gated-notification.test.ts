@@ -183,9 +183,9 @@ describe("turn-gated completion notifications", () => {
     expect(payload.content).toContain("**✓ Agent completed: research thing**");
     // A completed run still reports its turn count.
     expect(payload.content).toContain("↻1");
-    expect(payload.content).toContain("Result:\n\n");
-    // Body last: the report text follows the Result: label.
-    expect(payload.content.indexOf("Result:")).toBeLessThan(payload.content.indexOf("THE-RESULT-PAYLOAD"));
+    expect(payload.content).toContain("---\n\n");
+    // Body last: the report text follows the separator.
+    expect(payload.content.indexOf("---")).toBeLessThan(payload.content.indexOf("THE-RESULT-PAYLOAD"));
     // Delivered via the steering queue so the loop injects it before the
     // parent's next LLM call (mid-turn, not as a post-turn followUp).
     expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
@@ -374,7 +374,7 @@ describe("turn-gated completion notifications", () => {
       expect(pi.sendMessage).toHaveBeenCalledTimes(1);
       const [payload] = pi.sendMessage.mock.calls[0];
       expect(payload.content).toContain("**✗ Agent error: failing task** — boom");
-      expect(payload.content).toContain("Result:\n\nboom");
+      expect(payload.content).toContain("---\n\nboom");
     } finally {
       capOverride = undefined;
     }
