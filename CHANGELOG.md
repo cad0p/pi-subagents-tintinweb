@@ -68,6 +68,7 @@ All notable changes to this project will be documented in this file.
 - *(transcript)* The native view repaints a child's transcript as messages land (closes #245) ([#246](https://github.com/cad0p/pi-subagents-tintinweb/pull/246))
 - *(usage)* A subagent's spend records which account it went to (closes #247) ([#248](https://github.com/cad0p/pi-subagents-tintinweb/pull/248))
 - *(output)* Keep streaming a transcript after a context_edit omits a turn (closes #250) ([#251](https://github.com/cad0p/pi-subagents-tintinweb/pull/251))
+- *(notification)* Separate the report metadata from the body with a --- rule (closes #262)
 
 ### 🚜 Refactor
 
@@ -85,6 +86,12 @@ All notable changes to this project will be documented in this file.
 - *(checklist)* A configuration change after spawn gets the simplest behaviour (closes #228) ([#229](https://github.com/cad0p/pi-subagents-tintinweb/pull/229))
 - *(checklist)* A Visual proof may pass on the opencode-go fallback (closes #243) ([#244](https://github.com/cad0p/pi-subagents-tintinweb/pull/244))
 
+
+## [Unreleased]
+
+### Changed
+
+- **A completion report separates its metadata from the body with a `---` rule instead of a `Result:` label.** The report is a markdown document, not a labelled field: the horizontal rule marks where the metadata (`Agent:`, `Transcript:`, `Error:`) ends and the child's own output begins, renders as a rule in pi's custom-message box rather than as prose, and holds its meaning even when the body itself opens with `---`, a heading or an unbalanced fence. Nothing else about the report changed — same header, same metadata lines, body still last.
 
 ## [0.22.0] - 2026-10-21
 
