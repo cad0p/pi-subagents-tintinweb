@@ -616,8 +616,10 @@ export interface ChildCommandSource {
  * session and pi runs it on that session's runner. /login's argument
  * completions need IM-private provider options, so that refused command lists without them.
  */
-export function childSlashCommands(session: ChildCommandSource | undefined): SlashCommand[] {
-  const commands: SlashCommand[] = CHILD_BUILTIN_COMMANDS.map((command) => ({ ...command }));
+export function childSlashCommands(session: ChildCommandSource | undefined, viewCommands: readonly SlashCommand[] = []): SlashCommand[] {
+  // `viewCommands` are the ones the view itself runs (`/agent`): offered like built-ins, and they
+  // shadow a same-named extension command of the child's, since the view's dispatcher wins.
+  const commands: SlashCommand[] = [...CHILD_BUILTIN_COMMANDS, ...viewCommands].map((command) => ({ ...command }));
   // pi filters extension commands against the built-ins only (IM:524-526): a prompt template that
   // shares a name does not drop the extension command — both are offered, as on main.
   const builtinNames = new Set(commands.map((command) => command.name));

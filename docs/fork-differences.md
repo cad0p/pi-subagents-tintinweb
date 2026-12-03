@@ -38,6 +38,8 @@ Each of these is a guarantee. A port that breaks one is a regression, not a reba
 
 **Resume recreates a removed worktree.** A settled `isolation: worktree` agent that is resumed runs in its own worktree, not in a directory the extension already removed. The resume recreates it at the recorded path on the branch the settle kept (or detached at the base commit), validates an existing one, and refuses with a named reason when the branch or repository is gone (`src/agent-manager.ts` `ensureResumeWorktree`, `src/worktree.ts` `recreateWorktree`). Crash recovery reads the same state from the settle ledger entry (`src/ledger.ts`).
 
+**Agent profiles on the main session.** `/agent`, `ctrl+space` and the editor label apply an agent config's `model`, `thinking` and `scoped_models` to the main session, or to the subagent shown in a child view, and persist the main pick as a `subagents:agent` session entry. The main-session scope write calls pi's public `AgentSession.setScopedModels` on the session reached through the captured InteractiveMode (the same probe the child view rides), because pi gives extensions no write path for the scope; `test/e2e/agent-profile-scope.e2e.test.ts` fails loudly if pi renames that surface or stops loading extensions against its own class. Upstream has nothing like it.
+
 ## Deliberately not ported
 
 Each of these exists upstream and is not coming here without a new decision.
