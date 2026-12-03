@@ -69,7 +69,7 @@ import {
   onChildUIChange,
   pendingChildDialogs,
 } from "./child-ui.js";
-import { ProfileEditor, profilePicker } from "./profile-editor.js";
+import { markProfileEditorFactory, ProfileEditor, profilePicker } from "./profile-editor.js";
 
 /** The one probe key: never wrap a wrapper. */
 const PROBE_KEY = Symbol.for("pi-subagents:native-view-probe");
@@ -1015,12 +1015,13 @@ export class NativeTranscriptView {
     // The label on the top rule names the shown child's profile; the main session's own editor (the
     // factory pi holds now) is saved and put back on close, or the main label would be dropped.
     state.hostEditorFactory = ctx.ui.getEditorComponent?.();
-    ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => new ProfileEditor(
+    // Marked: a root session_start while this view is open must not read it as another extension's.
+    ctx.ui.setEditorComponent(markProfileEditorFactory((tui: TUI, editorTheme: EditorTheme, keybindings: KeybindingsManager) => new ProfileEditor(
       tui, editorTheme, keybindings,
       () => this.childProfileLabel(im, state),
       (text) => ctx.ui.theme.fg("dim", text),
       { embedWorkingStatus: true },
-    ));
+    )));
     const editor = im.editor;
     if (editor === im.defaultEditor) throw new Error("native view: pi did not install the custom editor");
     const ed = editor as CustomEditor;

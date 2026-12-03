@@ -14,8 +14,8 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Usage } from "@earendil-works/pi-ai";
-import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getMarkdownTheme, getSettingsListTheme, InteractiveMode, keyText, type MessageEndEvent, type MessageEndEventResult, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Container, Key, Markdown, matchesKey, type SettingItem, SettingsList, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getMarkdownTheme, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type MessageEndEvent, type MessageEndEventResult, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Container, type EditorTheme, Key, Markdown, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { ambiguousAgentIdText } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
@@ -52,7 +52,7 @@ import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverO
 import { type AgentActivity, type AgentDetails, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatMs, formatTokens, formatTurns, getDisplayName, getPromptModeLabel, type Theme } from "./ui/agent-display.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
-import { ProfileEditor, profilePicker } from "./ui/profile-editor.js";
+import { isProfileEditorFactory, markProfileEditorFactory, ProfileEditor, profilePicker } from "./ui/profile-editor.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
 import { addUsage, combineUsage, formatSessionContext, getLifetimeCost, getLifetimeTotal, getSessionContextPercent, isEmptyUsage, type LifetimeUsage, PendingUsagePool, readUsageMarkers, toReportedByModel, toReportedUsage, type UsageMarker } from "./usage.js";
 import { isLegacyUsageFile, legacySeeds, walkUsageTotals } from "./usage-recovery.js";
@@ -3585,16 +3585,30 @@ ${systemPrompt}
 
   // ---- Agent profile: /agent, ctrl+space and the editor label (#265) ----
 
+  /** The foreign-editor warning, once per activation. */
+  let editorOwnerWarned = false;
+
   /**
    * Root session_start: back to `default`, then the labelled editor
    * (pi clears custom editors on extension reset and reload, so every start reinstalls it), then the
    * pick this session file last persisted. A restore that cannot apply whole says so and applies nothing.
+   *
+   * The editor slot is one per pi: an editor another extension installed is never replaced. The label
+   * is then hidden, said once per activation; `/agent` and ctrl+space do not need it.
    */
   async function startProfile(profile: MainProfile, ctx: ExtensionContext): Promise<void> {
     profile.reset();
     if (ctx.mode === "tui" && ctx.hasUI) {
-      ctx.ui.setEditorComponent((tui, theme, keybindings) =>
-        new ProfileEditor(tui, theme, keybindings, () => profile.label(), (text) => ctx.ui.theme.fg("dim", text), { embedWorkingStatus: true }));
+      const current = ctx.ui.getEditorComponent();
+      if (current && !isProfileEditorFactory(current)) {
+        if (!editorOwnerWarned) {
+          editorOwnerWarned = true;
+          ctx.ui.notify("Another extension owns the prompt editor: the agent profile label is hidden. /agent and ctrl+space still work.", "warning");
+        }
+      } else {
+        ctx.ui.setEditorComponent(markProfileEditorFactory((tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) =>
+          new ProfileEditor(tui, theme, keybindings, () => profile.label(), (text) => ctx.ui.theme.fg("dim", text), { embedWorkingStatus: true })));
+      }
     }
     const saved = latestProfileEntry(ctx.sessionManager.getEntries());
     if (typeof saved !== "string") return;

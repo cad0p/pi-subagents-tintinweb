@@ -74,6 +74,24 @@ export function profilePicker(
   return list;
 }
 
+/**
+ * Marks an editor factory as this extension's. A property, never identity: `/reload` re-activates the
+ * extension and builds a new factory, and the previous activation's must still count as ours.
+ * `Symbol.for`, so a re-imported module after the reload reads the same key.
+ */
+const PROFILE_EDITOR_FACTORY = Symbol.for("pi-subagents:profile-editor-factory");
+
+/** `factory`, marked as this extension's (see `isProfileEditorFactory`). */
+export function markProfileEditorFactory<F extends object>(factory: F): F {
+  Object.defineProperty(factory, PROFILE_EDITOR_FACTORY, { value: true });
+  return factory;
+}
+
+/** Whether pi's current editor factory is one this extension installed, in this activation or an earlier one. */
+export function isProfileEditorFactory(factory: unknown): boolean {
+  return typeof factory === "function" && (factory as unknown as Record<symbol, unknown>)[PROFILE_EDITOR_FACTORY] === true;
+}
+
 /** pi's `CustomEditor` with the profile label on its top rule. `profile` is read on every render. */
 export class ProfileEditor extends CustomEditor {
   constructor(

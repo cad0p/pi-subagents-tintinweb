@@ -47,7 +47,7 @@ afterEach(() => {
 });
 
 /** A root session context whose model and thinking follow pi's actions, as pi's lazy getters do. */
-function setup(options: { mode?: string; entries?: unknown[]; settings?: Record<string, unknown> } = {}) {
+function setup(options: { mode?: string; entries?: unknown[]; settings?: Record<string, unknown>; editor?: unknown } = {}) {
   const { pi, lifecycle, commands, shortcuts } = makePi();
   const state = { model: BASE as typeof BASE | undefined, thinking: "medium" };
   const settings = options.settings ?? { defaultProvider: "anthropic", defaultModel: "base", defaultThinkingLevel: "low" };
@@ -63,7 +63,10 @@ function setup(options: { mode?: string; entries?: unknown[]; settings?: Record<
     onTerminalInput: vi.fn(() => vi.fn()),
     getEditorText: vi.fn(() => ""),
     custom: vi.fn(),
-    setEditorComponent: vi.fn(),
+    // pi's slot: the factory last set, read back by getEditorComponent.
+    editor: options.editor,
+    setEditorComponent: vi.fn((factory: unknown) => { ui.editor = factory; }),
+    getEditorComponent: vi.fn(() => ui.editor),
     theme: { fg: (_color: string, text: string) => text },
   };
   const ctx = {
@@ -99,6 +102,32 @@ describe("agent profile wiring (#265)", () => {
     const editor = factory(tui, { borderColor: (s: string) => s, selectList: {} }, { matches: () => false });
     expect(editor).toBeInstanceOf(ProfileEditor);
     expect(editor.render(60)[0]).toContain(" default ──");
+  });
+
+  it("never replaces an editor another extension installed, and says so once per activation", async () => {
+    const foreign = vi.fn();
+    const t = setup({ editor: foreign });
+    await t.start();
+    await t.start();
+    expect(t.ui.setEditorComponent).not.toHaveBeenCalled();
+    expect(t.ui.editor).toBe(foreign);
+    const warnings = t.ui.notify.mock.calls.filter((call: unknown[]) => String(call[0]).startsWith("Another extension owns the prompt editor"));
+    expect(warnings).toEqual([["Another extension owns the prompt editor: the agent profile label is hidden. /agent and ctrl+space still work.", "warning"]]);
+    // The commands do not depend on the label.
+    await t.commands.get("agent").handler("fast", t.ctx);
+    expect(t.pi.setModel).toHaveBeenCalledWith(FAST);
+  });
+
+  it("reinstalls over its own factory from a previous activation (/reload builds a new one)", async () => {
+    const first = setup();
+    await first.start();
+    const previous = first.ui.editor;
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:manager")];
+    const second = setup({ editor: previous });
+    await second.start();
+    expect(second.ui.setEditorComponent).toHaveBeenCalledTimes(1);
+    expect(second.ui.editor).not.toBe(previous);
+    expect(second.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Another extension owns the prompt editor"), "warning");
   });
 
   it("a child activation registers neither", () => {
