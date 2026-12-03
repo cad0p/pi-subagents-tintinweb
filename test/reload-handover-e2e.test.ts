@@ -61,9 +61,8 @@ function liveRegistry(): Registry {
 
 /**
  * Makes every hand-over published from now on look like one from a release before the slot gate (#107): no
- * slotHolders field, nudges as plain ids, no takeUnreported accessor (added after both), so only `take` hands the
- * spend out. With `beforeDelivery`, also like one from before the background-work provider: its settled records
- * carry no spawnerSessionId or resultDelivered. Returns the undo.
+ * slotHolders field and nudges as plain ids. With `beforeDelivery`, also like one from before the background-work
+ * provider: its settled records carry no spawnerSessionId or resultDelivered. Returns the undo.
  */
 function publishAsOlderRelease(beforeDelivery = false): () => void {
   const globals = globalThis as unknown as Record<symbol, Map<string, ReloadHandover[]> | undefined>;
@@ -72,8 +71,6 @@ function publishAsOlderRelease(beforeDelivery = false): () => void {
     override set(key: string, list: ReloadHandover[]): this {
       for (const handover of list) {
         Reflect.deleteProperty(handover, "slotHolders");
-        // On the prototype in this release: shadowed with undefined, which is what a release without it looks like.
-        Object.defineProperty(handover, "takeUnreported", { value: undefined, configurable: true });
         const take = handover.takeNudged.bind(handover);
         Object.assign(handover, { takeNudged: () => take().map((nudge) => nudge.id) });
         if (!beforeDelivery) continue;
@@ -137,12 +134,6 @@ function handoverItem(id: string): AgentDto {
 /** A draining pool that holds nothing: what a hand-over is stopped with in these tests. */
 function emptyPool(): DrainingPool {
   return { runningCount: () => 0, abortAll: vi.fn(() => 0), dispose: vi.fn(), ownAgents: () => [] };
-}
-
-/** The `usage` pi recorded on the last tool result of `toolName` in a session's transcript. */
-function toolResultUsage(target: AgentSession, toolName: string) {
-  const results = target.messages.filter((message) => message.role === "toolResult" && message.toolName === toolName);
-  return results[results.length - 1]?.usage;
 }
 
 /** Whether a user turn carrying `text` reached the child's transcript. */
@@ -463,7 +454,7 @@ describe("subagents across a real /reload (faux provider)", () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  it("drains a real parallel tool batch onto only its first persisted result", async () => {
+  it("books a settled child's spend as usage entries, not on a tool result", async () => {
     const root = session;
     if (!root) throw new Error("no session");
     await root.prompt("spawn-now");
@@ -471,24 +462,22 @@ describe("subagents across a real /reload (faux provider)", () => {
     release();
     await vi.waitFor(() => expect(liveRegistry().listAgents().find((record) => record.id === id)?.status).toBe("completed"), { timeout: 10_000 });
     const record = publishedRoot().manager.getRecord(id);
-    if (!record?.usageBaseline) throw new Error("the settled child did not record its session total");
+    if (!record?.lifetimeUsage) throw new Error("the settled child did not record its session total");
 
-    // One assistant response produces three concurrent built-in tool calls. pi awaits the batch and
-    // emits the finalized toolResult messages sequentially, so the handler drains only the first.
+    // The child's whole run was booked as `kind: "subagent"` usage entries in this session, one read at a
+    // time, and their sum is the child's own total.
+    const tokens = (u: { input: number; output: number; cacheRead?: number; cacheWrite: number }) => u.input + u.output + (u.cacheRead ?? 0) + u.cacheWrite;
+    const entries = root.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "subagent" && entry.note === id);
+    expect(entries.length).toBeGreaterThan(0);
+    const booked = entries.reduce((sum, entry) => sum + (entry.type === "usage" ? tokens(entry.usage) : 0), 0);
+    expect(booked).toBe(tokens(record.lifetimeUsage));
+
+    // A parallel tool batch carries nothing: the spend never waits for a result.
     await root.prompt("parallel-now");
     const batch = root.messages.filter((message) => message.role === "toolResult" && message.toolName === "bash").slice(-3);
     expect(batch).toHaveLength(3);
-    const first = batch[0] as typeof batch[number] & { subagentUsage?: { v: number; agents: Record<string, { input: number; output: number; cacheWrite: number }> } };
-    expect(first.usage).toBeDefined();
-    expect(first.subagentUsage?.v).toBe(1);
-    expect(first.subagentUsage?.agents[id]).toMatchObject({
-      input: record.usageBaseline.input,
-      output: record.usageBaseline.output,
-      cacheWrite: record.usageBaseline.cacheWrite,
-    });
-    expect(batch.slice(1).every((message) => !message.usage && !("subagentUsage" in message))).toBe(true);
+    expect(batch.every((message) => !message.usage && !("subagentUsage" in message))).toBe(true);
   }, 30_000);
-
   it("keeps a running subagent running across /reload and delivers its result in the reloaded session", async () => {
     const root = session;
     if (!root) throw new Error("no session");
@@ -579,97 +568,6 @@ describe("subagents across a real /reload (faux provider)", () => {
     } finally {
       undo();
     }
-  }, 20_000);
-
-  it("a new successor ignores the aggregate when the frontier map already represents that spend", async () => {
-    const root = session;
-    if (!root) throw new Error("no session");
-    const dto = handoverItem("frontier-id");
-    const totals = { input: 7, output: 3, cacheWrite: 0 };
-    const handover = new ReloadHandover([{ dto }], [], [], totals, emptyPool(), new Map(), new Set(), new Map([[dto.id, totals]]));
-    const undo = publishExtra([handover]);
-    try {
-      await reloadRoot(root);
-    } finally {
-      undo();
-    }
-
-    // The current successor reads the frontier, not both it and the aggregate; its first tool result
-    // must account for ten tokens, not the twenty a double-add would put into the parent's session.
-    await root.prompt("spawn-now");
-    expect(toolResultUsage(root, "Agent")?.totalTokens).toBe(10);
-  }, 20_000);
-
-  it("books nothing for a frontier that only a seed moved", async () => {
-    const root = session;
-    if (!root) throw new Error("no session");
-    const dto = handoverItem("seeded-id");
-    const totals = { input: 7, output: 3, cacheWrite: 0 };
-    // A resumed child with prior history: its first bind seeded the frontier, no read grew the pool, and no
-    // drain followed before the reload. So the aggregate is absent and the written claim is still empty.
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, emptyPool(), new Map(), new Set(), new Map([[dto.id, totals]]), new Map());
-    const undo = publishExtra([handover]);
-    try {
-      await reloadRoot(root);
-    } finally {
-      undo();
-    }
-
-    // That total is the child's own history, not spend this parent was ever told about. Pooling the frontier
-    // would put ten tokens on this result and a marker beside them claiming history nobody watched accrue.
-    await root.prompt("spawn-now");
-    expect(toolResultUsage(root, "Agent")).toBeUndefined();
-  }, 20_000);
-
-  it("writes no marker for a hand-over whose claim already covers its frontier", async () => {
-    const root = session;
-    if (!root) throw new Error("no session");
-    const dto = handoverItem("drained-id");
-    const totals = { input: 7, output: 3, cacheWrite: 0 };
-    // Drained before the reload: the frontier and the claim a persisted marker covers are the same total, so
-    // there is nothing left to say. Dropping the written seed would emit a marker at that total on the
-    // successor's first result — a duplicate of a claim the file already carries, with no spend beside it.
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, emptyPool(), new Map(), new Set(), new Map([[dto.id, totals]]), new Map([[dto.id, totals]]));
-    const undo = publishExtra([handover]);
-    try {
-      await reloadRoot(root);
-    } finally {
-      undo();
-    }
-
-    await root.prompt("spawn-now");
-    const results = root.messages.filter((message) => message.role === "toolResult" && message.toolName === "Agent");
-    expect(results).toHaveLength(1);
-    expect(results[0]?.usage).toBeUndefined();
-    expect(results[0] && "subagentUsage" in results[0]).toBe(false);
-  }, 20_000);
-
-  it("adopts a hand-over from a release without takeUnreported, and folds in the spend its take still carries", async () => {
-    const root = session;
-    if (!root) throw new Error("no session");
-    const dto = handoverItem("older-idle");
-    const delta = { input: 7, output: 3, cacheWrite: 0 };
-    const handover = new ReloadHandover([{ dto }], [], [], delta, emptyPool());
-    // Both members postdate this publisher: it has no frontier, and its aggregate is only in `take`.
-    Reflect.deleteProperty(handover, "frontier");
-    Object.defineProperty(handover, "takeUnreported", { value: undefined, configurable: true });
-    const undo = publishExtra([handover]);
-    try {
-      await reloadRoot(root);
-    } finally {
-      undo();
-    }
-
-    // Before the fix the hoist called the missing member: `subagents:init-error` recorded `handover-adoption` and,
-    // because `takeHandovers` had already emptied the store, the hand-over was adopted by nobody and stopped by nobody.
-    const initErrors = root.sessionManager
-      .getEntries()
-      .filter((entry) => entry.type === "custom" && entry.customType === "subagents:init-error");
-    expect(initErrors).toEqual([]);
-    expect(publishedRoot().manager.getRecord(dto.id)?.status).toBe("completed");
-    // Its delta is not stranded either: the older `take` hands it out with the queue, and it rides the next tool result.
-    await root.prompt("spawn-now");
-    expect(toolResultUsage(root, "Agent")?.totalTokens).toBe(10);
   }, 20_000);
 
   it("hands the draining run's AgentSession to the reloaded root's viewer", async () => {
@@ -1906,10 +1804,10 @@ describe("subagents across a real /reload (faux provider)", () => {
     expect(reported.filter((event) => event.id === id).map((event) => event.usage.totalTokens)).toEqual([total]);
   }, 20_000);
 
-  it("reports a stopped hand-over's late usage through the root that stopped it, as a live message", async () => {
+  it("reports a stopped hand-over's late usage through the root that stopped it, and books it at once", async () => {
     const dto = handoverItem("late-run");
     const pool = emptyPool();
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, pool);
+    const handover = new ReloadHandover([{ dto }], [], [], pool);
     // Published by a session that has been replaced: the next session adopts nothing and stops it.
     publishHandovers("replaced-session", [handover]);
 
@@ -1927,42 +1825,19 @@ describe("subagents across a real /reload (faux provider)", () => {
 
     // Once, under the id the event carries — not the hand-over's draining pool.
     expect(reported.map((event) => [event.id, event.usage.totalTokens])).toEqual([["late-run", 10]]);
-    // With reportUsage on, the next tool result of this activation carries it, as a live message's spend does.
-    await started.prompt("spawn-now");
-    expect(toolResultUsage(started, "Agent")?.totalTokens).toBe(10);
-  }, 20_000);
-
-  it("still emits a stopped hand-over's late usage with reportUsage off", async () => {
-    const dto = handoverItem("late-run");
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, emptyPool());
-    publishHandovers("replaced-session", [handover]);
-    // The next activation loads its settings from the global file, which this run points at the temp agent dir.
-    writeFileSync(join(tmp, "subagents.json"), JSON.stringify({ reportUsage: false }));
-
-    const started = await startSession();
-    other = started;
-
-    const reported: Array<{ id: string; usage: { totalTokens: number } }> = [];
-    const off = publishedRoot().pi.events.on("subagents:usage", (event) => {
-      reported.push(event as { id: string; usage: { totalTokens: number } });
-    });
-    handover.emit({ kind: "usage", dto, usage: { input: 7, output: 3, cacheWrite: 0 } });
-    off();
-
-    // What this pins is the ungated ledger emit: move the `subagents:usage` emit under `if (reportUsage)` and
-    // it goes red. reportUsage decides whether the parent session's own totals include the spend, not whether it
-    // happened — and the off path adds nothing to a tool result for a reason this cannot discriminate
-    // (`withUsageReporting` returns before draining), so the assertion below records the outcome, it does not gate it.
-    expect(reported.map((event) => [event.id, event.usage.totalTokens])).toEqual([["late-run", 10]]);
-    await started.prompt("spawn-now");
-    expect(toolResultUsage(started, "Agent")?.usage).toBeUndefined();
+    // And booked at once, in this session, as a live read's spend is: the DTO carried no model, so the
+    // entry admits that instead of naming one.
+    const entries = started.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "subagent" && entry.note === "late-run unattributed");
+    expect(entries).toHaveLength(1);
+    const entry = entries[0] as { usage: { input: number; output: number } };
+    expect(entry.usage).toMatchObject({ input: 7, output: 3 });
   }, 20_000);
 
   it("republishes a hand-over it has not reached, queued spec intact, when a reload interrupts the adoption", async () => {
     const root = session;
     if (!root) throw new Error("no session");
-    const first = new ReloadHandover([{ dto: handoverItem("item-a") }, { dto: handoverItem("item-b") }], [], [], undefined, emptyPool());
-    const second = new ReloadHandover([], [{ id: "queued-spec", type: "general-purpose", prompt: "p", options: { description: "queued" } }], [], undefined, emptyPool());
+    const first = new ReloadHandover([{ dto: handoverItem("item-a") }, { dto: handoverItem("item-b") }], [], [], emptyPool());
+    const second = new ReloadHandover([], [{ id: "queued-spec", type: "general-purpose", prompt: "p", options: { description: "queued" } }], [], emptyPool());
     let fired = false;
     let shutdown: Promise<unknown> = Promise.resolve();
     const removeItem = first.removeItem.bind(first);
@@ -1996,7 +1871,7 @@ describe("subagents across a real /reload (faux provider)", () => {
     if (!root) throw new Error("no session");
     const dto = handoverItem("quit-late");
     const usage = { input: 7, output: 3, cacheWrite: 0 };
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, {
+    const handover = new ReloadHandover([{ dto }], [], [], {
       runningCount: () => 1,
       // The quit site stops the hand-over and then aborts its pool. The last message an aborted run reported arrives
       // here (a faux child reports none on abort), which is the wiring under test: with `h.stop()` it is dropped.

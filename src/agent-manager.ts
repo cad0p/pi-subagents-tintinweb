@@ -41,7 +41,7 @@ import {
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
-import { ACCOUNTED_ENTRY, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, type RetainedSettled, resumedEntry, spawnedEntry } from "./ledger.js";
+import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, type LedgerWriter, openChildSession, resumedEntry, spawnedEntry } from "./ledger.js";
 import { describeModel } from "./model-resolver.js";
 import { currentOwnerStamp } from "./owner-identity.js";
 import {
@@ -471,13 +471,6 @@ export class AgentManager {
    * nested child's is rebound to an intermediate parent's session file, a file removeRecord unlinks.
    */
   private accountedWriter?: LedgerWriter;
-  /** Whether the parent's totals are being told. A removal while off claims its total as accounted. */
-  private usageReporting = true;
-  /**
-   * Settled files this draining manager kept instead of unlinking them. Its `pi` is the closed
-   * activation's, so the removal entry is the successor's, written just before it unlinks.
-   */
-  private retainedSettled = new Map<string, RetainedSettled>();
 
   constructor(
     onComplete?: OnAgentComplete,
@@ -1601,11 +1594,6 @@ export class AgentManager {
     }
   }
 
-  /** The extension's reportUsage setting: a removal while off claims its total instead of asking recovery to book it. */
-  setUsageReporting(enabled: boolean): void {
-    this.usageReporting = enabled;
-  }
-
   /** The root activation's writer for accounted entries, re-pointed at every root session_start (reload included). */
   setAccountedWriter(writer: LedgerWriter | undefined): void {
     this.accountedWriter = writer;
@@ -1613,13 +1601,13 @@ export class AgentManager {
 
   /**
    * Writes one accounted entry through the root writer. Returns whether it landed: a failed append is
-   * logged and continues, because these run on hot paths — a child's usage signal, a session start —
-   * where a throw would cost a run. A missing claim costs at most one over-book at the next recovery.
+   * logged and continues, because this runs on a hot path — every root session start — where a throw
+   * would cost the session. A missing stamp costs at most one over-book at the next recovery.
    */
   private writeAccounted(agents: Record<string, AccountedTotal>): boolean {
     if (!this.accountedWriter) return false;
     try {
-      this.accountedWriter.appendEntry(ACCOUNTED_ENTRY, { v: LEDGER_VERSION, agents });
+      this.accountedWriter.appendEntry(ACCOUNTED_ENTRY, { v: ACCOUNTED_VERSION, agents });
       return true;
     } catch (err) {
       console.warn(`[pi-subagents] accounted entry write failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -1628,10 +1616,10 @@ export class AgentManager {
   }
 
   /**
-   * Stamps this session's file as written by a build that claims its children's spend, and carries the
-   * legacy seeds when a pre-#215 file needs them. Written on every root session_start, empty when there
-   * is nothing to claim: a fork copies its source's stamp and `ownEntries` drops it, so a fork with no
-   * stamp of its own would look legacy on its next start and re-book every surviving child's lifetime.
+   * Stamps this session's file as written by a build that books its children's spend, and carries the
+   * legacy seeds a pre-#272 file needs. Written on every root session_start, empty when there is nothing
+   * to seed: a fork copies its source's stamp and `ownEntries` drops it, so a fork with no stamp of its
+   * own would look legacy on its next start and re-book every surviving child's lifetime.
    */
   stampUsageAccounting(seeds: Record<string, AccountedTotal> = {}): boolean {
     return this.writeAccounted(seeds);
@@ -1639,8 +1627,8 @@ export class AgentManager {
 
   /**
    * Sets a recovered record's spend from its child session file, so its row shows the total and its
-   * ancestors fold it once. The parent's own totals are fixed by the pool, not here: a record that has
-   * already left the manager has no row left to fix.
+   * ancestors fold it once. The parent's own totals are booked separately (`bookSpend`), not here: a
+   * record that has already left the manager has no row left to fix.
    */
   applyRecoveredUsage(id: string, total: LifetimeUsage): void {
     const record = this.agents.get(id);
@@ -2492,17 +2480,10 @@ export class AgentManager {
       life.resolve(life.lastRun?.text ?? "");
     }
     // Only a settled record reaches the unlink, and its session was torn down at settle, so no handle is open.
+    // Nothing has to be written first: a live read books the run's spend as it sees it, so the last read the
+    // settle flush makes is the one that makes this file disposable. A draining manager unlinks too: its `pi`
+    // is closed, but a file needs no writer to go, and the removal claim that used to need one is gone (#272).
     if (record.settled === false || record.persistSession || !sessionFile) return retired;
-    // A draining manager has no current writer — its pi belongs to a closed activation — so it keeps the
-    // file and hands the path to its successor, which writes the same removal entry and then unlinks.
-    if (this.handover) {
-      this.retainedSettled.set(id, { id, sessionFile, total: record.usageBaseline });
-      return retired;
-    }
-    // The file is the only source of a settled run's spend once it is gone, so the entry is a
-    // precondition of the unlink: a failed append, or a parent with no conversation to flush it to,
-    // leaves the file in place. Recovery reads it, and a record already out of memory costs nothing.
-    if (record.usageBaseline && !this.journalRemoval(id, record.usageBaseline)) return retired;
     try {
       rmSync(sessionFile, { force: true });
     } catch { /* retention is best-effort — never fail a turn over it */ }
@@ -2521,24 +2502,6 @@ export class AgentManager {
     for (const member of this.subtree(record)) {
       if (member.settled === false || !this.agents.has(member.id)) continue;
       this.removeRecord(member.id, member);
-    }
-  }
-
-  /** Claims a settled run's total before its file goes: booked when reporting is off, a total to book otherwise. */
-  private journalRemoval(id: string, total: LifetimeUsage): boolean {
-    return this.writeAccounted({ [id]: { total: { ...total }, booked: !this.usageReporting } });
-  }
-
-  /**
-   * Ends the retention a draining manager's `dispose` handed over: the removal path of the removal
-   * path, at the successor's writer. Entry first, unlink second, and a failed append keeps the file.
-   */
-  retireRetained(items: readonly RetainedSettled[]): void {
-    for (const item of items) {
-      if (item.total && !this.journalRemoval(item.id, item.total)) continue;
-      try {
-        rmSync(item.sessionFile, { force: true });
-      } catch { /* retention is best-effort — never fail a turn over it */ }
     }
   }
 
@@ -2669,7 +2632,7 @@ export class AgentManager {
    * may briefly exceed maxConcurrent until it settles. A subtree with a live run stays
    * here and reports through the handover when it settles. Nothing is aborted or disposed.
    */
-  beginDrain(nudged: NudgeEntry[], unreported: LifetimeUsage | undefined, activity: ReadonlyMap<string, AgentActivity> = new Map(), frontier: ReadonlyMap<string, LifetimeUsage> = new Map(), written: ReadonlyMap<string, LifetimeUsage> = new Map()): ReloadHandover {
+  beginDrain(nudged: NudgeEntry[], activity: ReadonlyMap<string, AgentActivity> = new Map()): ReloadHandover {
     const queued: QueuedSpec[] = [];
     const gated: GateEntry[] = [];
     const nested: { id: string; record: AgentRecord; args: SpawnArgs }[] = [];
@@ -2689,9 +2652,9 @@ export class AgentManager {
     }
     this.slotFifo = [];
     for (const { id, record, args } of nested) this.startQueued(id, record, args);
-    // The per-agent frontier and written claim beside the aggregate, not one opaque sum: the successor seeds
-    // both and pools only the aggregate, so a frontier a seed moved is never reported as spend.
-    const handover = new ReloadHandover(this.moveIdle().flat(), queued, nudged, unreported, this, activity, this.slotHolders, frontier, written);
+    // No spend crosses as a pooled aggregate: every read was booked into this session as it happened (#272), so
+    // the hand-over carries only runs and data. A read that lands after the reload reaches `onUsage` below.
+    const handover = new ReloadHandover(this.moveIdle().flat(), queued, nudged, this, activity, this.slotHolders);
     this.handover = handover;
     this.onStart = undefined;
     this.onCompact = undefined;
@@ -2704,8 +2667,8 @@ export class AgentManager {
 
   /** Feeds a usage report that a draining run emitted during the reload into this manager's usage hook. */
   replayUsage(record: AgentRecord, usage: LifetimeUsage): void {
-    // A hand-over's delta is growth: the DTO's baseline is the child's absolute total, and the
-    // sink pools the difference from this activation's frontier.
+    // A hand-over's delta is growth: the draining activation read it after the reload and left it for this
+    // one to book, which the sink does the moment it sees it.
     this.onUsage?.(record, usage, "growth");
   }
 
@@ -2809,10 +2772,6 @@ export class AgentManager {
     }
     // Resolves once every child session has shut down, so a caller can announce the shutdown after it.
     await Promise.all(retiring);
-    // A draining manager wrote no removal entry: its pi is the closed activation's. The files it kept go
-    // to the successor, which writes the entry through its own writer and only then unlinks.
-    if (this.handover) this.handover.retain([...this.retainedSettled.values()]);
-    this.retainedSettled.clear();
     if (!prune) return;
     // Prune any orphaned git worktrees (crash recovery)
     try { pruneWorktrees(process.cwd()); } catch { /* ignore */ }
