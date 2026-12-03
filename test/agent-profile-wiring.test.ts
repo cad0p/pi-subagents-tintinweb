@@ -47,12 +47,15 @@ afterEach(() => {
 });
 
 /** A root session context whose model and thinking follow pi's actions, as pi's lazy getters do. */
-function setup(options: { mode?: string; entries?: unknown[] } = {}) {
+function setup(options: { mode?: string; entries?: unknown[]; settings?: Record<string, unknown> } = {}) {
   const { pi, lifecycle, commands, shortcuts } = makePi();
   const state = { model: BASE as typeof BASE | undefined, thinking: "medium" };
+  const settings = options.settings ?? { defaultProvider: "anthropic", defaultModel: "base", defaultThinkingLevel: "low" };
+  pi.getSettings = vi.fn(() => settings);
   pi.getThinkingLevel = vi.fn(() => state.thinking);
   pi.setThinkingLevel = vi.fn((level: string) => { state.thinking = level; });
-  pi.setModel = vi.fn(async (model: typeof BASE) => { state.model = model; return true; });
+  // pi's switch rule, reduced to the global default: setModel sets the level itself.
+  pi.setModel = vi.fn(async (model: typeof BASE) => { state.model = model; state.thinking = String(settings.defaultThinkingLevel ?? state.thinking); return true; });
   const ui = {
     setStatus: vi.fn(),
     setWidget: vi.fn(),
@@ -115,7 +118,8 @@ describe("agent profile wiring (#265)", () => {
     expect(t.ui.notify).toHaveBeenLastCalledWith("Profile: fast (anthropic/fast, high)", "info");
 
     await t.commands.get("agent").handler("default", t.ctx);
-    expect(t.state).toEqual({ model: BASE, thinking: "medium" });
+    // pi's settings, not the startup state: the level is what pi's model switch gave.
+    expect(t.state).toEqual({ model: BASE, thinking: "low" });
     expect(t.pi.appendEntry).toHaveBeenLastCalledWith(PROFILE_ENTRY_TYPE, { type: null });
   });
 
@@ -137,6 +141,21 @@ describe("agent profile wiring (#265)", () => {
     await t.shortcuts.get("ctrl+space").handler(t.ctx);
     const first = t.pi.appendEntry.mock.calls.find((call: unknown[]) => call[0] === PROFILE_ENTRY_TYPE);
     expect(first?.[1]).toEqual({ type: expect.any(String) });
+  });
+
+  it("ctrl+space steps past a refused default instead of sticking on it", async () => {
+    const t = setup({ settings: {} });
+    await t.start();
+    const press = async () => t.shortcuts.get("ctrl+space").handler(t.ctx);
+    const refusal = "Agent profile default: settings name no defaultProvider/defaultModel; nothing applied";
+    const lastNotice = () => t.ui.notify.mock.calls.at(-1)?.[0];
+    // Around the registry until the wrap reaches default, which settings cannot satisfy.
+    for (let i = 0; i < 20 && lastNotice() !== refusal; i++) await press();
+    expect(lastNotice()).toBe(refusal);
+    await press(); // past the refused default, to the first agent type again
+    const picks = t.pi.appendEntry.mock.calls.filter((call: unknown[]) => call[0] === PROFILE_ENTRY_TYPE).map((call: unknown[]) => call[1]);
+    expect(picks.length).toBeGreaterThan(1);
+    expect(picks.at(-1)).toEqual(picks[0]);
   });
 
   it("session_start re-applies the last persisted pick without writing a new entry", async () => {

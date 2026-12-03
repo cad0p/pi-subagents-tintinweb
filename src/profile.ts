@@ -18,11 +18,11 @@ import type { AgentConfig, EffectiveThinkingLevel, ThinkingLevel } from "./types
 
 /** The session entry the main session's pick is persisted as. `{ type: null }` is an explicit return to default. */
 export const PROFILE_ENTRY_TYPE = "subagents:agent";
-/** The main session's startup state: what settings.json, CLI flags and pi's own resolution produced. */
+/** The profile pi's settings describe: defaultProvider/defaultModel and enabledModels, read when it applies. */
 export const DEFAULT_PROFILE = "default";
 /** The label once the session's model or thinking left what its profile allows. */
 export const CUSTOM_PROFILE = "(custom)";
-/** The picker's row for the startup state. */
+/** The picker's row for the settings profile. */
 export const DEFAULT_PROFILE_LABEL = "default (settings.json)";
 
 /** A model registry that can also answer the auth question pi's `setModel` asks. */
@@ -123,7 +123,7 @@ export function configPins(config: AgentConfig | undefined, registry: Pick<Model
 }
 
 /** Entry-wise equality: the same models, in order, with the same `:thinking` suffixes. */
-function sameScope(a: readonly ScopedModel[], b: readonly ScopedModel[]): boolean {
+export function sameScope(a: readonly ScopedModel[], b: readonly ScopedModel[]): boolean {
   return a.length === b.length && a.every((entry, i) => modelsAreEqual(entry.model, b[i].model) && entry.thinkingLevel === b[i].thinkingLevel);
 }
 
@@ -147,48 +147,78 @@ export interface MainProfileHost {
   setModel(model: Model<any>): Promise<boolean>;
   setThinkingLevel(level: ThinkingLevel): void;
   appendEntry(customType: string, data: unknown): void;
+  /** pi's effective settings (`pi.getSettings()`): global merged with project, as pi itself reads them. */
+  settings(): DefaultSettings;
+}
+
+/** The three settings the `default` profile reads. */
+export interface DefaultSettings {
+  defaultProvider?: string;
+  defaultModel?: string;
+  enabledModels?: string[];
+}
+
+/** `provider/id` of the settings default, for the picker row; undefined when settings name none. */
+export function settingsDefaultModel(settings: DefaultSettings): string | undefined {
+  return settings.defaultProvider && settings.defaultModel ? `${settings.defaultProvider}/${settings.defaultModel}` : undefined;
+}
+
+/**
+ * The `default` profile, from pi's settings as they are now — not a snapshot of how the session
+ * started, so an in-session default change and an external edit after `/reload` are both picked up.
+ * The model is defaultProvider/defaultModel; no level is pinned, so pi's model switch picks it
+ * (modelThinkingLevels, then defaultThinkingLevel); the scope is enabledModels, absent or empty
+ * clearing it. Settings that name no default model refuse: there is nothing to apply.
+ */
+export async function resolveDefaultSpec(
+  settings: DefaultSettings,
+  registry: ModelRegistry,
+  warn: (message: string) => void,
+): Promise<{ spec: ProfileSpec } | { refusal: string }> {
+  const configured = settingsDefaultModel(settings);
+  if (!configured) return { refusal: "settings name no defaultProvider/defaultModel" };
+  const model = findConfiguredModel(registry, configured);
+  if (!model) return { refusal: `default model ${configured} is not in the model registry` };
+  const patterns = settings.enabledModels ?? [];
+  const scope = patterns.length ? await resolveScopedModels(patterns, undefined, registry, warn) : [];
+  return { spec: { model, scope } };
 }
 
 export type ApplyOutcome = { ok: true; warnings: string[] } | { ok: false; reason: string; warnings: string[] };
 
 /**
- * The main session's profile: which one is active, the startup state `default` restores, and the
- * apply pipeline. Preconditions (model resolves and has auth, scope writable) are all checked
+ * The main session's profile: which one is active, and the apply pipeline. Preconditions (model resolves and has auth, scope writable) are all checked
  * before the first write, so a refusal leaves the session untouched; the entry and the name come
  * last, so neither ever claims a profile whose writes were refused.
  */
 export class MainProfile {
   name: string = DEFAULT_PROFILE;
-  private startup: ProfileState | undefined;
   /** A restore's scope write waiting for the InteractiveMode capture (the first session_start precedes the first render). */
   private pendingScope: ScopedModel[] | undefined;
 
   constructor(private host: MainProfileHost) {}
 
-  /** The startup state, once per session start and before any restore writes. */
-  captureStartup(): void {
+  /** A new session file starts on `default`, until its persisted pick (if any) is restored. */
+  reset(): void {
     this.name = DEFAULT_PROFILE;
     this.pendingScope = undefined;
-    this.startup = { model: this.host.model(), thinking: this.host.thinking(), scope: [...this.host.scope()] };
   }
 
   /** The label: the profile while the session is inside what it allows, `(custom)` once outside. */
   label(): string {
     const state = { model: this.host.model(), thinking: this.host.thinking(), scope: this.host.scope() };
+    const registry = this.host.registry();
+    const configured = settingsDefaultModel(this.host.settings());
+    // `default` pins the settings model (pi's switch rule picks its level, so the level is free).
     const pins = this.name === DEFAULT_PROFILE
-      ? { model: this.startup?.model, thinking: this.startup?.thinking }
-      : configPins(this.host.config(this.name), this.host.registry());
+      ? { model: configured ? (findConfiguredModel(registry, configured) ?? null) : undefined }
+      : configPins(this.host.config(this.name), registry);
     return withinProfile(pins, state) ? this.name : CUSTOM_PROFILE;
   }
 
-  /** `["default", ...enabled agents]`: the cycle must be able to return to the startup state. */
+  /** `["default", ...enabled agents]`: the cycle must be able to return to the settings profile. */
   cycleOrder(types: readonly string[]): string[] {
     return [DEFAULT_PROFILE, ...types];
-  }
-
-  /** What `default` restores, once captured. */
-  get startupState(): ProfileState | undefined {
-    return this.startup;
   }
 
   /** The current state, for notifications. */
@@ -204,21 +234,20 @@ export class MainProfile {
     const warnings: string[] = [];
     const refuse = (reason: string): ApplyOutcome => ({ ok: false, reason, warnings });
     const session = this.host.session();
-    let spec: ProfileSpec;
+    const warn = (message: string) => warnings.push(message);
+    let resolved: { spec: ProfileSpec } | { refusal: string };
     if (type === DEFAULT_PROFILE) {
-      const startup = this.startup;
-      if (!startup) return refuse("the startup state was not captured");
-      spec = { model: startup.model, thinking: startup.thinking, scope: [...startup.scope] };
-      // Outside the TUI no profile can have moved the scope, and a scope already at its startup
-      // value needs no write: neither depends on reaching the session object.
-      if (this.host.mode() !== "tui" || sameScope(this.host.scope(), startup.scope)) spec.scope = undefined;
+      resolved = await resolveDefaultSpec(this.host.settings(), this.host.registry(), warn);
     } else {
       const config = this.host.config(type);
       if (!config) return refuse(`unknown agent type ${type}`);
-      const resolved = await resolveProfileSpec(config, this.host.registry(), (message) => warnings.push(message));
-      if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
-      spec = resolved.spec;
+      resolved = await resolveProfileSpec(config, this.host.registry(), warn);
     }
+    if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
+    const spec = resolved.spec;
+    // A scope already equal to the one asked for needs no write, so it never depends on reaching
+    // the session object (outside the TUI, or before the capture fires).
+    if (spec.scope && sameScope(this.host.scope(), spec.scope)) spec.scope = undefined;
     if (this.host.session() !== session) return refuse("the session changed; nothing applied");
     let deferScope = false;
     if (spec.scope) {

@@ -66,7 +66,7 @@ export function profilePicker(
   });
   if (defaultModel !== undefined) {
     const model = toSingleLine(defaultModel);
-    items.unshift({ id: DEFAULT_PROFILE, label: DEFAULT_PROFILE_LABEL, currentValue: model, values: [model], description: "The model, thinking level and scope this session started with" });
+    items.unshift({ id: DEFAULT_PROFILE, label: DEFAULT_PROFILE_LABEL, currentValue: model, values: [model], description: "pi's settings now: defaultProvider/defaultModel, its thinking level by pi's model-switch rule, enabledModels as the scope" });
   }
   // A single-value row: Enter "activates" it (onChange with the id) without offering anything to cycle.
   const list = new SettingsList(items, Math.min(items.length, 12), getSettingsListTheme(), (id) => onPick(id), onCancel);

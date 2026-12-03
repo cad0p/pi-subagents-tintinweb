@@ -691,6 +691,33 @@ describe("crash recovery — resume", () => {
     expect(settings.thinkingLevel).toBe("off");
   });
 
+  // A /reload hands `invocation` over whole but no childSettings, so the resume rebuilds them here: a
+  // child the view re-pointed with `/agent` must come back on that profile's scope (#265 proof 9).
+  it("resumes a rebuilt record on its /agent profile's scope, not its spawn type's", async () => {
+    mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
+    writeFileSync(join(tmpDir, ".pi", "agents", "narrow.md"), "---\ndescription: narrow\nscoped_models: faux/a, faux/b\n---\nbody");
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("prof", DEAD_PID)]);
+    writeChildFiles("prof");
+    const made = boot(file);
+    const a = { provider: "faux", id: "a" };
+    const b = { provider: "faux", id: "b" };
+    const c = { provider: "faux", id: "c" };
+    await startup(made, file, { find: vi.fn(() => undefined), getAll: () => [a, b, c], getAvailable: () => [a, b, c] });
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const record = (globalThis as Record<symbol, { getRecord(id: string): AgentRecord | undefined }>)[MANAGER_KEY].getRecord("prof");
+    if (!record) throw new Error("no recovered record");
+    record.invocation = { ...record.invocation, profile: "narrow" };
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "done" });
+    vi.mocked(createChildSession).mockClear();
+
+    await made.tools.get("SendMessage").execute("tc-prof", { to: "prof", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
+
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
+    const settings = vi.mocked(createChildSession).mock.calls.at(-1)?.[0] as ChildSessionSettings;
+    expect(settings.scopedModels.map((entry) => entry.model.id)).toEqual(["a", "b"]);
+  });
+
   it("reports a nested interrupted run at its parent's resume, not at startup", async () => {
     const parentFile = join(tmpDir, "p.jsonl");
     const nestedFile = join(tmpDir, "nested-p.jsonl");

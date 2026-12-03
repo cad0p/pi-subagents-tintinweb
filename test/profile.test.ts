@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CUSTOM_PROFILE,
   DEFAULT_PROFILE,
+  type DefaultSettings,
   latestProfileEntry,
   MainProfile,
   type MainProfileHost,
@@ -97,7 +98,7 @@ describe("withinProfile", () => {
 /** A main session double: writes are logged in order, getters read live state. */
 function host(overrides: Partial<MainProfileHost> = {}) {
   const writes: string[] = [];
-  const state = { model: C as Model<any> | undefined, thinking: "medium" as EffectiveThinkingLevel, scope: [] as ScopedModel[], mode: "tui" };
+  const state = { model: C as Model<any> | undefined, thinking: "medium" as EffectiveThinkingLevel, scope: [] as ScopedModel[], mode: "tui", settings: { defaultProvider: "q", defaultModel: "c" } as DefaultSettings };
   const session = { setScopedModels: (scope: ScopedModel[]) => { writes.push(`scope:${scope.map((s) => s.model.id).join(",")}`); state.scope = scope; } };
   let currentSession: typeof session | undefined = session;
   const configs: Record<string, AgentConfig> = {
@@ -116,6 +117,7 @@ function host(overrides: Partial<MainProfileHost> = {}) {
     setModel: vi.fn(async (m: Model<any>) => { writes.push(`model:${m.id}`); state.model = m; return true; }),
     setThinkingLevel: (level) => { writes.push(`thinking:${level}`); state.thinking = level; },
     appendEntry: (customType, data) => { writes.push(`entry:${customType}:${JSON.stringify(data)}`); },
+    settings: () => state.settings,
     ...overrides,
   };
   return { h, writes, state, session, setSession: (s: typeof session | undefined) => { currentSession = s; } };
@@ -125,7 +127,6 @@ describe("MainProfile", () => {
   it("applies model, thinking, scope, then the entry, and labels the profile", async () => {
     const { h, writes } = host();
     const profile = new MainProfile(h);
-    profile.captureStartup();
     expect(profile.label()).toBe(DEFAULT_PROFILE);
     expect(await profile.apply("Explore")).toEqual({ ok: true, warnings: [] });
     expect(writes).toEqual(["model:a", "thinking:high", "scope:a,b", `entry:${PROFILE_ENTRY_TYPE}:{"type":"Explore"}`]);
@@ -135,7 +136,6 @@ describe("MainProfile", () => {
   it("degrades to (custom) outside what the profile allows and recovers inside it", async () => {
     const { h, state } = host();
     const profile = new MainProfile(h);
-    profile.captureStartup();
     await profile.apply("Explore");
     state.model = B; // ctrl+p inside the scope
     expect(profile.label()).toBe("Explore");
@@ -148,22 +148,41 @@ describe("MainProfile", () => {
     expect(profile.label()).toBe(CUSTOM_PROFILE);
   });
 
-  it("default restores the startup triple and writes the null tombstone", async () => {
+  it("default applies pi's settings as they are now: no level pinned, enabledModels as the scope, the null tombstone", async () => {
     const { h, writes, state } = host();
     const profile = new MainProfile(h);
-    profile.captureStartup();
     await profile.apply("Explore");
     writes.length = 0;
     await profile.apply(DEFAULT_PROFILE);
-    expect(writes).toEqual(["model:c", "thinking:medium", "scope:", `entry:${PROFILE_ENTRY_TYPE}:{"type":null}`]);
+    // No enabledModels: the scope clears. No thinking write: pi's setModel picks the level.
+    expect(writes).toEqual(["model:c", "scope:", `entry:${PROFILE_ENTRY_TYPE}:{"type":null}`]);
     expect(state.model).toBe(C);
     expect(profile.label()).toBe(DEFAULT_PROFILE);
+    // An in-session settings change is read at the next apply, not a snapshot of the start.
+    state.settings = { defaultProvider: "p", defaultModel: "b", enabledModels: ["p/a", "p/b"] };
+    expect(profile.label()).toBe(CUSTOM_PROFILE);
+    writes.length = 0;
+    await profile.apply(DEFAULT_PROFILE);
+    expect(writes).toEqual(["model:b", "scope:a,b", `entry:${PROFILE_ENTRY_TYPE}:{"type":null}`]);
+    expect(profile.label()).toBe(DEFAULT_PROFILE);
+  });
+
+  it("default refuses whole when settings name no default model, or it does not resolve", async () => {
+    const { h, writes, state } = host();
+    const profile = new MainProfile(h);
+    await profile.apply("Plain");
+    writes.length = 0;
+    state.settings = {};
+    expect(await profile.apply(DEFAULT_PROFILE)).toMatchObject({ ok: false, reason: "settings name no defaultProvider/defaultModel; nothing applied" });
+    state.settings = { defaultProvider: "p", defaultModel: "nope", enabledModels: ["p/a"] };
+    expect(await profile.apply(DEFAULT_PROFILE)).toMatchObject({ ok: false, reason: "default model p/nope is not in the model registry; nothing applied" });
+    expect(writes).toEqual([]);
+    expect(profile.name).toBe("Plain");
   });
 
   it("refuses the whole apply when the model has no auth: nothing written", async () => {
     const { h, writes } = host({ setModel: vi.fn(async () => false) });
     const profile = new MainProfile(h);
-    profile.captureStartup();
     const outcome = await profile.apply("Explore");
     expect(outcome).toMatchObject({ ok: false, reason: "No API key for p/a; nothing applied" });
     expect(writes).toEqual([]);
@@ -173,7 +192,6 @@ describe("MainProfile", () => {
   it("refuses before any write when the registry reports no configured auth", async () => {
     const { h, writes } = host({ registry: () => ({ ...registry, hasConfiguredAuth: () => false }) });
     const profile = new MainProfile(h);
-    profile.captureStartup();
     expect(await profile.apply("Explore")).toMatchObject({ ok: false });
     expect(h.setModel).not.toHaveBeenCalled();
     expect(writes).toEqual([]);
@@ -183,7 +201,6 @@ describe("MainProfile", () => {
     const { h, writes, state } = host();
     state.mode = "rpc";
     const profile = new MainProfile(h);
-    profile.captureStartup();
     expect(await profile.apply("Explore")).toMatchObject({ ok: false, reason: "scoped_models needs the TUI; nothing applied" });
     expect(writes).toEqual([]);
     expect(await profile.apply("Plain")).toMatchObject({ ok: true });
@@ -193,7 +210,6 @@ describe("MainProfile", () => {
   it("refuses when the session cannot take a scope write, and an unresolvable model", async () => {
     const { h, writes, setSession } = host();
     const profile = new MainProfile(h);
-    profile.captureStartup();
     setSession(undefined);
     expect(await profile.apply("Explore")).toMatchObject({ ok: false, reason: "scoped_models cannot be written in this pi version; nothing applied" });
     expect(await profile.apply("Ghost")).toMatchObject({ ok: false, reason: "model p/nope is not in the model registry; nothing applied" });
@@ -205,7 +221,6 @@ describe("MainProfile", () => {
     const replacement = { setScopedModels: vi.fn() };
     t.h.setModel = vi.fn(async () => { t.setSession(replacement); return true; });
     const profile = new MainProfile(t.h);
-    profile.captureStartup();
     expect(await profile.apply("Explore")).toMatchObject({ ok: false });
     expect(replacement.setScopedModels).not.toHaveBeenCalled();
     expect(t.writes).toEqual([]);
@@ -215,7 +230,6 @@ describe("MainProfile", () => {
     const t = host();
     t.setSession(undefined);
     const profile = new MainProfile(t.h);
-    profile.captureStartup();
     expect(await profile.apply("Explore", { restore: true })).toMatchObject({ ok: true });
     expect(t.writes).toEqual(["model:a", "thinking:high"]);
     t.setSession(t.session);
@@ -224,12 +238,11 @@ describe("MainProfile", () => {
     expect(profile.label()).toBe("Explore");
   });
 
-  it("captureStartup resets the name for a fresh session", async () => {
+  it("reset returns a fresh session to default", async () => {
     const { h } = host();
     const profile = new MainProfile(h);
-    profile.captureStartup();
     await profile.apply("Plain");
-    profile.captureStartup();
+    profile.reset();
     expect(profile.name).toBe(DEFAULT_PROFILE);
   });
 });
