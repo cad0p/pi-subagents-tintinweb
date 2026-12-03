@@ -130,6 +130,12 @@ export interface RunPrintModeOptions {
    */
   awaitPayload?: boolean;
   /**
+   * Faux mode: run the parent on this model id instead of the seeded settings
+   * default (`faux-1`). The id is registered only when it differs, so a typo
+   * fails fast rather than silently selecting the default.
+   */
+  fauxParentModel?: string;
+  /**
    * Honor the subagent hold condition — block the parent agent loop until
    * background subagents finish (the pi-chonky-step monkey-patch). Default true.
    */
@@ -466,11 +472,15 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     if (!options.steps && !options.respond) {
       throw new Error("runPrintMode (faux mode): provide `respond` or `steps`");
     }
-    faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+    const parentModelId = options.fauxParentModel ?? "faux-1";
+    const fauxModels = [{ id: "faux-1", contextWindow: 200_000 }];
+    if (parentModelId !== "faux-1") fauxModels.push({ id: parentModelId, contextWindow: 200_000 });
+    faux = registerFauxProvider({ provider: "faux", models: fauxModels });
     if (options.awaitPayload) {
       releasePayloadWrap = awaitPayloadOnFaux(faux.api);
     }
-    model = faux.getModel();
+    model = faux.getModel(parentModelId);
+    if (!model) throw new Error(`runPrintMode (faux mode): parent model "${parentModelId}" was not registered`);
     // Pi >=0.80.8 resolves auth through the session's ModelRuntime, so a
     // structural faux registry is ignored. Build a real runtime with the faux
     // provider registered and keyed; the faux api impl is registered globally.
