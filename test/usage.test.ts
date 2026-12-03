@@ -3,7 +3,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import {
   addUsage,
-  combineUsage,
+  bookedSubagentUsage,
   formatSessionContext,
   getLifetimeCost,
   getLifetimeTotal,
@@ -11,8 +11,6 @@ import {
   getSessionTokens,
   isEmptyUsage,
   type LifetimeUsage,
-  maxUsage,
-  PendingUsagePool,
   readLifetimeUsage,
   readSessionUsage,
   sessionFileUsage,
@@ -250,7 +248,7 @@ describe("usage", () => {
     });
   });
 
-  // ---- cost accumulation (reportUsage / showCost) ----
+  // ---- cost accumulation (showCost) ----
 
   describe("cost accumulation", () => {
     it("sums cost across messages but keeps it out of the token total", () => {
@@ -305,192 +303,61 @@ describe("usage", () => {
     });
   });
 
-  // ---- PendingUsagePool ----
+  // ---- bookedSubagentUsage (#272) ----
   //
-  // The pool takes an absolute read per agent and keeps two totals: the frontier every read is
-  // accounted for through, and the total a persisted marker (or a booked claim) already covers.
-  // Every row here pins one half of that pairing; the marker and the spend are written by the same
-  // drain, and either one alone would miscount.
+  // What a session already booked as `kind: "subagent"` usage entries. Recovery compares a child's
+  // walked total against this sum, so every row here pins the key it books under and the id it
+  // belongs to: a wrong key books the same spend twice, a wrong id attributes it to another child.
 
-  const totals = (input: number, output = 0, cost = 0): LifetimeUsage => ({ input, output, cacheWrite: 0, cacheRead: 0, cost });
+  describe("bookedSubagentUsage", () => {
+    const bookedEntry = (provider: string, model: string, usage: Usage, note?: string): SessionEntry =>
+      entry({ type: "usage", kind: "subagent", provider, model, usage, ...(note !== undefined ? { note } : {}) });
 
-  describe("PendingUsagePool", () => {
-    it("drains the growth of an absolute read as a complete pi Usage", () => {
-      const pool = new PendingUsagePool();
-      pool.report("a", totals(100, 50, 0.01));
-      pool.report("a", totals(300, 130, 0.03));
+    it("sums one agent's entries per account, keyed the way sessionFileUsage keys a file", () => {
+      // The two sides of recovery's subtraction must name the same accounts, or every restart books
+      // the whole breakdown again under a key the file never had.
+      const booked = bookedSubagentUsage([
+        bookedEntry("p", "m", billed(100, 10, 0, 40, 0.01), "agent-a"),
+        bookedEntry("q", "m", billed(20, 0, 0, 0, 0.002), "agent-a"),
+        bookedEntry("p", "m", billed(5), "agent-b"),
+      ]);
 
-      expect(pool.drain().usage).toEqual({
-        input: 300,
-        output: 130,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 430,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+      expect([...booked.keys()]).toEqual(["agent-a", "agent-b"]);
+      expect(booked.get("agent-a")?.byModel).toEqual({
+        "p/m": { input: 100, output: 10, cacheWrite: 0, cacheRead: 40, cost: 0.01 },
+        "q/m": { input: 20, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0.002 },
       });
+      expect(booked.get("agent-a")).toMatchObject({ input: 120, output: 10, cost: 0.012 });
+      expect(booked.get("agent-b")?.input).toBe(5);
     });
 
-    it("adds nothing for the same totals twice, because the read is absolute", () => {
-      // Catches a pool that accumulates its argument: two reads of one unchanged session would
-      // report the spend twice, and the parent's totals would climb for work that happened once.
-      const pool = new PendingUsagePool();
-      pool.report("a", totals(100, 50, 0.01));
-      pool.drain();
-      pool.report("a", totals(100, 50, 0.01));
+    it("keys an unattributed note back to the unknown bucket, not to the model it was filed under", () => {
+      // bookSpend files a child's summary usage under the run's own model and marks it in the note.
+      // Reading the note as part of the id, or trusting the provider/model, books it under an account
+      // the child never spent on.
+      const booked = bookedSubagentUsage([bookedEntry("p", "m", billed(7), "agent-a unattributed")]);
 
-      expect(pool.drain()).toEqual({ usage: undefined, marker: undefined });
-    });
-
-    it("pools only the growth past a seed, never the seeded history", () => {
-      // An absent baseline at the first bind seeds: nothing before it was watched, so a later
-      // marker claims it and a later read reports only what came after.
-      const pool = new PendingUsagePool();
-      pool.seed("a", totals(1000));
-      pool.report("a", totals(1000));
-      expect(pool.drain().usage).toBeUndefined();
-
-      pool.report("a", totals(1010));
-      expect(pool.drain().usage?.totalTokens).toBe(10);
-    });
-
-    it("never lowers the frontier on a shrinking total", () => {
-      // A session file is append-only, so a smaller total is a bug. Subtracting it would let the
-      // bug take spend back out of the parent's totals.
-      const pool = new PendingUsagePool();
-      pool.report("a", totals(100));
-      pool.report("a", totals(40));
-
-      expect(pool.drain().usage?.totalTokens).toBe(100);
-      pool.report("a", totals(120));
-      expect(pool.drain().usage?.totalTokens).toBe(20);
-    });
-
-    it("writes a marker for an exclusion with no usage at all", () => {
-      // reportUsage off, or a legacy seed: the frontier moves over spend the parent must not take.
-      // The marker has to move with it, or a later recovery books that spend as a gap.
-      const pool = new PendingUsagePool();
-      pool.seed("a", totals(500));
-
-      expect(pool.drain()).toEqual({
-        usage: undefined,
-        marker: { v: 1, agents: { a: { input: 500, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 } } },
+      expect(booked.get("agent-a")?.byModel).toEqual({
+        [UNATTRIBUTED_USAGE_KEY]: { input: 7, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 },
       });
+      expect(booked.has("agent-a unattributed")).toBe(false);
     });
 
-    it("pairs each marker with the usage drained for that agent, field by field", () => {
-      // The paired consequence of the frontier rule, stated so an exclusion cannot falsify it: an
-      // agent with no exclusion has marker growth equal to the drained usage, and the previous
-      // marker subtracts exactly the spend already booked.
-      const pool = new PendingUsagePool();
-      pool.report("a", { input: 100, output: 50, cacheWrite: 10, cacheRead: 20, cost: 0.01 });
-      pool.report("b", { input: 7, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0.001 });
-      const first = pool.drain();
+    it("ignores another kind's entry and one with no note", () => {
+      // Only our own entries are claims. A cache warm's `usage` is a child session's spend, not a
+      // booking of it, and reading it here would make recovery skip that spend.
+      const booked = bookedSubagentUsage([
+        entry({ type: "usage", kind: "cache_warm", provider: "p", model: "m", usage: billed(100), note: "agent-a" }),
+        bookedEntry("p", "m", billed(50)),
+        bookedEntry("p", "m", billed(9), "agent-a"),
+      ]);
 
-      pool.report("a", { input: 150, output: 70, cacheWrite: 10, cacheRead: 40, cost: 0.02 });
-      const second = pool.drain();
-
-      for (const field of ["input", "output", "cacheWrite", "cacheRead"] as const) {
-        const growth = (second.marker?.agents.a?.[field] ?? 0) - (first.marker?.agents.a?.[field] ?? 0);
-        expect(growth).toBe(second.usage?.[field]);
-      }
-      const cost = (second.marker?.agents.a?.cost ?? 0) - (first.marker?.agents.a?.cost ?? 0);
-      expect(cost).toBeCloseTo(second.usage?.cost.total ?? -1, 10);
-      expect(second.marker?.agents.b).toBeUndefined();
+      expect([...booked.keys()]).toEqual(["agent-a"]);
+      expect(booked.get("agent-a")?.input).toBe(9);
     });
 
-    it("returns nothing on a second drain", () => {
-      // Catches a pool that returns its contents without resetting.
-      const pool = new PendingUsagePool();
-      pool.report("a", totals(100, 50, 0.01));
-
-      expect(pool.drain().usage?.totalTokens).toBe(150);
-      expect(pool.drain()).toEqual({ usage: undefined, marker: undefined });
-    });
-
-    it("seeds the frontier and the claim from markers, and drains nothing for them", () => {
-      // What a startup does before it computes a gap: the marker is a claim, so neither the pool nor
-      // a later drain may move for it.
-      const pool = new PendingUsagePool();
-      pool.seedAccounted(new Map([["a", totals(400)]]), new Map());
-
-      expect(pool.drain()).toEqual({ usage: undefined, marker: undefined });
-      pool.report("a", totals(450));
-      expect(pool.drain().usage?.totalTokens).toBe(50);
-    });
-
-    it("seeds the claim from a booked total, so an excluded history stays excluded", () => {
-      // A booked claim is money the parent has already agreed not to take again: the next marker at
-      // that total must not re-add it, and growth past it must still be booked.
-      const pool = new PendingUsagePool();
-      pool.seedAccounted(new Map(), new Map([["a", totals(400)]]));
-
-      expect(pool.drain()).toEqual({ usage: undefined, marker: undefined });
-      pool.report("a", totals(430));
-      const drained = pool.drain();
-      expect(drained.usage?.totalTokens).toBe(30);
-      expect(drained.marker?.agents.a?.input).toBe(430);
-    });
-
-    it("seeds a hand-over's frontier and written claim instead of pooling their difference", () => {
-      // What a reload hands over for a resumed child whose first bind seeded its history: the frontier is
-      // 400, the written claim 300, and the pool it had taken is empty. Seeding must not read the frontier
-      // as spend, and the first drain must still claim that frontier as an exclusion.
-      const pool = new PendingUsagePool();
-      pool.seedState(new Map([["a", totals(400)]]), new Map([["a", totals(300)]]));
-
-      const drained = pool.drain();
-      expect(drained.usage).toBeUndefined();
-      expect(drained.marker?.agents.a?.input).toBe(400);
-    });
-
-    it("pools nothing for a hand-over whose claim already covers its frontier", () => {
-      // Fully drained before the reload: frontier and written are the same total, so the successor's first
-      // drain has nothing to add and no marker to write either.
-      const pool = new PendingUsagePool();
-      pool.seedState(new Map([["a", totals(400)]]), new Map([["a", totals(400)]]));
-
-      expect(pool.drain()).toEqual({ usage: undefined, marker: undefined });
-    });
-
-    it("books only the growth after reporting is turned back on", () => {
-      // owner pick C's kept half: every off read seeds the frontier in memory, so the toggle back on
-      // reports growth from there — not the window the user opted out of, and not a crash.
-      const pool = new PendingUsagePool();
-      pool.report("a", totals(100));
-      pool.drain();
-
-      pool.seed("a", totals(150)); // a read while off
-      expect(pool.drain().usage).toBeUndefined(); // nothing booked, the frontier still claims it
-
-      pool.report("a", totals(180)); // the first read after turning back on
-      expect(pool.drain().usage?.input).toBe(30);
-    });
-
-    it("publishes the frontier a reload hands over instead of one opaque sum", () => {
-      const pool = new PendingUsagePool();
-      pool.report("a", totals(120));
-      pool.seed("b", totals(90));
-
-      expect(pool.frontierSnapshot()).toEqual(new Map([["a", totals(120)], ["b", totals(90)]]));
-    });
-  });
-
-  describe("addUsage and combineUsage", () => {
-    it("sums a tool result's own usage with the spend drained onto it", () => {
-      // Codemode's result already carries the usage of the tools it ran: assigning instead of adding
-      // would drop the parent's own spend from its totals.
-      const result = combineUsage(
-        { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cacheWrite1h: 1, reasoning: 2, totalTokens: 10, cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1, total: 4, totalFromProvider: true } },
-        { input: 10, output: 20, cacheRead: 30, cacheWrite: 40, cacheWrite1h: 4, totalTokens: 100, cost: { input: 2, output: 2, cacheRead: 2, cacheWrite: 2, total: 8, totalFromProvider: true } },
-      );
-
-      expect(result).toMatchObject({ input: 11, output: 22, cacheRead: 33, cacheWrite: 44, cacheWrite1h: 5, reasoning: 2, totalTokens: 110 });
-      expect(result.cost.total).toBe(12);
-      expect(result.cost.totalFromProvider).toBe(true);
-      expect(combineUsage(
-        { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: true } },
-        { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      ).cost.totalFromProvider).toBe(false);
+    it("has no entry for a session that booked nothing", () => {
+      expect(bookedSubagentUsage([]).size).toBe(0);
     });
   });
 
@@ -717,72 +584,6 @@ describe("usage", () => {
 
       expect(seed.stats.input).toBe(100);
       expect(seed.delta).toEqual({ input: 0, output: 0, cacheWrite: 0 });
-    });
-  });
-
-  describe("maxUsage breakdown", () => {
-    it("takes the per-key maximum and keeps the sum", () => {
-      const early: LifetimeUsage = { input: 100, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0, byModel: { "a/m": { input: 100, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 } } };
-      const late: LifetimeUsage = { input: 130, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0, byModel: {
-        "a/m": { input: 100, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 },
-        "b/m": { input: 30, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 },
-      } };
-
-      const maxed = maxUsage(early, late);
-
-      expect(maxed.byModel).toEqual(late.byModel);
-      expect(sumShares(maxed.byModel)).toEqual({ input: 130, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 });
-    });
-
-    it("keeps a one-sided map only while that side is the maximum", () => {
-      // A claim from a release before #247 has no map. Keeping the file's map while the claim is
-      // larger would name accounts for spend the claim covers and the file does not.
-      const unmapped: LifetimeUsage = { input: 150, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 };
-      const dominating: LifetimeUsage = { input: 150, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0, byModel: { "a/m": { input: 150, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 } } };
-      const behind: LifetimeUsage = { input: 100, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0, byModel: { "a/m": { input: 100, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 } } };
-
-      expect(maxUsage(dominating, unmapped).byModel).toEqual(dominating.byModel);
-      expect(maxUsage(behind, unmapped)).not.toHaveProperty("byModel");
-      expect(maxUsage(unmapped, behind)).not.toHaveProperty("byModel");
-    });
-  });
-
-  describe("the pool's marker breakdown", () => {
-    it("claims each agent's accounts at the frontier, and the shares sum to the marker's totals", () => {
-      // The marker is the durable half: a reader of the parent's session file learns the accounts
-      // without the child's file, which eviction deletes. The growth of the second read updates the
-      // same keys rather than appearing as a second agent.
-      const pool = new PendingUsagePool();
-      const first: LifetimeUsage = { input: 100, output: 10, cacheWrite: 0, cacheRead: 5, cost: 0.01, byModel: {
-        "a/m": { input: 70, output: 10, cacheWrite: 0, cacheRead: 5, cost: 0.01 },
-        "b/m": { input: 30, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 },
-      } };
-      pool.report("x", first);
-
-      const drained = pool.drain();
-      expect(drained.marker?.agents.x.byModel).toEqual(first.byModel);
-      expect(drained.usage?.totalTokens).toBe(115);
-
-      pool.report("x", { ...first, input: 130, byModel: {
-        "a/m": { input: 70, output: 10, cacheWrite: 0, cacheRead: 5, cost: 0.01 },
-        "b/m": { input: 60, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 },
-      } });
-      const second = pool.drain();
-
-      expect(second.usage?.input).toBe(30);
-      expect(sumShares(second.marker?.agents.x.byModel)).toEqual({
-        input: 130, output: 10, cacheWrite: 0, cacheRead: 5, cost: 0.01,
-      });
-    });
-
-    it("keeps the aggregate scalar even when a hand-over delta carries a breakdown", () => {
-      // The pool's number is one total across agents and rides a tool result, which has no
-      // per-agent slot. A cross-agent map there could not be attributed back, so it is dropped.
-      const pool = new PendingUsagePool();
-      pool.add({ input: 10, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0, byModel: { "a/m": { input: 10, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 } } });
-
-      expect(pool.takeLifetime()).toEqual({ input: 10, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 });
-      expect(pool.drain()).toEqual({ usage: undefined, marker: undefined });
     });
   });
 

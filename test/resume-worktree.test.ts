@@ -698,6 +698,9 @@ exec "${realGit}" "$@"
       firstRun = (cwd) => writeFileSync(join(cwd, "note.txt"), "hi");
       const record = await settled();
       const branch = (record.worktreeResult as { branch: string }).branch;
+      // The run's transcript is kept for a resume: since #272 a settled run whose file is not kept is
+      // unlinked at removal, with no accounted entry written first, so this fixture has to opt in.
+      record.persistSession = true;
       await manager.dispose();
 
       const { second, id, seenAtSettings } = recover(crashedAfterResume(record.id));
@@ -729,6 +732,7 @@ exec "${realGit}" "$@"
       fileBacked = true;
       const record = await settled();
       const base = (record.worktree as { baseSha: string }).baseSha;
+      record.persistSession = true;
       await manager.dispose();
       advance(repo);
 

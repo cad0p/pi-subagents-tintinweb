@@ -151,12 +151,12 @@ export class ThemedText extends Text {
     super.invalidate();
     this.stale = true;
   }
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     if (this.stale) {
       this.stale = false;
       this.setText(this.build());
     }
-    return [...super.render(width)];
+    return super.render(width);
   }
 }
 

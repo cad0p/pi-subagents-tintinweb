@@ -50,6 +50,7 @@ export function makePi() {
       }),
     },
     appendEntry: vi.fn(),
+    appendUsage: vi.fn(),
     sendMessage: vi.fn(),
     getThinkingLevel: vi.fn(() => "medium"),
     setThinkingLevel: vi.fn(),
