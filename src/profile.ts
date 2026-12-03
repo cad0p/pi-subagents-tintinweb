@@ -1,0 +1,247 @@
+/**
+ * profile.ts — run a session as an agent config ("profile", #265).
+ *
+ * A profile is the `model`, `thinking` and `scoped_models` an agent file pins. Applying one writes
+ * exactly those fields; the rest of the agent file (prompt, tools, child-only fields) is ignored.
+ * The main session's profile is chosen with `/agent` or ctrl+space and persisted as a
+ * `subagents:agent` session entry; a child's lives on its invocation record (native-view.ts).
+ *
+ * The label is a state comparison, never an "applying" flag: a session shows its profile while its
+ * model and thinking are inside what the profile allows, and `(custom)` once they leave it.
+ */
+
+import { clampThinkingLevel, type Model, modelsAreEqual } from "@earendil-works/pi-ai";
+import type { ScopedModel } from "@earendil-works/pi-coding-agent";
+import { resolveScopedModels } from "./agent-runner.js";
+import type { ModelRegistry } from "./model-resolver.js";
+import type { AgentConfig, EffectiveThinkingLevel, ThinkingLevel } from "./types.js";
+
+/** The session entry the main session's pick is persisted as. `{ type: null }` is an explicit return to default. */
+export const PROFILE_ENTRY_TYPE = "subagents:agent";
+/** The main session's startup state: what settings.json, CLI flags and pi's own resolution produced. */
+export const DEFAULT_PROFILE = "default";
+/** The label once the session's model or thinking left what its profile allows. */
+export const CUSTOM_PROFILE = "(custom)";
+/** The picker's row for the startup state. */
+export const DEFAULT_PROFILE_LABEL = "default (settings.json)";
+
+/** A model registry that can also answer the auth question pi's `setModel` asks. */
+export type ProfileRegistry = ModelRegistry & { hasConfiguredAuth?(model: Model<any>): boolean };
+
+/** The pins a profile applies. `undefined` means the profile leaves that field alone. */
+export interface ProfileSpec {
+  model?: Model<any>;
+  thinking?: EffectiveThinkingLevel;
+  /** Written as-is: `[]` clears the scope. */
+  scope?: ScopedModel[];
+}
+
+/** The state a comparison reads: the session's current model, level and scope. */
+export interface ProfileState {
+  model: Model<any> | undefined;
+  thinking: EffectiveThinkingLevel;
+  scope: readonly ScopedModel[];
+}
+
+/**
+ * The latest `subagents:agent` entry: a type name, `null` for an explicit return to default, or
+ * `undefined` when the session never picked one. Malformed entries are skipped, not fatal.
+ */
+export function latestProfileEntry(entries: readonly unknown[]): string | null | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i] as { type?: unknown; customType?: unknown; data?: unknown } | undefined;
+    if (entry?.type !== "custom" || entry.customType !== PROFILE_ENTRY_TYPE) continue;
+    const data = entry.data as { type?: unknown } | undefined;
+    if (data?.type === null) return null;
+    if (typeof data?.type === "string" && data.type.trim()) return data.type;
+  }
+  return undefined;
+}
+
+/** The profile after `current` in `order`, wrapping; a name no longer in the order restarts at the first. */
+export function nextProfile(order: readonly string[], current: string): string | undefined {
+  if (order.length === 0) return undefined;
+  const index = order.indexOf(current);
+  return order[(index + 1) % order.length];
+}
+
+/** `provider/id` from an agent file, through the registry; undefined when it does not parse or resolve. */
+export function findConfiguredModel(registry: Pick<ModelRegistry, "find">, configured: string): Model<any> | undefined {
+  const slash = configured.indexOf("/");
+  if (slash <= 0) return undefined;
+  return registry.find(configured.slice(0, slash), configured.slice(slash + 1)) ?? undefined;
+}
+
+/**
+ * The pins of an agent config. `scoped_models: true` (or omitted) is no write: inheritance is a
+ * construction-time fact, and a running session has nothing left to inherit from. Diagnostics from
+ * pi's scope resolver go to `warn`; they never refuse the apply, as on spawn.
+ */
+export async function resolveProfileSpec(
+  config: AgentConfig,
+  registry: ModelRegistry,
+  warn: (message: string) => void,
+): Promise<{ spec: ProfileSpec } | { refusal: string }> {
+  const spec: ProfileSpec = {};
+  if (config.model) {
+    const model = findConfiguredModel(registry, config.model);
+    if (!model) return { refusal: `model ${config.model} is not in the model registry` };
+    spec.model = model;
+  }
+  if (config.thinking) spec.thinking = config.thinking;
+  if (config.scopedModels === false) spec.scope = [];
+  else if (Array.isArray(config.scopedModels)) spec.scope = await resolveScopedModels(config.scopedModels, undefined, registry, warn);
+  return { spec };
+}
+
+/** What a label compares against. `model: null` is a pinned model that no longer resolves: nothing equals it. */
+export interface ProfilePins {
+  model?: Model<any> | null;
+  thinking?: EffectiveThinkingLevel;
+}
+
+/**
+ * Whether `state` is inside what the pins allow: the pinned model at the pinned level (each clamped
+ * as pi clamps), or any entry of the session's scope — at its `:thinking` suffix when it has one,
+ * at any level when it does not. A field the profile does not pin does not constrain.
+ */
+export function withinProfile(pins: ProfilePins, state: ProfileState): boolean {
+  const { model, thinking, scope } = state;
+  const modelOk = pins.model === undefined || (pins.model !== null && modelsAreEqual(pins.model, model));
+  const thinkingOk = !pins.thinking || !model || clampThinkingLevel(model, pins.thinking) === thinking;
+  if (modelOk && thinkingOk) return true;
+  if (!model) return false;
+  return scope.some((entry) => modelsAreEqual(entry.model, model)
+    && (!entry.thinkingLevel || clampThinkingLevel(model, entry.thinkingLevel) === thinking));
+}
+
+/** The pins of an agent config for the label comparison: no scope resolution, no auth, no await. */
+export function configPins(config: AgentConfig | undefined, registry: Pick<ModelRegistry, "find">): ProfilePins {
+  if (!config) return {};
+  const model = config.model ? (findConfiguredModel(registry, config.model) ?? null) : undefined;
+  return { model, thinking: config.thinking };
+}
+
+/** `Profile: Explore (anthropic/claude-haiku-4-5, high)` — what an apply notification names. */
+export function profileSummary(name: string, state: ProfileState): string {
+  const model = state.model ? `${state.model.provider}/${state.model.id}` : "no model";
+  return `Profile: ${name} (${model}, ${state.thinking})`;
+}
+
+/** What the main-session profile reads and writes. Every getter is read live, per call. */
+export interface MainProfileHost {
+  mode(): string;
+  registry(): ProfileRegistry;
+  model(): Model<any> | undefined;
+  thinking(): EffectiveThinkingLevel;
+  scope(): readonly ScopedModel[];
+  /** The live main session object (the captured InteractiveMode's `session`), or undefined. */
+  session(): { setScopedModels?: unknown } | undefined;
+  /** Look up an enabled agent config by its canonical type. */
+  config(type: string): AgentConfig | undefined;
+  setModel(model: Model<any>): Promise<boolean>;
+  setThinkingLevel(level: ThinkingLevel): void;
+  appendEntry(customType: string, data: unknown): void;
+}
+
+export type ApplyOutcome = { ok: true; warnings: string[] } | { ok: false; reason: string; warnings: string[] };
+
+/**
+ * The main session's profile: which one is active, the startup state `default` restores, and the
+ * apply pipeline. Preconditions (model resolves and has auth, scope writable) are all checked
+ * before the first write, so a refusal leaves the session untouched; the entry and the name come
+ * last, so neither ever claims a profile whose writes were refused.
+ */
+export class MainProfile {
+  name: string = DEFAULT_PROFILE;
+  private startup: ProfileState | undefined;
+  /** A restore's scope write waiting for the InteractiveMode capture (the first session_start precedes the first render). */
+  private pendingScope: ScopedModel[] | undefined;
+
+  constructor(private host: MainProfileHost) {}
+
+  /** The startup state, once per session start and before any restore writes. */
+  captureStartup(): void {
+    this.name = DEFAULT_PROFILE;
+    this.pendingScope = undefined;
+    this.startup = { model: this.host.model(), thinking: this.host.thinking(), scope: [...this.host.scope()] };
+  }
+
+  /** The label: the profile while the session is inside what it allows, `(custom)` once outside. */
+  label(): string {
+    const state = { model: this.host.model(), thinking: this.host.thinking(), scope: this.host.scope() };
+    const pins = this.name === DEFAULT_PROFILE
+      ? { model: this.startup?.model, thinking: this.startup?.thinking }
+      : configPins(this.host.config(this.name), this.host.registry());
+    return withinProfile(pins, state) ? this.name : CUSTOM_PROFILE;
+  }
+
+  /** `["default", ...enabled agents]`: the cycle must be able to return to the startup state. */
+  cycleOrder(types: readonly string[]): string[] {
+    return [DEFAULT_PROFILE, ...types];
+  }
+
+  /** The current state, for notifications. */
+  state(): ProfileState {
+    return { model: this.host.model(), thinking: this.host.thinking(), scope: this.host.scope() };
+  }
+
+  /**
+   * Apply `type` (a canonical enabled type, or `default`). `restore` is the session_start replay of
+   * the persisted entry: it writes no new entry, and a scope it cannot write yet waits for the capture.
+   */
+  async apply(type: string, options: { restore?: boolean } = {}): Promise<ApplyOutcome> {
+    const warnings: string[] = [];
+    const refuse = (reason: string): ApplyOutcome => ({ ok: false, reason, warnings });
+    const session = this.host.session();
+    let spec: ProfileSpec;
+    if (type === DEFAULT_PROFILE) {
+      const startup = this.startup;
+      if (!startup) return refuse("the startup state was not captured");
+      spec = { model: startup.model, thinking: startup.thinking, scope: [...startup.scope] };
+      // Outside the TUI no profile can have moved the scope, so there is nothing to restore.
+      if (this.host.mode() !== "tui") spec.scope = undefined;
+    } else {
+      const config = this.host.config(type);
+      if (!config) return refuse(`unknown agent type ${type}`);
+      const resolved = await resolveProfileSpec(config, this.host.registry(), (message) => warnings.push(message));
+      if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
+      spec = resolved.spec;
+    }
+    if (this.host.session() !== session) return refuse("the session changed; nothing applied");
+    let deferScope = false;
+    if (spec.scope) {
+      if (this.host.mode() !== "tui") return refuse("scoped_models needs the TUI; nothing applied");
+      if (typeof session?.setScopedModels !== "function") {
+        if (!options.restore || session) return refuse("scoped_models cannot be written in this pi version; nothing applied");
+        deferScope = true;
+      }
+    }
+    if (spec.model && this.host.registry().hasConfiguredAuth?.(spec.model) === false) {
+      return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+    }
+    if (spec.model) {
+      if (!(await this.host.setModel(spec.model))) return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+      if (this.host.session() !== session) return refuse("the session changed while the model was switching; the rest was not applied");
+    }
+    if (spec.thinking) this.host.setThinkingLevel(spec.thinking as ThinkingLevel);
+    if (spec.scope) {
+      if (deferScope) this.pendingScope = spec.scope;
+      else (session as { setScopedModels(scope: ScopedModel[]): void }).setScopedModels(spec.scope);
+    }
+    if (!options.restore) this.host.appendEntry(PROFILE_ENTRY_TYPE, { type: type === DEFAULT_PROFILE ? null : type });
+    this.name = type;
+    return { ok: true, warnings };
+  }
+
+  /** The capture fired: write a restore's pending scope. False when the session cannot take it. */
+  flushPendingScope(): boolean {
+    const scope = this.pendingScope;
+    if (!scope) return true;
+    this.pendingScope = undefined;
+    const session = this.host.session();
+    if (typeof session?.setScopedModels !== "function") return false;
+    (session as { setScopedModels(scope: ScopedModel[]): void }).setScopedModels(scope);
+    return true;
+  }
+}
