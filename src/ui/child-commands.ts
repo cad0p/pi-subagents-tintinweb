@@ -156,7 +156,7 @@ export class ThemedText extends Text {
       this.stale = false;
       this.setText(this.build());
     }
-    return super.render(width);
+    return [...super.render(width)];
   }
 }
 
