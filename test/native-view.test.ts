@@ -2801,6 +2801,9 @@ describe("child view agent profile (#265)", () => {
     expect(topRule(h)).toContain(" Explore ──");
     child.model = other;
     expect(topRule(h)).toContain(" (custom) ──");
+    // State-based: ctrl+p back into the scope brings the name back (#265 proof 4).
+    child.model = fast;
+    expect(topRule(h)).toContain(" Explore ──");
   });
 
   it("ctrl+space cycles the shown child's profile in registry order", async () => {
@@ -2844,6 +2847,17 @@ describe("child view agent profile (#265)", () => {
     await tick();
     expect(render(h)).toContain('Unknown or disabled agent type "default": a subagent has no default profile; available: general-purpose, Explore, Plain');
     expect(h.record.invocation?.profile).toBeUndefined();
+  });
+
+  it("offers /agent and its enabled types in the child's completions", async () => {
+    const h = harness({ child: live(), profiles });
+    h.openChild();
+    const provider = (h.im.editor as unknown as { autocompleteProvider: { getSuggestions: (...args: unknown[]) => Promise<{ items: { value: string }[] } | null> } }).autocompleteProvider;
+    const signal = new AbortController().signal;
+    const commands = await provider.getSuggestions(["/age"], 0, 4, { signal });
+    expect((commands?.items ?? []).map((item) => item.value)).toContain("agent");
+    const types = await provider.getSuggestions(["/agent ex"], 0, 9, { signal });
+    expect((types?.items ?? []).map((item) => item.value)).toEqual(["Explore"]);
   });
 
   it("puts the main session's editor back on close", () => {

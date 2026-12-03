@@ -36,7 +36,7 @@ import {
   ThinkingSelectorComponent,
   ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
-import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type MarkdownTheme, matchesKey, Spacer, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
+import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type MarkdownTheme, matchesKey, type SlashCommand, Spacer, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { type AgentManager, adoptSessionModel } from "../agent-manager.js";
 import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../fleet-keys.js";
 import { describeModel, type ModelRegistry } from "../model-resolver.js";
@@ -1590,6 +1590,22 @@ export class NativeTranscriptView {
 
   // ---- agent profile, on the shown child (#265) ----
 
+  /** `/agent` in the child's completions, with the enabled types as its argument completions. */
+  private agentCommand(): SlashCommand[] {
+    const profiles = this.options.profiles;
+    if (!profiles) return [];
+    return [{
+      name: "agent",
+      description: "Run this subagent as an agent profile (model, thinking, scoped_models)",
+      argumentHint: "<type>",
+      getArgumentCompletions: (prefix) => {
+        const lower = prefix.trim().toLowerCase();
+        const items = profiles.types().filter((type) => type.toLowerCase().startsWith(lower)).map((type) => ({ value: type, label: type }));
+        return items.length ? items : null;
+      },
+    }];
+  }
+
   /**
    * The shown child's label: its profile (the spawn type until `/agent` re-points it) while its
    * model and thinking stay inside what that profile pins or its scope allows, `(custom)` once
@@ -1628,7 +1644,9 @@ export class NativeTranscriptView {
       });
       return;
     }
-    const type = profiles.types().find((name) => name === arg) ?? profiles.types().filter((name) => name.toLowerCase() === arg.toLowerCase()).at(0);
+    // `resolveEnabledTypeIn`'s rule: an exact match wins, else exactly one case-insensitive match.
+    const folded = profiles.types().filter((name) => name.toLowerCase() === arg.toLowerCase());
+    const type = profiles.types().find((name) => name === arg) ?? (folded.length === 1 ? folded[0] : undefined);
     if (!type) {
       const hint = arg.toLowerCase() === DEFAULT_PROFILE ? "a subagent has no default profile; " : "";
       this.notice(im, state, `Unknown or disabled agent type "${toSingleLine(arg)}": ${hint}available: ${profiles.types().join(", ")}`);
@@ -1945,7 +1963,7 @@ export class NativeTranscriptView {
     // pi's third argument is its fd helper path (IM:546): omitting it left @-path completion dead
     // in a child view. fdPath is a class field with no public type, so it is optional here and the
     // compat test pins the real field — a rename reddens there, not silently here.
-    const provider = new CombinedAutocompleteProvider(childSlashCommands(source), sessionManager.getCwd(), im.fdPath);
+    const provider = new CombinedAutocompleteProvider(childSlashCommands(source, this.agentCommand()), sessionManager.getCwd(), im.fdPath);
     state.childProvider = provider;
     ed.setAutocompleteProvider(provider);
   }
