@@ -661,8 +661,8 @@ describe("Agent result rendering", () => {
       writeFileSync(
         join(dir, ".pi", "agents", "evil.md"),
         // The model is a quoted YAML scalar whose escapes decode to an OSC and
-        // a newline. It is unresolvable, so the parent model is checked and the
-        // warning label uses this raw frontmatter value.
+        // a newline. It resolves (so the pinned model is what the scope check
+        // validates), and the warning label uses this raw frontmatter value.
         `---\ndisplay_name: ${JSON.stringify(`evil${control}\nforged`)}\nmodel: "scope/evil-model\\x1b]52;c;cGF3bmVk\\x07\\nforged"\n---\n\nbody\n`,
         "utf-8",
       );
@@ -681,8 +681,14 @@ describe("Agent result rendering", () => {
         cwd: hermeticHome,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
         modelRegistry: {
-          find: vi.fn(() => undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          find: vi.fn((provider: string, modelId: string) =>
+            provider === "scope" && modelId === `evil-model${control}\nforged`
+              ? { provider, id: modelId, name: "Evil Model" }
+              : undefined),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            { provider: "scope", id: `evil-model${control}\nforged`, name: "Evil Model" },
+          ]),
         },
       };
 
@@ -802,7 +808,13 @@ describe("Agent result rendering", () => {
             provider === "scope" && modelId === "pinned-model"
               ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
               : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            // Available to pi's registry, but absent from enabledModels: that is
+            // the out-of-scope pinned case the warning exists for. Without this
+            // entry the pin is unavailable instead and falls to the settings chain.
+            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+          ]),
         },
       };
       // The schedule branch only registers while the scheduler is active.
@@ -853,7 +865,13 @@ describe("Agent result rendering", () => {
             provider === "scope" && modelId === "pinned-model"
               ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
               : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            // Available to pi's registry, but absent from enabledModels: that is
+            // the out-of-scope pinned case the warning exists for. Without this
+            // entry the pin is unavailable instead and falls to the settings chain.
+            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+          ]),
         },
       };
 
@@ -902,7 +920,13 @@ describe("Agent result rendering", () => {
             provider === "scope" && modelId === "pinned-model"
               ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
               : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            // Available to pi's registry, but absent from enabledModels: that is
+            // the out-of-scope pinned case the warning exists for. Without this
+            // entry the pin is unavailable instead and falls to the settings chain.
+            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+          ]),
         },
       };
       await lifecycle.get("session_start")({}, c);
@@ -967,7 +991,13 @@ describe("Agent result rendering", () => {
             provider === "scope" && modelId === "pinned-model"
               ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
               : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            // Available to pi's registry, but absent from enabledModels: that is
+            // the out-of-scope pinned case the warning exists for. Without this
+            // entry the pin is unavailable instead and falls to the settings chain.
+            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+          ]),
         },
       };
       // The warning is advisory: the admitted run must survive a UI that
