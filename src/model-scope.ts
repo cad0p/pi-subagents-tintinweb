@@ -7,9 +7,11 @@
  * `disableDefaults` lives in agent-types.ts: both entry points need it, and a
  * setting only one path can read is a setting the other path silently ignores.
  *
- * This fork has no caller-supplied model (the `model`/`thinking` tool params
- * were removed), so every effective model is either frontmatter-pinned or
- * inherited from the parent — the policy is always warn-and-proceed. See the
+ * This fork has no caller-supplied model on the `Agent` tool (the
+ * `model`/`thinking` tool params were removed), so the spawn paths that call
+ * this policy only have a model to validate when frontmatter pins one. An
+ * unpinned spawn passes no model here and resolves pi's settings scope itself;
+ * a pinned one is always warn-and-proceed. See the
  * SubagentsSettings.scopeModels docstring for the rationale.
  */
 
@@ -42,10 +44,9 @@ export interface ModelScopeCheck {
  * Check the effective resolved model against the user's enabledModels list.
  *
  * Returns the warning to surface, or undefined when the model is in scope or
- * there is nothing to validate against (feature off, no allowlist). Both
- * entry points proceed regardless: frontmatter is authoritative (the agent's
- * author/installer chose it) and an inherited model was chosen by the user when
- * starting the session.
+ * there is nothing to validate against (feature off, no allowlist, no pinned
+ * model). Both entry points proceed regardless: frontmatter is authoritative —
+ * the agent's author/installer chose the pin.
  */
 export function modelScopeWarning(args: ModelScopeCheck): string | undefined {
   const { model, cwd, modelRegistry, agentLabel, modelInput } = args;

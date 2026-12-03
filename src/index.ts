@@ -2125,12 +2125,11 @@ Terse command-style prompts produce shallow, generic work.
         } catch { /* ignore notification errors */ }
       };
 
-      // Display name for the resolved model, captured in the fresh-spawn
-      // invocation snapshot. Unconditional, not "only when it differs from the
-      // parent": a thinking level reads as a property of a model, and an agent
-      // that inherited the parent's model used to show the level with nothing to
-      // attach it to. This is the pre-session snapshot — agent-manager overwrites
-      // it with the effective values the moment a session reports them.
+      // Display name for a resolved frontmatter pin, captured in the
+      // fresh-spawn invocation snapshot. An unpinned agent has no synchronous
+      // winner to display: the settings pivot is resolved inside the spawn. This
+      // is the pre-session snapshot — agent-manager overwrites it with the
+      // effective values the moment a session reports them.
       const { modelName, modelId } = model ? describeModel(model) : { modelName: undefined, modelId: undefined };
 
       // ---- Schedule: register a job, don't spawn now ----

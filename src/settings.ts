@@ -71,16 +71,14 @@ export interface SubagentsSettings {
    * (`<agentDir>/settings.json`) and project-local (`<cwd>/.pi/settings.json`),
    * with project overriding global (mirrors pi's SettingsManager deep-merge).
    *
-   * scopeModels guards against frontmatter-pinned or parent-inherited models
-   * drifting out of the user's allowlist. Out-of-scope handling reflects this:
-   *   - Frontmatter-pinned: warning toast + the pinned model runs. The
-   *     agent's author/installer chose this; trust it.
-   *   - Parent-inherited (frontmatter doesn't set a model): warning toast +
-   *     parent's model runs. The user chose the parent's model when starting
-   *     the session; trust it.
+   * scopeModels guards against frontmatter-pinned models drifting out of the
+   * user's allowlist. Out-of-scope handling is warning toast + the pinned model
+   * runs: the agent's author/installer chose the pin, so frontmatter stays
+   * authoritative. An unpinned agent needs no parallel warning path — its scope
+   * pivot is already built from `enabledModels` itself.
    *
    * No-op when pi's `enabledModels` is empty or absent — nothing to validate
-   * against. Defaults to false: subagents may use any model.
+   * against. Defaults to false: pinned models run without the out-of-scope warning.
    */
   scopeModels?: boolean;
   /** Max chars for failure preview before truncation. Defaults to 65536 (64 KiB). */

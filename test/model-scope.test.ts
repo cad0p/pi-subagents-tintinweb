@@ -64,7 +64,7 @@ describe("modelScopeWarning", () => {
     expect(check({ provider: "anthropic", id: "blocked" }, "anthropic/blocked")).toBe(
       'Agent "scout" using out-of-scope model "anthropic/blocked"',
     );
-    // Inherited model: no frontmatter input, so the resolved key is reported.
+    // No frontmatter input: the resolved key is reported.
     expect(check({ provider: "anthropic", id: "blocked" })).toContain("anthropic/blocked");
   });
 

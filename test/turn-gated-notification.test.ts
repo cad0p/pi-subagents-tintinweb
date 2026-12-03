@@ -718,8 +718,8 @@ describe("Agent result rendering", () => {
     const previousCwd = process.cwd();
     try {
       // The custom type's model is in scope, so the spawn warns about nothing.
-      // The resume call uses general-purpose (parent model, out of scope): the
-      // resume must neither warn nor mirror the call's model fields.
+      // The resume is not a fresh spawn: it re-resolves no model, so it must
+      // neither warn nor mirror the call's model fields.
       writeFileSync(join(hermeticHome, "subagents.json"), JSON.stringify({ scopeModels: true }), "utf-8");
       writeFileSync(join(hermeticHome, "settings.json"), JSON.stringify({ enabledModels: ["scope/tagged-model"] }), "utf-8");
       mkdirSync(join(dir, ".pi", "agents"), { recursive: true });
@@ -769,8 +769,8 @@ describe("Agent result rendering", () => {
         undefined, undefined, c,
       );
 
-      // The resume re-resolves nothing: no out-of-scope warning for the
-      // parent-inherited model the call's type would have used.
+      // The resume re-resolves nothing: no fresh-spawn scope warning and no
+      // spawn-time model fields.
       const warnings = c.ui.notify.mock.calls
         .map(([msg]: [string]) => msg)
         .filter((msg: string) => msg.includes("out-of-scope"));
