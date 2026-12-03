@@ -2864,6 +2864,24 @@ describe("child view agent profile (#265)", () => {
     expect(child.setThinkingLevel).toHaveBeenLastCalledWith("low", { persist: false });
   });
 
+  it("a record that left the manager loses its apply queue on the next open, so a re-added id starts empty", async () => {
+    dropChildDialogs("child-2");
+    clearChildUI("child-2");
+    const child = live();
+    const h = harness({ child, record: { childSettings: settings() }, profiles });
+    const recordB = { ...h.record, id: "child-2", description: "two", session: childSession() } as AgentRecord;
+    h.manager.getRecord.mockImplementation((id: string) => id === "child-1" ? h.record : id === "child-2" ? recordB : undefined);
+    h.openChild();
+    h.im.editor.onExtensionShortcut?.("\x00");
+    await tick();
+    // profileApplies is a private field, hence the peek: the queue map is what this test asserts on.
+    const queues = (h.view as unknown as { profileApplies: Map<string, unknown> }).profileApplies;
+    expect(queues.has("child-1")).toBe(true);
+    h.manager.getRecord.mockImplementation((id: string) => id === "child-2" ? recordB : undefined);
+    expect(h.view.open("child-2")).toBe("opened");
+    expect(queues.has("child-1")).toBe(false);
+  });
+
   it("a settled child takes the profile into its resume request; without one it refuses whole", async () => {
     const settled = harness({ child: null, record: { session: undefined, status: "completed", childSettings: settings(), invocation: { modelId: "anthropic/child-model", thinking: "medium" } }, profiles });
     settledManager(settled);

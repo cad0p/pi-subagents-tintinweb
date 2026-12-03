@@ -2,6 +2,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import type { ScopedModel } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import {
+  ApplyQueue,
   CUSTOM_PROFILE,
   configPins,
   DEFAULT_PROFILE,
@@ -134,6 +135,26 @@ function host(overrides: Partial<MainProfileHost> = {}) {
   };
   return { h, writes, state, session, setSession: (s: typeof session | undefined) => { currentSession = s; } };
 }
+
+describe("ApplyQueue", () => {
+  it("a step that rejects does not hold the queue: the next step still runs, after it settles", async () => {
+    const queue = new ApplyQueue();
+    const events: string[] = [];
+    // The delay is the point: without the swallowed rejection advancing the tail, the second step
+    // either runs before the first settles (no catch line at all) or never runs (tail kept rejecting).
+    const first = queue.run(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      events.push("first");
+      throw new Error("boom");
+    });
+    const second = queue.run(async () => {
+      events.push("second");
+    });
+    await expect(first).rejects.toThrow("boom");
+    await second;
+    expect(events).toEqual(["first", "second"]);
+  });
+});
 
 describe("MainProfile", () => {
   it("applies model, thinking, scope, then the entry, and labels the profile", async () => {
