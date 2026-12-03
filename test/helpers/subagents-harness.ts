@@ -34,10 +34,12 @@ export function makePi() {
   const tools = new Map<string, any>();
   const lifecycle = new Map<string, any>();
   const commands = new Map<string, any>();
+  const shortcuts = new Map<string, any>();
   const busHandlers = new Map<string, (raw: any) => unknown>();
   const pi = {
     registerTool: vi.fn((t: any) => tools.set(t.name, t)),
     registerCommand: vi.fn((name: string, opts: any) => commands.set(name, opts)),
+    registerShortcut: vi.fn((key: string, opts: any) => shortcuts.set(key, opts)),
     registerEntryRenderer: vi.fn(),
     on: vi.fn((event: string, handler: any) => lifecycle.set(event, handler)),
     events: {
@@ -48,9 +50,13 @@ export function makePi() {
       }),
     },
     appendEntry: vi.fn(),
+    appendUsage: vi.fn(),
     sendMessage: vi.fn(),
+    getThinkingLevel: vi.fn(() => "medium"),
+    setThinkingLevel: vi.fn(),
+    setModel: vi.fn(async () => true),
   } as any;
-  return { pi, tools, lifecycle, commands, busHandlers };
+  return { pi, tools, lifecycle, commands, shortcuts, busHandlers };
 }
 
 /** Simulate the production two-activation topology: the root session's

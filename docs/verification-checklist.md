@@ -90,18 +90,22 @@ versions; when the change targets a newer runtime, verify on that version too.
 
 Maintainer reference setup: native `anthropic/claude-haiku-5-5` at thinking
 `xhigh`. A check, Visual proof steps included, may also run on the fallback,
-`deepseek-v4.1-flash` at `max`, on `opencode-go` or any `opencode-go-<digits>`
-account: `opencode-go-2` and its `opencode-go-3`, `opencode-go-4`, ...
-siblings, all registered by `@cad0p/pi-fallback-provider`. Take it on the
-fallback when native Anthropic is unavailable or the account is at its limit,
-so the check is not left unstarted. On a terminal error it rotates through
-`enabledModels` in list order, skipping the failed model, so `opencode-go-2`
-in the command below is only the starting account. The `opencode-go*`
-entries are tried only because they are listed there; with none listed, it
-warns "No fallback models available." For a fallback proof, `enabledModels`
-must hold only `opencode-go*/deepseek-v4.1-flash:max`; a slot the glob matches
-that is not `opencode-go` or `opencode-go-<digits>` is not a passing account,
-and a rotated run that settles on another model is an after run, and it fails.
+`deepseek-v4-1-flash-1017` at `max`, on `mistral` or any
+`mistral-<digits>-<suffix>` account: `mistral-1-api` and its `mistral-2-api`,
+`mistral-3-api`, ... siblings, plus the named `mistral-2-ucd`,
+`mistral-3-polimi`, `mistral-4-unipr`, ... `mistral-8-dev`, `mistral-8-dev-api`,
+`mistral-9-dev2`, `mistral-10-dev3` ones (a suffix may itself contain hyphens),
+all registered by `@cad0p/pi-fallback-provider`. Take
+it on the fallback when native Anthropic is unavailable or the account is at
+its limit, so the check is not left unstarted. On a terminal error it rotates
+through `enabledModels` in list order, skipping the failed model, so
+`mistral-1-api` in the command below is only the starting account. The
+`mistral*` entries are tried only because they are listed there; with none
+listed, it warns "No fallback models available." For a fallback proof,
+`enabledModels` must hold only `mistral*/deepseek-v4-1-flash-1017:max`; a slot
+the glob matches that is not `mistral` or `mistral-<digits>-<suffix>` is not a
+passing account, and a rotated run that settles on another model is an after
+run, and it fails.
 `--no-extensions`
 drops discovered extensions, so pass each one the run needs with its own `-e`: the
 global `system-prompt.ts` (required for native Anthropic) and, on the fallback, the
@@ -114,11 +118,11 @@ pi --no-extensions $(for f in ~/.pi/agent/extensions/*.ts; do printf -- '-e %s '
   -e <repo>/src/index.ts --provider anthropic --model claude-haiku-5-5 --thinking xhigh
 
 # fallback, for every check (Visual proof included):
-# -e <fallback-provider>/index.ts is what makes opencode-go-2 resolve;
+# -e <fallback-provider>/index.ts is what makes mistral-1-api resolve;
 # a terminal error rotates through enabledModels, skipping the failed model
 pi --no-extensions $(for f in ~/.pi/agent/extensions/*.ts; do printf -- '-e %s ' "$f"; done) \
   -e <fallback-provider>/index.ts -e <repo>/src/index.ts \
-  --provider opencode-go-2 --model deepseek-v4.1-flash --thinking max
+  --provider mistral-1-api --model deepseek-v4-1-flash-1017 --thinking max
 ```
 
 - Exercise the changed surface end to end in a real session — spawn, steer,
@@ -204,8 +208,8 @@ flows). A test passing is not proof of what the user sees.
   not count. A model making another choice is a failed proof, not model
   variance.
 - A run passes only on native `anthropic/claude-haiku-5-5` at `xhigh` from the
-  reference setup above, or on `deepseek-v4.1-flash` at `max` from the
-  fallback command above, on `opencode-go` or any `opencode-go-<digits>`
+  reference setup above, or on `deepseek-v4-1-flash-1017` at `max` from the
+  fallback command above, on `mistral` or any `mistral-<digits>-<suffix>`
   account. A run of the flow on any other model, logged anywhere (manual TUI
   checks included), is still an after run, and it fails. Take the run on the
   fallback when native Anthropic is unavailable or at its limit, so the step is
@@ -355,9 +359,10 @@ In the PR body, record:
 - for visual proof, each step's expected outcome with the issue edit that
   fixed it and the time of the first run, the before capture's SHA or version,
   the head SHA of every after run with its provider, model and thinking level,
-  the `opencode-go` account each run settled on when the fallback rotated, the
-  quoted line per clause, the quoted instruction for each
-  model-action clause, and any changed code path a cleared failure names;
+  the `mistral` or `mistral-<digits>-<suffix>` account each run settled on
+  when the fallback rotated, the quoted line per clause, the quoted
+  instruction for each model-action clause, and any changed code path a
+  cleared failure names;
 - for each baseline comparison, the pi version and the cited source or the
   main-session capture;
 - for each finding dismissed under Configuration changed after spawn, the

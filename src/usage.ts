@@ -25,10 +25,10 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
  * `byModel` splits those same totals by the `provider/model` account that billed them (issue
  * #247): one subagent can rotate accounts, switch models, or roll up nested children on other
  * accounts, so one model per record cannot describe it. Every carrier of a LifetimeUsage — the
- * record and its DTO, the reload pool, a ledger claim, a usage marker — moves it by value, so the
- * breakdown rides along with no second channel. Absent means "no breakdown known" (an older
- * marker or hand-over) or "nothing spent"; it is never an empty object, so a reader that finds it
- * may rely on it summing to the totals whenever every part was attributed. Keys are
+ * record and its DTO, a ledger claim, a booked usage entry — moves it by value, so the breakdown
+ * rides along with no second channel. Absent means "no breakdown known" (a claim or hand-over from
+ * an older release) or "nothing spent"; it is never an empty object, so a reader that finds it may
+ * rely on it summing to the totals whenever every part was attributed. Keys are
  * `<provider>/<model>`, or `UNATTRIBUTED_USAGE_KEY` for spend pi recorded without either.
  */
 export type LifetimeUsage = UsageTotals & { byModel?: Record<string, UsageTotals> };
@@ -145,46 +145,6 @@ function zeroUsage(): LifetimeUsage {
 }
 
 /**
- * Field-wise maximum: an accounted total is a frontier, so a shrinking source never lowers it.
- * Both sides are snapshots of one session file (a marker, a claim, a baseline, a live read), which
- * is what makes a per-key maximum the later snapshot.
- */
-export function maxUsage(a: LifetimeUsage, b: LifetimeUsage): LifetimeUsage {
-  const maxed: LifetimeUsage = {
-    input: Math.max(a.input, b.input),
-    output: Math.max(a.output, b.output),
-    cacheWrite: Math.max(a.cacheWrite, b.cacheWrite),
-    cacheRead: Math.max(a.cacheRead ?? 0, b.cacheRead ?? 0),
-    cost: Math.max(a.cost ?? 0, b.cost ?? 0),
-  };
-  const byModel = maxByModel(a, b, maxed);
-  if (byModel) maxed.byModel = byModel;
-  return maxed;
-}
-
-/** The breakdown of a per-key maximum, or undefined when the result would not sum to the totals. */
-function maxByModel(a: LifetimeUsage, b: LifetimeUsage, maxed: LifetimeUsage): Record<string, UsageTotals> | undefined {
-  if (a.byModel && b.byModel) {
-    const merged: Record<string, UsageTotals> = {};
-    for (const account of new Set([...Object.keys(a.byModel), ...Object.keys(b.byModel)])) {
-      const one = a.byModel[account];
-      const two = b.byModel[account];
-      const share = one && two ? maxUsage(one, two) : { ...(one ?? (two as UsageTotals)) };
-      if (!isEmptyUsage(share)) merged[account] = share;
-    }
-    return Object.keys(merged).length > 0 ? merged : undefined;
-  }
-  // One side knows the split: keep it only when that side IS the maximum, or the map would no
-  // longer sum to the totals. A claim from an older release carries none, and the file it claims
-  // has grown past it, which is exactly the case this drops.
-  const known = a.byModel ? a : b.byModel ? b : undefined;
-  if (!known) return undefined;
-  const same = known.input === maxed.input && known.output === maxed.output && known.cacheWrite === maxed.cacheWrite
-    && (known.cacheRead ?? 0) === maxed.cacheRead && (known.cost ?? 0) === maxed.cost;
-  return same ? known.byModel : undefined;
-}
-
-/**
  * How far "now" is past "before", field by field, clamped at 0: a session file is append-only.
  * The breakdown grows per key the same way, and is kept only when it can still sum to the delta:
  * with a previous breakdown, or from an empty baseline. A non-empty baseline without one (a
@@ -211,50 +171,6 @@ export function excessUsage(now: LifetimeUsage, before: LifetimeUsage): Lifetime
   return grown;
 }
 
-/**
- * Sum of two pi Usages, field by field, keeping the optional splits when either side reports
- * them. A tool result can already carry usage (a tool that ran other tools through
- * ctx.executeTool), and that spend belongs in the parent's totals beside ours.
- */
-export function combineUsage(first: Usage, second: Usage): Usage {
-  return {
-    input: first.input + second.input,
-    output: first.output + second.output,
-    cacheRead: first.cacheRead + second.cacheRead,
-    cacheWrite: first.cacheWrite + second.cacheWrite,
-    ...(first.cacheWrite1h !== undefined || second.cacheWrite1h !== undefined
-      ? { cacheWrite1h: (first.cacheWrite1h ?? 0) + (second.cacheWrite1h ?? 0) }
-      : {}),
-    ...(first.reasoning !== undefined || second.reasoning !== undefined
-      ? { reasoning: (first.reasoning ?? 0) + (second.reasoning ?? 0) }
-      : {}),
-    totalTokens: first.totalTokens + second.totalTokens,
-    cost: {
-      input: first.cost.input + second.cost.input,
-      output: first.cost.output + second.cost.output,
-      cacheRead: first.cost.cacheRead + second.cost.cacheRead,
-      cacheWrite: first.cost.cacheWrite + second.cost.cacheWrite,
-      total: first.cost.total + second.cost.total,
-      // A sum is provider-reported only when every part is.
-      totalFromProvider: first.cost.totalFromProvider === true && second.cost.totalFromProvider === true,
-    },
-  };
-}
-
-/**
- * One agent's accounting frontier, as it rides on a tool result: the child session's own
- * total through which every earlier read is either drained into a persisted result or
- * deliberately excluded. The version lets a later shape be ignored rather than misread.
- *
- * Each entry also carries that agent's `byModel` split (#247), so a file reader learns which
- * accounts the spend went to without the child's own file. Add-only: `v` stays 1, an older reader
- * parses the totals and ignores the breakdown, and a newer reader accepts a marker without one.
- */
-export type UsageMarker = { v: 1; agents: Record<string, LifetimeUsage> };
-
-/** What a drain hands the tool result it rides on: the spend to add, and the frontier that claims it. */
-export type DrainedUsage = { usage?: Usage; marker?: UsageMarker };
-
 /** The five accumulated fields, or undefined when the value is malformed. Absent splits read as 0. */
 function readUsageTotals(value: unknown): UsageTotals | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -265,7 +181,7 @@ function readUsageTotals(value: unknown): UsageTotals | undefined {
 }
 
 /**
- * A usage accumulator read from an entry, a marker or a claim, or undefined when it is malformed.
+ * A usage accumulator read from a ledger entry or a DTO, or undefined when it is malformed.
  * Absent splits read as 0. A malformed (or empty) breakdown drops the whole `byModel` rather than
  * keeping a partial map: the totals are still right, and the invariant that a present breakdown
  * sums to them is what a consumer keys its accounting off.
@@ -289,151 +205,36 @@ function readByModel(value: unknown): Record<string, UsageTotals> | undefined {
   return Object.keys(byModel).length > 0 ? byModel : undefined;
 }
 
+/** The usage `kind` this extension books its subagent spend under: `pi.appendUsage({ kind: ... })`. */
+export const SUBAGENT_USAGE_KIND = "subagent";
+
+/** The word a booked entry's `note` ends with when the child never named the account that billed it. */
+export const UNATTRIBUTED_NOTE = "unattributed";
+
 /**
- * The latest marker per agent from a session's entries. The marker rides on a tool result rather than
- * in a custom entry, so the usage it accounts for and the claim are one persisted object; a marker
- * written before a compaction is still read, because compaction appends and never shrinks the file.
+ * The spend this session's own `kind: "subagent"` usage entries already booked, summed per agent id.
+ *
+ * One read appends one entry per account (pi.appendUsage, #272), noted with the agent's id; spend the
+ * child never attributed is noted `<id> unattributed`. Reading them back is what makes an entry and a
+ * walked child total comparable: recovery books only the difference between the file and this sum, so
+ * a restart cannot re-book what a live read already took. The entries are keyed the way
+ * `sessionFileUsage` keys a child's file, so both sides of that subtraction name the same accounts.
+ *
+ * A fork copies its source's entries, so the caller filters them (`ownEntries` in ledger.ts).
  */
-export function readUsageMarkers(entries: readonly SessionEntry[]): Map<string, LifetimeUsage> {
-  const markers = new Map<string, LifetimeUsage>();
+export function bookedSubagentUsage(entries: readonly SessionEntry[]): Map<string, LifetimeUsage> {
+  const booked = new Map<string, LifetimeUsage>();
   for (const entry of entries) {
-    if (entry.type !== "message") continue;
-    const marker = (entry.message as { subagentUsage?: Partial<UsageMarker> }).subagentUsage;
-    if (marker?.v !== 1 || !marker) continue;
-    const agents = marker.agents;
-    if (typeof agents !== "object" || agents === null) continue;
-    for (const [id, total] of Object.entries(agents)) {
-      const parsed = readLifetimeUsage(total);
-      if (parsed) markers.set(id, parsed);
-    }
+    if (entry.type !== "usage" || entry.kind !== SUBAGENT_USAGE_KIND || !entry.note) continue;
+    const id = entry.note.split(" ", 1)[0];
+    if (!id) continue;
+    const share = usageToLifetime(entry.usage);
+    const account = entry.note === `${id} ${UNATTRIBUTED_NOTE}` ? UNATTRIBUTED_USAGE_KEY : `${entry.provider}/${entry.model}`;
+    const total = booked.get(id) ?? zeroUsage();
+    addUsage(total, { ...share, byModel: { [account]: share } });
+    booked.set(id, total);
   }
-  return markers;
-}
-
-/**
- * Subagent spend that the parent session has not been told about yet.
- *
- * Subagents run in their own pi sessions, so none of what they spend appears in
- * the parent's `getSessionStats()`. Pi does aggregate `toolResult.usage` into
- * those stats, though — so the way back into the parent's footer and `/cost` is
- * to hang the spend on a tool result. Background agents finish between tool
- * calls with nothing to hang it on, hence a pool: each session read's growth is
- * added here as it happens, and the next tool result this extension returns
- * carries whatever has accumulated.
- *
- * Drain empties it, so each delta is reported exactly once no matter how many
- * results are returned or how many agents were running. A delta is the growth of
- * a session's own totals since the previous read, so a source that read it twice
- * in one turn contributes nothing the second time.
- */
-export class PendingUsagePool {
-  private pending: LifetimeUsage = zeroUsage();
-  /** Per agent, the child session's own total every earlier read is accounted for through. */
-  private frontier = new Map<string, LifetimeUsage>();
-  /** Per agent, the total a persisted marker or a booked claim already covers. */
-  private written = new Map<string, LifetimeUsage>();
-
-  /**
-   * Add an opaque delta: a hand-over from a release that reports one sum, not a per-agent frontier.
-   * The pool's aggregate is one number across every agent, so any per-account split it might carry is
-   * dropped here: per-account detail lives on the per-agent frontier, and the frontier is what the
-   * marker hands a file reader. Keeping a cross-agent breakdown here would be a number nobody reads,
-   * and one that could not be attributed back to an agent.
-   */
-  add(delta: LifetimeUsage): void {
-    const { input, output, cacheWrite, cacheRead, cost } = delta;
-    addUsage(this.pending, { input, output, cacheWrite, cacheRead, cost });
-  }
-
-  /**
-   * Account for one absolute read: `totals` is that agent's own session total, never a
-   * delta. Adds the growth past the frontier to the pool and raises the frontier by it, so
-   * the same totals twice add nothing and a shrinking total (a bug) subtracts nothing.
-   */
-  report(id: string, totals: LifetimeUsage): LifetimeUsage {
-    const before = this.frontier.get(id);
-    const frontier = before ? maxUsage(before, totals) : { ...totals };
-    this.frontier.set(id, frontier);
-    const growth = excessUsage(frontier, before ?? zeroUsage());
-    if (!isEmptyUsage(growth)) addUsage(this.pending, growth);
-    return growth;
-  }
-
-  /** Raise the frontier to `totals` and pool nothing: what was read before it was never watched. */
-  seed(id: string, totals: LifetimeUsage): void {
-    const before = this.frontier.get(id);
-    this.frontier.set(id, before ? maxUsage(before, totals) : { ...totals });
-  }
-
-  /**
-   * Seed the frontier and the written claim for every id a startup found already accounted for: the
-   * markers in the file, and the totals of booked claims. Each is a claim, so it raises both. Never a
-   * claim still to be booked, or the drain that books it would skip its marker.
-   */
-  seedAccounted(markers: ReadonlyMap<string, LifetimeUsage>, booked: ReadonlyMap<string, LifetimeUsage>): void {
-    for (const source of [markers, booked]) {
-      for (const [id, total] of source) {
-        const frontier = maxUsage(this.frontier.get(id) ?? zeroUsage(), total);
-        this.frontier.set(id, frontier);
-        this.written.set(id, maxUsage(this.written.get(id) ?? zeroUsage(), frontier));
-      }
-    }
-  }
-
-  /**
-   * Seed a reload hand-over's accounting state exactly as it stands: the frontier every read was
-   * accounted through, and the claim a persisted marker already covers. They differ where an exclusion
-   * (a first-bind seed, an off read) moved the frontier with no spend, so each raises its own map.
-   * The hand-over's aggregate is the pending spend and is added separately, never derived from these.
-   */
-  seedState(frontier: ReadonlyMap<string, LifetimeUsage>, written: ReadonlyMap<string, LifetimeUsage>): void {
-    for (const [id, total] of frontier) this.frontier.set(id, maxUsage(this.frontier.get(id) ?? zeroUsage(), total));
-    for (const [id, total] of written) {
-      const claim = maxUsage(this.written.get(id) ?? zeroUsage(), total);
-      this.written.set(id, claim);
-      this.frontier.set(id, maxUsage(this.frontier.get(id) ?? zeroUsage(), claim));
-    }
-  }
-
-  /** Every accounted agent's frontier: a reload hands this over instead of one opaque sum. */
-  frontierSnapshot(): Map<string, LifetimeUsage> {
-    return new Map(this.frontier);
-  }
-
-  /** Every written claim beside it, so a successor can seed both and pool only what is still pending. */
-  writtenSnapshot(): Map<string, LifetimeUsage> {
-    return new Map(this.written);
-  }
-
-  /**
-   * Take the pool as the message that reports it: the accumulated spend as a pi Usage, and a
-   * marker for every agent whose frontier moved past what a persisted marker claims. Both are
-   * undefined when there is nothing to say, so a caller leaves the message untouched. The
-   * marker is never derived from the pool: it is the frontier, and an exclusion moves it with
-   * no spend at all.
-   */
-  drain(): DrainedUsage {
-    const taken = this.takeLifetime();
-    const agents: Record<string, LifetimeUsage> = {};
-    for (const [id, frontier] of this.frontier) {
-      const written = this.written.get(id) ?? zeroUsage();
-      if (isEmptyUsage(excessUsage(frontier, written))) continue;
-      agents[id] = { ...frontier };
-      this.written.set(id, frontier);
-    }
-    return {
-      usage: taken && toReportedUsage(taken),
-      marker: Object.keys(agents).length > 0 ? { v: 1, agents } : undefined,
-    };
-  }
-
-  /** Take the raw accumulated delta, resetting the pool. Lets a reloading activation hand it to its successor. */
-  takeLifetime(): LifetimeUsage | undefined {
-    if (isEmptyUsage(this.pending)) return undefined;
-    const taken = this.pending;
-    this.pending = zeroUsage();
-    return taken;
-  }
+  return booked;
 }
 
 /** One pi Usage as a lifetime accumulator, so a file walk and a live read compare like for like. */

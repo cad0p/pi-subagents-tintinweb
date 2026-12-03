@@ -171,32 +171,6 @@ export interface SubagentsSettings {
    */
   fallbackSubagent?: string;
   /**
-   * Whether this extension's tool results carry a `usage` field, so subagent
-   * spend reaches the parent session's own accounting. Defaults to `true`.
-   *
-   * Subagents run in their own pi sessions, so without this the parent's footer,
-   * statusline and `/cost` show only what the main model spent — a session that
-   * delegated most of its work reads as nearly free. Pi folds
-   * `toolResult.usage` into `getSessionStats()`, so attaching it makes those
-   * surfaces count subagents too, under `/cost`'s "Tools/summaries" bucket.
-   *
-   * On by default because the alternative is a total that is quietly wrong about
-   * what the session cost; upstream defaults it off, this fork does not. The
-   * honest caveat stands: turning it on makes numbers move that a statusline may
-   * already have been tracking, which is why it remains a setting.
-   *
-   * Three properties of what gets reported:
-   *   - `cacheRead` IS included, because pi counts the parent's own messages
-   *     that way and the prefix really is re-billed on every call. The display
-   *     total (`getLifetimeTotal`) keeps excluding it — see `usage.ts`.
-   *   - Cost is pi's own per-message `usage.cost.total`; we price nothing, and
-   *     a model pi has no rates for contributes 0.
-   *   - The context-window percentage is untouched. Pi derives it from assistant
-   *     messages alone (`getContextUsage`), so a delegating session's context
-   *     does not appear to fill up faster.
-   */
-  reportUsage?: boolean;
-  /**
    * Whether the subagent surfaces show an estimated dollar cost next to their
    * token counts (FleetView, conversation viewer, `get_subagent_result`,
    * completion notifications). Defaults to `true`. Applied live.
@@ -205,8 +179,8 @@ export interface SubagentsSettings {
    * than a billed figure, and it is omitted entirely when the model has no
    * pricing data, so a local model shows tokens and no dollars.
    *
-   * Independent of `reportUsage`: this one is what a human reads, that one is
-   * what the parent session counts.
+   * Independent of what the parent session's totals count: this one is what a
+   * human reads.
    */
   showCost?: boolean;
   /**
@@ -259,7 +233,6 @@ export interface SettingsAppliers {
   setMaxSubagentDepth: (n: number) => void;
   setWorktreeIsolation: (b: boolean) => void;
   setFallbackSubagent: (v: string | undefined) => void;
-  setReportUsage: (b: boolean) => void;
   setShowCost: (b: boolean) => void;
   setShowModel: (b: boolean) => void;
   setProgramStatus: (b: boolean) => void;
@@ -358,9 +331,6 @@ function sanitize(raw: unknown): SubagentsSettings {
   if (typeof r.worktreeIsolation === "boolean") {
     out.worktreeIsolation = r.worktreeIsolation;
   }
-  if (typeof r.reportUsage === "boolean") {
-    out.reportUsage = r.reportUsage;
-  }
   if (typeof r.showCost === "boolean") {
     out.showCost = r.showCost;
   }
@@ -446,7 +416,6 @@ export function applySettings(s: SubagentsSettings, appliers: SettingsAppliers):
   if (typeof s.outputTranscript === "boolean") appliers.setOutputTranscript(s.outputTranscript);
   if (typeof s.worktreeIsolation === "boolean") appliers.setWorktreeIsolation(s.worktreeIsolation);
   if (typeof s.fallbackSubagent === "string") appliers.setFallbackSubagent(s.fallbackSubagent);
-  if (typeof s.reportUsage === "boolean") appliers.setReportUsage(s.reportUsage);
   if (typeof s.showCost === "boolean") appliers.setShowCost(s.showCost);
   if (typeof s.showModel === "boolean") appliers.setShowModel(s.showModel);
   if (typeof s.programStatus === "boolean") appliers.setProgramStatus(s.programStatus);

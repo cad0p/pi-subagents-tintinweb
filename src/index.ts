@@ -13,15 +13,15 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
-import type { Model, Usage } from "@earendil-works/pi-ai";
-import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getMarkdownTheme, getSettingsListTheme, InteractiveMode, keyText, type MessageEndEvent, type MessageEndEventResult, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Container, Key, Markdown, matchesKey, type SettingItem, SettingsList, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import type { Model } from "@earendil-works/pi-ai";
+import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getMarkdownTheme, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Container, type EditorTheme, Key, Markdown, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { ambiguousAgentIdText } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { agentAmbiguousResponse, agentNotFoundResponse, agentReportResponse, consumeResult, ownedResolution } from "./agent-result-tool.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
-import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
 import { saveCheckpoint } from "./checkpoint.js";
 import { inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
@@ -39,8 +39,9 @@ import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
 import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { localOwnerHost } from "./owner-identity.js";
+import { ApplyQueue, DEFAULT_PROFILE, latestProfileEntry, MainProfile, nextProfile, profileSummary, settingsDefaultModel } from "./profile.js";
 import { ProgramStatusReporter } from "./program-status.js";
-import { type AgentDto, failedSpecDto, fromDto, frontierOf, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeRetainedOf, takeStrandedHandovers, takeUnreportedOf, writtenOf } from "./reload-handover.js";
+import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
 import { formatLifetimeTokens, setReportShowCost } from "./result-report.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
@@ -51,8 +52,9 @@ import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverO
 import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatMs, formatTokens, formatTurns, getDisplayName, getPromptModeLabel, shortModelLabel, type Theme } from "./ui/agent-display.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
+import { isProfileEditorFactory, markProfileEditorFactory, ProfileEditor, profilePicker } from "./ui/profile-editor.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
-import { addUsage, combineUsage, formatSessionContext, getLifetimeCost, getLifetimeTotal, getSessionContextPercent, isEmptyUsage, type LifetimeUsage, PendingUsagePool, readUsageMarkers, toReportedByModel, toReportedUsage, type UsageMarker } from "./usage.js";
+import { addUsage, bookedSubagentUsage, excessUsage, formatSessionContext, getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, SUBAGENT_USAGE_KIND, toReportedByModel, toReportedUsage, UNATTRIBUTED_NOTE, UNATTRIBUTED_USAGE_KEY } from "./usage.js";
 import { isLegacyUsageFile, legacySeeds, walkUsageTotals } from "./usage-recovery.js";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
 
@@ -336,7 +338,12 @@ export default function (pi: ExtensionAPI) {
   // Root only, and at factory time so it runs before pi's first `renderInitialMessages`: the probe
   // captures the live InteractiveMode and restores the original method on that first call. If it
   // never fires, the view stays unavailable and FleetView keeps opening the overlay.
-  if (isRoot) captureInteractiveMode(InteractiveMode);
+  // The capture also flushes a restored profile's scope: the first session_start precedes the first render.
+  if (isRoot) {
+    captureInteractiveMode(InteractiveMode, () => {
+      if (!mainProfile?.flushPendingScope()) currentCtx?.ui.notify("Agent profile: scoped_models could not be written to the main session in this pi version", "warning");
+    });
+  }
   let leakedChildContext = isRoot ? takeLeakedChildContextRead() : undefined;
   // Root only. Read directly rather than waiting for applyAndEmitLoaded below: this
   // decides the initial load, which happens hundreds of lines before settings are
@@ -368,27 +375,7 @@ export default function (pi: ExtensionAPI) {
   // ---- Agent activity tracking ----
   const agentActivity = new Map<string, AgentActivity>();
 
-  // ---- Usage reporting (`reportUsage`/`showCost` default on, `showModel` off; see SubagentsSettings) ----
-  /** Attach subagent spend to tool results, so the parent session counts it. */
-  let reportUsage = true;
-  function isReportUsageEnabled(): boolean { return reportUsage; }
-  function setReportUsage(b: boolean): void {
-    reportUsage = b;
-    // The manager needs it too: a settled run removed while reporting is off claims its total as
-    // accounted, so a later start with reporting on does not book a window the user opted out of.
-    manager?.setUsageReporting(b);
-    // Whatever accumulated while it was on is stale the moment it goes off:
-    // draining it later would bill the parent for a window the user opted out
-    // of, in one lump, on some unrelated later tool call.
-    //
-    // The drain takes both halves and this activation keeps neither: the spend is
-    // dropped, and the marker it returned was never a file claim to begin with.
-    // Owner pick C writes no accounted entry while reporting is off — every read
-    // while off still seeds the frontier in memory, and that is all. Accepted
-    // limit: a crash after an off window, then a start with reporting back on,
-    // books that window's spend once, because nothing on disk says it was opted out.
-    if (!b) pendingUsage.drain();
-  }
+  // ---- Subagent surfaces (`showCost` default on, `showModel` off; see SubagentsSettings) ----
   /** Show `~$X` next to token counts in the subagent surfaces. */
   let showCost = DEFAULT_SHOW_COST;
   function isShowCostEnabled(): boolean { return showCost; }
@@ -426,12 +413,6 @@ export default function (pi: ExtensionAPI) {
   }
   /** The context the capture widget was registered on; the shutdown handler has no ctx of its own in tests. */
   let programStatusUi: ExtensionContext | undefined;
-  /**
-   * Subagent spend the parent session has not been told about yet. Fed from the
-   * manager's usage hook (the one place each read's growth is seen once) and
-   * drained onto the next tool result this extension returns.
-   */
-  const pendingUsage = new PendingUsagePool();
   // Handovers from an older activation that a reload left draining; their runs still count against maxConcurrent.
   let held: ReloadHandover[] = [];
   // Set once this activation's session shuts down: no adoption may land in its draining manager after that.
@@ -525,46 +506,61 @@ export default function (pi: ExtensionAPI) {
   // started; this also covers the error/abort path where the loop returns
   // without draining the steering queue again.
   pi.on("turn_start", () => { mainTurnActive = true; });
-  pi.on("message_end", (event) => {
-    releaseParkedNudges();
-    return drainSpend(event);
-  });
+  pi.on("message_end", () => { releaseParkedNudges(); });
+
+  /** One record as booking needs it: the id its note names, and the model spend with no account is filed under. */
+  type SpendRecord = Pick<AgentRecord, "id" | "invocation">;
+
+  /** Split a `<provider>/<model>` key at its first `/`: model ids may contain slashes, providers do not. */
+  function splitAccount(key: string): { provider: string; model: string } {
+    const slash = key.indexOf("/");
+    return slash < 0 ? { provider: key, model: "" } : { provider: key.slice(0, slash), model: key.slice(slash + 1) };
+  }
 
   /**
-   * The pool's one consumer: every tool result the parent session finalizes carries the subagent
-   * spend waiting for it, and a marker claiming the child totals that spend covers. Push, not
-   * pull: a tool result exists for calls this extension never sees — a built-in tool, another
-   * extension's — and a background agent's spend has no result of its own at all.
+   * Books one read's spend into the parent session as pi usage entries (#272).
    *
-   * Handlers run before pi appends the message, so the usage and the marker land in the same
-   * session entry. Both are needed: the usage without the marker re-adds the spend on the next
-   * startup's recovery, the marker without the usage loses it.
+   * Subagents run in their own pi sessions, so none of what they spend is in the parent's totals. pi
+   * counts a `usage` entry in the footer, `getSessionStats()` and the `/session` breakdown by
+   * `provider/model`, so one entry per account at the moment a read sees it is the whole channel: no
+   * latency waiting for a tool result, no stranded tail for a run that finishes between calls, and
+   * the entries themselves are what recovery reads back as already booked.
    *
-   * A user or steering message emits message_end too, and pi's totals ignore its usage: draining
-   * there would lose the spend and write a marker claiming it was booked. The role guard is
-   * load-bearing, and the parked-nudge release above stays ungated for the same reason it always
-   * was: it must run for every message.
+   * A child's spend with no account — a compaction or branch summary's usage — and any residual its
+   * breakdown cannot account for are filed under the model the run is on, with an `unattributed`
+   * note so recovery keys them back to the unknown bucket instead of the model they were filed under.
+   * With no model yet, they go under `subagents`/`unattributed`.
+   *
+   * A failed append is logged and dropped: pi throws on a stale runtime, which is the reload window
+   * the hand-over relay covers. The cost of a miss is one under-report, never a double count.
    */
-  function drainSpend(event: MessageEndEvent): MessageEndEventResult | undefined {
-    // Only the root activation drains: child-side usage would land in the intermediate child's file, raising
-    // the root's frontier for that child while recovery still books the nested id from its own file (double count).
-    // The current harness cannot reach this case: each activation owns its pool, and no non-root path fills one.
-    // Only tool results are counted by pi; a message-less event has nothing to drain onto or claim.
-    const message = event?.message;
-    if (!isRoot || message?.role !== "toolResult") return undefined;
-    const drained = pendingUsage.drain();
-    // While reporting is off the sink seeds instead of reporting, so nothing is pooled. A marker
-    // still has to ride out for the exclusions it claims; it carries no usage by definition.
-    const usage = reportUsage ? drained.usage : undefined;
-    if (!usage && !drained.marker) return undefined;
-    const carrier = message as typeof message & { usage?: Usage; subagentUsage?: UsageMarker };
-    return {
-      message: {
-        ...carrier,
-        ...(usage ? { usage: carrier.usage ? combineUsage(carrier.usage, usage) : usage } : {}),
-        ...(drained.marker ? { subagentUsage: drained.marker } : {}),
-      },
+  function bookSpend(record: SpendRecord, delta: LifetimeUsage): void {
+    // Root only, as the drain was: child-side entries would land in the intermediate child's file and
+    // raise its own total, which the root books again from that same total (double count).
+    if (!isRoot) return;
+    const shares = delta.byModel ?? {};
+    const append = (provider: string, model: string, usage: LifetimeUsage, note: string) => {
+      const reported = toReportedUsage(usage);
+      if (!reported) return;
+      try {
+        pi.appendUsage({ kind: SUBAGENT_USAGE_KIND, provider, model, usage: reported, note });
+      } catch (err) {
+        console.warn(`[pi-subagents] could not book subagent spend for ${note}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     };
+    // The residual is what the breakdown cannot account for: a stats read a message ahead of the file
+    // walk, or a delta whose breakdown excessUsage dropped. Everything attributed is booked per account.
+    const attributed: LifetimeUsage = { input: 0, output: 0, cacheWrite: 0 };
+    for (const share of Object.values(shares)) addUsage(attributed, share);
+    for (const [account, share] of Object.entries(shares)) {
+      if (account === UNATTRIBUTED_USAGE_KEY) continue;
+      const { provider, model } = splitAccount(account);
+      append(provider, model, share, record.id);
+    }
+    const unattributed: LifetimeUsage = { ...(shares[UNATTRIBUTED_USAGE_KEY] ?? { input: 0, output: 0, cacheWrite: 0 }) };
+    addUsage(unattributed, excessUsage(delta, attributed));
+    const account = record.invocation?.modelId ? splitAccount(record.invocation.modelId) : { provider: "subagents", model: UNATTRIBUTED_USAGE_KEY };
+    append(account.provider, account.model, unattributed, `${record.id} ${UNATTRIBUTED_NOTE}`);
   }
   pi.on("tool_execution_end", () => { releaseParkedNudges(); });
   pi.on("turn_end", () => {
@@ -852,32 +848,21 @@ export default function (pi: ExtensionAPI) {
       compactionCount: record.compactionCount,
     });
   }, (record, delta, source) => {
-    // Every agent's growth of its own session totals — nested included, exactly once. Parked here
-    // until a tool result can carry it back to the parent session; see `PendingUsagePool`.
-    //
-    // The sink takes the record's absolute baseline, not the delta: the pool's own frontier is what
-    // makes two reads of the same totals idempotent and what lets a marker claim an exclusion. A
-    // seed read (a first bind, nothing before it was watched) and every read while reporting is off
-    // raise the frontier without pooling anything; only growth with reporting on is spend to book.
-    if (record.usageBaseline) {
-      if (source === "seed" || !reportUsage) pendingUsage.seed(record.id, record.usageBaseline);
-      else pendingUsage.report(record.id, record.usageBaseline);
-    } else if (!isEmptyUsage(delta)) {
-      // No baseline to compare against (a hand-over DTO from a release that carried none): the delta is
-      // all there is, and dropping it would lose spend the old activation already emitted.
-      pendingUsage.add(delta);
-    }
+    // Every agent's growth of its own session totals — nested included, exactly once — booked into
+    // the parent session as it is read (#272). A seed read (a first bind, nothing before it was
+    // watched) books nothing: its history was never seen, and recovery seeds it rather than bills it.
+    if (source === "growth") bookSpend(record, delta);
+
     // The same delta, live, for anyone keeping their own ledger — a footer that breaks spend down by
     // agent type and thinking level, say. This is the one place every agent's spend passes through,
     // which is why it is emitted here and not from the lifecycle events: those fire for top-level
     // agents only, once, at the end, so a nested child would never be counted and a running agent
-    // would read as free until it stopped. Deliberately ungated by `reportUsage` — that decides
-    // whether the parent session's own totals include this spend, not whether it happened.
+    // would read as free until it stopped. Independent of what the parent session's totals count:
+    // this event is what a listener asked for, not what pi's footer shows.
     //
     // What a reading reports: everything pi counted in the subagent's session since the previous
-    // reading — an assistant message, a tool result's usage, a compaction summary, a cache warm. The
-    // bucket is deliberately not named, because pi persists a message after our `message_end`
-    // listener runs, so a delta can span two objects.
+    // reading — an assistant message, a tool result's usage, a compaction summary, a cache warm. Both
+    // the booking and this event take the same delta, so the entries and a listener's ledger agree.
     //
     // `model` and `thinking` are the record's current invocation, read per reading rather than
     // captured at spawn: the record is authoritative only once the session exists and pi has clamped
@@ -936,6 +921,31 @@ export default function (pi: ExtensionAPI) {
         onClosed: () => fleet.returnToMain(),
         // The same getter the list takes, so the notices name the configured keys live.
         fleetKeys,
+        profiles: {
+          types: getAvailableTypes,
+          config: getAgentConfig,
+          registry: () => currentCtx?.modelRegistry,
+        },
+      })
+    : undefined;
+
+  // ---- Agent profile (root only, #265) ----
+  // The main session run as an agent config. Every getter reads live: `ctx.model` and
+  // `ctx.scopedModels` are pi's lazy getters, and the session object is re-read per call because
+  // /new, /resume and /fork replace it under the captured InteractiveMode.
+  const mainProfile = isRoot
+    ? new MainProfile({
+        mode: () => currentCtx?.mode ?? "print",
+        registry: () => currentCtx?.modelRegistry ?? { find: () => undefined, getAll: () => [] },
+        model: () => currentCtx?.model,
+        thinking: () => pi.getThinkingLevel(),
+        scope: () => currentCtx?.scopedModels ?? [],
+        session: () => capturedInteractiveMode()?.session,
+        config: getAgentConfig,
+        setModel: (model) => pi.setModel(model),
+        setThinkingLevel: (level) => pi.setThinkingLevel(level),
+        appendEntry: (customType, data) => pi.appendEntry(customType, data),
+        settings: () => pi.getSettings(),
       })
     : undefined;
   if (nativeView) {
@@ -1033,10 +1043,8 @@ export default function (pi: ExtensionAPI) {
    * construction-time guarantee. Every other child has these names stripped from
    * its allowlist (EXCLUDED_TOOL_NAMES), so nothing changes for them.
    *
-   * Subagent spend does not ride here: it rides on the `message_end` handler in
-   * `drainSpend`, so it reaches a result of any tool, not only these three. Draining at
-   * `execute` return would also drain before the result message exists, leaving a marker
-   * with no message to ride on.
+   * Subagent spend does not ride here either: a read books it as a pi usage entry (`bookSpend`),
+   * so no tool result carries it and no surface has to wait for one.
    */
   const registerParentTool = (tool: ToolDefinition): void => {
     if (isRoot) pi.registerTool(tool);
@@ -1074,56 +1082,68 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  // ---- Usage accounting (issue #215) ----
+  // ---- Usage accounting (issue #215, rewritten for pi.appendUsage in #272) ----
   /** The totals the startup walk found, reused by the booking half once crashed runs have been adopted. */
   let recoveredUsageTotals = new Map<string, LifetimeUsage>();
+  /** What the file already booked per id — its v2 seeds and its own `kind: "subagent"` usage entries. */
+  let recoveredBookedUsage = new Map<string, LifetimeUsage>();
+
+  /** Add `total` into the booked accumulator of one id, keeping both sides' breakdowns. */
+  function addBooked(booked: Map<string, LifetimeUsage>, id: string, total: LifetimeUsage): void {
+    const into = booked.get(id);
+    if (!into) {
+      booked.set(id, { ...total });
+      return;
+    }
+    addUsage(into, total);
+  }
 
   /**
-   * Recovery steps 0-3: read what the file already accounts for, walk the surviving children, and stamp
-   * the file as this build's — with a booked seed per spawn when it is a pre-marker file.
+   * Recovery steps 0-3: read what the file already booked, walk the surviving children, and stamp the
+   * file as this build's — with a seed per spawn when it predates the stamp.
    *
-   * Runs on every root session_start, before the hand-over is adopted, so a successor's `written` is
-   * never empty and its first drain writes exactly the difference.
+   * Runs on every root session_start, before the hand-over is adopted. "Booked" is the sum of the v2
+   * seeds plus every `kind: "subagent"` usage entry this session wrote itself, so the gap startup books
+   * is exactly what no read has told the parent yet.
    */
   function seedUsageAccounting(reason: SessionStartEvent["reason"], ctx: ExtensionContext): void {
     // A host that cannot list its entries has nothing to recover from, and no file to stamp.
     const entries = ctx.sessionManager?.getEntries?.();
     if (!entries) return;
     const own = ownEntries(ctx.sessionManager.getHeader?.() ?? null, entries);
-    const { claims: accounted, stamped } = readAccounted(own);
+    const { claims: seeds, stamped } = readAccounted(own);
     const spawns = spawnsOf(own);
-    // A file with spawns and no stamp predates markers: reading its missing markers as zero would book
+    // A file with spawns and no stamp predates the stamp: reading its missing claims as zero would book
     // every surviving child's whole lifetime at once, on this start and every start after it. The stamp,
     // not a claim, is the discriminator: a stamped file whose children have no claim yet is this build's.
     const legacy = isLegacyUsageFile(spawns, stamped);
-    const booked = new Map<string, LifetimeUsage>();
-    for (const [id, claim] of accounted) if (claim.booked) booked.set(id, claim.total);
-    // Never a claim still to be booked: seeding `written` from it would make the drain that books it
-    // skip its marker, and the next start would book the same gap from the same entry.
-    pendingUsage.seedAccounted(readUsageMarkers(own), booked);
     // On reload only the legacy branch consumes the walk, so a stamped file opens no child session.
-    recoveredUsageTotals = legacy || reason === "startup" || reason === "resume" ? walkUsageTotals(spawns, accounted) : new Map();
-    const seeds: Record<string, AccountedTotal> = {};
+    recoveredUsageTotals = legacy || reason === "startup" || reason === "resume" ? walkUsageTotals(spawns) : new Map();
+    recoveredBookedUsage = bookedSubagentUsage(own);
+    for (const [id, seed] of seeds) addBooked(recoveredBookedUsage, id, seed.total);
+    const legacySeedsOut: Record<string, AccountedTotal> = {};
     if (legacy) {
-      for (const [id, total] of recoveredUsageTotals) pendingUsage.seed(id, total);
-      Object.assign(seeds, legacySeeds(recoveredUsageTotals));
+      Object.assign(legacySeedsOut, legacySeeds(recoveredUsageTotals));
+      // The seeds written below are this start's claim: without counting them, the booking half would
+      // take the whole walked lifetime for unbooked spend and bill it.
+      for (const [id, total] of recoveredUsageTotals) addBooked(recoveredBookedUsage, id, total);
     }
     // Every root start, every reason. A fork copies its source's stamp and `ownEntries` drops it, so a
     // fork that wrote none would look legacy on its next start and re-book the lifetimes it copied.
-    manager.stampUsageAccounting(seeds);
+    manager.stampUsageAccounting(legacySeedsOut);
   }
 
   /**
    * Recovery steps 4-7: book what the file says the parent was never told. Only on startup and resume —
-   * a reload's live runs drain in the activation that handed them over — and never as a bare marker: a
-   * claim without the usage it covers would lose the gap for good.
+   * a reload's live runs book in the activation that handed them over — and only the gap: a child's
+   * walked total past what its own usage entries already cover.
    */
   function bookRecoveredUsage(): void {
     for (const [id, total] of recoveredUsageTotals) {
-      // While reporting is off this raises the frontier and books nothing (owner pick C): a start that
-      // turns reporting back on books only growth from there.
-      if (reportUsage) pendingUsage.report(id, total);
-      else pendingUsage.seed(id, total);
+      const booked = recoveredBookedUsage.get(id) ?? { input: 0, output: 0, cacheWrite: 0 };
+      // A record recovered but no longer in the manager has no invocation left: its walked breakdown's
+      // own keys name the accounts, and the unattributed fallback needs no model.
+      bookSpend(manager.getRecord(id) ?? { id }, excessUsage(total, booked));
       manager.applyRecoveredUsage(id, total);
     }
   }
@@ -1214,8 +1234,8 @@ export default function (pi: ExtensionAPI) {
       // The root activation's writer for accounted entries, re-pointed here at every start (reload included):
       // a nested record's ledger writer is rebound to an intermediate parent's file, which a removal unlinks.
       manager.setAccountedWriter({ appendEntry: (customType, data) => pi.appendEntry(customType, data) });
-      // Steps 0-3 before any adoption: the successor's `written` must be what the file claims before its
-      // pool is recomputed from the hand-over's frontier.
+      // Steps 0-3 before any adoption: what the file already booked must be known before a recovered run can
+      // be booked from its walked total.
       guardInitVoid("usage-accounting", () => { seedUsageAccounting(event.reason, ctx); });
       try {
         await guardInitAsync("handover-adoption", () => adoptHandovers(ctx));
@@ -1227,6 +1247,7 @@ export default function (pi: ExtensionAPI) {
       // After recoverCrashed: the booking sets the row of a run it just adopted, and it is not inside that
       // function's early return, which a settled-and-removed run never reaches.
       if (event.reason === "startup" || event.reason === "resume") guardInitVoid("usage-recovery", bookRecoveredUsage);
+      if (mainProfile) await guardInitAsync("agent-profile", () => startProfile(mainProfile, ctx, event.reason));
     }
   }
 
@@ -1271,22 +1292,14 @@ export default function (pi: ExtensionAPI) {
         for (const h of held) h.detach();
         // Nested results still waiting in a batch ride the hand-over as targeted nudges, so the new activation delivers them.
         const handoverNudges = [...nudged, ...manager.takeNestedPending()];
-        // Keep both hand-over contracts: an older successor reads only the aggregate, while this release
-        // prefers the per-agent frontier and ignores the aggregate to avoid adding the same spend twice.
-        const unreported = pendingUsage.takeLifetime();
-        publishHandovers(ctx.sessionManager.getSessionId(), [...held, manager.beginDrain(handoverNudges, unreported, new Map(agentActivity), pendingUsage.frontierSnapshot(), pendingUsage.writtenSnapshot())]);
+        // No spend rides along: every read was booked into this session as it happened, in this activation
+        // or the draining one that still owns the run (#272).
+        publishHandovers(ctx.sessionManager.getSessionId(), [...held, manager.beginDrain(handoverNudges, new Map(agentActivity))]);
         held = [];
       }
     } else {
-      // Every hand-over in `held` was read when this activation adopted it (`takeUnreported`, or `take` for one
-      // from an older release), so its unreported delta already sits in this activation's `pendingUsage`. That
-      // pool's only consumer is a tool result of this activation (`withUsageReporting`), and `session_shutdown`
-      // has run: this activation returns none again. The value is unobservable here and is not read a second time;
-      // `stopStranded` is where it is reported, in an activation that still returns tool results.
-      //
-      // A `usage` event that arrives after `stop` is a different delta: spend that reached neither `subagents:usage`
-      // nor a tool result. The sink gives it the consumer a live event has, which emits the ledger event and, with
-      // `reportUsage` on, adds it to that same pool.
+      // A `usage` event that arrives after `stop` is spend the draining run read once this activation had begun
+      // to go: the sink gives it the consumer a live event has, so it is booked and emitted like any other read.
       for (const h of held) {
         h.stop(replayStoppedUsage);
         h.draining.abortAll();
@@ -1327,25 +1340,10 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Reload hand-over (root activation; see reload-handover.ts) ----
   // Every handover is taken before any is attached: a pool retired during the
-  // replay would otherwise drop items that were not taken yet.
+  // replay would otherwise drop items that were not taken yet. Spend does not
+  // cross this boundary: each read booked its own entry when it happened.
   async function adoptHandovers(ctx: ExtensionContext): Promise<void> {
     held = takeHandovers(ctx.sessionManager.getSessionId());
-    // Read the unreported spend of every hand-over before anything touches the list: a stop drops it with the
-    // hand-over, and this is the delta the old activation already emitted live. Only that accessor is hoisted. The
-    // queued specs stay in their hand-over until this loop reaches it: an adoption that returns early (a shutdown
-    // mid-way through `held`) republishes every hand-over behind it, and a queue taken by this activation would not
-    // survive that republish (see `takeUnreported`). Read through `takeUnreportedOf`, never directly: an older
-    // hand-over has no such member, and a call on it throws here, before anything is adopted — and `takeHandovers`
-    // has already emptied the store, so that hand-over would be adopted by nobody and stopped by nobody.
-    for (const h of held) {
-      // Seed both maps and pool only the aggregate. The frontier is not pending spend: a first-bind seed or
-      // an off-window read moves it while the pool stays empty, so reporting it would hand the successor
-      // history the old activation deliberately excluded. A pre-frontier publisher has only the aggregate.
-      const frontier = frontierOf(h);
-      if (frontier) pendingUsage.seedState(frontier, writtenOf(h) ?? new Map());
-      const unreported = takeUnreportedOf(h);
-      if (unreported) pendingUsage.add(unreported);
-    }
     for (const h of held) manager.adoptSlotHolders(slotHoldersOf(h));
     openSlots();
     manager.setDrainingPools(held.map((h) => h.draining));
@@ -1368,12 +1366,9 @@ export default function (pi: ExtensionAPI) {
       fleet.ensureTimer();
     }
     for (const h of held) {
-      // The queued specs are taken here, in the loop, and not with the unreported spend above: this is the activation
-      // that spawns them, and a hand-over this loop has not reached must be republished with its queue intact.
+      // The queued specs are taken here, in the loop: this is the activation that spawns them, and a hand-over
+      // this loop has not reached must be republished with its queue intact.
       const taken = h.take();
-      // A publisher from a release without takeUnreported has only this field. A current one had it consumed
-      // above, beside the maps it published with it, so there is nothing left to add twice.
-      if (taken.unreported) pendingUsage.add(taken.unreported);
       // Records of an older activation carry no spawnerSessionId or resultDelivered. Found here, fixed after
       // the idle loop, once this hand-over's pending nudges are known.
       const legacyIds = [...h.draining.ownAgents(), ...h.idleItems().map((item) => item.dto)]
@@ -1560,26 +1555,17 @@ export default function (pi: ExtensionAPI) {
   /** Stops the runs of handovers no activation adopted: their session has been replaced, so nothing will take them over. */
   function stopStranded(sessionId: string): void {
     for (const h of takeStrandedHandovers(sessionId)) {
-      // Same rule as adoption: seed the claim, pool only the aggregate, never the frontier itself.
-      const frontier = frontierOf(h);
-      if (frontier) pendingUsage.seedState(frontier, writtenOf(h) ?? new Map());
-      const unreported = takeUnreportedOf(h);
-      if (unreported) pendingUsage.add(unreported);
-      const taken = h.take();
-      // The aggregate is present for older readers too; a current one had it consumed above.
-      if (taken.unreported) pendingUsage.add(taken.unreported);
+      // A `usage` event the stop replays is booked by the sink like any other read; nothing was pooled.
       h.stop(replayStoppedUsage);
       h.draining.abortAll();
       h.draining.dispose();
-      // No activation adopted this hand-over, so retire the files its draining manager kept as well.
-      manager.retireRetained(takeRetainedOf(h));
     }
   }
 
   /**
    * The one consumer a `usage` event has once no activation will adopt its hand-over: the hook a live event goes
-   * through (`onHandoverEvent`), so `reportUsage` gates the parent's totals and the `subagents:usage` ledger event
-   * exactly as it does for a message that arrives while draining.
+   * through (`onHandoverEvent`), so the spend is booked and the `subagents:usage` ledger event is emitted exactly as
+   * for a message that arrives while draining.
    */
   function replayStoppedUsage(dto: AgentDto, usage: LifetimeUsage): void {
     manager.replayUsage(fromDto(dto), usage);
@@ -1591,8 +1577,6 @@ export default function (pi: ExtensionAPI) {
       if (h.draining.ownAgents().length > 0) continue;
       h.detach();
       h.draining.dispose();
-      // The removal entries a draining manager could not write: entry first, unlink second, at a live writer.
-      manager.retireRetained(takeRetainedOf(h));
     }
     held = held.filter((h) => h.draining.ownAgents().length > 0);
     manager.setDrainingPools(held.map((h) => h.draining));
@@ -1739,7 +1723,6 @@ export default function (pi: ExtensionAPI) {
       setMaxSubagentDepth: setMaxSubagentDepth,
       setWorktreeIsolation: setWorktreeIsolationEnabled,
       setFallbackSubagent: setFallbackSubagent,
-      setReportUsage,
       setShowCost,
       setShowModel,
       setProgramStatus,
@@ -3114,7 +3097,6 @@ ${systemPrompt}
       // explicit configuration — which then fails loudly if general-purpose later
       // goes away. undefined is dropped by JSON.stringify.
       fallbackSubagent: getFallbackSubagent(),
-      reportUsage: isReportUsageEnabled(),
       showCost: isShowCostEnabled(),
       showModel: isShowModelEnabled(),
       programStatus: isProgramStatusEnabled(),
@@ -3245,14 +3227,6 @@ ${systemPrompt}
               : ""),
           currentValue: fallbackValue,
           values: fallbackValues,
-        },
-        {
-          id: "reportUsage",
-          label: "Report usage to session",
-          description:
-            "Add subagent tokens and cost to this session's own totals, so pi's footer and /cost stop reading a delegating session as nearly free. Reported on the next tool result (agents that finish in the background are counted on the one after). Context-window % is unaffected.",
-          currentValue: isReportUsageEnabled() ? "on" : "off",
-          values: ["on", "off"],
         },
         {
           id: "showCost",
@@ -3404,15 +3378,6 @@ ${systemPrompt}
       } else if (id === "toolDescriptionMode") {
         setToolDescriptionMode(value as ToolDescriptionMode);
         notifyApplied(ctx, `Tool description set to ${value}. Takes effect on next pi session.`);
-      } else if (id === "reportUsage") {
-        const enabled = value === "on";
-        setReportUsage(enabled);
-        notifyApplied(
-          ctx,
-          enabled
-            ? "Subagent usage now counted in this session's totals"
-            : "Subagent usage no longer counted in this session's totals",
-        );
       } else if (id === "showCost") {
         const enabled = value === "on";
         setShowCost(enabled);
@@ -3520,6 +3485,135 @@ ${systemPrompt}
     pi.registerCommand("agents", {
       description: "Manage agents",
       handler: async (_args, ctx) => { await showAgentsMenu(ctx); },
+    });
+  }
+
+  // ---- Agent profile: /agent, ctrl+space and the editor label (#265) ----
+
+  /** The foreign-editor warning, once per activation. */
+  let editorOwnerWarned = false;
+  /** Every main-session apply goes through here: the session_start restore, `/agent`, the picker and ctrl+space. */
+  const mainApplies = new ApplyQueue();
+
+  /**
+   * Root session_start: back to `default`, then the labelled editor
+   * (pi clears custom editors on extension reset and reload, so every start reinstalls it), then the
+   * pick this session file last persisted. A restore that cannot apply whole says so and applies nothing.
+   *
+   * `/reload` keeps the same session, so its model, thinking and scope survived it — pi's own `/reload`
+   * never changes the model. Only the name comes back there; nothing is written, and a model the user
+   * switched to before the reload stays (the label says `(custom)`). Every other start replays the pick
+   * as the scope write and the name alone: pi restores the model and thinking level from the session
+   * file itself, so the restore writing either could only override the user's own later state.
+   *
+   * The editor slot is one per pi: an editor another extension installed is never replaced. The label
+   * is then hidden, said once per activation; `/agent` and ctrl+space do not need it.
+   */
+  async function startProfile(profile: MainProfile, ctx: ExtensionContext, reason: SessionStartEvent["reason"]): Promise<void> {
+    profile.reset();
+    if (ctx.mode === "tui" && ctx.hasUI) {
+      const current = ctx.ui.getEditorComponent();
+      if (current && !isProfileEditorFactory(current)) {
+        if (!editorOwnerWarned) {
+          editorOwnerWarned = true;
+          ctx.ui.notify("Another extension owns the prompt editor: the agent profile label is hidden. /agent and ctrl+space still work.", "warning");
+        }
+      } else {
+        ctx.ui.setEditorComponent(markProfileEditorFactory((tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) =>
+          new ProfileEditor(tui, theme, keybindings, () => profile.label(), (text) => ctx.ui.theme.fg("dim", text), { embedWorkingStatus: true })));
+      }
+    }
+    const saved = latestProfileEntry(ctx.sessionManager.getEntries());
+    if (typeof saved !== "string") return;
+    const type = resolveEnabledType(saved);
+    if (!type) {
+      ctx.ui.notify(`Agent profile ${toSingleLine(saved)} is not an enabled agent type; this session stays on default`, "warning");
+      return;
+    }
+    if (reason === "reload") {
+      profile.name = type;
+      return;
+    }
+    // pi restores the model and thinking level from the session file only when the branch holds a
+    // message (hasExistingSession in pi's sdk.ts). A fork to before the first message carries the
+    // pick's entry but no message — pi writes the file only once a conversation exists — and there
+    // pi starts on the settings default as in any new session, so the pick is not restored either.
+    if (ctx.sessionManager.buildSessionProjection().messages.length === 0) return;
+    // Queued like any apply: a ctrl+space pressed while the restore is in flight cycles from the restored profile.
+    await mainApplies.run(async () => {
+      const outcome = await profile.apply(type, { restore: true });
+      for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
+      if (!outcome.ok) ctx.ui.notify(`Agent profile ${toSingleLine(type)} not restored: ${outcome.reason}`, "warning");
+    });
+  }
+
+  /** Apply a profile to the main session and say what happened. Callers queue it on `mainApplies`. */
+  async function applyMainProfile(profile: MainProfile, ctx: ExtensionContext, type: string): Promise<boolean> {
+    const outcome = await profile.apply(type);
+    for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
+    if (!outcome.ok) {
+      ctx.ui.notify(`Agent profile ${toSingleLine(type)}: ${outcome.reason}`, "error");
+      return false;
+    }
+    ctx.ui.notify(profileSummary(type, profile.state()), "info");
+    return true;
+  }
+
+  /** `/agent <type>`: `default`, or exactly one enabled agent type. No fallback: this is a user command, not a spawn. */
+  function resolveProfileArg(arg: string): string | undefined {
+    return arg.toLowerCase() === DEFAULT_PROFILE ? DEFAULT_PROFILE : resolveEnabledType(arg);
+  }
+
+  // Root only and mode-independent: outside the TUI `/agent <type>` still applies model and thinking.
+  if (mainProfile) {
+    pi.registerCommand("agent", {
+      description: "Run the main session as an agent profile (model, thinking, scoped_models)",
+      getArgumentCompletions: (prefix) => {
+        const lower = prefix.trim().toLowerCase();
+        const items = [DEFAULT_PROFILE, ...getAvailableTypes()].filter((name) => name.toLowerCase().startsWith(lower)).map((name) => ({ value: name, label: toSingleLine(name) }));
+        return items.length ? items : null;
+      },
+      handler: async (args, ctx) => {
+        const arg = args.trim();
+        if (arg) {
+          const type = resolveProfileArg(arg);
+          if (type) await mainApplies.run(() => applyMainProfile(mainProfile, ctx, type));
+          else ctx.ui.notify(`Unknown or disabled agent type "${toSingleLine(arg)}". Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].map(toSingleLine).join(", ")}`, "error");
+          return;
+        }
+        if (ctx.mode !== "tui" || !ctx.hasUI) {
+          ctx.ui.notify(`Usage: /agent <type>. Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].map(toSingleLine).join(", ")}`, "info");
+          return;
+        }
+        const settingsModel = settingsDefaultModel(pi.getSettings()) ?? "(not set)";
+        const picked = await ctx.ui.custom<string | undefined>((_tui, _theme, _kb, done) => {
+          const list = profilePicker(getAvailableTypes(), getAgentConfig, mainProfile.name, (id) => done(id), () => done(undefined), settingsModel);
+          const container = new Container();
+          container.addChild(new Text("Agent profile", 0, 0));
+          container.addChild(new Spacer(1));
+          container.addChild(list);
+          return {
+            render: (w: number) => container.render(w),
+            invalidate: () => container.invalidate(),
+            handleInput: (data: string) => list.handleInput?.(data),
+          };
+        });
+        if (picked) await mainApplies.run(() => applyMainProfile(mainProfile, ctx, picked));
+      },
+    });
+    // A refused step (say, `default` with no default model in settings) must not pin the cycle on
+    // itself: the next press moves past it. Valid only while the active profile is unchanged.
+    let refusedStep: { from: string; step: string } | undefined;
+    pi.registerShortcut("ctrl+space", {
+      description: "Cycle the agent profile",
+      // The next profile is computed inside the queued step, after the previous apply settled.
+      handler: (ctx) => mainApplies.run(async () => {
+        const from = refusedStep?.from === mainProfile.name ? refusedStep.step : mainProfile.name;
+        const next = nextProfile(mainProfile.cycleOrder(getAvailableTypes()), from);
+        if (!next) return;
+        const name = mainProfile.name;
+        refusedStep = (await applyMainProfile(mainProfile, ctx, next)) ? undefined : { from: name, step: next };
+      }),
     });
   }
 }
