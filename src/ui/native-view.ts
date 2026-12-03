@@ -40,7 +40,7 @@ import { CombinedAutocompleteProvider, type Component, Container, type EditorThe
 import { type AgentManager, adoptSessionModel } from "../agent-manager.js";
 import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../fleet-keys.js";
 import { describeModel, type ModelRegistry } from "../model-resolver.js";
-import { CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, type ProfileRegistry, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
+import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, type ProfileRegistry, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
 import { toSingleLine } from "../text-safety.js";
 import { type AgentConfig, type AgentRecord, DEFAULT_THINKING_LEVEL, type EffectiveThinkingLevel, THINKING_LEVELS } from "../types.js";
 import {
@@ -562,6 +562,8 @@ export class NativeTranscriptView {
    * editor holding text cannot type /reload at all).
    */
   private drafts = new Map<string, string>();
+  /** One profile-apply queue per child id (#265): a fast second ctrl+space waits for the first. */
+  private profileApplies = new Map<string, ApplyQueue>();
 
   constructor(private options: NativeViewOptions) {}
 
@@ -1639,7 +1641,7 @@ export class NativeTranscriptView {
         const current = record.invocation?.profile ?? record.type;
         const list = profilePicker(profiles.types(), profiles.config, current, (type) => {
           done();
-          void this.applyChildProfile(im, state, type, profiles);
+          void this.queueChildProfile(state.id, () => this.applyChildProfile(im, state, type, profiles));
         }, () => { done(); im.ui.requestRender(); });
         return { component: list, focus: list };
       });
@@ -1653,16 +1655,29 @@ export class NativeTranscriptView {
       this.notice(im, state, `Unknown or disabled agent type "${toSingleLine(arg)}": ${hint}available: ${profiles.types().join(", ")}`);
       return;
     }
-    await this.applyChildProfile(im, state, type, profiles);
+    await this.queueChildProfile(state.id, () => this.applyChildProfile(im, state, type, profiles));
   }
 
   /** ctrl+space in a child view: the next enabled agent type after the child's profile, wrapping. */
-  private async cycleChildProfile(im: InteractiveModeView, state: ViewState): Promise<void> {
-    const profiles = this.options.profiles;
-    const record = this.options.manager.getRecord(state.id);
-    if (!profiles || !record) return;
-    const next = nextProfile(profiles.types(), record.invocation?.profile ?? record.type);
-    if (next) await this.applyChildProfile(im, state, next, profiles);
+  private cycleChildProfile(im: InteractiveModeView, state: ViewState): Promise<void> {
+    // The next type is read inside the queued step, after the previous apply wrote the record.
+    return this.queueChildProfile(state.id, async () => {
+      const profiles = this.options.profiles;
+      const record = this.options.manager.getRecord(state.id);
+      if (!profiles || !record) return;
+      const next = nextProfile(profiles.types(), record.invocation?.profile ?? record.type);
+      if (next) await this.applyChildProfile(im, state, next, profiles);
+    });
+  }
+
+  /** Profile applies on one child run one at a time; each child has its own queue. */
+  private queueChildProfile(id: string, step: () => Promise<void>): Promise<void> {
+    let queue = this.profileApplies.get(id);
+    if (!queue) {
+      queue = new ApplyQueue();
+      this.profileApplies.set(id, queue);
+    }
+    return queue.run(step);
   }
 
   /**

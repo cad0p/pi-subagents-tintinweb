@@ -39,7 +39,7 @@ import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
 import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { localOwnerHost } from "./owner-identity.js";
-import { DEFAULT_PROFILE, latestProfileEntry, MainProfile, nextProfile, profileSummary, settingsDefaultModel } from "./profile.js";
+import { ApplyQueue, DEFAULT_PROFILE, latestProfileEntry, MainProfile, nextProfile, profileSummary, settingsDefaultModel } from "./profile.js";
 import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, frontierOf, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeRetainedOf, takeStrandedHandovers, takeUnreportedOf, writtenOf } from "./reload-handover.js";
 import { formatLifetimeTokens, setReportShowCost } from "./result-report.js";
@@ -3622,7 +3622,10 @@ ${systemPrompt}
     if (!outcome.ok) ctx.ui.notify(`Agent profile ${type} not restored: ${outcome.reason}`, "warning");
   }
 
-  /** Apply a profile to the main session and say what happened. */
+  /** Every main-session apply goes through here: `/agent`, the picker and ctrl+space. */
+  const mainApplies = new ApplyQueue();
+
+  /** Apply a profile to the main session and say what happened. Callers queue it on `mainApplies`. */
   async function applyMainProfile(profile: MainProfile, ctx: ExtensionContext, type: string): Promise<boolean> {
     const outcome = await profile.apply(type);
     for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
@@ -3652,7 +3655,7 @@ ${systemPrompt}
         const arg = args.trim();
         if (arg) {
           const type = resolveProfileArg(arg);
-          if (type) await applyMainProfile(mainProfile, ctx, type);
+          if (type) await mainApplies.run(() => applyMainProfile(mainProfile, ctx, type));
           else ctx.ui.notify(`Unknown or disabled agent type "${toSingleLine(arg)}". Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].join(", ")}`, "error");
           return;
         }
@@ -3673,7 +3676,7 @@ ${systemPrompt}
             handleInput: (data: string) => list.handleInput?.(data),
           };
         });
-        if (picked) await applyMainProfile(mainProfile, ctx, picked);
+        if (picked) await mainApplies.run(() => applyMainProfile(mainProfile, ctx, picked));
       },
     });
     // A refused step (say, `default` with no default model in settings) must not pin the cycle on
@@ -3681,13 +3684,14 @@ ${systemPrompt}
     let refusedStep: { from: string; step: string } | undefined;
     pi.registerShortcut("ctrl+space", {
       description: "Cycle the agent profile",
-      handler: async (ctx) => {
+      // The next profile is computed inside the queued step, after the previous apply settled.
+      handler: (ctx) => mainApplies.run(async () => {
         const from = refusedStep?.from === mainProfile.name ? refusedStep.step : mainProfile.name;
         const next = nextProfile(mainProfile.cycleOrder(getAvailableTypes()), from);
         if (!next) return;
         const name = mainProfile.name;
         refusedStep = (await applyMainProfile(mainProfile, ctx, next)) ? undefined : { from: name, step: next };
-      },
+      }),
     });
   }
 }

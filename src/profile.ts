@@ -191,6 +191,21 @@ export async function resolveDefaultSpec(
   return { spec: { model, scope } };
 }
 
+/**
+ * One in-flight apply per target. A step starts only after the previous one settles, so a cycle
+ * computes its next profile from the name the last apply left — two fast ctrl+space presses land on
+ * two successive profiles instead of both reading the one in place before either finished.
+ */
+export class ApplyQueue {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  run<T>(step: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(step);
+    this.tail = result.catch(() => {});
+    return result;
+  }
+}
+
 export type ApplyOutcome = { ok: true; warnings: string[] } | { ok: false; reason: string; warnings: string[] };
 
 /**

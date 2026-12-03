@@ -172,6 +172,22 @@ describe("agent profile wiring (#265)", () => {
     expect(first?.[1]).toEqual({ type: expect.any(String) });
   });
 
+  it("two fast ctrl+space presses land on two successive profiles, not the same one twice", async () => {
+    // Project agents only, and one more that needs no scope write (the test has no captured TUI).
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ disableDefaultAgents: true }));
+    writeFileSync(join(cwd, ".pi", "agents", "low.md"), "---\ndescription: low\nthinking: low\n---\nbody");
+    const t = setup();
+    await t.start();
+    const press = () => t.shortcuts.get("ctrl+space").handler(t.ctx);
+    // Not awaited between: the second press arrives while the first apply awaits setModel.
+    await Promise.all([press(), press()]);
+    const picks = t.pi.appendEntry.mock.calls.filter((call: unknown[]) => call[0] === PROFILE_ENTRY_TYPE).map((call: unknown[]) => call[1]);
+    // Two successive steps of the cycle (registry order), never the first one twice.
+    expect(picks).toHaveLength(2);
+    expect(picks[0]).not.toEqual(picks[1]);
+    expect(t.ui.notify).not.toHaveBeenCalledWith(expect.anything(), "error");
+  });
+
   it("ctrl+space steps past a refused default instead of sticking on it", async () => {
     const t = setup({ settings: {} });
     await t.start();

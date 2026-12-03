@@ -2846,6 +2846,24 @@ describe("child view agent profile (#265)", () => {
     expect(child.setThinkingLevel).toHaveBeenLastCalledWith("low", { persist: false });
   });
 
+  it("two fast ctrl+space presses in a child view land on two successive profiles", async () => {
+    const child = live();
+    const h = harness({ child, record: { childSettings: settings() }, profiles });
+    h.openChild();
+    child.setModel.mockImplementation(async (model: unknown) => {
+      await new Promise((resolve) => setImmediate(resolve));
+      child.model = model;
+    });
+    // Both presses before either apply settles: the second must read the first one's result.
+    h.im.editor.onExtensionShortcut?.("\x00");
+    h.im.editor.onExtensionShortcut?.("\x00");
+    await tick();
+    await tick();
+    // general-purpose -> Explore -> Plain: unserialized, both presses would read general-purpose.
+    expect(h.record.invocation?.profile).toBe("Plain");
+    expect(child.setThinkingLevel).toHaveBeenLastCalledWith("low", { persist: false });
+  });
+
   it("a settled child takes the profile into its resume request; without one it refuses whole", async () => {
     const settled = harness({ child: null, record: { session: undefined, status: "completed", childSettings: settings(), invocation: { modelId: "anthropic/child-model", thinking: "medium" } }, profiles });
     settledManager(settled);
