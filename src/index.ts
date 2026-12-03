@@ -20,7 +20,7 @@ import { Type } from "@sinclair/typebox";
 import { ambiguousAgentIdText } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { agentAmbiguousResponse, agentNotFoundResponse, agentReportResponse, consumeResult, ownedResolution } from "./agent-result-tool.js";
-import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, resolveScopedModels, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
+import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
 import { saveCheckpoint } from "./checkpoint.js";
@@ -1537,13 +1537,6 @@ export default function (pi: ExtensionAPI) {
       worktree: record.worktree && existsSync(record.worktree.path) ? { path: record.worktree.path, parentCwd } : undefined,
     });
     if (requested === "off") settings.thinkingLevel = "off";
-    // A child re-pointed with `/agent` in its view resumes on that profile's scope, not its spawn type's
-    // (#265). Model and level already follow: the view wrote them into `invocation`, read above.
-    const profileType = record.invocation?.profile;
-    const profileScope = profileType && profileType !== record.type ? getAgentConfig(profileType)?.scopedModels : undefined;
-    if (profileScope === false || Array.isArray(profileScope)) {
-      settings.scopedModels = await resolveScopedModels(profileScope, undefined, ctx.modelRegistry);
-    }
     return settings;
   }
 

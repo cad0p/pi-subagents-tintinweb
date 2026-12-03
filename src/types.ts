@@ -352,7 +352,9 @@ export interface AgentInvocation {
   isolation?: IsolationMode;
   /**
    * The agent profile the child view last applied (`/agent`, ctrl+space, #265); undefined means the
-   * spawn type. Carried whole by the /reload hand-over; the crash ledger does not record it.
+   * spawn type. A /reload hand-over carries both this and `childSettings`, which holds the scope the
+   * apply wrote, so a re-pointed settled child resumes on its new profile. The crash ledger records
+   * neither: a recovered run resumes on its spawn type's scope.
    */
   profile?: string;
 }

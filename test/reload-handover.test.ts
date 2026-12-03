@@ -726,6 +726,37 @@ describe("AgentManager hand-over", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
+  // /agent in a child view writes the profile's scope into the record's resume request (native-view.ts
+  // writeChildProfile): childSettings.scopedModels, plus invocation.profile for the label. Both ride the
+  // hand-over whole, so a re-pointed settled child resumes on its new scope (#265). A ledger-recovered
+  // record has neither, which is the one case that resumes on its spawn type's scope.
+  it("carries a settled child's /agent re-point into its resumed scope", async () => {
+    const spawned = { provider: "faux", id: "spawned" };
+    const narrow = { provider: "faux", id: "narrow" };
+    const old = track(new AgentManager());
+    vi.mocked(runAgent).mockImplementationOnce(async (_ctx, _type, _prompt, opts) => {
+      const session = fakeSession();
+      opts.onChildSettings?.({ effectiveCwd: "/tmp", scopedModels: [{ model: spawned }] } as unknown as ChildSessionSettings);
+      opts.onSessionCreated?.(session, attachSessionLifecycle(session));
+      return finishedRun("settled", session);
+    });
+    const id = old.spawn(mockPi, mockCtx, "general-purpose", "child", { description: "child" });
+    await vi.waitFor(() => expect(old.getRecord(id)?.settled).toBe(true));
+    const record = old.getRecord(id);
+    if (!record?.childSettings) throw new Error("the settled record has no child settings");
+    record.childSettings.scopedModels = [{ model: narrow }] as unknown as ChildSessionSettings["scopedModels"];
+    record.invocation = { ...record.invocation, profile: "narrow" };
+
+    const [item] = old.beginDrain([], undefined).idleItems();
+    const next = track(new AgentManager());
+    next.adopt(item, false, { appendEntry: () => undefined });
+    vi.mocked(createChildSession).mockClear().mockResolvedValueOnce(fakeSession());
+    await next.restoreSession(id);
+
+    const settings = vi.mocked(createChildSession).mock.calls.at(-1)?.[0] as ChildSessionSettings;
+    expect(settings.scopedModels.map((entry) => entry.model.id)).toEqual(["narrow"]);
+  });
+
   it("tears down a settled item that still holds a live session when adopted", async () => {
     const header = { type: "session", id: "h", version: 3, timestamp: "t", cwd: "/tmp" };
     const entry = { type: "message", id: "e" };
