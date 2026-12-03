@@ -384,10 +384,10 @@ export async function resolveScopedModels(
     for (const diagnostic of diagnostics) warn(`scoped_models: ${toSingleLine(diagnostic.message)}`);
     return scopedModels;
   } catch (err) {
-    // An empty scope, never the parent's (it may carry the models this list
-    // excludes). Not a fence — pi reads empty as no scope — but it is what an
-    // unmatched entry already produced, and pi-fallback-provider finds no
-    // candidates in it.
+    // An empty scope, never another scope (the parent's or the settings one may
+    // carry the models this list excludes). Not a fence — pi reads empty as no
+    // scope — but it is what an unmatched entry already produced, and
+    // pi-fallback-provider finds no candidates in it.
     const reason = toSingleLine(err instanceof Error ? err.message : String(err));
     warn(`scoped_models: "${patterns.join(", ")}" could not be resolved — no scope${reason ? ` (${reason})` : ""}`);
     return [];
