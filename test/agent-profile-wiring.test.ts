@@ -16,6 +16,7 @@ import { makePi } from "./helpers/subagents-harness.js";
 
 const BASE = { provider: "anthropic", id: "base", api: "anthropic-messages", reasoning: true, name: "base" };
 const FAST = { provider: "anthropic", id: "fast", api: "anthropic-messages", reasoning: true, name: "fast" };
+const OTHER = { provider: "openai", id: "other", api: "openai-responses", reasoning: true, name: "other" };
 const MODELS = [BASE, FAST];
 
 let cwd: string;
@@ -48,7 +49,7 @@ afterEach(() => {
 });
 
 /** A root session context whose model and thinking follow pi's actions, as pi's lazy getters do. */
-function setup(options: { mode?: string; entries?: unknown[]; settings?: Record<string, unknown>; editor?: unknown } = {}) {
+function setup(options: { mode?: string; entries?: unknown[]; messages?: unknown[]; settings?: Record<string, unknown>; editor?: unknown } = {}) {
   const { pi, lifecycle, commands, shortcuts } = makePi();
   const state = { model: BASE as typeof BASE | undefined, thinking: "medium", scope: [] as { model: typeof BASE }[] };
   const settings = options.settings ?? { defaultProvider: "anthropic", defaultModel: "base", defaultThinkingLevel: "low" };
@@ -83,7 +84,15 @@ function setup(options: { mode?: string; entries?: unknown[]; settings?: Record<
       getAvailable: () => MODELS,
       hasConfiguredAuth: () => true,
     },
-    sessionManager: { getSessionId: () => "s1", getBranch: () => [], getEntries: () => options.entries ?? [], getSessionFile: () => undefined, getHeader: () => ({ type: "session" }) },
+    sessionManager: {
+      getSessionId: () => "s1",
+      getBranch: () => [],
+      getEntries: () => options.entries ?? [],
+      getSessionFile: () => undefined,
+      getHeader: () => ({ type: "session" }),
+      // pi's hasExistingSession: a resumed session file only exists once it holds a conversation.
+      buildSessionProjection: () => ({ messages: options.messages ?? [{ role: "user", content: "hi" }] }),
+    },
     getSystemPrompt: () => "parent",
   };
   subagentsExtension(pi);
@@ -167,13 +176,14 @@ describe("agent profile wiring (#265)", () => {
     expect(t.label()).toBe("(custom)");
   });
 
-  it("resume restores the scope pi does not, and skips a model pi already restored", async () => {
+  it("resume on the pinned model writes only the scope: pi restored the model itself", async () => {
     const entries = [{ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type: "scoped" } }];
     const t = setup({ entries });
     t.state.model = FAST; // pi restored the model from the session file
     const session = t.capture();
     await t.start("resume");
     expect(t.pi.setModel).not.toHaveBeenCalled();
+    expect(t.pi.setThinkingLevel).not.toHaveBeenCalled();
     expect(session.setScopedModels).toHaveBeenCalledTimes(1);
     expect(t.state.scope.map((entry) => entry.model.id)).toEqual(["fast", "base"]);
     expect(t.label()).toBe("scoped");
@@ -276,13 +286,11 @@ describe("agent profile wiring (#265)", () => {
   it("a ctrl+space during the session_start restore queues behind it and cycles from the restored profile", async () => {
     writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ disableDefaultAgents: true }));
     writeFileSync(join(cwd, ".pi", "agents", "low.md"), "---\ndescription: low\nthinking: low\n---\nbody");
+    // fast pins a scope, so its restore blocks on the scope resolution — and that read takes a while.
+    writeFileSync(join(cwd, ".pi", "agents", "fast.md"), "---\ndescription: fast\nmodel: anthropic/fast\nthinking: high\nscoped_models: anthropic/fast, anthropic/base\n---\nbody");
     const t = setup({ entries: [{ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type: "fast" } }] });
-    // The restore must write the model (the session is on base), and that write takes a while.
-    const setModel = t.pi.setModel.getMockImplementation();
-    t.pi.setModel.mockImplementation(async (model: typeof BASE) => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      return setModel?.(model);
-    });
+    const registry = t.ctx.modelRegistry as { getAvailable: unknown };
+    registry.getAvailable = () => new Promise((resolve) => setTimeout(() => resolve(MODELS), 20));
     const starting = t.start();
     await new Promise((resolve) => setImmediate(resolve));
     const pressed = t.shortcuts.get("ctrl+space").handler(t.ctx);
@@ -308,16 +316,66 @@ describe("agent profile wiring (#265)", () => {
     expect(picks.at(-1)).toEqual(picks[0]);
   });
 
-  it("session_start re-applies the last persisted pick without writing a new entry", async () => {
-    const entry = (type: string | null) => ({ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type } });
-    const t = setup({ entries: [entry(null), entry("fast")] });
-    await t.start();
-    expect(t.pi.setModel).toHaveBeenCalledWith(FAST);
-    expect(t.state.thinking).toBe("high");
+  it("resume on a scoped model inside the scope writes only the scope, and the label reads the profile", async () => {
+    // Quit on base after a ctrl+p inside the scope: pi restores base from the session file itself,
+    // so the restore must not force the fast pin back over it.
+    const entries = [{ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type: "scoped" } }];
+    const t = setup({ entries });
+    t.state.model = BASE; // what pi's own restore left: the ctrl+p target, not the pin
+    const session = t.capture();
+    await t.start("resume");
+    expect(t.pi.setModel).not.toHaveBeenCalled();
+    expect(t.pi.setThinkingLevel).not.toHaveBeenCalled();
+    expect(session.setScopedModels).toHaveBeenCalledTimes(1);
+    expect(t.state.scope.map((entry) => entry.model.id)).toEqual(["fast", "base"]);
+    expect(t.label()).toBe("scoped");
     expect(t.pi.appendEntry).not.toHaveBeenCalledWith(PROFILE_ENTRY_TYPE, expect.anything());
+  });
 
+  it("resume on a model outside the scope still writes only the scope, and the label reads (custom)", async () => {
+    // /model escaped the profile before the quit; pi restores that model, and the restore leaves it.
+    const entries = [{ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type: "scoped" } }];
+    const t = setup({ entries });
+    t.state.model = OTHER;
+    const session = t.capture();
+    await t.start("resume");
+    expect(t.pi.setModel).not.toHaveBeenCalled();
+    expect(t.pi.setThinkingLevel).not.toHaveBeenCalled();
+    expect(session.setScopedModels).toHaveBeenCalledTimes(1);
+    expect(t.label()).toBe("(custom)");
+  });
+
+  it("resume at a thinking level off the pin writes neither, and the label follows the drift", async () => {
+    // The level was lowered after the apply; pi restores medium, and the pinned high is not forced back.
+    const entries = [{ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type: "fast" } }];
+    const t = setup({ entries });
+    t.state.model = FAST;
+    t.state.thinking = "medium";
+    await t.start("resume");
+    expect(t.pi.setModel).not.toHaveBeenCalled();
+    expect(t.pi.setThinkingLevel).not.toHaveBeenCalled();
+    expect(t.label()).toBe("(custom)");
+  });
+
+  it("a fork whose branch holds no message is pi's fresh session: the pick is not restored", async () => {
+    // Reachable by forking to before the first message: the entry sits on the branch, but pi writes
+    // the file only once a conversation exists and itself starts such a branch on the settings default.
+    const entries = [{ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type: "scoped" } }];
+    const t = setup({ entries, messages: [] });
+    const session = t.capture();
+    await t.start("fork");
+    expect(t.pi.setModel).not.toHaveBeenCalled();
+    expect(session.setScopedModels).not.toHaveBeenCalled();
+    expect(t.label()).toBe("default");
+  });
+
+  it("a persisted return to default is not brought back by an earlier pick", async () => {
+    const entry = (type: string | null) => ({ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type } });
     const tombstoned = setup({ entries: [entry("fast"), entry(null)] });
-    await tombstoned.start();
+    const session = tombstoned.capture();
+    await tombstoned.start("resume");
+    expect(session.setScopedModels).not.toHaveBeenCalled();
     expect(tombstoned.pi.setModel).not.toHaveBeenCalled();
+    expect(tombstoned.label()).toBe("default");
   });
 });

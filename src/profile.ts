@@ -255,8 +255,8 @@ export class MainProfile {
 
   /**
    * Apply `type` (a canonical enabled type, or `default`). `restore` is the session_start replay of
-   * the persisted entry: it writes no new entry, skips a model or level pi already restored, and a
-   * scope it cannot write yet waits for the capture.
+   * the persisted entry: it writes no new entry and never writes the model or level — pi restores
+   * those from the session file itself — and a scope it cannot write yet waits for the capture.
    */
   async apply(type: string, options: { restore?: boolean } = {}): Promise<ApplyOutcome> {
     const warnings: string[] = [];
@@ -274,11 +274,13 @@ export class MainProfile {
     if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
     const spec = resolved.spec;
     if (options.restore) {
-      // pi restores model and thinking from the session file on resume; only what it did not
-      // bring back is written. The scope is never in the file, so it is the restore's real job.
-      const current = this.host.model();
-      if (spec.model && modelsAreEqual(spec.model, current)) spec.model = undefined;
-      if (!spec.model && spec.thinking && current && clampThinkingLevel(current, spec.thinking) === this.host.thinking()) spec.thinking = undefined;
+      // pi restores the model and thinking level from the session file itself on resume and fork —
+      // including every switch the user made after the apply, and a CLI --model ahead of them all —
+      // so a difference from the pins is the user's own later state or pi's fallback, never a gap
+      // for the restore to fill. Neither is ever written here; the scope, which pi does not
+      // persist, is the restore's only write.
+      spec.model = undefined;
+      spec.thinking = undefined;
     }
     // A scope already equal to the one asked for needs no write, so it never depends on reaching
     // the session object (outside the TUI, or before the capture fires).

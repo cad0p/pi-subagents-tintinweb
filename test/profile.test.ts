@@ -241,13 +241,27 @@ describe("MainProfile", () => {
   it("a restore writes no entry and parks the scope until the capture fires", async () => {
     const t = host();
     t.setSession(undefined);
+    // pi already restored the pinned model and level from the session file: the restore writes neither.
+    t.state.model = A;
+    t.state.thinking = "high";
     const profile = new MainProfile(t.h);
     expect(await profile.apply("Explore", { restore: true })).toMatchObject({ ok: true });
-    expect(t.writes).toEqual(["model:a", "thinking:high"]);
+    expect(t.writes).toEqual([]);
     t.setSession(t.session);
     expect(profile.flushPendingScope()).toBe(true);
-    expect(t.writes).toEqual(["model:a", "thinking:high", "scope:a,b"]);
+    expect(t.writes).toEqual(["scope:a,b"]);
     expect(profile.label()).toBe("Explore");
+  });
+
+  it("a restore never writes the model or level, however far the state drifted from the pins", async () => {
+    // The session is on C at medium: the user's own ctrl+p or /model after the apply, a CLI --model,
+    // or pi's fallback — all of them outrank the pin, so the scope is the restore's only write.
+    const t = host();
+    const profile = new MainProfile(t.h);
+    expect(await profile.apply("Explore", { restore: true })).toMatchObject({ ok: true });
+    expect(t.writes).toEqual(["scope:a,b"]);
+    expect(t.h.setModel).not.toHaveBeenCalled();
+    expect(profile.label()).toBe(CUSTOM_PROFILE);
   });
 
   it("reads pi's settings for the label only while default is active", async () => {

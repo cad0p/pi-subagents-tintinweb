@@ -3597,7 +3597,9 @@ ${systemPrompt}
    *
    * `/reload` keeps the same session, so its model, thinking and scope survived it — pi's own `/reload`
    * never changes the model. Only the name comes back there; nothing is written, and a model the user
-   * switched to before the reload stays (the label says `(custom)`). Every other start replays the pick.
+   * switched to before the reload stays (the label says `(custom)`). Every other start replays the pick
+   * as the scope write and the name alone: pi restores the model and thinking level from the session
+   * file itself, so the restore writing either could only override the user's own later state.
    *
    * The editor slot is one per pi: an editor another extension installed is never replaced. The label
    * is then hidden, said once per activation; `/agent` and ctrl+space do not need it.
@@ -3627,7 +3629,12 @@ ${systemPrompt}
       profile.name = type;
       return;
     }
-    // Queued like any apply: a ctrl+space pressed while the restore awaits setModel cycles from the restored profile.
+    // pi restores the model and thinking level from the session file only when the branch holds a
+    // message (hasExistingSession in pi's sdk.ts). A fork to before the first message carries the
+    // pick's entry but no message — pi writes the file only once a conversation exists — and there
+    // pi starts on the settings default as in any new session, so the pick is not restored either.
+    if (ctx.sessionManager.buildSessionProjection().messages.length === 0) return;
+    // Queued like any apply: a ctrl+space pressed while the restore is in flight cycles from the restored profile.
     await mainApplies.run(async () => {
       const outcome = await profile.apply(type, { restore: true });
       for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
