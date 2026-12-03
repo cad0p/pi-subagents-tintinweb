@@ -1259,7 +1259,7 @@ export default function (pi: ExtensionAPI) {
       // After recoverCrashed: the booking sets the row of a run it just adopted, and it is not inside that
       // function's early return, which a settled-and-removed run never reaches.
       if (event.reason === "startup" || event.reason === "resume") guardInitVoid("usage-recovery", bookRecoveredUsage);
-      if (mainProfile) await guardInitAsync("agent-profile", () => startProfile(mainProfile, ctx));
+      if (mainProfile) await guardInitAsync("agent-profile", () => startProfile(mainProfile, ctx, event.reason));
     }
   }
 
@@ -3593,10 +3593,14 @@ ${systemPrompt}
    * (pi clears custom editors on extension reset and reload, so every start reinstalls it), then the
    * pick this session file last persisted. A restore that cannot apply whole says so and applies nothing.
    *
+   * `/reload` keeps the same session, so its model, thinking and scope survived it — pi's own `/reload`
+   * never changes the model. Only the name comes back there; nothing is written, and a model the user
+   * switched to before the reload stays (the label says `(custom)`). Every other start replays the pick.
+   *
    * The editor slot is one per pi: an editor another extension installed is never replaced. The label
    * is then hidden, said once per activation; `/agent` and ctrl+space do not need it.
    */
-  async function startProfile(profile: MainProfile, ctx: ExtensionContext): Promise<void> {
+  async function startProfile(profile: MainProfile, ctx: ExtensionContext, reason: SessionStartEvent["reason"]): Promise<void> {
     profile.reset();
     if (ctx.mode === "tui" && ctx.hasUI) {
       const current = ctx.ui.getEditorComponent();
@@ -3615,6 +3619,10 @@ ${systemPrompt}
     const type = resolveEnabledType(saved);
     if (!type) {
       ctx.ui.notify(`Agent profile ${saved} is not an enabled agent type; this session stays on default`, "warning");
+      return;
+    }
+    if (reason === "reload") {
+      profile.name = type;
       return;
     }
     const outcome = await profile.apply(type, { restore: true });

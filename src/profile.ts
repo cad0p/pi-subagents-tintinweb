@@ -255,7 +255,8 @@ export class MainProfile {
 
   /**
    * Apply `type` (a canonical enabled type, or `default`). `restore` is the session_start replay of
-   * the persisted entry: it writes no new entry, and a scope it cannot write yet waits for the capture.
+   * the persisted entry: it writes no new entry, skips a model or level pi already restored, and a
+   * scope it cannot write yet waits for the capture.
    */
   async apply(type: string, options: { restore?: boolean } = {}): Promise<ApplyOutcome> {
     const warnings: string[] = [];
@@ -272,6 +273,13 @@ export class MainProfile {
     }
     if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
     const spec = resolved.spec;
+    if (options.restore) {
+      // pi restores model and thinking from the session file on resume; only what it did not
+      // bring back is written. The scope is never in the file, so it is the restore's real job.
+      const current = this.host.model();
+      if (spec.model && modelsAreEqual(spec.model, current)) spec.model = undefined;
+      if (!spec.model && spec.thinking && current && clampThinkingLevel(current, spec.thinking) === this.host.thinking()) spec.thinking = undefined;
+    }
     // A scope already equal to the one asked for needs no write, so it never depends on reaching
     // the session object (outside the TUI, or before the capture fires).
     if (spec.scope && sameScope(this.host.scope(), spec.scope)) spec.scope = undefined;
