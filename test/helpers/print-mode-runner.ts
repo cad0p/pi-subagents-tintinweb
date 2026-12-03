@@ -131,8 +131,9 @@ export interface RunPrintModeOptions {
   awaitPayload?: boolean;
   /**
    * Faux mode: run the parent on this model id instead of the seeded settings
-   * default (`faux-1`). The id is registered only when it differs, so a typo
-   * fails fast rather than silently selecting the default.
+   * default (`faux-1`). Any id other than `faux-1` is registered as a second
+   * faux model, so there is no typo detection: the parent runs on whatever id
+   * is given.
    */
   fauxParentModel?: string;
   /**
@@ -480,6 +481,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
       releasePayloadWrap = awaitPayloadOnFaux(faux.api);
     }
     model = faux.getModel(parentModelId);
+    // Unreachable (the id was just registered); narrows `model` for the type checker.
     if (!model) throw new Error(`runPrintMode (faux mode): parent model "${parentModelId}" was not registered`);
     // Pi >=0.80.8 resolves auth through the session's ModelRuntime, so a
     // structural faux registry is ignored. Build a real runtime with the faux
