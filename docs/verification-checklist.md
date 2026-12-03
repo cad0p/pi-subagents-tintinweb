@@ -93,8 +93,9 @@ Maintainer reference setup: native `anthropic/claude-haiku-5-5` at thinking
 `deepseek-v4-1-flash-1017` at `max`, on `mistral` or any
 `mistral-<digits>-<suffix>` account: `mistral-1-api` and its `mistral-2-api`,
 `mistral-3-api`, ... siblings, plus the named `mistral-2-ucd`,
-`mistral-3-polimi`, `mistral-4-unipr`, ... `mistral-8-dev`, `mistral-9-dev2`,
-`mistral-10-dev3` ones, all registered by `@cad0p/pi-fallback-provider`. Take
+`mistral-3-polimi`, `mistral-4-unipr`, ... `mistral-8-dev`, `mistral-8-dev-api`,
+`mistral-9-dev2`, `mistral-10-dev3` ones (a suffix may itself contain hyphens),
+all registered by `@cad0p/pi-fallback-provider`. Take
 it on the fallback when native Anthropic is unavailable or the account is at
 its limit, so the check is not left unstarted. On a terminal error it rotates
 through `enabledModels` in list order, skipping the failed model, so
