@@ -47,34 +47,29 @@ export interface SpawnedLedgerEntry {
 }
 
 /**
- * The parent's claim about a child's spend, and the file's format stamp. It never carries usage,
- * so pi's `getSessionStats()` ignores it: it records a child session's own total, not a second
- * accounting channel. `booked: true` means the parent claims that total as accounted (an upgrade
- * seed, a read while reporting was off, or an already-accounted total at removal); `booked: false`
- * means recovery still has to book it.
+ * The file's format stamp, and the one claim that survives #272: the seeds a pre-#272 file needs.
+ * Spend is otherwise booked as `kind: "subagent"` usage entries when a read sees it, so recovery
+ * compares a child's walked total against those entries rather than against this entry. It never
+ * carries pi usage itself, so pi's `getSessionStats()` ignores it.
+ *
+ * It has its own version, separate from `LEDGER_VERSION`: spawn and record entries keep v1 so an
+ * older build can still read them, while v1 accounted entries (marker-era claims, removal claims)
+ * are ignored entirely — their shape means nothing to a build that books at read time.
  */
 export const ACCOUNTED_ENTRY = "subagents:usage-accounted";
 
-/** One accounted total: the child's own cumulative session total, and whether the parent claims it. */
+/** The accounted entry's layout. A v1 entry was a marker-era claim and is not read. */
+export const ACCOUNTED_VERSION = 2;
+
+/** One accounted total: a child's own cumulative session total, written when a legacy file is stamped. */
 export interface AccountedTotal {
   total: LifetimeUsage;
-  booked: boolean;
 }
 
 /** The accounted entry's payload: latest entry per id wins. */
 export interface AccountedEntry {
   v: number;
   agents: Record<string, AccountedTotal>;
-}
-
-/**
- * A settled child file a draining manager kept instead of unlinking: a closed activation's `pi`
- * must not be written to, so the successor writes the removal entry and then unlinks it.
- */
-export interface RetainedSettled {
-  id: string;
-  sessionFile: string;
-  total?: LifetimeUsage;
 }
 
 /** Written at every resume of a child, by the process that resumed it. */
@@ -238,33 +233,36 @@ function readNoticeIds(data: unknown): string[] {
   return notice.ids.filter((id): id is string => typeof id === "string");
 }
 
-/** What a session's accounted entries say: the latest claim per id, and whether the file carries a stamp at all. */
+/** What a session's accounted entries say: the latest seed per id, and whether the file carries a stamp at all. */
 export interface AccountedRead {
   claims: Map<string, AccountedTotal>;
-  /** Some entry of this type was written by this build, whatever it claimed. An empty stamp counts. */
+  /** A v2 entry of this type was written by this build, whatever it claimed. An empty stamp counts. */
   stamped: boolean;
 }
 
 /**
- * The accounted entries a session wrote, latest per id. A malformed entry, or one from a later
- * version, is ignored. The stamp and the claims are reported separately: an entry with no agents
- * claims nothing, but it still marks the file as this build's, which is what keeps the legacy rule
- * from reading every missing marker as spend to book.
+ * The accounted entries a session wrote, latest per id. Only this build's version is read: a v1
+ * entry is a marker-era claim whose totals this release already booked at read time, so reading it
+ * as a seed would skip the same spend twice. A malformed entry claims nothing.
+ *
+ * The stamp and the claims are reported separately: an entry with no agents claims nothing, but it
+ * still marks the file as this build's, which is what keeps the legacy rule from reading every
+ * missing claim as spend to book.
  */
 export function readAccounted(entries: readonly SessionEntry[]): AccountedRead {
   const claims = new Map<string, AccountedTotal>();
   let stamped = false;
   for (const entry of entries) {
     if (entry.type !== "custom" || entry.customType !== ACCOUNTED_ENTRY) continue;
-    if (isNewerLedgerEntry(entry.data)) continue;
-    const agents = (entry.data as { agents?: unknown } | undefined)?.agents;
+    const data = entry.data as { v?: unknown; agents?: unknown } | undefined;
+    if (data?.v !== ACCOUNTED_VERSION) continue;
+    const agents = data.agents;
     if (typeof agents !== "object" || agents === null) continue;
     stamped = true;
     for (const [id, claim] of Object.entries(agents as Record<string, unknown>)) {
       if (typeof claim !== "object" || claim === null) continue;
-      const { total, booked } = claim as { total?: unknown; booked?: unknown };
-      const parsed = readLifetimeUsage(total);
-      if (parsed) claims.set(id, { total: parsed, booked: booked === true });
+      const parsed = readLifetimeUsage((claim as { total?: unknown }).total);
+      if (parsed) claims.set(id, { total: parsed });
     }
   }
   return { claims, stamped };

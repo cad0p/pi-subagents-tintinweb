@@ -48,6 +48,7 @@ export function makePi() {
       }),
     },
     appendEntry: vi.fn(),
+    appendUsage: vi.fn(),
     sendMessage: vi.fn(),
   } as any;
   return { pi, tools, lifecycle, commands, busHandlers };

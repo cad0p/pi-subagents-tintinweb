@@ -11,13 +11,11 @@ import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-wor
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
 import { IMPL_KEY, publishImpl } from "../src/impl-route.js";
-import type { RetainedSettled } from "../src/ledger.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 import {
   type AgentDto,
   type DrainingPool,
   fromDto,
-  frontierOf,
   HANDOVER_KEY,
   type HandoverEvent,
   type HandoverItem,
@@ -26,11 +24,8 @@ import {
   slotHoldersOf,
   takeHandovers,
   takeNudgeEntries,
-  takeRetainedOf,
-  takeUnreportedOf,
   toDto,
   toSpawnData,
-  writtenOf,
 } from "../src/reload-handover.js";
 import type { AgentRecord } from "../src/types.js";
 import { addUsage, type LifetimeUsage } from "../src/usage.js";
@@ -100,7 +95,7 @@ const slotFreed: HandoverEvent = { kind: "slotFreed" };
 
 describe("ReloadHandover buffering", () => {
   it("replays events buffered before attach in order, then delivers live events", () => {
-    const handover = new ReloadHandover([], [], [], undefined, stubPool);
+    const handover = new ReloadHandover([], [], [], stubPool);
     handover.emit(slotFreed);
     handover.emit({ kind: "usage", dto: dtoOf("u"), usage: { input: 1, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 } });
     const seen: HandoverEvent[] = [];
@@ -111,7 +106,7 @@ describe("ReloadHandover buffering", () => {
   });
 
   it("buffers again after detach, so an event is never lost between activations", () => {
-    const handover = new ReloadHandover([], [], [], undefined, stubPool);
+    const handover = new ReloadHandover([], [], [], stubPool);
     const first: HandoverEvent[] = [];
     handover.attach((event) => first.push(event));
     handover.detach();
@@ -123,7 +118,7 @@ describe("ReloadHandover buffering", () => {
   });
 
   it("hands out its queued specs and nudges once", () => {
-    const handover = new ReloadHandover([], [{ id: "q", type: "general-purpose", prompt: "p", options: { description: "d" } }], [{ id: "n1" }], undefined, stubPool);
+    const handover = new ReloadHandover([], [{ id: "q", type: "general-purpose", prompt: "p", options: { description: "d" } }], [{ id: "n1" }], stubPool);
     expect(handover.take().queued.map((q) => q.id)).toEqual(["q"]);
     const again = handover.take();
     expect(again.queued).toEqual([]);
@@ -133,73 +128,22 @@ describe("ReloadHandover buffering", () => {
 
   it("reads a hand-over published before the slot gate: no slotHolders, nudges as plain ids", () => {
     // The shape a release before #107 publishes: its class has no slotHolders field and hands nudges over as ids.
-    const older = new ReloadHandover([], [], [], undefined, stubPool);
+    const older = new ReloadHandover([], [], [], stubPool);
     Reflect.deleteProperty(older, "slotHolders");
     Object.assign(older, { takeNudged: () => ["n1", "n2"] });
     expect([...slotHoldersOf(older)]).toEqual([]);
     expect(takeNudgeEntries(older)).toEqual([{ id: "n1" }, { id: "n2" }]);
   });
 
-  it("reads a hand-over published before takeUnreported: its delta is still in take", () => {
-    const delta: LifetimeUsage = { input: 7, output: 3, cacheWrite: 0 };
-    const older = new ReloadHandover([], [], [], delta, stubPool);
-    Object.defineProperty(older, "takeUnreported", { value: undefined, configurable: true });
-    expect(takeUnreportedOf(older)).toBeUndefined();
-    expect(older.take().unreported).toEqual(delta);
-  });
-
-  it("publishes the aggregate beside the frontier and its written claim, for a successor that seeds both", () => {
-    const aggregate: LifetimeUsage = { input: 7, output: 3, cacheWrite: 0 };
-    const frontier = new Map([["agent", { input: 7, output: 3, cacheWrite: 0 }]]);
-    const written = new Map<string, LifetimeUsage>();
-    const handover = new ReloadHandover([], [], [], aggregate, stubPool, new Map(), new Set(), frontier, written);
-
-    // An older reader does not know either member; its existing take() contract still sees the aggregate.
-    expect(handover.take().unreported).toEqual(aggregate);
-    expect(frontierOf(handover)).toEqual(frontier);
-    expect(writtenOf(handover)).toEqual(written);
-  });
-
-  it("recognizes an older publisher by the absence of its frontier member", () => {
-    const older = new ReloadHandover([], [], [], { input: 1, output: 0, cacheWrite: 0 }, stubPool);
-    Reflect.deleteProperty(older, "frontier");
-    Reflect.deleteProperty(older, "written");
-
-    expect(frontierOf(older)).toBeUndefined();
-    expect(writtenOf(older)).toBeUndefined();
-    expect(older.take().unreported).toEqual({ input: 1, output: 0, cacheWrite: 0 });
-  });
-
-  it("takes the unreported spend through the accessor, leaving it in take for a hand-over that has no accessor", () => {
-    const delta: LifetimeUsage = { input: 1, output: 0, cacheWrite: 0 };
-    const current = new ReloadHandover([], [], [], delta, stubPool);
-    expect(takeUnreportedOf(current)).toEqual(delta);
-    expect(takeUnreportedOf(current)).toBeUndefined();
-    expect(current.take().unreported).toBeUndefined();
-  });
-
-  it("hands out the unreported spend alone, leaving the queued specs for the activation that adopts it", () => {
-    const spec = { id: "q", type: "general-purpose" as const, prompt: "p", options: { description: "d" } };
-    const delta: LifetimeUsage = { input: 1, output: 0, cacheWrite: 0 };
-    const handover = new ReloadHandover([], [spec], [], delta, stubPool);
-
-    // Read once, before anything can stop the hand-over, and only that: a queue taken here would not survive a
-    // republish to the next activation.
-    expect(handover.takeUnreported()).toEqual(delta);
-    expect(handover.takeUnreported()).toBeUndefined();
-    expect(handover.take().queued).toEqual([spec]);
-    expect(handover.takeUnreported()).toBeUndefined();
-  });
-
   it("reads the current hand-over's slot holders and nudge targets unchanged", () => {
-    const current = new ReloadHandover([], [], [{ id: "n1", target: "p1" }], undefined, stubPool, new Map(), new Set(["s1"]));
+    const current = new ReloadHandover([], [], [{ id: "n1", target: "p1" }], stubPool, new Map(), new Set(["s1"]));
     expect([...slotHoldersOf(current)]).toEqual(["s1"]);
     expect(takeNudgeEntries(current)).toEqual([{ id: "n1", target: "p1" }]);
   });
 
   it("keeps the idle sessions it holds on detach, for the next activation", () => {
     const idle = fakeSession();
-    const handover = new ReloadHandover([{ dto: dtoOf("i"), session: idle }], [], [], undefined, stubPool);
+    const handover = new ReloadHandover([{ dto: dtoOf("i"), session: idle }], [], [], stubPool);
     handover.detach();
     expect(handover.idleItems()).toHaveLength(1);
     expect(idle.dispose).not.toHaveBeenCalled();
@@ -208,7 +152,7 @@ describe("ReloadHandover buffering", () => {
   it("replays the usage it buffered, in order, to the consumer that stops it — once", () => {
     const first: LifetimeUsage = { input: 1, output: 2, cacheWrite: 3 };
     const second: LifetimeUsage = { input: 4, output: 5, cacheWrite: 6 };
-    const handover = new ReloadHandover([], [], [], undefined, stubPool);
+    const handover = new ReloadHandover([], [], [], stubPool);
     handover.emit({ kind: "usage", dto: dtoOf("u1"), usage: first });
     handover.emit(slotFreed);
     handover.emit({ kind: "usage", dto: dtoOf("u2"), usage: second });
@@ -226,7 +170,7 @@ describe("ReloadHandover buffering", () => {
 
   it("replays a usage event it is given after it stopped", () => {
     const usage: LifetimeUsage = { input: 7, output: 0, cacheWrite: 0 };
-    const handover = new ReloadHandover([], [], [], undefined, stubPool);
+    const handover = new ReloadHandover([], [], [], stubPool);
     const replayed: Array<[string, LifetimeUsage]> = [];
     handover.stop((dto, delta) => replayed.push([dto.id, delta]));
 
@@ -236,7 +180,7 @@ describe("ReloadHandover buffering", () => {
   });
 
   it("drops usage as it always did when a reader that knows no sink stops it", () => {
-    const handover = new ReloadHandover([], [], [], undefined, stubPool);
+    const handover = new ReloadHandover([], [], [], stubPool);
     const seen: HandoverEvent[] = [];
     handover.attach((event) => seen.push(event));
 
@@ -249,7 +193,7 @@ describe("ReloadHandover buffering", () => {
   it("disposes the idle and buffered sessions it holds when stopped", async () => {
     const idle = fakeSession();
     const buffered = fakeSession();
-    const handover = new ReloadHandover([{ dto: dtoOf("i"), session: idle }], [], [], undefined, stubPool);
+    const handover = new ReloadHandover([{ dto: dtoOf("i"), session: idle }], [], [], stubPool);
     handover.emit({ kind: "settled", items: [{ dto: dtoOf("b"), session: buffered }] });
     handover.stop();
     await vi.waitFor(() => {
@@ -262,7 +206,7 @@ describe("ReloadHandover buffering", () => {
   it("disposes a settled run or a kept item it is given after stop", async () => {
     const late = fakeSession();
     const kept = fakeSession();
-    const handover = new ReloadHandover([], [], [], undefined, stubPool);
+    const handover = new ReloadHandover([], [], [], stubPool);
     handover.stop();
     handover.emit({ kind: "settled", items: [{ dto: dtoOf("l"), session: late }] });
     handover.keepItems([{ dto: dtoOf("k"), session: kept }]);
@@ -277,8 +221,8 @@ describe("ReloadHandover buffering", () => {
 describe("published handovers", () => {
   it("takes any layout that carries the members it calls and keeps the others published", () => {
     const sessionId = "session-version-filter";
-    const known = new ReloadHandover([], [], [], undefined, stubPool);
-    const later = Object.assign(new ReloadHandover([], [], [], undefined, stubPool), { version: 2, futureField: true });
+    const known = new ReloadHandover([], [], [], stubPool);
+    const later = Object.assign(new ReloadHandover([], [], [], stubPool), { version: 2, futureField: true });
     const unreadable = { version: 3, draining: stubPool, activity: new Map() } as unknown as ReloadHandover;
     publishHandovers(sessionId, [known, later, unreadable]);
 
@@ -291,8 +235,8 @@ describe("published handovers", () => {
 
   it("keeps a hand-over published when its activity is missing", () => {
     const sessionId = "session-missing-activity";
-    const known = new ReloadHandover([], [], [], undefined, stubPool);
-    const noActivity = new ReloadHandover([], [], [], undefined, stubPool);
+    const known = new ReloadHandover([], [], [], stubPool);
+    const noActivity = new ReloadHandover([], [], [], stubPool);
     Reflect.deleteProperty(noActivity, "activity");
     publishHandovers(sessionId, [known, noActivity]);
 
@@ -304,8 +248,8 @@ describe("published handovers", () => {
 
   it("keeps a hand-over whose draining pool lacks ownAgents published", () => {
     const sessionId = "session-missing-own-agents";
-    const known = new ReloadHandover([], [], [], undefined, stubPool);
-    const noOwnAgents = new ReloadHandover([], [], [], undefined, { ...stubPool });
+    const known = new ReloadHandover([], [], [], stubPool);
+    const noOwnAgents = new ReloadHandover([], [], [], { ...stubPool });
     Reflect.deleteProperty(noOwnAgents.draining, "ownAgents");
     publishHandovers(sessionId, [known, noOwnAgents]);
 
@@ -389,23 +333,11 @@ describe("AgentManager hand-over", () => {
     vi.restoreAllMocks();
   });
 
-  it("publishes the old aggregate alongside the frontier for an older successor", () => {
-    const manager = track(new AgentManager());
-    const aggregate: LifetimeUsage = { input: 7, output: 3, cacheWrite: 0 };
-    const frontier = new Map([["agent", { input: 7, output: 3, cacheWrite: 0 }]]);
-    const written = new Map([["agent", { input: 5, output: 0, cacheWrite: 0 }]]);
-    const handover = manager.beginDrain([], aggregate, new Map(), frontier, written);
-
-    // A downgraded successor only knows take().unreported; the new frontier is additive, not a replacement.
-    expect(handover.take().unreported).toEqual(aggregate);
-    expect(frontierOf(handover)).toEqual(frontier);
-    // The claim map rides beside it, so the successor seeds both instead of pooling the frontier difference.
-    expect(writtenOf(handover)).toEqual(written);
-  });
-
-  it("hands a retained settled file to the successor, which journals before unlinking", async () => {
+  it("unlinks a settled child's file in a draining manager, with no removal entry first", async () => {
+    // A draining manager's pi belongs to a closed activation. Since #272 nothing has to be written before
+    // the unlink: the run's spend was booked at its last read, so the file can go right here.
     const old = track(new AgentManager());
-    const dir = mkdtempSync(join(tmpdir(), "pi-retained-handover-"));
+    const dir = mkdtempSync(join(tmpdir(), "pi-draining-removal-"));
     const file = join(dir, "settled-child.jsonl");
     writeFileSync(file, "child session");
     hostedRunOnce("settled parent");
@@ -417,41 +349,16 @@ describe("AgentManager hand-over", () => {
     const parent = old.getRecord(parentId);
     if (!parent) throw new Error("parent record missing");
     parent.sessionFile = file;
-    parent.usageBaseline = { input: 20, output: 5, cacheWrite: 0, cacheRead: 0, cost: 0 };
     parent.resultDelivered = true;
 
-    const handover = old.beginDrain([], undefined);
-    // The nested run keeps the subtree with the draining manager, so removing the settled parent retains its file.
+    old.beginDrain([]);
     old.clearCompleted();
-    expect(existsSync(file)).toBe(true);
-    expect(old.getRecord(parentId)).toBeUndefined();
-    expect(old.getRecord(childId)).toBeDefined();
 
-    await old.dispose();
-    const retained = takeRetainedOf(handover);
-    expect(retained).toEqual<RetainedSettled[]>([{
-      id: parentId,
-      sessionFile: file,
-      total: { input: 20, output: 5, cacheWrite: 0, cacheRead: 0, cost: 0 },
-    }]);
-
-    const order: Array<{ existed: boolean; customType: string; data: unknown }> = [];
-    const successor = track(new AgentManager());
-    successor.setAccountedWriter({
-      appendEntry: (customType, data) => order.push({ existed: existsSync(file), customType, data }),
-    });
-    successor.retireRetained(retained);
-
-    expect(order).toHaveLength(1);
-    expect(order[0].existed).toBe(true);
-    expect(order[0].customType).toBe("subagents:usage-accounted");
-    expect((order[0].data as { agents: Record<string, { total: LifetimeUsage; booked: boolean }> }).agents[parentId])
-      .toMatchObject({ total: { input: 20, output: 5 }, booked: false });
     expect(existsSync(file)).toBe(false);
+    expect(old.getRecord(childId)).toBeDefined();
     finishChild();
     rmSync(dir, { recursive: true, force: true });
   });
-
   it("moves an idle record and keeps the record that is still running", async () => {
     const manager = track(new AgentManager());
     vi.mocked(runAgent).mockResolvedValueOnce(finishedRun("idle"));
@@ -460,7 +367,7 @@ describe("AgentManager hand-over", () => {
 
     const finish = controlledRun("busy");
     const running = manager.spawn(mockPi, mockCtx, "general-purpose", "busy", { description: "busy" });
-    const handover = manager.beginDrain([], undefined);
+    const handover = manager.beginDrain([]);
 
     expect(handover.idleItems().map((item) => item.dto.id)).toEqual([idle]);
     expect(manager.getRecord(idle)).toBeUndefined();
@@ -479,7 +386,7 @@ describe("AgentManager hand-over", () => {
     });
     await vi.waitFor(() => expect(manager.getRecord(child)?.settled).toBe(true));
 
-    const handover = manager.beginDrain([], undefined);
+    const handover = manager.beginDrain([]);
 
     expect(handover.idleItems().map((item) => item.dto.id)).toEqual([parent, child]);
     expect(manager.getRecord(parent)).toBeUndefined();
@@ -497,7 +404,7 @@ describe("AgentManager hand-over", () => {
       parentAgentId: parent,
     });
 
-    const handover = manager.beginDrain([], undefined);
+    const handover = manager.beginDrain([]);
     const events: HandoverEvent[] = [];
     handover.attach((event) => events.push(event));
 
@@ -523,7 +430,7 @@ describe("AgentManager hand-over", () => {
     });
     await vi.waitFor(() => expect(manager.getRecord(child)?.settled).toBe(true));
 
-    const handover = manager.beginDrain([], undefined);
+    const handover = manager.beginDrain([]);
     const events: HandoverEvent[] = [];
     handover.attach((event) => events.push(event));
 
@@ -543,7 +450,7 @@ describe("AgentManager hand-over", () => {
       new AgentManager(undefined, undefined, (record) => {
         if (!resuming) return;
         const settled = record.settled;
-        const moved = manager.beginDrain([], undefined).idleItems().map((item) => item.dto.id);
+        const moved = manager.beginDrain([]).idleItems().map((item) => item.dto.id);
         seen = { settled, moved };
       }),
     );
@@ -567,7 +474,7 @@ describe("AgentManager hand-over", () => {
     const manager: AgentManager = track(
       new AgentManager(undefined, undefined, () => {
         if (!resuming) return;
-        moved = manager.beginDrain([], undefined).idleItems().map((item) => item.dto.id);
+        moved = manager.beginDrain([]).idleItems().map((item) => item.dto.id);
       }),
     );
     hostedRunOnce("parent");
@@ -597,7 +504,7 @@ describe("AgentManager hand-over", () => {
     const clear = vi.spyOn(globalThis, "clearInterval");
     const finish = controlledRun("busy");
     const running = manager.spawn(mockPi, mockCtx, "general-purpose", "busy", { description: "busy" });
-    manager.beginDrain([], undefined);
+    manager.beginDrain([]);
 
     expect(clear).not.toHaveBeenCalledWith(cleanup);
     finish();
@@ -607,7 +514,7 @@ describe("AgentManager hand-over", () => {
 
   it("stops the old manager's cleanup interval at the drain when it holds nothing", () => {
     const clear = vi.spyOn(globalThis, "clearInterval");
-    track(new AgentManager()).beginDrain([], undefined);
+    track(new AgentManager()).beginDrain([]);
 
     expect(clear).toHaveBeenCalledTimes(1);
   });
@@ -619,7 +526,7 @@ describe("AgentManager hand-over", () => {
     const queued = manager.spawn(mockPi, mockCtx, "general-purpose", "later", { description: "later", signal: new AbortController().signal });
     expect(manager.getRecord(queued)?.status).toBe("queued");
 
-    const taken = manager.beginDrain([], undefined).take();
+    const taken = manager.beginDrain([]).take();
 
     expect(taken.queued.map((spec) => spec.id)).toEqual([queued]);
     expect(taken.queued[0]).toMatchObject({ type: "general-purpose", prompt: "later" });
@@ -639,7 +546,7 @@ describe("AgentManager hand-over", () => {
     const child = manager.spawn(mockPi, mockCtx, "general-purpose", "child", { description: "child", parentAgentId: parent });
     expect(manager.getRecord(child)?.status).toBe("queued");
 
-    const handover = manager.beginDrain([], undefined);
+    const handover = manager.beginDrain([]);
 
     expect(handover.take().queued).toEqual([]);
     expect(manager.getRecord(child)?.status).toBe("running");
@@ -654,7 +561,7 @@ describe("AgentManager hand-over", () => {
     const manager = track(new AgentManager(onComplete));
     const finish = controlledRun("busy");
     const running = manager.spawn(mockPi, mockCtx, "general-purpose", "busy", { description: "busy" });
-    const handover = manager.beginDrain([], undefined);
+    const handover = manager.beginDrain([]);
     // The draining pool reports no count at once; the run's slot stays in the hand-over until the run settles.
     expect(handover.draining.runningCount()).toBe(0);
     expect(handover.slotHolders.has(running)).toBe(true);
@@ -673,7 +580,7 @@ describe("AgentManager hand-over", () => {
     const old = track(new AgentManager(undefined, 1));
     const finish = controlledRun("busy");
     old.spawn(mockPi, mockCtx, "general-purpose", "busy", { description: "busy" });
-    const handover = old.beginDrain([], undefined);
+    const handover = old.beginDrain([]);
 
     // The reload path adopts the draining runs' slots on the new root, then sets the pools (src/index.ts).
     const next = track(new AgentManager(undefined, 1));
@@ -710,7 +617,7 @@ describe("AgentManager hand-over", () => {
     vi.mocked(runAgent).mockResolvedValueOnce(finishedRun("idle"));
     const idle = old.spawn(mockPi, mockCtx, "general-purpose", "idle", { description: "idle" });
     await vi.waitFor(() => expect(old.getRecord(idle)?.settled).toBe(true));
-    const [item] = old.beginDrain([], undefined).idleItems();
+    const [item] = old.beginDrain([]).idleItems();
 
     const onComplete = vi.fn();
     const next = track(new AgentManager(onComplete));
@@ -773,7 +680,7 @@ describe("AgentManager hand-over", () => {
     const old = track(new AgentManager());
     const finish = controlledRun("busy");
     const busy = old.spawn(mockPi, mockCtx, "general-purpose", "busy", { description: "busy" });
-    const handover = old.beginDrain([], undefined);
+    const handover = old.beginDrain([]);
 
     const next = track(new AgentManager());
     next.setDrainingPools([handover.draining]);
@@ -789,7 +696,7 @@ describe("AgentManager hand-over", () => {
     const old = track(new AgentManager());
     const finish = controlledRun("busy");
     const busy = old.spawn(mockPi, mockCtx, "general-purpose", "busy", { description: "busy" });
-    const handover = old.beginDrain([], undefined);
+    const handover = old.beginDrain([]);
 
     const next = track(new AgentManager());
     next.setDrainingPools([handover.draining]);
@@ -803,11 +710,11 @@ describe("AgentManager hand-over", () => {
     const first = track(new AgentManager());
     const finish = controlledRun("busy");
     const busy = first.spawn(mockPi, mockCtx, "general-purpose", "busy", { description: "busy" });
-    const firstHandover = first.beginDrain([], undefined);
+    const firstHandover = first.beginDrain([]);
 
     const second = track(new AgentManager());
     second.setDrainingPools([firstHandover.draining]);
-    const secondHandover = second.beginDrain([], undefined);
+    const secondHandover = second.beginDrain([]);
 
     const third = track(new AgentManager());
     third.setDrainingPools([firstHandover.draining, secondHandover.draining]);
@@ -839,7 +746,7 @@ describe("AgentManager hand-over", () => {
       description: "child",
       parentAgentId: parent,
     });
-    const firstHandover = first.beginDrain([], undefined);
+    const firstHandover = first.beginDrain([]);
     const events: HandoverEvent[] = [];
     firstHandover.attach((event) => events.push(event));
     finish();
@@ -852,7 +759,7 @@ describe("AgentManager hand-over", () => {
     const second = track(new AgentManager(reannounced));
     second.adopt(items[0], true);
     second.adopt(items[1], false);
-    const idle = second.beginDrain([], undefined).idleItems();
+    const idle = second.beginDrain([]).idleItems();
     expect(idle.map((item) => item.dto.id)).toEqual([parent, child]);
 
     const third = track(new AgentManager(reannounced));
@@ -868,7 +775,7 @@ describe("AgentManager hand-over", () => {
     await vi.waitFor(() => expect(first.getRecord(idle)?.settled).toBe(true));
     expect(announced).toHaveBeenCalledTimes(1);
 
-    const [item] = first.beginDrain([], undefined).idleItems();
+    const [item] = first.beginDrain([]).idleItems();
     const reannounced = vi.fn();
     const next = track(new AgentManager(reannounced));
     next.adopt(item, false);
@@ -879,12 +786,11 @@ describe("AgentManager hand-over", () => {
     await vi.waitFor(() => expect(reannounced).toHaveBeenCalledTimes(1));
   });
 
-  it("pools a draining run's spend exactly once across the hand-over: read, replay, settle, bind", async () => {
-    // The whole reload chain in one test, because no single link makes it
-    // exactly-once: the old activation's reads (each one advancing its baseline),
-    // the `usage` events its draining run emits, the settle read's baseline
-    // travelling in the settled DTO, and the successor's later bind seeing a zero
-    // delta. Drop any one and the pool total stops matching the file.
+  it("books a draining run's spend exactly once across the hand-over: read, replay, settle, bind", async () => {
+    // The whole reload chain in one test, because no single link makes it exactly-once: the old
+    // activation's reads (each one advancing its baseline), the `usage` events its draining run
+    // emits, the settle read's baseline travelling in the settled DTO, and the successor's later
+    // bind seeing a zero delta. Drop any one and the booked total stops matching the file.
     const oldPool: LifetimeUsage = { input: 0, output: 0, cacheWrite: 0 };
     const newPool: LifetimeUsage = { input: 0, output: 0, cacheWrite: 0 };
     const first = track(new AgentManager(undefined, undefined, undefined, undefined, (_r, u) => addUsage(oldPool, u)));
@@ -908,21 +814,19 @@ describe("AgentManager hand-over", () => {
     hook();
     expect(oldPool).toMatchObject({ input: 100, output: 50 });
 
-    const handover = first.beginDrain([], { ...oldPool });
+    const handover = first.beginDrain([]);
     const second = track(new AgentManager(undefined, undefined, undefined, undefined, (_r, u) => addUsage(newPool, u)));
     const settled: HandoverItem[] = [];
     handover.attach((event) => {
       if (event.kind === "usage") second.replayUsage(fromDto(event.dto), event.usage);
       else if (event.kind === "settled") settled.push(...event.items);
     });
-    const carried = takeUnreportedOf(handover);
-    if (carried) addUsage(newPool, carried);
 
     // (2) The draining run reads again and its delta replays to the adopter.
     Object.assign(stats, { input: 200, output: 100 });
     hook();
-    // The carried 100/50 plus this replay's 100/50.
-    expect(newPool).toMatchObject({ input: 200, output: 100 });
+    // The replay's 100/50, booked once by the adopter. The pre-reload 100/50 stayed with the old activation.
+    expect(newPool).toMatchObject({ input: 100, output: 50 });
 
     // (3) Its tail lands in the settle read, and that baseline is what the settled DTO carries.
     Object.assign(stats, { input: 300, output: 150 });
@@ -936,9 +840,10 @@ describe("AgentManager hand-over", () => {
     vi.mocked(createChildSession).mockResolvedValueOnce(fakeSession(stats));
     await second.restoreSession(id);
 
-    // The file holds 300/150, the pool holds exactly that, and the record's own lifetime is it too.
-    const pooled = { input: newPool.input, output: newPool.output };
-    expect(pooled).toEqual({ input: 300, output: 150 });
+    // The file holds 300/150, the two activations booked exactly that between them, and the record's own
+    // lifetime is it too.
+    const booked = { input: oldPool.input + newPool.input, output: oldPool.output + newPool.output };
+    expect(booked).toEqual({ input: 300, output: 150 });
     expect(second.getRecord(id)!.lifetimeUsage).toMatchObject({ input: 300, output: 150 });
   });
 });
