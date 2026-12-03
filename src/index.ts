@@ -3587,6 +3587,8 @@ ${systemPrompt}
 
   /** The foreign-editor warning, once per activation. */
   let editorOwnerWarned = false;
+  /** Every main-session apply goes through here: the session_start restore, `/agent`, the picker and ctrl+space. */
+  const mainApplies = new ApplyQueue();
 
   /**
    * Root session_start: back to `default`, then the labelled editor
@@ -3625,13 +3627,13 @@ ${systemPrompt}
       profile.name = type;
       return;
     }
-    const outcome = await profile.apply(type, { restore: true });
-    for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
-    if (!outcome.ok) ctx.ui.notify(`Agent profile ${toSingleLine(type)} not restored: ${outcome.reason}`, "warning");
+    // Queued like any apply: a ctrl+space pressed while the restore awaits setModel cycles from the restored profile.
+    await mainApplies.run(async () => {
+      const outcome = await profile.apply(type, { restore: true });
+      for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
+      if (!outcome.ok) ctx.ui.notify(`Agent profile ${toSingleLine(type)} not restored: ${outcome.reason}`, "warning");
+    });
   }
-
-  /** Every main-session apply goes through here: `/agent`, the picker and ctrl+space. */
-  const mainApplies = new ApplyQueue();
 
   /** Apply a profile to the main session and say what happened. Callers queue it on `mainApplies`. */
   async function applyMainProfile(profile: MainProfile, ctx: ExtensionContext, type: string): Promise<boolean> {

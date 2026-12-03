@@ -273,6 +273,26 @@ describe("agent profile wiring (#265)", () => {
     expect(t.ui.notify).not.toHaveBeenCalledWith(expect.anything(), "error");
   });
 
+  it("a ctrl+space during the session_start restore queues behind it and cycles from the restored profile", async () => {
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ disableDefaultAgents: true }));
+    writeFileSync(join(cwd, ".pi", "agents", "low.md"), "---\ndescription: low\nthinking: low\n---\nbody");
+    const t = setup({ entries: [{ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type: "fast" } }] });
+    // The restore must write the model (the session is on base), and that write takes a while.
+    const setModel = t.pi.setModel.getMockImplementation();
+    t.pi.setModel.mockImplementation(async (model: typeof BASE) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return setModel?.(model);
+    });
+    const starting = t.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    const pressed = t.shortcuts.get("ctrl+space").handler(t.ctx);
+    await Promise.all([starting, pressed]);
+    const picks = t.pi.appendEntry.mock.calls.filter((call: unknown[]) => call[0] === PROFILE_ENTRY_TYPE).map((call: unknown[]) => call[1]);
+    // Unqueued, the press would read default and land on fast again; queued, it steps past fast.
+    expect(picks).toHaveLength(1);
+    expect(picks[0]).not.toEqual({ type: "fast" });
+  });
+
   it("ctrl+space steps past a refused default instead of sticking on it", async () => {
     const t = setup({ settings: {} });
     await t.start();

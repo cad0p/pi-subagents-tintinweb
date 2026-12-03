@@ -610,9 +610,12 @@ export class NativeTranscriptView {
       return "refused";
     }
     if (this.state) this.close("switch");
-    // A record that left the manager takes its draft with it: re-adding the id starts empty.
+    // A record that left the manager takes its draft and its profile-apply queue with it: re-adding the id starts empty.
     for (const draftId of this.drafts.keys()) {
       if (this.options.manager.getRecord(draftId) === undefined) this.drafts.delete(draftId);
+    }
+    for (const queueId of this.profileApplies.keys()) {
+      if (this.options.manager.getRecord(queueId) === undefined) this.profileApplies.delete(queueId);
     }
 
     // Read after the close: while a view is open the host container is detached, so its index is
