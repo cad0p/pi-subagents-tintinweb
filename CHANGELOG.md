@@ -34,6 +34,7 @@ All notable changes to this project will be documented in this file.
 - *(fleet)* Shift+arrows navigate FleetView with a draft, configurable fleetKeys, one draft per child (closes #254) ([#256](https://github.com/cad0p/pi-subagents-tintinweb/pull/256))
 - *(view)* Model and thinking act on the shown child (closes #258) ([#259](https://github.com/cad0p/pi-subagents-tintinweb/pull/259))
 - *(usage)* Record subagent spend with pi.appendUsage() (closes #272) ([#275](https://github.com/cad0p/pi-subagents-tintinweb/pull/275))
+- *(agent)* Run the main session and a shown subagent as an agent profile (closes #265) ([#266](https://github.com/cad0p/pi-subagents-tintinweb/pull/266))
 
 ### 🐛 Bug Fixes
 
