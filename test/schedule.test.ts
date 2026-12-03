@@ -532,6 +532,37 @@ describe("SubagentScheduler — fire path", () => {
     expect(optsArg.bypassQueue).toBe(true);
   });
 
+  it("fires an unpinned job without the session model", () => {
+    // The scheduler used to be able to ride the live session model by omission.
+    // `undefined` is the meaningful value here: resolveChildSettings reads it as
+    // "unpinned" and applies pi's settings-default chain instead.
+    ctx.model = { provider: "live", id: "parent-model" };
+    scheduler.addJob({
+      name: "unpinned-model", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(manager.spawn.mock.calls[0][4].model).toBeUndefined();
+  });
+
+  it("resolves a pinned job model at fire time", () => {
+    const pinned = { provider: "acme", id: "pinned", name: "Pinned" };
+    ctx.modelRegistry = {
+      find: (provider: string, id: string) => provider === pinned.provider && id === pinned.id ? pinned : undefined,
+      getAll: () => [pinned],
+      getAvailable: () => [pinned],
+    };
+    scheduler.addJob({
+      name: "pinned-model", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "acme/pinned",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn.mock.calls[0][4].model).toBe(pinned);
+  });
+
   it("disabled jobs do not fire", () => {
     const job = scheduler.addJob({
       name: "off", description: "x", schedule: "1s",

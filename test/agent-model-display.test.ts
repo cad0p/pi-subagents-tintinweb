@@ -43,7 +43,7 @@ import { runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
-import { buildInvocationTags, type Theme } from "../src/ui/agent-display.js";
+import { agentModelLabel, buildInvocationTags, type Theme } from "../src/ui/agent-display.js";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.js";
 import { MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
 
@@ -285,6 +285,29 @@ describe("the read-back reaching the surfaces", () => {
     record.invocation = { ...record.invocation, requestedThinking: "max" };
 
     expect(buildInvocationTags(record.invocation).tags).toContain("thinking: low (asked max)");
+  });
+});
+
+describe("the /agents model label", () => {
+  const available = { provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5" };
+  const registry = {
+    find: (provider: string, id: string) => provider === available.provider && id === available.id ? available : undefined,
+    getAll: () => [available],
+    getAvailable: () => [available],
+  };
+
+  it("names pi's settings default for an unpinned agent, synchronously", () => {
+    // The menu cannot run the async scope pivot; the honest static label is the
+    // rule itself, not a guess at which model will win it.
+    expect(agentModelLabel(undefined, registry)).toBe("settings default");
+  });
+
+  it("names the settings-default chain for an unavailable pin", () => {
+    expect(agentModelLabel("missing/no-such-model", registry)).toBe("no-such-model (unavailable, fallback: settings default)");
+  });
+
+  it("keeps a resolvable pin's label unchanged", () => {
+    expect(agentModelLabel("anthropic/claude-haiku-4-5", registry)).toBe("claude-haiku-4-5");
   });
 });
 

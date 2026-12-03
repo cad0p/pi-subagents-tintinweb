@@ -190,7 +190,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       const invocation = resolveAgentInvocationConfig(config, params, {
         worktreeAllowed: isWorktreeIsolationEnabled(),
       });
-      let model = ctx.model;
+      let model: Model<any> | undefined;
       if (invocation.modelInput) {
         const resolvedModel = resolveModel(invocation.modelInput, ctx.modelRegistry);
         if (typeof resolvedModel !== "string") model = resolvedModel;
@@ -258,7 +258,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // that session's cwd/sessionManager/modelRegistry, so this is the CHILD's
       // context. Capturing one earlier would silently give a grandchild the
       // wrong worktree base, the wrong conversation under inherit_context, and
-      // the wrong inherited model.
+      // the wrong config root.
       //
       // spawn() throws on strict worktree-isolation failure and cwd validation —
       // report it as a tool error, like the top-level Agent tool does, instead

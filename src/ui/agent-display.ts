@@ -3,6 +3,7 @@
  */
 
 import { getConfig } from "../agent-types.js";
+import { type ModelRegistry, resolveModel } from "../model-resolver.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
 import type { AgentInvocation, AgentRecord, SubagentType } from "../types.js";
 import { type LifetimeUsage, type SessionLike } from "../usage.js";
@@ -71,6 +72,35 @@ export interface AgentDetails {
 }
 
 // ---- Formatting helpers ----
+
+/** Derive a short model label from a model string. */
+export function shortModelLabel(model: string): string {
+  // Strip provider prefix (e.g. "anthropic/claude-sonnet-4-6" → "claude-sonnet-4-6")
+  const name = model.includes("/") ? model.split("/").pop()! : model;
+  // Strip trailing date suffix (e.g. "claude-haiku-4-5-20251001" → "claude-haiku-4-5")
+  return name.replace(/-\d{8}$/, "");
+}
+
+/**
+ * The `/agents` model-column label for an agent frontmatter pin. An unpinned
+ * agent is deliberately static — the real settings default is resolved
+ * asynchronously at spawn — while an unresolvable pin names the chain it now
+ * falls into rather than pretending the pin runs.
+ */
+export function agentModelLabel(model: string | undefined, registry?: ModelRegistry): string {
+  if (!model) return "settings default";
+  const label = shortModelLabel(model);
+  if (!registry) return label;
+  const resolved = resolveModel(model, registry);
+  if (typeof resolved === "string") return `${label} (unavailable, fallback: settings default)`;
+  // Surface what it actually resolved to when that differs from the config —
+  // e.g. a provider fallback or a looser version pin. Cosmetic separator/date
+  // differences are normalized away so an effectively-identical match stays quiet.
+  const resolvedFull = `${resolved.provider}/${resolved.id}`;
+  const norm = (s: string) => s.toLowerCase().replace(/\./g, "-").replace(/-\d{8}$/, "");
+  if (norm(model) === norm(resolvedFull)) return label;
+  return `${label} (→ ${resolvedFull.replace(/-\d{8}$/, "")})`;
+}
 
 /** What a parked child shows instead of its status word: `blocked · <title>`, or undefined when none is parked. */
 export function blockedLabel(record: Pick<AgentRecord, "dialog">): string | undefined {

@@ -137,6 +137,20 @@ describe("nested Agent tool", () => {
     expect(records.get("child-1")!.outputFile).toContain(join("root-session", "tasks", "child-1.output"));
   });
 
+  it("passes no parent model for an unpinned nested spawn", async () => {
+    const parentModel = { provider: "anthropic", id: "allowed", name: "Parent" };
+    const result = await tools()[0].execute(
+      "call-1",
+      { subagent_type: "scout", description: "d", prompt: "p" },
+      undefined,
+      undefined,
+      { ...ctx(), model: parentModel } as never,
+    );
+
+    expect(textOf(result)).toContain("Agent ID: child-1");
+    expect(spawns[0].options.model).toBeUndefined();
+  });
+
   it("blocks at the depth cap", async () => {
     const result = await tools({ depth: 2, maxSubagentDepth: 2 })[0].execute(
       "call-1",
@@ -332,6 +346,7 @@ describe("nested Agent tool", () => {
     // still happens, and the warning rides back where the parent model can see it.
     const result = await run(0, { subagent_type: "pinned", description: "d", prompt: "p" });
     expect(spawns).toHaveLength(1);
+    expect(spawns[0].options.model).toEqual({ provider: "anthropic", id: "blocked" });
     expect(textOf(result)).toContain("out-of-scope model");
 
     // In scope → no warning.

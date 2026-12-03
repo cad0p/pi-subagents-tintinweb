@@ -94,6 +94,22 @@ describe("cross-extension RPC", () => {
       );
     });
 
+    it("does not seed the session model when the caller omits one", async () => {
+      ctx = { session: true, model: { provider: "live", id: "parent-model" } };
+      deps = { events, pi: { events }, getCtx: () => ctx, manager };
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-s1b", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-s1b", type: "general-purpose", prompt: "do stuff",
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(manager.spawn).toHaveBeenCalledWith(
+        deps.pi, ctx, "general-purpose", "do stuff", {},
+      );
+    });
+
     it("passes options through to manager.spawn", async () => {
       registerRpcHandlers(deps);
       const reply = vi.fn();

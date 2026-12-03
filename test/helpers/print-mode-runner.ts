@@ -44,7 +44,7 @@
  * what you register in `beforeRun` and which `subagent_type` the `Agent` call
  * names. See `test/subagents-print-mode-e2e.test.ts` for usage.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -396,6 +396,16 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
   const redirectedAgentDir = process.env.PI_CODING_AGENT_DIR !== agentDir;
   if (redirectedAgentDir) {
     process.env.PI_CODING_AGENT_DIR = agentDir;
+  }
+
+  // Faux runs are hermetic, but unpinned children now resolve pi's settings
+  // defaults. Give this run's isolated agent dir a faux default so no real
+  // provider with ambient credentials can win pi's fallback chain. Seeded per
+  // run rather than in the shared hermetic fixture: unit tests reading settings
+  // defaults must still see an empty pi configuration. A caller that explicitly
+  // disables isolation owns its settings instead.
+  if (!live && isolateGlobals) {
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }));
   }
 
   // --- build the parent host session with the extension loaded ---

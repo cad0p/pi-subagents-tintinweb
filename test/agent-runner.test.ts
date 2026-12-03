@@ -13,6 +13,9 @@ const {
   sessionManagerCreate,
   settingsManagerCreate,
   settingsManagerGetSessionDir,
+  settingsManagerGetEnabledModels,
+  settingsManagerGetDefaultProvider,
+  settingsManagerGetDefaultModel,
 } = vi.hoisted(() => ({
   createAgentSession: vi.fn(),
   defaultResourceLoaderCtor: vi.fn(),
@@ -27,7 +30,16 @@ const {
   sessionManagerInMemory: vi.fn(() => ({ kind: "memory-session-manager" })),
   sessionManagerCreate: vi.fn(() => ({ kind: "persistent-session-manager" })),
   settingsManagerGetSessionDir: vi.fn(() => undefined as string | undefined),
-  settingsManagerCreate: vi.fn(() => ({ kind: "settings-manager", getSessionDir: settingsManagerGetSessionDir })),
+  settingsManagerGetEnabledModels: vi.fn(() => undefined as string[] | undefined),
+  settingsManagerGetDefaultProvider: vi.fn(() => undefined as string | undefined),
+  settingsManagerGetDefaultModel: vi.fn(() => undefined as string | undefined),
+  settingsManagerCreate: vi.fn(() => ({
+    kind: "settings-manager",
+    getSessionDir: settingsManagerGetSessionDir,
+    getEnabledModels: settingsManagerGetEnabledModels,
+    getDefaultProvider: settingsManagerGetDefaultProvider,
+    getDefaultModel: settingsManagerGetDefaultModel,
+  })),
 }));
 
 vi.mock("@earendil-works/pi-coding-agent", async () => ({
@@ -234,6 +246,12 @@ beforeEach(() => {
   ctx.sessionManager.getSessionDir.mockReturnValue("/sessions");
   settingsManagerGetSessionDir.mockReset();
   settingsManagerGetSessionDir.mockReturnValue(undefined);
+  settingsManagerGetEnabledModels.mockReset();
+  settingsManagerGetEnabledModels.mockReturnValue(undefined);
+  settingsManagerGetDefaultProvider.mockReset();
+  settingsManagerGetDefaultProvider.mockReturnValue(undefined);
+  settingsManagerGetDefaultModel.mockReset();
+  settingsManagerGetDefaultModel.mockReturnValue(undefined);
   settingsManagerCreate.mockClear();
   ctx.isProjectTrusted.mockClear();
   resolvedSources.clear();
@@ -277,7 +295,7 @@ describe("agent-runner final output capture", () => {
 
     await runAgent(ctx, "Explore", "Say CONFIGURED", { pi, cwd: "/tmp/worktree" });
 
-    expect(getAgentDir).toHaveBeenCalledTimes(1);
+    expect(getAgentDir).toHaveBeenCalledTimes(2);
     expect(defaultResourceLoaderCtor).toHaveBeenCalledWith(expect.objectContaining({
       cwd: "/tmp/worktree",
       agentDir: "/mock/agent-dir",
@@ -1130,8 +1148,9 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     expect(settingsManagerCreate).toHaveBeenCalledWith("/tmp", "/mock/agent-dir", { projectTrusted: false });
-    // One manager for both, so the loader and the session agree on what loads.
-    const settingsManager = settingsManagerCreate.mock.results[0].value;
+    // The first manager is the throwaway settings-default reader; the second
+    // is the child session's own, shared by loader and session so they agree.
+    const settingsManager = settingsManagerCreate.mock.results[1].value;
     expect(lastLoaderOpts().settingsManager).toBe(settingsManager);
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ settingsManager }));
   });
@@ -1146,7 +1165,7 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", configCwd: "/project" });
 
-    expect(settingsManagerCreate).toHaveBeenCalledTimes(2);
+    expect(settingsManagerCreate).toHaveBeenCalledTimes(3);
     for (const call of settingsManagerCreate.mock.calls) {
       expect(call).toEqual(["/project", "/mock/agent-dir", { projectTrusted: true }]);
     }
@@ -1164,7 +1183,7 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, cwd: "/worktree", configCwd: "/worktree" });
 
-    expect(settingsManagerCreate).toHaveBeenCalledTimes(1);
+    expect(settingsManagerCreate).toHaveBeenCalledTimes(2);
   });
 
   it("mirrors --no-mcp and --no-extensions into the child loader", async () => {
@@ -2340,27 +2359,23 @@ describe("resolveScopedModels", () => {
     };
   }
 
-  const parent: ScopedModel[] = [
-    { model: { provider: "acme", id: "m1" } as any },
-    { model: { provider: "acme", id: "m2" } as any },
-  ];
+  const models = [{ provider: "acme", id: "m1", name: "m1" }, { provider: "acme", id: "m2", name: "m2" }];
+  const settingsPatterns = ["acme/m1", "acme/m2"];
 
-  it("undefined/true inherit the parent scope as a copy", async () => {
-    const viaUndefined = await resolveScopedModels(undefined, parent, makeRegistry([]));
-    const viaTrue = await resolveScopedModels(true, parent, makeRegistry([]));
+  it("undefined/true resolve the settings scope", async () => {
+    const viaUndefined = await resolveScopedModels(undefined, settingsPatterns, makeRegistry(models));
+    const viaTrue = await resolveScopedModels(true, settingsPatterns, makeRegistry(models));
 
-    expect(viaUndefined).toEqual(parent);
-    expect(viaTrue).toEqual(parent);
-    expect(viaUndefined).not.toBe(parent);
-    expect(viaTrue).not.toBe(parent);
+    expect(viaUndefined.map((e) => `${e.model.provider}/${e.model.id}`)).toEqual(["acme/m1", "acme/m2"]);
+    expect(viaTrue.map((e) => `${e.model.provider}/${e.model.id}`)).toEqual(["acme/m1", "acme/m2"]);
   });
 
-  it("treats a missing parent scope as empty", async () => {
-    expect(await resolveScopedModels(undefined, undefined, makeRegistry([]))).toEqual([]);
+  it("treats a missing settings scope as empty", async () => {
+    expect(await resolveScopedModels(undefined, undefined, makeRegistry(models))).toEqual([]);
   });
 
-  it("false gives an empty scope even when the parent has one", async () => {
-    expect(await resolveScopedModels(false, parent, makeRegistry([]))).toEqual([]);
+  it("false gives an empty scope even when settings have one", async () => {
+    expect(await resolveScopedModels(false, settingsPatterns, makeRegistry(models))).toEqual([]);
   });
 
   it("resolves an explicit list in order, deduplicating, and warns on unresolved entries", async () => {
@@ -2369,7 +2384,7 @@ describe("resolveScopedModels", () => {
 
     const resolved = await resolveScopedModels(
       ["acme/m2", "acme/m1", "acme/m2", "missing/model"],
-      parent,
+      ["acme/unused"],
       makeRegistry(models),
       warn,
     );
@@ -2385,7 +2400,7 @@ describe("resolveScopedModels", () => {
 
     // getAll() would admit unauthenticated models and silently break pi's
     // available-only filtering, so the absence must fail into the catch.
-    expect(await resolveScopedModels(["acme/m1"], parent, noAvailability as any, warn)).toEqual([]);
+    expect(await resolveScopedModels(["acme/m1"], undefined, noAvailability as any, warn)).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain("availability list");
   });
@@ -2399,8 +2414,8 @@ describe("resolveScopedModels", () => {
       },
     };
 
-    expect(await resolveScopedModels(["acme/m1"], parent, broken, warn)).toEqual([]);
-    // Fail closed, like an entry that matches nothing — never the parent's scope.
+    expect(await resolveScopedModels(["acme/m1"], undefined, broken, warn)).toEqual([]);
+    // Fail closed, like an entry that matches nothing.
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain("credential store unavailable");
   });
@@ -2544,19 +2559,32 @@ describe("agent-runner model scope", () => {
     { model: { provider: "acme", id: "m2" } as any },
   ];
 
-  it("inherits the parent session's scoped models by default", async () => {
+  it("resolves the settings scope by default, never the parent session scope", async () => {
     const { session } = createSession("SCOPED");
     createAgentSession.mockResolvedValue({ session });
-    const context = { ...ctx, scopedModels: parentScoped };
+    const models = [{ provider: "acme", id: "m1", name: "m1" }, { provider: "acme", id: "m2", name: "m2" }];
+    settingsManagerGetEnabledModels.mockReturnValue(["acme/m1:high", "acme/m2"]);
+    const context = {
+      ...ctx,
+      scopedModels: parentScoped,
+      modelRegistry: {
+        find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+        getAll: () => models,
+        getAvailable: () => models,
+      },
+    };
 
     await runAgent(context, "Explore", "go", { pi });
 
-    const passed = createAgentSession.mock.calls[0][0].scopedModels;
-    expect(passed).toEqual(parentScoped);
-    expect(passed).not.toBe(parentScoped); // a copy, not the parent's array
+    const passed = createAgentSession.mock.calls[0][0].scopedModels as ScopedModel[];
+    expect(passed.map((e) => `${e.model.provider}/${e.model.id}:${e.thinkingLevel ?? "none"}`)).toEqual([
+      "acme/m1:high",
+      "acme/m2:none",
+    ]);
+    expect(passed).not.toEqual(parentScoped);
   });
 
-  it("passes an explicit scoped_models list instead of the parent scope", async () => {
+  it("passes an explicit scoped_models list instead of the settings scope", async () => {
     const { session } = createSession("EXPLICIT");
     createAgentSession.mockResolvedValue({ session });
     const models = [{ provider: "acme", id: "m1", name: "m1" }, { provider: "acme", id: "m2", name: "m2" }];
@@ -2588,7 +2616,7 @@ describe("agent-runner model scope", () => {
     expect(createAgentSession.mock.calls[0][0].scopedModels).toEqual([]);
   });
 
-  it("scoped_models: none gives the child an empty scope, parent scope or not", async () => {
+  it("scoped_models: none gives the child an empty scope, settings scope or not", async () => {
     const { session } = createSession("NONE-PARENT");
     createAgentSession.mockResolvedValue({ session });
     const context = { ...ctx, scopedModels: parentScoped };
