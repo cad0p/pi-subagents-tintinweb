@@ -3,6 +3,7 @@ import type { ScopedModel } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import {
   CUSTOM_PROFILE,
+  configPins,
   DEFAULT_PROFILE,
   type DefaultSettings,
   latestProfileEntry,
@@ -83,10 +84,21 @@ describe("withinProfile", () => {
     expect(withinProfile({ model: A }, { model: C, thinking: "high", scope: [] })).toBe(false);
   });
 
-  it("keeps any scope entry, at its suffix level when it has one", () => {
-    expect(withinProfile({ model: C }, { model: A, thinking: "minimal", scope })).toBe(true);
-    expect(withinProfile({ model: C }, { model: B, thinking: "low", scope })).toBe(true);
-    expect(withinProfile({ model: C }, { model: B, thinking: "high", scope })).toBe(false);
+  it("keeps any scope entry, at its suffix level when it has one, when the profile owns the scope", () => {
+    expect(withinProfile({ model: C, scope: true }, { model: A, thinking: "minimal", scope })).toBe(true);
+    expect(withinProfile({ model: C, scope: true }, { model: B, thinking: "low", scope })).toBe(true);
+    expect(withinProfile({ model: C, scope: true }, { model: B, thinking: "high", scope })).toBe(false);
+  });
+
+  it("ignores a live scope the profile does not own: ctrl+p onto it leaves the profile", () => {
+    // default (scope A, B) -> /agent escalation (pins C, no scope) -> ctrl+p onto A.
+    const escalation = configPins(config({ model: "q/c", thinking: "high" }), registry);
+    expect(escalation.scope).toBe(false);
+    expect(withinProfile(escalation, { model: C, thinking: "high", scope })).toBe(true);
+    expect(withinProfile(escalation, { model: A, thinking: "high", scope })).toBe(false);
+    expect(configPins(config({ scopedModels: false }), registry).scope).toBe(true);
+    expect(configPins(config({ scopedModels: ["p/a"] }), registry).scope).toBe(true);
+    expect(configPins(config({ scopedModels: true }), registry).scope).toBe(false);
   });
 
   it("does not constrain what the profile does not pin; a pinned model that no longer resolves matches nothing", () => {

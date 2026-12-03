@@ -98,19 +98,26 @@ export async function resolveProfileSpec(
 export interface ProfilePins {
   model?: Model<any> | null;
   thinking?: EffectiveThinkingLevel;
+  /**
+   * The profile owns the session's scope (`scoped_models: false` or a list, and always `default`),
+   * so a model reached through it is inside the profile. False when the profile leaves the scope
+   * alone: the live scope is then someone else's, and cycling onto it leaves the profile.
+   */
+  scope?: boolean;
 }
 
 /**
  * Whether `state` is inside what the pins allow: the pinned model at the pinned level (each clamped
- * as pi clamps), or any entry of the session's scope — at its `:thinking` suffix when it has one,
- * at any level when it does not. A field the profile does not pin does not constrain.
+ * as pi clamps), or — only when the profile owns the scope — any entry of the session's scope, at
+ * its `:thinking` suffix when it has one, at any level when it does not. A field the profile does
+ * not pin does not constrain.
  */
 export function withinProfile(pins: ProfilePins, state: ProfileState): boolean {
   const { model, thinking, scope } = state;
   const modelOk = pins.model === undefined || (pins.model !== null && modelsAreEqual(pins.model, model));
   const thinkingOk = !pins.thinking || !model || clampThinkingLevel(model, pins.thinking) === thinking;
   if (modelOk && thinkingOk) return true;
-  if (!model) return false;
+  if (!model || !pins.scope) return false;
   return scope.some((entry) => modelsAreEqual(entry.model, model)
     && (!entry.thinkingLevel || clampThinkingLevel(model, entry.thinkingLevel) === thinking));
 }
@@ -119,7 +126,7 @@ export function withinProfile(pins: ProfilePins, state: ProfileState): boolean {
 export function configPins(config: AgentConfig | undefined, registry: Pick<ModelRegistry, "find">): ProfilePins {
   if (!config) return {};
   const model = config.model ? (findConfiguredModel(registry, config.model) ?? null) : undefined;
-  return { model, thinking: config.thinking };
+  return { model, thinking: config.thinking, scope: config.scopedModels === false || Array.isArray(config.scopedModels) };
 }
 
 /** Entry-wise equality: the same models, in order, with the same `:thinking` suffixes. */
@@ -211,7 +218,7 @@ export class MainProfile {
     const configured = settingsDefaultModel(this.host.settings());
     // `default` pins the settings model (pi's switch rule picks its level, so the level is free).
     const pins = this.name === DEFAULT_PROFILE
-      ? { model: configured ? (findConfiguredModel(registry, configured) ?? null) : undefined }
+      ? { model: configured ? (findConfiguredModel(registry, configured) ?? null) : undefined, scope: true }
       : configPins(this.host.config(this.name), registry);
     return withinProfile(pins, state) ? this.name : CUSTOM_PROFILE;
   }

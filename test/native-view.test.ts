@@ -2806,6 +2806,33 @@ describe("child view agent profile (#265)", () => {
     expect(topRule(h)).toContain(" Explore ──");
   });
 
+  it("a profile that pins no scope does not own the child's live scope: ctrl+p onto it reads (custom)", async () => {
+    const child = live();
+    child.scopedModels = [{ model: base }, { model: other }];
+    const h = harness({ child, record: { childSettings: settings() }, profiles });
+    h.openChild();
+    h.im.editor.onSubmit?.("/agent Plain");
+    await tick();
+    expect(h.record.invocation?.profile).toBe("Plain");
+    child.thinkingLevel = "low";
+    expect(topRule(h)).toContain(" Plain ──");
+    // Plain pins only thinking, so the model is free: the label stays.
+    child.model = other;
+    expect(topRule(h)).toContain(" Plain ──");
+    // general-purpose pins nothing; Explore pins model + scope. A profile pinning a model but no
+    // scope is the escalation case: the scope entry it did not set does not keep the label.
+    configs.Pinned = { name: "Pinned", description: "pinned", extensions: true, skills: true, model: "anthropic/fast" };
+    try {
+      h.im.editor.onSubmit?.("/agent Pinned");
+      await tick();
+      expect(topRule(h)).toContain(" Pinned ──");
+      child.model = other; // in the live scope, which Pinned does not own
+      expect(topRule(h)).toContain(" (custom) ──");
+    } finally {
+      delete configs.Pinned;
+    }
+  });
+
   it("ctrl+space cycles the shown child's profile in registry order", async () => {
     const child = live();
     const h = harness({ child, record: { childSettings: settings() }, profiles });
