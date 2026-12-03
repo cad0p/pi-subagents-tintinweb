@@ -3618,7 +3618,7 @@ ${systemPrompt}
     if (typeof saved !== "string") return;
     const type = resolveEnabledType(saved);
     if (!type) {
-      ctx.ui.notify(`Agent profile ${saved} is not an enabled agent type; this session stays on default`, "warning");
+      ctx.ui.notify(`Agent profile ${toSingleLine(saved)} is not an enabled agent type; this session stays on default`, "warning");
       return;
     }
     if (reason === "reload") {
@@ -3627,7 +3627,7 @@ ${systemPrompt}
     }
     const outcome = await profile.apply(type, { restore: true });
     for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
-    if (!outcome.ok) ctx.ui.notify(`Agent profile ${type} not restored: ${outcome.reason}`, "warning");
+    if (!outcome.ok) ctx.ui.notify(`Agent profile ${toSingleLine(type)} not restored: ${outcome.reason}`, "warning");
   }
 
   /** Every main-session apply goes through here: `/agent`, the picker and ctrl+space. */
@@ -3638,7 +3638,7 @@ ${systemPrompt}
     const outcome = await profile.apply(type);
     for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
     if (!outcome.ok) {
-      ctx.ui.notify(`Agent profile ${type}: ${outcome.reason}`, "error");
+      ctx.ui.notify(`Agent profile ${toSingleLine(type)}: ${outcome.reason}`, "error");
       return false;
     }
     ctx.ui.notify(profileSummary(type, profile.state()), "info");
@@ -3656,7 +3656,7 @@ ${systemPrompt}
       description: "Run the main session as an agent profile (model, thinking, scoped_models)",
       getArgumentCompletions: (prefix) => {
         const lower = prefix.trim().toLowerCase();
-        const items = [DEFAULT_PROFILE, ...getAvailableTypes()].filter((name) => name.toLowerCase().startsWith(lower)).map((name) => ({ value: name, label: name }));
+        const items = [DEFAULT_PROFILE, ...getAvailableTypes()].filter((name) => name.toLowerCase().startsWith(lower)).map((name) => ({ value: name, label: toSingleLine(name) }));
         return items.length ? items : null;
       },
       handler: async (args, ctx) => {

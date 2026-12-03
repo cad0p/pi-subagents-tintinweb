@@ -200,6 +200,21 @@ describe("agent profile wiring (#265)", () => {
     expect(unscoped.label()).toBe("(custom)");
   });
 
+  // The ESC/CSI case of profile-editor.test.ts, on the notices and completion labels index.ts builds.
+  it("sanitizes a hostile type name in a notice and a completion label; the completion value stays raw", async () => {
+    const hostile = "ev\x1b[31mil\nname";
+    writeFileSync(join(cwd, ".pi", "agents", `${hostile}.md`), "---\ndescription: hostile\nthinking: low\n---\nbody");
+    const t = setup({ entries: [{ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type: "gone\x1b[2J\nx" } }] });
+    await t.start();
+    const notice = t.ui.notify.mock.calls.map((call: unknown[]) => String(call[0])).find((text: string) => text.startsWith("Agent profile gone"));
+    expect(notice).toBeDefined();
+    expect(notice).not.toMatch(/[\x00-\x1f\x7f]/);
+    const items = t.commands.get("agent").getArgumentCompletions("ev") as { value: string; label: string }[];
+    expect(items).toHaveLength(1);
+    expect(items[0].value).toBe(hostile);
+    expect(items[0].label).not.toMatch(/[\x00-\x1f\x7f]/);
+  });
+
   it("a child activation registers neither", () => {
     const child = makePi();
     runInChildSessionContext(() => subagentsExtension(child.pi));

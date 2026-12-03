@@ -86,7 +86,7 @@ export async function resolveProfileSpec(
   const spec: ProfileSpec = {};
   if (config.model) {
     const model = findConfiguredModel(registry, config.model);
-    if (!model) return { refusal: `model ${config.model} is not in the model registry` };
+    if (!model) return { refusal: `model ${toSingleLine(config.model)} is not in the model registry` };
     spec.model = model;
   }
   if (config.thinking) spec.thinking = config.thinking;
@@ -186,7 +186,7 @@ export async function resolveDefaultSpec(
   const configured = settingsDefaultModel(settings);
   if (!configured) return { refusal: "settings name no defaultProvider/defaultModel" };
   const model = findConfiguredModel(registry, configured);
-  if (!model) return { refusal: `default model ${configured} is not in the model registry` };
+  if (!model) return { refusal: `default model ${toSingleLine(configured)} is not in the model registry` };
   const patterns = settings.enabledModels ?? [];
   const scope = patterns.length ? await resolveScopedModels(patterns, undefined, registry, warn) : [];
   return { spec: { model, scope } };
@@ -268,7 +268,7 @@ export class MainProfile {
       resolved = await resolveDefaultSpec(this.host.settings(), this.host.registry(), warn);
     } else {
       const config = this.host.config(type);
-      if (!config) return refuse(`unknown agent type ${type}`);
+      if (!config) return refuse(`unknown agent type ${toSingleLine(type)}`);
       resolved = await resolveProfileSpec(config, this.host.registry(), warn);
     }
     if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);

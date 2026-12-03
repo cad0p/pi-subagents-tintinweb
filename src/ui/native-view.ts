@@ -1603,7 +1603,7 @@ export class NativeTranscriptView {
       argumentHint: "<type>",
       getArgumentCompletions: (prefix) => {
         const lower = prefix.trim().toLowerCase();
-        const items = profiles.types().filter((type) => type.toLowerCase().startsWith(lower)).map((type) => ({ value: type, label: type }));
+        const items = profiles.types().filter((type) => type.toLowerCase().startsWith(lower)).map((type) => ({ value: type, label: toSingleLine(type) }));
         return items.length ? items : null;
       },
     }];
@@ -1695,7 +1695,7 @@ export class NativeTranscriptView {
     const warnings: string[] = [];
     const resolved = await resolveProfileSpec(config, registry as ModelRegistry, (message) => warnings.push(message));
     const refuse = (reason: string): void => {
-      if (this.canPaint(im, state)) this.notice(im, state, `Agent profile ${type}: ${reason}`);
+      if (this.canPaint(im, state)) this.notice(im, state, `Agent profile ${toSingleLine(type)}: ${reason}`);
     };
     if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
     const spec = resolved.spec;
