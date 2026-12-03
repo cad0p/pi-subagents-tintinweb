@@ -85,6 +85,7 @@ All notable changes to this project will be documented in this file.
 - *(checklist)* Compare session behaviour with pi's main session before calling it a defect (closes #216) ([#225](https://github.com/cad0p/pi-subagents-tintinweb/pull/225))
 - *(checklist)* A configuration change after spawn gets the simplest behaviour (closes #228) ([#229](https://github.com/cad0p/pi-subagents-tintinweb/pull/229))
 - *(checklist)* A Visual proof may pass on the opencode-go fallback (closes #243) ([#244](https://github.com/cad0p/pi-subagents-tintinweb/pull/244))
+- *(checklist)* The fallback proof model is deepseek-v4-1-flash-1017 on the mistral accounts (closes #269) ([#270](https://github.com/cad0p/pi-subagents-tintinweb/pull/270))
 
 
 ## [Unreleased]
