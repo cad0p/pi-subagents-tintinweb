@@ -53,6 +53,22 @@ describe("pi internals", () => {
 		expect(/this\.showSelector\(/.test(source), "showSelector must keep being called on InteractiveMode (interactive-mode.js)").toBe(true);
 	});
 
+	it("renderSessionEntries is a method of the real InteractiveMode", () => {
+		// The capture probe wraps this prototype method (src/ui/native-view.ts installCaptureProbe): the
+		// child view and the main profile's scope write both stand on that capture, and a rename leaves
+		// the probe uninstalled with nothing failing but the feature.
+		const source = InteractiveMode.toString();
+		expect(/^\s*renderSessionEntries\(/m.test(source), "renderSessionEntries must stay a method of InteractiveMode (interactive-mode.js)").toBe(true);
+	});
+
+	it("get session delegates to the runtime host's live session", () => {
+		// The main profile writes the scope through `capturedInteractiveMode().session` (src/index.ts
+		// MainProfile host): the getter must follow /new, /resume and /fork, not cache the first session.
+		const source = InteractiveMode.toString();
+		expect(/get session\(\)/.test(source), "the session getter must stay on InteractiveMode (interactive-mode.js)").toBe(true);
+		expect(/return this\.runtimeHost\.session/.test(source), "the session getter must keep delegating to runtimeHost.session (interactive-mode.js)").toBe(true);
+	});
+
 	it("get settingsManager delegates to the session's manager", () => {
 		// The view reads every global setting through this getter outside withChildRuntime, which
 		// shadows the session for the child render: a getter that stopped delegating would silently

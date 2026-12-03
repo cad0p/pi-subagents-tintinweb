@@ -1,0 +1,154 @@
+/**
+ * The main-session agent profile through the real extension (#265): what the root activation
+ * registers, the editor it installs, the session_start restore, and `/agent` / ctrl+space applying
+ * through pi's actions. The pipeline's ordering and refusals are unit-tested in profile.test.ts.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runInChildSessionContext } from "../src/child-context.js";
+import subagentsExtension from "../src/index.js";
+import { PROFILE_ENTRY_TYPE } from "../src/profile.js";
+import { ProfileEditor } from "../src/ui/profile-editor.js";
+import { makePi } from "./helpers/subagents-harness.js";
+
+const BASE = { provider: "anthropic", id: "base", api: "anthropic-messages", reasoning: true, name: "base" };
+const FAST = { provider: "anthropic", id: "fast", api: "anthropic-messages", reasoning: true, name: "fast" };
+const MODELS = [BASE, FAST];
+
+let cwd: string;
+let originalCwd: string;
+let originalAgentDir: string | undefined;
+let originalHome: string | undefined;
+
+beforeEach(() => {
+  originalCwd = process.cwd();
+  cwd = mkdtempSync(join(tmpdir(), "agent-profile-wiring-"));
+  process.chdir(cwd);
+  originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  originalHome = process.env.HOME;
+  process.env.PI_CODING_AGENT_DIR = join(cwd, "agent-dir");
+  process.env.HOME = cwd;
+  mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
+  writeFileSync(join(cwd, ".pi", "agents", "fast.md"), "---\ndescription: fast\nmodel: anthropic/fast\nthinking: high\n---\nbody");
+  writeFileSync(join(cwd, ".pi", "agents", "scoped.md"), "---\ndescription: scoped\nmodel: anthropic/fast\nscoped_models: anthropic/fast, anthropic/base\n---\nbody");
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:manager")];
+});
+
+afterEach(() => {
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:manager")];
+  process.chdir(originalCwd);
+  if (originalAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+  if (originalHome == null) delete process.env.HOME;
+  else process.env.HOME = originalHome;
+  rmSync(cwd, { recursive: true, force: true });
+});
+
+/** A root session context whose model and thinking follow pi's actions, as pi's lazy getters do. */
+function setup(options: { mode?: string; entries?: unknown[] } = {}) {
+  const { pi, lifecycle, commands, shortcuts } = makePi();
+  const state = { model: BASE as typeof BASE | undefined, thinking: "medium" };
+  pi.getThinkingLevel = vi.fn(() => state.thinking);
+  pi.setThinkingLevel = vi.fn((level: string) => { state.thinking = level; });
+  pi.setModel = vi.fn(async (model: typeof BASE) => { state.model = model; return true; });
+  const ui = {
+    setStatus: vi.fn(),
+    setWidget: vi.fn(),
+    notify: vi.fn(),
+    onTerminalInput: vi.fn(() => vi.fn()),
+    getEditorText: vi.fn(() => ""),
+    custom: vi.fn(),
+    setEditorComponent: vi.fn(),
+    theme: { fg: (_color: string, text: string) => text },
+  };
+  const ctx = {
+    hasUI: true,
+    mode: options.mode ?? "tui",
+    ui,
+    cwd,
+    get model() { return state.model; },
+    scopedModels: [],
+    modelRegistry: {
+      find: (provider: string, id: string) => MODELS.find((m) => m.provider === provider && m.id === id),
+      getAll: () => MODELS,
+      getAvailable: () => MODELS,
+      hasConfiguredAuth: () => true,
+    },
+    sessionManager: { getSessionId: () => "s1", getBranch: () => [], getEntries: () => options.entries ?? [], getSessionFile: () => undefined, getHeader: () => ({ type: "session" }) },
+    getSystemPrompt: () => "parent",
+  };
+  subagentsExtension(pi);
+  const start = () => lifecycle.get("session_start")({ reason: "startup" }, ctx);
+  return { pi, ui, ctx, state, commands, shortcuts, start };
+}
+
+describe("agent profile wiring (#265)", () => {
+  it("the root activation registers /agent and ctrl+space and installs the labelled editor in the TUI", async () => {
+    const t = setup();
+    await t.start();
+    expect(t.commands.has("agent")).toBe(true);
+    expect(t.shortcuts.has("ctrl+space")).toBe(true);
+    expect(t.ui.setEditorComponent).toHaveBeenCalledTimes(1);
+    const factory = t.ui.setEditorComponent.mock.calls[0][0];
+    const tui = { requestRender: () => {}, terminal: { rows: 40, columns: 60 } };
+    const editor = factory(tui, { borderColor: (s: string) => s, selectList: {} }, { matches: () => false });
+    expect(editor).toBeInstanceOf(ProfileEditor);
+    expect(editor.render(60)[0]).toContain(" default ──");
+  });
+
+  it("a child activation registers neither", () => {
+    const child = makePi();
+    runInChildSessionContext(() => subagentsExtension(child.pi));
+    expect(child.commands.has("agent")).toBe(false);
+    expect(child.shortcuts.has("ctrl+space")).toBe(false);
+  });
+
+  it("/agent <type> applies model and thinking through pi and persists the pick; /agent default writes the tombstone", async () => {
+    const t = setup();
+    await t.start();
+    await t.commands.get("agent").handler("FAST", t.ctx);
+    expect(t.pi.setModel).toHaveBeenCalledWith(FAST);
+    expect(t.pi.setThinkingLevel).toHaveBeenCalledWith("high");
+    expect(t.pi.appendEntry).toHaveBeenLastCalledWith(PROFILE_ENTRY_TYPE, { type: "fast" });
+    expect(t.ui.notify).toHaveBeenLastCalledWith("Profile: fast (anthropic/fast, high)", "info");
+
+    await t.commands.get("agent").handler("default", t.ctx);
+    expect(t.state).toEqual({ model: BASE, thinking: "medium" });
+    expect(t.pi.appendEntry).toHaveBeenLastCalledWith(PROFILE_ENTRY_TYPE, { type: null });
+  });
+
+  it("/agent refuses an unknown type, and outside the TUI refuses a scope-pinning profile whole", async () => {
+    const t = setup({ mode: "rpc" });
+    await t.start();
+    expect(t.ui.setEditorComponent).not.toHaveBeenCalled();
+    await t.commands.get("agent").handler("nope", t.ctx);
+    expect(t.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('Unknown or disabled agent type "nope". Available: default,'), "error");
+    await t.commands.get("agent").handler("scoped", t.ctx);
+    expect(t.ui.notify).toHaveBeenLastCalledWith("Agent profile scoped: scoped_models needs the TUI; nothing applied", "error");
+    expect(t.pi.setModel).not.toHaveBeenCalled();
+    expect(t.pi.appendEntry).not.toHaveBeenCalledWith(PROFILE_ENTRY_TYPE, expect.anything());
+  });
+
+  it("ctrl+space cycles from default to the first enabled agent type", async () => {
+    const t = setup();
+    await t.start();
+    await t.shortcuts.get("ctrl+space").handler(t.ctx);
+    const first = t.pi.appendEntry.mock.calls.find((call: unknown[]) => call[0] === PROFILE_ENTRY_TYPE);
+    expect(first?.[1]).toEqual({ type: expect.any(String) });
+  });
+
+  it("session_start re-applies the last persisted pick without writing a new entry", async () => {
+    const entry = (type: string | null) => ({ type: "custom", customType: PROFILE_ENTRY_TYPE, data: { type } });
+    const t = setup({ entries: [entry(null), entry("fast")] });
+    await t.start();
+    expect(t.pi.setModel).toHaveBeenCalledWith(FAST);
+    expect(t.state.thinking).toBe("high");
+    expect(t.pi.appendEntry).not.toHaveBeenCalledWith(PROFILE_ENTRY_TYPE, expect.anything());
+
+    const tombstoned = setup({ entries: [entry("fast"), entry(null)] });
+    await tombstoned.start();
+    expect(tombstoned.pi.setModel).not.toHaveBeenCalled();
+  });
+});

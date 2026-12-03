@@ -122,6 +122,11 @@ export function configPins(config: AgentConfig | undefined, registry: Pick<Model
   return { model, thinking: config.thinking };
 }
 
+/** Entry-wise equality: the same models, in order, with the same `:thinking` suffixes. */
+function sameScope(a: readonly ScopedModel[], b: readonly ScopedModel[]): boolean {
+  return a.length === b.length && a.every((entry, i) => modelsAreEqual(entry.model, b[i].model) && entry.thinkingLevel === b[i].thinkingLevel);
+}
+
 /** `Profile: Explore (anthropic/claude-haiku-4-5, high)` — what an apply notification names. */
 export function profileSummary(name: string, state: ProfileState): string {
   const model = state.model ? `${state.model.provider}/${state.model.id}` : "no model";
@@ -204,8 +209,9 @@ export class MainProfile {
       const startup = this.startup;
       if (!startup) return refuse("the startup state was not captured");
       spec = { model: startup.model, thinking: startup.thinking, scope: [...startup.scope] };
-      // Outside the TUI no profile can have moved the scope, so there is nothing to restore.
-      if (this.host.mode() !== "tui") spec.scope = undefined;
+      // Outside the TUI no profile can have moved the scope, and a scope already at its startup
+      // value needs no write: neither depends on reaching the session object.
+      if (this.host.mode() !== "tui" || sameScope(this.host.scope(), startup.scope)) spec.scope = undefined;
     } else {
       const config = this.host.config(type);
       if (!config) return refuse(`unknown agent type ${type}`);

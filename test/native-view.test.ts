@@ -22,11 +22,12 @@ vi.mock("@earendil-works/pi-coding-agent", async () => {
 import type { AgentManager } from "../src/agent-manager.js";
 import type { ChildSessionSettings } from "../src/agent-runner.js";
 import { type FleetKeys, resolveFleetKeys } from "../src/fleet-keys.js";
-import type { AgentRecord } from "../src/types.js";
+import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { LATER_COMMANDS } from "../src/ui/child-commands.js";
 import { childUIState, clearChildUI, createChildUIProxy, dropChildDialogs, onChildDialogFlag, pendingChildDialogs } from "../src/ui/child-ui.js";
 import {
   ChildFooter,
+  type ChildProfiles,
   type InteractiveModeView,
   installCaptureProbe,
   NativeTranscriptView,
@@ -245,7 +246,7 @@ interface Harness {
   onClosed: ReturnType<typeof vi.fn>;
 }
 
-function harness(options: { record?: Partial<AgentRecord>; child?: any; abortResult?: boolean; fleetKeys?: () => FleetKeys } = {}): Harness {
+function harness(options: { record?: Partial<AgentRecord>; child?: any; abortResult?: boolean; fleetKeys?: () => FleetKeys; profiles?: ChildProfiles } = {}): Harness {
   const documentContainer = new Container();
   const hostContainer = new Container();
   hostContainer.addChild(new Text("HOST TEXT"));
@@ -407,6 +408,7 @@ function harness(options: { record?: Partial<AgentRecord>; child?: any; abortRes
     resetExtensionUI: vi.fn(() => { im.setCustomEditorComponent(undefined); }),
     setupAutocompleteProvider: vi.fn(),
     setCustomEditorComponent(factory: ((tui: any, t: any, k: any) => any) | undefined) {
+      im.editorFactory = factory;
       const current = im.editor.getText();
       if (factory) {
         const editor = factory(im.ui, theme, im.keybindings);
@@ -453,10 +455,11 @@ function harness(options: { record?: Partial<AgentRecord>; child?: any; abortRes
       theme: theme as any,
       setFooter: setFooter as any,
       setEditorComponent: (factory: any) => im.setCustomEditorComponent(factory),
+      getEditorComponent: () => im.editorFactory,
       notify: vi.fn(),
     },
   };
-  const view = new NativeTranscriptView({ manager: manager as unknown as AgentManager, getContext: () => ctx, getMode: () => im as InteractiveModeView, onClosed, fleetKeys: options.fleetKeys });
+  const view = new NativeTranscriptView({ manager: manager as unknown as AgentManager, getContext: () => ctx, getMode: () => im as InteractiveModeView, onClosed, fleetKeys: options.fleetKeys, profiles: options.profiles });
   return {
     im,
     hostSession,
@@ -2725,4 +2728,134 @@ describe("child view model and thinking (#249 part 2)", () => {
 
 
 
+
+
+describe("child view agent profile (#265)", () => {
+  const render = (h: Harness): string => h.documentContainer.render(160).join("\n");
+  const tick = async (): Promise<void> => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const topRule = (h: Harness): string => {
+    h.im.ui.terminal = { rows: 40, columns: 80 };
+    return (h.im.editor as { render(width: number): string[] }).render(80)[0];
+  };
+  const settledManager = (h: Harness): void => {
+    h.manager.settledSessionManager.mockReturnValue({
+      buildContextEntries: () => [],
+      buildSessionContext: () => ({ messages: [] }),
+      getEntries: () => [],
+      getCwd: () => "/settled",
+      getSessionFile: () => "/settled/session.jsonl",
+      getSessionId: () => "settled-sid",
+      getSessionName: () => undefined,
+    });
+  };
+
+  const base = fakeModel("anthropic", "child-model");
+  const fast = fakeModel("anthropic", "fast");
+  const other = fakeModel("openai", "other");
+  const models = [base, fast, other];
+  const configs: Record<string, AgentConfig> = {
+    "general-purpose": { name: "general-purpose", description: "gp", extensions: true, skills: true },
+    Explore: { name: "Explore", description: "explore", extensions: true, skills: true, model: "anthropic/fast", thinking: "high", scopedModels: ["anthropic/fast", "anthropic/child-model"] },
+    Plain: { name: "Plain", description: "plain", extensions: true, skills: true, thinking: "low" },
+  };
+  const profiles: ChildProfiles = {
+    types: () => Object.keys(configs),
+    config: (type) => configs[type],
+    registry: () => ({
+      find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+      getAll: () => models,
+      getAvailable: () => models,
+    }),
+  };
+  const settings = (over: Record<string, unknown> = {}) =>
+    ({ model: base, thinkingLevel: "medium", scopedModels: [], parentModelRuntime: modelRuntimeDouble(models), ...over }) as unknown as ChildSessionSettings;
+  const live = () => childSession({ model: base, state: { model: base, thinkingLevel: "off" }, thinkingLevel: "off", modelRuntime: modelRuntimeDouble(models) });
+
+  beforeEach(() => {
+    initTheme("dark");
+    dropChildDialogs("child-1");
+    clearChildUI("child-1");
+  });
+
+  it("labels the child with its spawn type, and /agent applies model, thinking and scope to the live child", async () => {
+    const child = live();
+    const h = harness({ child, record: { childSettings: settings() }, profiles });
+    h.openChild();
+    expect(topRule(h)).toContain(" general-purpose ──");
+
+    h.im.editor.onSubmit?.("/agent explore");
+    await tick();
+    expect(child.setModel).toHaveBeenCalledWith(fast, { persist: false });
+    expect(child.setThinkingLevel).toHaveBeenCalledWith("high", { persist: false });
+    expect(child.setScopedModels.mock.calls[0][0].map((s: { model: { id: string } }) => s.model.id)).toEqual(["fast", "child-model"]);
+    expect(h.record.childSettings?.scopedModels.map((s) => s.model.id)).toEqual(["fast", "child-model"]);
+    expect(h.record.childSettings?.model).toBe(fast);
+    expect(h.record.invocation?.profile).toBe("Explore");
+    expect(render(h)).toContain("Profile: Explore (anthropic/fast, high)");
+    expect(topRule(h)).toContain(" Explore ──");
+
+    // ctrl+p inside the scope keeps the label; a model outside it degrades to (custom).
+    child.model = base;
+    expect(topRule(h)).toContain(" Explore ──");
+    child.model = other;
+    expect(topRule(h)).toContain(" (custom) ──");
+  });
+
+  it("ctrl+space cycles the shown child's profile in registry order", async () => {
+    const child = live();
+    const h = harness({ child, record: { childSettings: settings() }, profiles });
+    h.openChild();
+    expect(h.im.editor.onExtensionShortcut?.("\x00")).toBe(true);
+    await tick();
+    expect(h.record.invocation?.profile).toBe("Explore");
+    expect(h.im.editor.onExtensionShortcut?.("\x00")).toBe(true);
+    await tick();
+    expect(h.record.invocation?.profile).toBe("Plain");
+    expect(child.setThinkingLevel).toHaveBeenLastCalledWith("low", { persist: false });
+  });
+
+  it("a settled child takes the profile into its resume request; without one it refuses whole", async () => {
+    const settled = harness({ child: null, record: { session: undefined, status: "completed", childSettings: settings(), invocation: { modelId: "anthropic/child-model", thinking: "medium" } }, profiles });
+    settledManager(settled);
+    settled.openChild();
+    settled.im.editor.onSubmit?.("/agent Explore");
+    await tick();
+    expect(settled.record.childSettings?.model).toBe(fast);
+    expect(settled.record.childSettings?.thinkingLevel).toBe("high");
+    expect(settled.record.childSettings?.scopedModels.map((s) => s.model.id)).toEqual(["fast", "child-model"]);
+    expect(settled.record.invocation?.profile).toBe("Explore");
+    expect(render(settled)).toContain("(applies on resume)");
+
+    const recovered = harness({ child: null, record: { session: undefined, status: "completed", invocation: { modelId: "anthropic/child-model" } }, profiles });
+    settledManager(recovered);
+    recovered.openChild();
+    recovered.im.editor.onSubmit?.("/agent Plain");
+    await tick();
+    expect(recovered.record.invocation?.profile).toBeUndefined();
+    expect(render(recovered)).toContain("Agent profile Plain: this child has no resume settings yet; resume it first");
+  });
+
+  it("refuses an unknown type and default, naming the available types", async () => {
+    const h = harness({ child: live(), record: { childSettings: settings() }, profiles });
+    h.openChild();
+    h.im.editor.onSubmit?.("/agent default");
+    await tick();
+    expect(render(h)).toContain('Unknown or disabled agent type "default": a subagent has no default profile; available: general-purpose, Explore, Plain');
+    expect(h.record.invocation?.profile).toBeUndefined();
+  });
+
+  it("puts the main session's editor back on close", () => {
+    const h = harness({ child: live(), profiles });
+    const mainEditor = new FakeEditor("");
+    const mainFactory = vi.fn(() => Object.assign(mainEditor, { actionHandlers: new Map() }));
+    h.im.setCustomEditorComponent(mainFactory);
+    h.openChild();
+    expect(h.im.editor).not.toBe(mainEditor);
+    h.view.close("restore");
+    expect(mainFactory).toHaveBeenCalledTimes(2);
+    expect(h.im.editor).toBe(mainEditor);
+  });
+});
 
