@@ -3,21 +3,16 @@
  * registers, the editor it installs, the session_start restore, and `/agent` / ctrl+space applying
  * through pi's actions. The pipeline's ordering and refusals are unit-tested in profile.test.ts.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { InteractiveMode } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runInChildSessionContext } from "../src/child-context.js";
 import subagentsExtension from "../src/index.js";
 import { PROFILE_ENTRY_TYPE } from "../src/profile.js";
 import { ProfileEditor } from "../src/ui/profile-editor.js";
+import { BASE, FAST, MODELS, OTHER, type ProfileSetupOptions, setupProfile, writeProfileAgents } from "./helpers/profile-harness.js";
 import { makePi } from "./helpers/subagents-harness.js";
-
-const BASE = { provider: "anthropic", id: "base", api: "anthropic-messages", reasoning: true, name: "base" };
-const FAST = { provider: "anthropic", id: "fast", api: "anthropic-messages", reasoning: true, name: "fast" };
-const OTHER = { provider: "openai", id: "other", api: "openai-responses", reasoning: true, name: "other" };
-const MODELS = [BASE, FAST];
 
 let cwd: string;
 let originalCwd: string;
@@ -32,9 +27,7 @@ beforeEach(() => {
   originalHome = process.env.HOME;
   process.env.PI_CODING_AGENT_DIR = join(cwd, "agent-dir");
   process.env.HOME = cwd;
-  mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
-  writeFileSync(join(cwd, ".pi", "agents", "fast.md"), "---\ndescription: fast\nmodel: anthropic/fast\nthinking: high\n---\nbody");
-  writeFileSync(join(cwd, ".pi", "agents", "scoped.md"), "---\ndescription: scoped\nmodel: anthropic/fast\nscoped_models: anthropic/fast, anthropic/base\n---\nbody");
+  writeProfileAgents(cwd);
   delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:manager")];
 });
 
@@ -48,75 +41,8 @@ afterEach(() => {
   rmSync(cwd, { recursive: true, force: true });
 });
 
-/** A root session context whose model and thinking follow pi's actions, as pi's lazy getters do. */
-function setup(options: { mode?: string; entries?: unknown[]; messages?: unknown[]; settings?: Record<string, unknown>; editor?: unknown } = {}) {
-  const { pi, lifecycle, commands, shortcuts } = makePi();
-  const state = { model: BASE as typeof BASE | undefined, thinking: "medium", scope: [] as { model: typeof BASE }[] };
-  const settings = options.settings ?? { defaultProvider: "anthropic", defaultModel: "base", defaultThinkingLevel: "low" };
-  pi.getSettings = vi.fn(() => settings);
-  pi.getThinkingLevel = vi.fn(() => state.thinking);
-  pi.setThinkingLevel = vi.fn((level: string) => { state.thinking = level; });
-  // pi's switch rule, reduced to the global default: setModel sets the level itself.
-  pi.setModel = vi.fn(async (model: typeof BASE) => { state.model = model; state.thinking = String(settings.defaultThinkingLevel ?? state.thinking); return true; });
-  const ui = {
-    setStatus: vi.fn(),
-    setWidget: vi.fn(),
-    notify: vi.fn(),
-    onTerminalInput: vi.fn(() => vi.fn()),
-    getEditorText: vi.fn(() => ""),
-    custom: vi.fn(),
-    // pi's slot: the factory last set, read back by getEditorComponent.
-    editor: options.editor,
-    setEditorComponent: vi.fn((factory: unknown) => { ui.editor = factory; }),
-    getEditorComponent: vi.fn(() => ui.editor),
-    theme: { fg: (_color: string, text: string) => text },
-  };
-  const ctx = {
-    hasUI: true,
-    mode: options.mode ?? "tui",
-    ui,
-    cwd,
-    get model() { return state.model; },
-    get scopedModels() { return state.scope; },
-    modelRegistry: {
-      find: (provider: string, id: string) => MODELS.find((m) => m.provider === provider && m.id === id),
-      getAll: () => MODELS,
-      getAvailable: () => MODELS,
-      hasConfiguredAuth: () => true,
-    },
-    sessionManager: {
-      getSessionId: () => "s1",
-      getBranch: () => [],
-      getEntries: () => options.entries ?? [],
-      getSessionFile: () => undefined,
-      getHeader: () => ({ type: "session" }),
-      // pi's hasExistingSession: a resumed session file only exists once it holds a conversation.
-      buildSessionProjection: () => ({ messages: options.messages ?? [{ role: "user", content: "hi" }] }),
-    },
-    getSystemPrompt: () => "parent",
-  };
-  subagentsExtension(pi);
-  const start = (reason = "startup") => lifecycle.get("session_start")({ reason }, ctx);
-  /** The label the installed editor draws, read off its top rule. */
-  const label = () => {
-    const factory = ui.editor as (tui: unknown, theme: unknown, kb: unknown) => { render(width: number): string[] };
-    const rule = factory({ requestRender: () => {}, terminal: { rows: 40, columns: 60 } }, { borderColor: (s: string) => s, selectList: {} }, { matches: () => false }).render(60)[0];
-    return rule.replace(/─+/g, " ").trim();
-  };
-  /** Fire the capture probe with a fake InteractiveMode, so the scope write reaches `state.scope`. */
-  const capture = () => {
-    const chatContainer = { clear: () => {}, children: [] };
-    const session = { setScopedModels: vi.fn((scope: { model: typeof BASE }[]) => { state.scope = scope; }) };
-    const im = { renderSessionEntries: () => {}, chatContainer, documentContainer: { children: [chatContainer] }, session };
-    try {
-      (InteractiveMode.prototype as unknown as { renderSessionEntries: (...args: unknown[]) => void }).renderSessionEntries.call(im, []);
-    } catch {
-      // pi's own renderSessionEntries runs on the fake after the capture and fails; the capture is what counts.
-    }
-    return session;
-  };
-  return { pi, ui, ctx, state, commands, shortcuts, start, label, capture };
-}
+/** The shared mock session, bound to this suite's temp cwd. */
+const setup = (options: ProfileSetupOptions = {}) => setupProfile(cwd, options);
 
 describe("agent profile wiring (#265)", () => {
   it("the root activation registers /agent and ctrl+space and installs the labelled editor in the TUI", async () => {
@@ -158,22 +84,27 @@ describe("agent profile wiring (#265)", () => {
     expect(second.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Another extension owns the prompt editor"), "warning");
   });
 
-  it("/reload keeps the session's model and thinking: only the name comes back, nothing is written", async () => {
+  it("/reload keeps a scope changed elsewhere and writes nothing: only the name comes back", async () => {
     const entries: unknown[] = [];
     const t = setup({ entries });
     t.pi.appendEntry.mockImplementation((customType: string, data: unknown) => { entries.push({ type: "custom", customType, data }); });
+    const session = t.capture();
     await t.start();
-    await t.commands.get("agent").handler("fast", t.ctx);
-    expect(t.label()).toBe("fast");
-    // The user's /model, then /reload: pi keeps the same session, so the model survives it.
-    t.state.model = BASE;
+    await t.commands.get("agent").handler("scoped", t.ctx);
+    expect(t.state.scope.map((entry) => entry.model.id)).toEqual(["fast", "base"]);
+    expect(t.label()).toBe("scoped");
+    // An in-session /scoped-models change after the pick, then /reload: pi keeps the same session,
+    // so the scope survives it and the restore must not put the profile's back.
+    t.state.scope = [];
+    session.setScopedModels.mockClear();
     t.pi.setModel.mockClear();
     t.pi.setThinkingLevel.mockClear();
     await t.start("reload");
+    expect(session.setScopedModels).not.toHaveBeenCalled();
+    expect(t.state.scope).toEqual([]);
     expect(t.pi.setModel).not.toHaveBeenCalled();
     expect(t.pi.setThinkingLevel).not.toHaveBeenCalled();
-    expect(t.state.model).toBe(BASE);
-    expect(t.label()).toBe("(custom)");
+    expect(t.label()).toBe("scoped");
   });
 
   it("resume on the pinned model writes only the scope: pi restored the model itself", async () => {
