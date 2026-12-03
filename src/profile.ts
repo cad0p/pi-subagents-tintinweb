@@ -231,11 +231,15 @@ export class MainProfile {
   label(): string {
     const state = { model: this.host.model(), thinking: this.host.thinking(), scope: this.host.scope() };
     const registry = this.host.registry();
-    const configured = settingsDefaultModel(this.host.settings());
     // `default` pins the settings model (pi's switch rule picks its level, so the level is free).
-    const pins = this.name === DEFAULT_PROFILE
-      ? { model: configured ? (findConfiguredModel(registry, configured) ?? null) : undefined, scope: true }
-      : configPins(this.host.config(this.name), registry);
+    // Read only on that branch: `pi.getSettings()` is a structuredClone, and this runs per render.
+    let pins: ProfilePins;
+    if (this.name === DEFAULT_PROFILE) {
+      const configured = settingsDefaultModel(this.host.settings());
+      pins = { model: configured ? (findConfiguredModel(registry, configured) ?? null) : undefined, scope: true };
+    } else {
+      pins = configPins(this.host.config(this.name), registry);
+    }
     return withinProfile(pins, state) ? this.name : CUSTOM_PROFILE;
   }
 

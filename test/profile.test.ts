@@ -250,6 +250,18 @@ describe("MainProfile", () => {
     expect(profile.label()).toBe("Explore");
   });
 
+  it("reads pi's settings for the label only while default is active", async () => {
+    const settings = vi.fn(() => ({ defaultProvider: "q", defaultModel: "c" }));
+    const { h } = host({ settings });
+    const profile = new MainProfile(h);
+    profile.label();
+    expect(settings).toHaveBeenCalledTimes(1);
+    await profile.apply("Plain");
+    settings.mockClear();
+    profile.label();
+    expect(settings).not.toHaveBeenCalled();
+  });
+
   it("reset returns a fresh session to default", async () => {
     const { h } = host();
     const profile = new MainProfile(h);
