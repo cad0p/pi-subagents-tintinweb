@@ -179,6 +179,27 @@ describe("agent profile wiring (#265)", () => {
     expect(t.label()).toBe("scoped");
   });
 
+  it("default owns the settings scope: --model inside enabledModels reads default, outside it (custom)", async () => {
+    const settings = { defaultProvider: "anthropic", defaultModel: "base", enabledModels: ["anthropic/base", "anthropic/fast"] };
+    const inside = setup({ settings });
+    inside.state.model = FAST; // --model fast, which enabledModels covers
+    inside.state.scope = [{ model: BASE }, { model: FAST }];
+    await inside.start();
+    expect(inside.label()).toBe("default");
+
+    const outside = setup({ settings: { ...settings, enabledModels: ["anthropic/base"] } });
+    outside.state.model = FAST; // --model fast, outside the scope
+    outside.state.scope = [{ model: BASE }];
+    await outside.start();
+    expect(outside.label()).toBe("(custom)");
+
+    // No scope at all: only the settings default model reads default.
+    const unscoped = setup({ settings: { defaultProvider: "anthropic", defaultModel: "base" } });
+    unscoped.state.model = FAST;
+    await unscoped.start();
+    expect(unscoped.label()).toBe("(custom)");
+  });
+
   it("a child activation registers neither", () => {
     const child = makePi();
     runInChildSessionContext(() => subagentsExtension(child.pi));
