@@ -30,7 +30,9 @@ export function labelTopBorder(
   borderColor: (text: string) => string,
   labelColor: (text: string) => string,
 ): string {
-  if (!label) return border;
+  // A type name is a file name: it may carry ESC/CSI or a newline, which would break the rule.
+  const safe = toSingleLine(label);
+  if (!safe) return border;
   const suffix = border.match(TRAILING_SGR)?.[0] ?? "";
   const body = border.slice(0, border.length - suffix.length);
   const run = body.match(/─+$/)?.[0];
@@ -40,7 +42,7 @@ export function labelTopBorder(
   // One leading space, one trailing space, the cap, and at least one dash before the label.
   const maxLabelWidth = width - prefixWidth - 2 - CAP - 1;
   if (maxLabelWidth <= 0) return border;
-  const shown = truncateToWidth(label, maxLabelWidth, "");
+  const shown = truncateToWidth(safe, maxLabelWidth, "");
   const gap = width - prefixWidth - visibleWidth(shown) - 2 - CAP;
   if (gap < 1) return border;
   return prefix + suffix + borderColor("─".repeat(gap)) + labelColor(` ${shown} `) + borderColor("─".repeat(CAP));

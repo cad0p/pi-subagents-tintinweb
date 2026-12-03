@@ -1652,7 +1652,7 @@ export class NativeTranscriptView {
     const type = profiles.types().find((name) => name === arg) ?? (folded.length === 1 ? folded[0] : undefined);
     if (!type) {
       const hint = arg.toLowerCase() === DEFAULT_PROFILE ? "a subagent has no default profile; " : "";
-      this.notice(im, state, `Unknown or disabled agent type "${toSingleLine(arg)}": ${hint}available: ${profiles.types().join(", ")}`);
+      this.notice(im, state, `Unknown or disabled agent type "${toSingleLine(arg)}": ${hint}available: ${profiles.types().map(toSingleLine).join(", ")}`);
       return;
     }
     await this.queueChildProfile(state.id, () => this.applyChildProfile(im, state, type, profiles));

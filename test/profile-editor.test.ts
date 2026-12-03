@@ -1,6 +1,7 @@
 import { CustomEditor, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { type EditorTheme, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
+import { profileSummary } from "../src/profile.js";
 import { labelTopBorder, ProfileEditor } from "../src/ui/profile-editor.js";
 
 const B = (text: string) => `\x1b[90m${text}\x1b[39m`;
@@ -12,6 +13,17 @@ describe("labelTopBorder", () => {
     const out = labelTopBorder(B("─".repeat(40)), 40, "Explore", B, L);
     expect(out).toBe(`\x1b[90m\x1b[39m${B("─".repeat(29))}${L(" Explore ")}${B("──")}`);
     expect(strip(out)).toHaveLength(40);
+  });
+
+  it("sanitizes a type name carrying ESC/CSI and a newline into one plain line", () => {
+    const hostile = "evil\x1b[31m\x1b]0;title\x07\nname";
+    const out = labelTopBorder(B("─".repeat(60)), 60, hostile, B, L);
+    // Only the border's and label's own SGR spans remain; the name adds no escape and no newline.
+    const label = out.slice(out.indexOf("\x1b[2m") + 4, out.indexOf("\x1b[22m"));
+    expect(label).not.toMatch(/[\x00-\x1f\x7f]/);
+    expect(out).not.toContain("\n");
+    expect(visibleWidth(strip(out))).toBe(60);
+    expect(profileSummary(hostile, { model: undefined, thinking: "off", scope: [] })).not.toMatch(/[\x00-\x1f\x7f]/);
   });
 
   it("keeps the spinner prefix byte-for-byte", () => {

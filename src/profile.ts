@@ -14,6 +14,7 @@ import { clampThinkingLevel, type Model, modelsAreEqual } from "@earendil-works/
 import type { ScopedModel } from "@earendil-works/pi-coding-agent";
 import { resolveScopedModels } from "./agent-runner.js";
 import type { ModelRegistry } from "./model-resolver.js";
+import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, ThinkingLevel } from "./types.js";
 
 /** The session entry the main session's pick is persisted as. `{ type: null }` is an explicit return to default. */
@@ -137,7 +138,7 @@ export function sameScope(a: readonly ScopedModel[], b: readonly ScopedModel[]):
 /** `Profile: Explore (anthropic/claude-haiku-4-5, high)` — what an apply notification names. */
 export function profileSummary(name: string, state: ProfileState): string {
   const model = state.model ? `${state.model.provider}/${state.model.id}` : "no model";
-  return `Profile: ${name} (${model}, ${state.thinking})`;
+  return `Profile: ${toSingleLine(name)} (${toSingleLine(model)}, ${state.thinking})`;
 }
 
 /** What the main-session profile reads and writes. Every getter is read live, per call. */

@@ -3656,11 +3656,11 @@ ${systemPrompt}
         if (arg) {
           const type = resolveProfileArg(arg);
           if (type) await mainApplies.run(() => applyMainProfile(mainProfile, ctx, type));
-          else ctx.ui.notify(`Unknown or disabled agent type "${toSingleLine(arg)}". Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].join(", ")}`, "error");
+          else ctx.ui.notify(`Unknown or disabled agent type "${toSingleLine(arg)}". Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].map(toSingleLine).join(", ")}`, "error");
           return;
         }
         if (ctx.mode !== "tui" || !ctx.hasUI) {
-          ctx.ui.notify(`Usage: /agent <type>. Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].join(", ")}`, "info");
+          ctx.ui.notify(`Usage: /agent <type>. Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].map(toSingleLine).join(", ")}`, "info");
           return;
         }
         const settingsModel = settingsDefaultModel(pi.getSettings()) ?? "(not set)";
