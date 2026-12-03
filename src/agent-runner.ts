@@ -389,7 +389,7 @@ export async function resolveScopedModels(
     // scope — but it is what an unmatched entry already produced, and
     // pi-fallback-provider finds no candidates in it.
     const reason = toSingleLine(err instanceof Error ? err.message : String(err));
-    warn(`scoped_models: "${patterns.join(", ")}" could not be resolved — no scope${reason ? ` (${reason})` : ""}`);
+    warn(`scoped_models: "${patterns.map((pattern) => toSingleLine(pattern)).join(", ")}" could not be resolved — no scope${reason ? ` (${reason})` : ""}`);
     return [];
   }
 }

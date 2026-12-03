@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunOptions, resolveChildSettings } from "../src/agent-runner.js";
+import { type RunOptions, resolveChildSettings, resolveScopedModels } from "../src/agent-runner.js";
 import type { AgentConfig } from "../src/types.js";
 
 const models = {
@@ -222,6 +222,21 @@ describe("resolveChildSettings — pi settings defaults", () => {
 
     expect(first.model?.id).toBe("m1");
     expect(second.model?.id).toBe("m2");
+  });
+
+  it("single-lines scope patterns in resolution warnings", async () => {
+    const warnings: string[] = [];
+    const brokenRegistry = {
+      find: () => undefined,
+      getAll: () => [],
+    };
+
+    const scoped = await resolveScopedModels(true, ["acme/m1\nacme/m2"], brokenRegistry, (message) => warnings.push(message));
+
+    expect(scoped).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("acme/m1 acme/m2");
+    expect(warnings[0]).not.toMatch(/[\r\n]/);
   });
 
   it("adds no fail-fast or fallback of its own when no model is usable", async () => {
