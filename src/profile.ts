@@ -181,6 +181,11 @@ export class MainProfile {
     return [DEFAULT_PROFILE, ...types];
   }
 
+  /** What `default` restores, once captured. */
+  get startupState(): ProfileState | undefined {
+    return this.startup;
+  }
+
   /** The current state, for notifications. */
   state(): ProfileState {
     return { model: this.host.model(), thinking: this.host.thinking(), scope: this.host.scope() };

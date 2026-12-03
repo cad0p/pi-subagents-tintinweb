@@ -21,7 +21,7 @@ import { ambiguousAgentIdText } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { agentAmbiguousResponse, agentNotFoundResponse, agentReportResponse, consumeResult, ownedResolution } from "./agent-result-tool.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
-import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
 import { saveCheckpoint } from "./checkpoint.js";
 import { inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
@@ -39,6 +39,7 @@ import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
 import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { localOwnerHost } from "./owner-identity.js";
+import { DEFAULT_PROFILE, latestProfileEntry, MainProfile, nextProfile, profileSummary } from "./profile.js";
 import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, frontierOf, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeRetainedOf, takeStrandedHandovers, takeUnreportedOf, writtenOf } from "./reload-handover.js";
 import { formatLifetimeTokens, setReportShowCost } from "./result-report.js";
@@ -51,6 +52,7 @@ import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverO
 import { type AgentActivity, type AgentDetails, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatMs, formatTokens, formatTurns, getDisplayName, getPromptModeLabel, type Theme } from "./ui/agent-display.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
+import { ProfileEditor, profilePicker } from "./ui/profile-editor.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
 import { addUsage, combineUsage, formatSessionContext, getLifetimeCost, getLifetimeTotal, getSessionContextPercent, isEmptyUsage, type LifetimeUsage, PendingUsagePool, readUsageMarkers, toReportedByModel, toReportedUsage, type UsageMarker } from "./usage.js";
 import { isLegacyUsageFile, legacySeeds, walkUsageTotals } from "./usage-recovery.js";
@@ -336,7 +338,12 @@ export default function (pi: ExtensionAPI) {
   // Root only, and at factory time so it runs before pi's first `renderInitialMessages`: the probe
   // captures the live InteractiveMode and restores the original method on that first call. If it
   // never fires, the view stays unavailable and FleetView keeps opening the overlay.
-  if (isRoot) captureInteractiveMode(InteractiveMode);
+  // The capture also flushes a restored profile's scope: the first session_start precedes the first render.
+  if (isRoot) {
+    captureInteractiveMode(InteractiveMode, () => {
+      if (!mainProfile?.flushPendingScope()) currentCtx?.ui.notify("Agent profile: scoped_models could not be written to the main session in this pi version", "warning");
+    });
+  }
   let leakedChildContext = isRoot ? takeLeakedChildContextRead() : undefined;
   // Root only. Read directly rather than waiting for applyAndEmitLoaded below: this
   // decides the initial load, which happens hundreds of lines before settings are
@@ -936,6 +943,30 @@ export default function (pi: ExtensionAPI) {
         onClosed: () => fleet.returnToMain(),
         // The same getter the list takes, so the notices name the configured keys live.
         fleetKeys,
+        profiles: {
+          types: getAvailableTypes,
+          config: getAgentConfig,
+          registry: () => currentCtx?.modelRegistry,
+        },
+      })
+    : undefined;
+
+  // ---- Agent profile (root only, #265) ----
+  // The main session run as an agent config. Every getter reads live: `ctx.model` and
+  // `ctx.scopedModels` are pi's lazy getters, and the session object is re-read per call because
+  // /new, /resume and /fork replace it under the captured InteractiveMode.
+  const mainProfile = isRoot
+    ? new MainProfile({
+        mode: () => currentCtx?.mode ?? "print",
+        registry: () => currentCtx?.modelRegistry ?? { find: () => undefined, getAll: () => [] },
+        model: () => currentCtx?.model,
+        thinking: () => pi.getThinkingLevel(),
+        scope: () => currentCtx?.scopedModels ?? [],
+        session: () => capturedInteractiveMode()?.session,
+        config: getAgentConfig,
+        setModel: (model) => pi.setModel(model),
+        setThinkingLevel: (level) => pi.setThinkingLevel(level),
+        appendEntry: (customType, data) => pi.appendEntry(customType, data),
       })
     : undefined;
   if (nativeView) {
@@ -1227,6 +1258,7 @@ export default function (pi: ExtensionAPI) {
       // After recoverCrashed: the booking sets the row of a run it just adopted, and it is not inside that
       // function's early return, which a settled-and-removed run never reaches.
       if (event.reason === "startup" || event.reason === "resume") guardInitVoid("usage-recovery", bookRecoveredUsage);
+      if (mainProfile) await guardInitAsync("agent-profile", () => startProfile(mainProfile, ctx));
     }
   }
 
@@ -3540,6 +3572,93 @@ ${systemPrompt}
     pi.registerCommand("agents", {
       description: "Manage agents",
       handler: async (_args, ctx) => { await showAgentsMenu(ctx); },
+    });
+  }
+
+  // ---- Agent profile: /agent, ctrl+space and the editor label (#265) ----
+
+  /**
+   * Root session_start: the startup state first (what `default` restores), then the labelled editor
+   * (pi clears custom editors on extension reset and reload, so every start reinstalls it), then the
+   * pick this session file last persisted. A restore that cannot apply whole says so and applies nothing.
+   */
+  async function startProfile(profile: MainProfile, ctx: ExtensionContext): Promise<void> {
+    profile.captureStartup();
+    if (ctx.mode === "tui" && ctx.hasUI) {
+      ctx.ui.setEditorComponent((tui, theme, keybindings) =>
+        new ProfileEditor(tui, theme, keybindings, () => profile.label(), (text) => ctx.ui.theme.fg("dim", text), { embedWorkingStatus: true }));
+    }
+    const saved = latestProfileEntry(ctx.sessionManager.getEntries());
+    if (typeof saved !== "string") return;
+    const type = resolveEnabledType(saved);
+    if (!type) {
+      ctx.ui.notify(`Agent profile ${saved} is not an enabled agent type; this session stays on default`, "warning");
+      return;
+    }
+    const outcome = await profile.apply(type, { restore: true });
+    for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
+    if (!outcome.ok) ctx.ui.notify(`Agent profile ${type} not restored: ${outcome.reason}`, "warning");
+  }
+
+  /** Apply a profile to the main session and say what happened. */
+  async function applyMainProfile(profile: MainProfile, ctx: ExtensionContext, type: string): Promise<void> {
+    const outcome = await profile.apply(type);
+    for (const warning of outcome.warnings) ctx.ui.notify(warning, "warning");
+    if (!outcome.ok) {
+      ctx.ui.notify(`Agent profile ${type}: ${outcome.reason}`, "error");
+      return;
+    }
+    ctx.ui.notify(profileSummary(type, profile.state()), "info");
+  }
+
+  /** `/agent <type>`: `default`, or exactly one enabled agent type. No fallback: this is a user command, not a spawn. */
+  function resolveProfileArg(arg: string): string | undefined {
+    return arg.toLowerCase() === DEFAULT_PROFILE ? DEFAULT_PROFILE : resolveEnabledType(arg);
+  }
+
+  // Root only and mode-independent: outside the TUI `/agent <type>` still applies model and thinking.
+  if (mainProfile) {
+    pi.registerCommand("agent", {
+      description: "Run the main session as an agent profile (model, thinking, scoped_models)",
+      getArgumentCompletions: (prefix) => {
+        const lower = prefix.trim().toLowerCase();
+        const items = [DEFAULT_PROFILE, ...getAvailableTypes()].filter((name) => name.toLowerCase().startsWith(lower)).map((name) => ({ value: name, label: name }));
+        return items.length ? items : null;
+      },
+      handler: async (args, ctx) => {
+        const arg = args.trim();
+        if (arg) {
+          const type = resolveProfileArg(arg);
+          if (type) await applyMainProfile(mainProfile, ctx, type);
+          else ctx.ui.notify(`Unknown or disabled agent type "${toSingleLine(arg)}". Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].join(", ")}`, "error");
+          return;
+        }
+        if (ctx.mode !== "tui" || !ctx.hasUI) {
+          ctx.ui.notify(`Usage: /agent <type>. Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].join(", ")}`, "info");
+          return;
+        }
+        const startup = mainProfile.startupState?.model;
+        const picked = await ctx.ui.custom<string | undefined>((_tui, _theme, _kb, done) => {
+          const list = profilePicker(getAvailableTypes(), getAgentConfig, mainProfile.name, (id) => done(id), () => done(undefined), startup ? `${startup.provider}/${startup.id}` : "(none)");
+          const container = new Container();
+          container.addChild(new Text("Agent profile", 0, 0));
+          container.addChild(new Spacer(1));
+          container.addChild(list);
+          return {
+            render: (w: number) => container.render(w),
+            invalidate: () => container.invalidate(),
+            handleInput: (data: string) => list.handleInput?.(data),
+          };
+        });
+        if (picked) await applyMainProfile(mainProfile, ctx, picked);
+      },
+    });
+    pi.registerShortcut("ctrl+space", {
+      description: "Cycle the agent profile",
+      handler: async (ctx) => {
+        const next = nextProfile(mainProfile.cycleOrder(getAvailableTypes()), mainProfile.name);
+        if (next) await applyMainProfile(mainProfile, ctx, next);
+      },
     });
   }
 }

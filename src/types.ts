@@ -350,6 +350,11 @@ export interface AgentInvocation {
   maxTurns?: number;
   inheritContext?: boolean;
   isolation?: IsolationMode;
+  /**
+   * The agent profile the child view last applied (`/agent`, ctrl+space, #265); undefined means the
+   * spawn type. Carried whole by the /reload hand-over; the crash ledger does not record it.
+   */
+  profile?: string;
 }
 
 export interface EnvInfo {

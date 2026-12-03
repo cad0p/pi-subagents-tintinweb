@@ -129,6 +129,7 @@ describe("nested ownership metadata", () => {
     const pi = {
       registerTool: vi.fn(),
       registerCommand: vi.fn(),
+      registerShortcut: vi.fn(),
       on: vi.fn((_event: string, handler: unknown) => handler),
       events: {
         emit: vi.fn(),

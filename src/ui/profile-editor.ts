@@ -7,8 +7,11 @@
  * and the run is replaced with a shorter run, the label, and a two-cell cap.
  */
 
-import { CustomEditor, type CustomEditorOptions, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
-import { type EditorTheme, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { CustomEditor, type CustomEditorOptions, getSettingsListTheme, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import { type EditorTheme, SettingsList, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { DEFAULT_PROFILE, DEFAULT_PROFILE_LABEL } from "../profile.js";
+import { toSingleLine } from "../text-safety.js";
+import type { AgentConfig } from "../types.js";
 
 /** The trailing SGR sequences after the last visible cell: the close of the last color span. */
 const TRAILING_SGR = /(?:\x1b\[[0-9;]*m)*$/;
@@ -41,6 +44,34 @@ export function labelTopBorder(
   const gap = width - prefixWidth - visibleWidth(shown) - 2 - CAP;
   if (gap < 1) return border;
   return prefix + suffix + borderColor("─".repeat(gap)) + labelColor(` ${shown} `) + borderColor("─".repeat(CAP));
+}
+
+/**
+ * The `/agent` picker: one row per profile, the model it pins on the right, its description under
+ * the highlighted row. `defaultModel` adds the main session's `default (settings.json)` row first;
+ * a child has none. Enter picks, Esc cancels; the current profile starts highlighted.
+ */
+export function profilePicker(
+  types: readonly string[],
+  config: (type: string) => AgentConfig | undefined,
+  current: string,
+  onPick: (type: string) => void,
+  onCancel: () => void,
+  defaultModel?: string,
+): SettingsList {
+  const items = types.map((type) => {
+    const cfg = config(type);
+    const model = toSingleLine(cfg?.model ?? "(unchanged)");
+    return { id: type, label: toSingleLine(type), currentValue: model, values: [model], description: toSingleLine(cfg?.description ?? type) };
+  });
+  if (defaultModel !== undefined) {
+    const model = toSingleLine(defaultModel);
+    items.unshift({ id: DEFAULT_PROFILE, label: DEFAULT_PROFILE_LABEL, currentValue: model, values: [model], description: "The model, thinking level and scope this session started with" });
+  }
+  // A single-value row: Enter "activates" it (onChange with the id) without offering anything to cycle.
+  const list = new SettingsList(items, Math.min(items.length, 12), getSettingsListTheme(), (id) => onPick(id), onCancel);
+  list.selectItem(current);
+  return list;
 }
 
 /** pi's `CustomEditor` with the profile label on its top rule. `profile` is read on every render. */

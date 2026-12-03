@@ -18,7 +18,7 @@ import {
   type AgentSession,
   type AgentSessionEvent,
   type AppKeybinding,
-  CustomEditor,
+  type CustomEditor,
   copyToClipboard,
   ExtensionEditorComponent,
   ExtensionInputComponent,
@@ -28,6 +28,7 @@ import {
   type ModelCycleResult,
   ModelSelectorComponent,
   type ReadonlyFooterDataProvider,
+  type ScopedModel,
   type SessionEntry,
   type SessionManager,
   type SettingsManager,
@@ -35,12 +36,13 @@ import {
   ThinkingSelectorComponent,
   ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
-import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type MarkdownTheme, Spacer, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
+import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type MarkdownTheme, matchesKey, Spacer, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { type AgentManager, adoptSessionModel } from "../agent-manager.js";
 import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../fleet-keys.js";
-import { describeModel } from "../model-resolver.js";
+import { describeModel, type ModelRegistry } from "../model-resolver.js";
+import { CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, type ProfileRegistry, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
 import { toSingleLine } from "../text-safety.js";
-import { type AgentRecord, DEFAULT_THINKING_LEVEL, type EffectiveThinkingLevel, THINKING_LEVELS } from "../types.js";
+import { type AgentConfig, type AgentRecord, DEFAULT_THINKING_LEVEL, type EffectiveThinkingLevel, THINKING_LEVELS } from "../types.js";
 import {
   addArminEgg,
   addChangelog,
@@ -67,6 +69,7 @@ import {
   onChildUIChange,
   pendingChildDialogs,
 } from "./child-ui.js";
+import { ProfileEditor, profilePicker } from "./profile-editor.js";
 
 /** The one probe key: never wrap a wrapper. */
 const PROBE_KEY = Symbol.for("pi-subagents:native-view-probe");
@@ -322,10 +325,15 @@ export function installCaptureProbe(
 
 let capturedMode: InteractiveModeView | undefined;
 
-/** Install the probe at factory time. The first `renderInitialMessages` of an empty session fires it. */
-export function captureInteractiveMode(interactiveModeClass: { prototype: unknown }): void {
+/**
+ * Install the probe at factory time. The first `renderInitialMessages` of an empty session fires it.
+ * `onCapture` runs once the instance is captured: work that needs the live main session object
+ * (a restored profile's scope write) waits for it.
+ */
+export function captureInteractiveMode(interactiveModeClass: { prototype: unknown }, onCapture?: () => void): void {
   installCaptureProbe(interactiveModeClass.prototype as { renderSessionEntries?: unknown }, (im) => {
     capturedMode = im;
+    onCapture?.();
   });
 }
 
@@ -398,6 +406,19 @@ interface ViewState {
   dialogRequest?: ChildDialogRequest;
   dialogComponent?: Component;
   footer?: ChildFooter | RecordFooter;
+  /** The editor factory installed before this view's (the main profile editor), restored on close. */
+  hostEditorFactory?: EditorFactory;
+}
+
+/** pi's `setEditorComponent` factory, structurally. */
+type EditorFactory = (tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => EditorLike;
+
+/** The agent registry and model registry the child view's `/agent` and ctrl+space read (#265). */
+export interface ChildProfiles {
+  /** Enabled agent types, in registry order: the picker rows and the ctrl+space cycle. */
+  types(): string[];
+  config(type: string): AgentConfig | undefined;
+  registry(): ProfileRegistry | undefined;
 }
 
 export interface NativeViewOptions {
@@ -417,6 +438,8 @@ export interface NativeViewOptions {
    * rebind cannot leave them pointing at a key that does nothing. Read live, per notice.
    */
   fleetKeys?: () => FleetKeys;
+  /** The agent profiles a shown child can be re-pointed to; absent, `/agent` is not offered. */
+  profiles?: ChildProfiles;
 }
 
 /** The parts of `ExtensionContext` the view reads. */
@@ -424,7 +447,9 @@ export interface NativeViewContext {
   ui: {
     theme: Theme;
     setFooter(factory: ((tui: TUI, theme: Theme, footerData: ReadonlyFooterDataProvider) => Component & { dispose?(): void }) | undefined): void;
-    setEditorComponent(factory: ((tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => EditorLike) | undefined): void;
+    setEditorComponent(factory: EditorFactory | undefined): void;
+    /** The factory pi holds now; the view saves it on open and puts it back on close. */
+    getEditorComponent?(): EditorFactory | undefined;
     notify(message: string, type?: "info" | "warning" | "error"): void;
   };
 }
@@ -987,7 +1012,15 @@ export class NativeTranscriptView {
   private installEditor(im: InteractiveModeView, ctx: NativeViewContext, state: ViewState): void {
     // `embedWorkingStatus` keeps pi's working indicator in the editor's own top border. Without it
     // pi draws it in `statusContainer`, a separate row that does not line up with the editor.
-    ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => new CustomEditor(tui, editorTheme, keybindings, { embedWorkingStatus: true }));
+    // The label on the top rule names the shown child's profile; the main session's own editor (the
+    // factory pi holds now) is saved and put back on close, or the main label would be dropped.
+    state.hostEditorFactory = ctx.ui.getEditorComponent?.();
+    ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => new ProfileEditor(
+      tui, editorTheme, keybindings,
+      () => this.childProfileLabel(im, state),
+      (text) => ctx.ui.theme.fg("dim", text),
+      { embedWorkingStatus: true },
+    ));
     const editor = im.editor;
     if (editor === im.defaultEditor) throw new Error("native view: pi did not install the custom editor");
     const ed = editor as CustomEditor;
@@ -1008,6 +1041,12 @@ export class NativeTranscriptView {
     ed.onEscape = () => this.interrupt(state);
     ed.onCtrlD = () => im.handleCtrlD();
     ed.onExtensionShortcut = (data: string) => {
+      // pi copies the host's shortcut dispatcher only into an editor that has none, so the root's
+      // ctrl+space never reaches this one: it cycles the shown child's profile here instead.
+      if (this.options.profiles && matchesKey(data, "ctrl+space")) {
+        void this.cycleChildProfile(im, state);
+        return true;
+      }
       if (!im.keybindings.matches(data, "app.session.rename")) return false;
       this.repaint();
       return true;
@@ -1052,10 +1091,11 @@ export class NativeTranscriptView {
     if (!ed) return;
     if (im.editor === ed) {
       ed.setText(state.hostDraft);
-      // IM restores defaultEditor from our text (IM:2350), so the host draft comes back, never the child's.
-      this.options.getContext()?.ui.setEditorComponent(undefined);
+      // IM carries our text into the editor it restores (IM:2350), so the host draft comes back,
+      // never the child's. The saved factory is the main session's own editor; none means pi's default.
+      this.options.getContext()?.ui.setEditorComponent(state.hostEditorFactory);
     }
-    if (im.editor !== im.defaultEditor) {
+    if (!state.hostEditorFactory && im.editor !== im.defaultEditor) {
       console.warn("[pi-subagents] native view: pi did not restore the default editor");
     }
   }
@@ -1150,6 +1190,10 @@ export class NativeTranscriptView {
     }
     if (name === "model") {
       void this.handleModelCommand(im, state, trimmed);
+      return true;
+    }
+    if (name === "agent" && this.options.profiles) {
+      void this.handleAgentCommand(im, state, trimmed, this.options.profiles);
       return true;
     }
     if (name === "session" && exact) {
@@ -1542,6 +1586,126 @@ export class NativeTranscriptView {
       ? `Default model: ${model.provider}/${model.id}`
       : `Model: ${model.id}${settled ? " (applies on resume)" : ""}`);
     void this.warnAboutAnthropicSubscription(im, state, model, this.childSurface(im, current).modelRuntime);
+  }
+
+  // ---- agent profile, on the shown child (#265) ----
+
+  /**
+   * The shown child's label: its profile (the spawn type until `/agent` re-points it) while its
+   * model and thinking stay inside what that profile pins or its scope allows, `(custom)` once
+   * outside. A state comparison read per render, so a crash-recovered child never shows a profile
+   * its model has left.
+   */
+  private childProfileLabel(im: InteractiveModeView, state: ViewState): string {
+    const record = this.options.manager.getRecord(state.id);
+    const profiles = this.options.profiles;
+    if (!record || !profiles) return "";
+    const name = record.invocation?.profile ?? record.type;
+    const registry = profiles.registry();
+    if (!registry) return name;
+    const surface = this.childSurface(im, record);
+    const inside = withinProfile(configPins(profiles.config(name), registry), {
+      model: surface.model,
+      thinking: surface.thinkingLevel,
+      scope: surface.scopedModels,
+    });
+    return inside ? name : CUSTOM_PROFILE;
+  }
+
+  /** `/agent` in a child view: the picker with no argument, a direct apply with one. A child has no `default`. */
+  private async handleAgentCommand(im: InteractiveModeView, state: ViewState, trimmed: string, profiles: ChildProfiles): Promise<void> {
+    const arg = trimmed.slice("/agent".length).trim();
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    if (!arg) {
+      im.showSelector((done) => {
+        const current = record.invocation?.profile ?? record.type;
+        const list = profilePicker(profiles.types(), profiles.config, current, (type) => {
+          done();
+          void this.applyChildProfile(im, state, type, profiles);
+        }, () => { done(); im.ui.requestRender(); });
+        return { component: list, focus: list };
+      });
+      return;
+    }
+    const type = profiles.types().find((name) => name === arg) ?? profiles.types().filter((name) => name.toLowerCase() === arg.toLowerCase()).at(0);
+    if (!type) {
+      const hint = arg.toLowerCase() === DEFAULT_PROFILE ? "a subagent has no default profile; " : "";
+      this.notice(im, state, `Unknown or disabled agent type "${toSingleLine(arg)}": ${hint}available: ${profiles.types().join(", ")}`);
+      return;
+    }
+    await this.applyChildProfile(im, state, type, profiles);
+  }
+
+  /** ctrl+space in a child view: the next enabled agent type after the child's profile, wrapping. */
+  private async cycleChildProfile(im: InteractiveModeView, state: ViewState): Promise<void> {
+    const profiles = this.options.profiles;
+    const record = this.options.manager.getRecord(state.id);
+    if (!profiles || !record) return;
+    const next = nextProfile(profiles.types(), record.invocation?.profile ?? record.type);
+    if (next) await this.applyChildProfile(im, state, next, profiles);
+  }
+
+  /**
+   * Apply a profile to the shown child, whole or not at all. Live: the session writes `/model` and
+   * `/thinking` make (persist: false) plus the scope, mirrored into `childSettings` because the
+   * record write-back carries model and thinking only and a resume reads the scope from there.
+   * Settled: `childSettings` only, the next resume's request, as `/model` does — and a record
+   * without one (ledger-recovered, never resumed here) refuses, since writing a partial request
+   * would fabricate a resolution the runner owns.
+   */
+  private async applyChildProfile(im: InteractiveModeView, state: ViewState, type: string, profiles: ChildProfiles): Promise<void> {
+    const registry = profiles.registry();
+    const config = profiles.config(type);
+    if (!registry || !config) return;
+    const warnings: string[] = [];
+    const resolved = await resolveProfileSpec(config, registry as ModelRegistry, (message) => warnings.push(message));
+    const refuse = (reason: string): void => {
+      if (this.canPaint(im, state)) this.notice(im, state, `Agent profile ${type}: ${reason}`);
+    };
+    if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
+    const spec = resolved.spec;
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const session = record.session;
+    if (session) {
+      if (spec.model && registry.hasConfiguredAuth?.(spec.model) === false) return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+      if (spec.model) {
+        try {
+          await session.setModel(spec.model, { persist: false });
+        } catch (error) {
+          return refuse(`${error instanceof Error ? error.message : String(error)}; nothing applied`);
+        }
+      }
+      if (spec.thinking) session.setThinkingLevel(spec.thinking, { persist: false });
+      if (spec.scope) session.setScopedModels(spec.scope);
+      this.writeChildProfile(record, type, session.model, session.thinkingLevel, spec.scope);
+      state.footer?.invalidate();
+    } else {
+      if (!record.childSettings) return refuse("this child has no resume settings yet; resume it first");
+      const surface = this.childSurface(im, record);
+      if (spec.model && !(await surface.modelRuntime.checkAuth(spec.model.provider))) {
+        return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+      }
+      const model = spec.model ?? surface.model;
+      if (!model) return refuse(NO_CHILD_MODEL);
+      const level = spec.thinking
+        ? clampThinkingLevel(model, spec.thinking)
+        : spec.model ? this.levelForModelSwitch(surface, model) : surface.thinkingLevel;
+      this.writeChildProfile(this.options.manager.getRecord(state.id) ?? record, type, model, level, spec.scope);
+    }
+    if (!this.canPaint(im, state)) return;
+    const current = this.options.manager.getRecord(state.id) ?? record;
+    const surface = this.childSurface(im, current);
+    const summary = profileSummary(type, { model: surface.model, thinking: surface.thinkingLevel, scope: surface.scopedModels });
+    this.notice(im, state, [`${summary}${session ? "" : " (applies on resume)"}`, ...warnings].join("\n"));
+  }
+
+  /** The record half of a profile apply: model and thinking through the one write site, the scope into the resume request, then the name. */
+  private writeChildProfile(record: AgentRecord, type: string, model: Model<any> | undefined, level: EffectiveThinkingLevel, scope: ScopedModel[] | undefined): void {
+    this.writeChildModel(record, model, level);
+    if (scope && record.childSettings) record.childSettings.scopedModels = scope;
+    record.invocation = { ...record.invocation, profile: type };
   }
 
   /**

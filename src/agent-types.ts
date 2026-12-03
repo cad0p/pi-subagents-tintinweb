@@ -245,6 +245,11 @@ export function resolveEnabledTypeIn(
   return key !== undefined && registry.get(key)?.enabled !== false ? key : undefined;
 }
 
+/** `resolveEnabledTypeIn` on the process registry: the `/agent <type>` lookup. */
+export function resolveEnabledType(requested: unknown): string | undefined {
+  return resolveEnabledTypeIn(agents, requested);
+}
+
 /**
  * Why `general-purpose` cannot serve as the implicit fallback, if it cannot.
  *
