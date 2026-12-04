@@ -3,14 +3,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The pin path must call pi's exported resolver (and only when a fresh spawn reads the pin).
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
+  return { ...actual, resolveCliModel: vi.fn(actual.resolveCliModel) };
+});
+
+import { resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { type RunOptions, resolveChildSettings, resolveScopedModels } from "../src/agent-runner.js";
 import type { AgentConfig } from "../src/types.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 const models = {
   m1: testModel("acme", "m1"),
   m2: testModel("acme", "m2"),
   sonnet: testModel("anthropic", "claude-sonnet-4-5", "Claude Sonnet 4.5"),
+  gptoss: testModel("cerebras", "gpt-oss-120b"),
 };
 
 function testModel(provider: string, id: string, name = id): Model<string> {
@@ -25,12 +35,10 @@ function testModel(provider: string, id: string, name = id): Model<string> {
   } as Model<string>;
 }
 
-function registryOf(entries: Model<string>[]) {
-  return {
-    find: (provider: string, modelId: string) => entries.find((m) => m.provider === provider && m.id === modelId),
-    getAll: () => entries,
-    getAvailable: () => entries,
-  };
+/** The registry options a test varies: which providers the snapshot says are authed, and `checkAuth`. */
+interface RegistryOptions {
+  authed?: string[];
+  checkAuth?: (provider: string) => Promise<unknown>;
 }
 
 function config(patch: Partial<AgentConfig> = {}): AgentConfig {
@@ -74,27 +82,35 @@ describe("resolveChildSettings — pi settings defaults", () => {
     writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify(settings));
   }
 
-  function context(entries: Model<string>[] = [models.m1, models.m2, models.sonnet]): ExtensionContext {
+  function context(entries: Model<string>[] = [models.m1, models.m2, models.sonnet], registryOptions: RegistryOptions = {}): ExtensionContext {
     return {
       cwd,
       // Deliberately unlike every settings default: if the parent leaks into
       // resolution, these tests fail rather than passing by coincidence.
       model: testModel("parent", "live"),
-      modelRegistry: registryOf(entries),
+      modelRegistry: fakeModelRegistry(entries, {
+        authed: registryOptions.authed ?? entries.map((entry) => entry.provider),
+        checkAuth: registryOptions.checkAuth,
+      }),
       scopedModels: [{ model: testModel("parent", "scoped") }],
       getSystemPrompt: () => "parent prompt",
       isProjectTrusted: () => true,
     } as unknown as ExtensionContext;
   }
 
-  async function resolve(agent: AgentConfig = config(), options: Partial<RunOptions> = {}) {
+  async function resolve(
+    agent: AgentConfig = config(),
+    options: Partial<RunOptions> = {},
+    entries: Model<string>[] = [models.m1, models.m2, models.sonnet],
+    registryOptions: RegistryOptions = {},
+  ) {
     const pi = {
       exec: async () => {
         throw new Error("not a git fixture");
       },
       getActiveTools: () => [],
     } as unknown as ExtensionAPI;
-    return resolveChildSettings(context(), "proof", { pi, agentConfig: agent, ...options });
+    return resolveChildSettings(context(entries, registryOptions), "proof", { pi, agentConfig: agent, ...options });
   }
 
   it("passes no model when a defaultModel exists without a scope, delegating pi's chain", async () => {
@@ -154,23 +170,63 @@ describe("resolveChildSettings — pi settings defaults", () => {
       enabledModels: ["acme/m1:max"],
     });
 
-    const settings = await resolve(config({ model: "sonnet-4.5" }));
+    const settings = await resolve(config({ model: "claude-sonnet" }));
 
     expect(settings.model?.provider).toBe("anthropic");
     expect(settings.model?.id).toBe("claude-sonnet-4-5");
   });
 
-  it("an unresolvable frontmatter pin falls through to the settings chain", async () => {
+  it("refuses: an unresolvable frontmatter pin throws pi's text instead of the settings chain", async () => {
     writeGlobalSettings({
       defaultProvider: "acme",
       defaultModel: "m1",
       enabledModels: ["acme/m1"],
     });
 
-    const settings = await resolve(config({ model: "missing/provider" }));
+    await expect(resolve(config({ model: "missing/provider" }))).rejects.toThrow(
+      'Model "missing/provider" not found. Use --list-models to see available models.',
+    );
+  });
 
-    expect(settings.model?.provider).toBe("acme");
-    expect(settings.model?.id).toBe("m1");
+  it("refuses: a frontmatter pin on an unauthed provider throws noApiKeyMessage at run start", async () => {
+    // The synchronous callers (the Symbol.for registry, the reload hand-over) reach this check
+    // with no model on the options; no session may be created after it rejects.
+    await expect(resolve(config({ model: "cerebras/gpt-oss-120b" }), {}, [models.gptoss], { authed: [] })).rejects.toThrow(
+      'No API key found for cerebras (model "cerebras/gpt-oss-120b"). Use /login to log into a provider via OAuth or API key.',
+    );
+  });
+
+  it("negative control: checkAuth finds a credential and the pin runs", async () => {
+    const settings = await resolve(config({ model: "cerebras/gpt-oss-120b" }), {}, [models.gptoss], {
+      authed: [],
+      checkAuth: async () => ({ type: "api_key" }),
+    });
+    expect(settings.model?.id).toBe("gpt-oss-120b");
+  });
+
+  it("an explicit option model skips the pin entirely (the spy is never called)", async () => {
+    const spy = vi.mocked(resolveCliModel);
+    spy.mockClear();
+    const settings = await resolve(config({ model: "cerebras/gpt-oss-120b" }), { model: models.m1 }, [models.gptoss], { authed: [] });
+    expect(settings.model).toBe(models.m1);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("a pin's :suffix sets the level, beaten by thinking:", async () => {
+    const suffixed = await resolve(config({ model: "acme/m2:high" }));
+    expect(suffixed.model?.id).toBe("m2");
+    expect(suffixed.thinkingLevel).toBe("high");
+    const explicit = await resolve(config({ model: "acme/m2:high", thinking: "low" }));
+    expect(explicit.thinkingLevel).toBe("low");
+  });
+
+  it("a pin's :suffix beats the scope pivot's suffix", async () => {
+    writeGlobalSettings({ enabledModels: ["acme/m1:max"] });
+
+    const settings = await resolve(config({ model: "acme/m2:high" }));
+
+    expect(settings.model?.id).toBe("m2");
+    expect(settings.thinkingLevel).toBe("high");
   });
 
   it("corrupt settings are treated as empty without throwing", async () => {
@@ -180,6 +236,32 @@ describe("resolveChildSettings — pi settings defaults", () => {
 
     expect(settings.model).toBeUndefined();
     expect(settings.scopedModels).toEqual([]);
+  });
+
+  it("a resume never reads the pin: an unresolvable pin does not refuse, and the resolver is not called", async () => {
+    // D3/Q6: the pin picks nothing on a resume; pi restores the session's own model (#264).
+    const spy = vi.mocked(resolveCliModel);
+    spy.mockClear();
+    const settings = await resolve(config({ model: "nope/x" }), { forResume: true });
+    expect(settings.model).toBeUndefined();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("negative control: the same pin without forResume refuses", async () => {
+    await expect(resolve(config({ model: "nope/x" }))).rejects.toThrow('Model "nope/x" not found.');
+  });
+
+  it("a resume reads neither the pin's model nor its :suffix", async () => {
+    // Fails if either field is read on the resume path: the pin resolves and would set both.
+    const settings = await resolve(config({ model: "acme/m2:high" }), { forResume: true });
+    expect(settings.model).toBeUndefined();
+    expect(settings.thinkingLevel).toBeUndefined();
+  });
+
+  it("negative control: without forResume the same pin sets both", async () => {
+    const settings = await resolve(config({ model: "acme/m2:high" }));
+    expect(settings.model?.id).toBe("m2");
+    expect(settings.thinkingLevel).toBe("high");
   });
 
   it("forResume resolves the scope but never applies its pivot", async () => {

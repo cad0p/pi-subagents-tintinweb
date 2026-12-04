@@ -12,7 +12,7 @@
 import { type AgentResolution, ambiguousAgentIdText } from "./agent-id.js";
 import { deliveryText } from "./delivery-text.js";
 import { isolatedParamError } from "./invocation-config.js";
-import { type ModelRegistry, resolveModel } from "./model-resolver.js";
+import { type ModelRegistry, resolveSpawnModel } from "./model-resolver.js";
 import type { AgentRecord, DeliverOutcome } from "./types.js";
 
 /** Minimal event bus interface needed by the RPC handlers. */
@@ -31,7 +31,7 @@ export const PROTOCOL_VERSION = 2;
 
 /** Minimal AgentManager interface needed by the spawn/stop/consume/steer RPCs. */
 export interface SpawnCapable {
-  spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): string;
+  spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): string | Promise<string>;
   abort(id: string): boolean;
   /** Why the last delivery to a record was refused, when it was. */
   refusalOf(id: string): string | undefined;
@@ -108,7 +108,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
   });
 
   const unsubSpawn = handleRpc<{ requestId: string; type: string; prompt: string; options?: any }>(
-    events, "subagents:rpc:spawn", ({ type, prompt, options }) => {
+    events, "subagents:rpc:spawn", async ({ type, prompt, options }) => {
       const ctx = getCtx();
       if (!ctx) throw new Error("No active session");
 
@@ -119,10 +119,11 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 
       // Cross-extension RPC callers (e.g. pi-tasks TaskExecute) naturally
       // forward serializable values, so options.model can be a string like
-      // "openai-codex/gpt-5.5". Resolve it to a real Model instance here
-      // — same pattern the scheduler path already uses — so the spawned
-      // agent's auth lookup doesn't crash with "No API key found for
-      // undefined".
+      // "openai-codex/gpt-5.5". Resolve it with pi's own resolver here, so a
+      // string pi refuses — or whose provider has no API key — is an error
+      // reply instead of a silently different model. The call's thinkingLevel,
+      // then the string's `:suffix`, are the explicit level and beat the agent's
+      // `thinking:` downstream, exactly as `--thinking` beats the suffix.
       let normalizedOptions = options ?? {};
       if (typeof normalizedOptions.model === "string") {
         const registry = (ctx as { modelRegistry?: ModelRegistry }).modelRegistry;
@@ -131,17 +132,12 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
             `Model override "${normalizedOptions.model}" provided but ctx.modelRegistry is unavailable`,
           );
         }
-        const resolved = resolveModel(normalizedOptions.model, registry);
-        if (typeof resolved === "string") {
-          // resolveModel returns a human-readable error string when the
-          // input doesn't match any available model. Surface it instead of
-          // silently falling back so the caller sees the auth/typo issue.
-          throw new Error(resolved);
-        }
-        normalizedOptions = { ...normalizedOptions, model: resolved };
+        const resolved = await resolveSpawnModel(registry, normalizedOptions.model, normalizedOptions.thinkingLevel);
+        if ("error" in resolved) throw new Error(resolved.error);
+        normalizedOptions = { ...normalizedOptions, model: resolved.model, thinkingLevel: resolved.thinkingLevel };
       }
 
-      return { id: manager.spawn(pi, ctx, type, prompt, normalizedOptions) };
+      return { id: await manager.spawn(pi, ctx, type, prompt, normalizedOptions) };
     },
   );
 

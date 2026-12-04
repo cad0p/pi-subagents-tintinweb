@@ -13,7 +13,7 @@
 import { clampThinkingLevel, type Model, modelsAreEqual } from "@earendil-works/pi-ai";
 import type { ScopedModel } from "@earendil-works/pi-coding-agent";
 import { resolveScopedModels } from "./agent-runner.js";
-import type { ModelRegistry } from "./model-resolver.js";
+import { type ModelRegistry, noApiKeyMessage, resolveModelPin } from "./model-resolver.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, ThinkingLevel } from "./types.js";
 
@@ -26,12 +26,13 @@ export const CUSTOM_PROFILE = "(custom)";
 /** The picker's row for the settings profile. */
 export const DEFAULT_PROFILE_LABEL = "default (settings.json)";
 
-/** A model registry that can also answer the auth question pi's `setModel` asks. */
-export type ProfileRegistry = ModelRegistry & { hasConfiguredAuth?(model: Model<any>): boolean };
-
 /** The pins a profile applies. `undefined` means the profile leaves that field alone. */
 export interface ProfileSpec {
-  model?: Model<any>;
+  /**
+   * The resolved model with the `model:` text it came from, always produced together: a
+   * refusal names the pin the user wrote, not the model pi resolved it to.
+   */
+  model?: { model: Model<any>; pin: string };
   thinking?: EffectiveThinkingLevel;
   /** Written as-is: `[]` clears the scope. */
   scope?: ScopedModel[];
@@ -66,11 +67,12 @@ export function nextProfile(order: readonly string[], current: string): string |
   return order[(index + 1) % order.length];
 }
 
-/** `provider/id` from an agent file, through the registry; undefined when it does not parse or resolve. */
-export function findConfiguredModel(registry: Pick<ModelRegistry, "find">, configured: string): Model<any> | undefined {
-  const slash = configured.indexOf("/");
-  if (slash <= 0) return undefined;
-  return registry.find(configured.slice(0, slash), configured.slice(slash + 1)) ?? undefined;
+/**
+ * A refusal's tail. pi's error texts and `noApiKeyMessage` are full sentences and take
+ * ` Nothing applied.`; the shorter fragments this module writes keep `; nothing applied`.
+ */
+export function nothingApplied(reason: string): string {
+  return reason.endsWith(".") ? `${reason} Nothing applied.` : `${reason}; nothing applied`;
 }
 
 /**
@@ -85,11 +87,16 @@ export async function resolveProfileSpec(
 ): Promise<{ spec: ProfileSpec } | { refusal: string }> {
   const spec: ProfileSpec = {};
   if (config.model) {
-    const model = findConfiguredModel(registry, config.model);
-    if (!model) return { refusal: `model ${toSingleLine(config.model)} is not in the model registry` };
-    spec.model = model;
+    // pi's resolver, exactly as a spawn reads it: a pin `/agent` refuses here is one a spawn
+    // would refuse too, and the label, the apply and the spawn name the same model.
+    const resolved = resolveModelPin(registry, config.model, config.thinking);
+    if ("error" in resolved) return { refusal: resolved.error };
+    if (resolved.warning) warn(resolved.warning);
+    spec.model = { model: resolved.model, pin: config.model };
+    if (resolved.thinkingLevel) spec.thinking = resolved.thinkingLevel;
+  } else if (config.thinking) {
+    spec.thinking = config.thinking;
   }
-  if (config.thinking) spec.thinking = config.thinking;
   if (config.scopedModels === false) spec.scope = [];
   else if (Array.isArray(config.scopedModels)) spec.scope = await resolveScopedModels(config.scopedModels, undefined, registry, warn);
   return { spec };
@@ -124,10 +131,14 @@ export function withinProfile(pins: ProfilePins, state: ProfileState): boolean {
 }
 
 /** The pins of an agent config for the label comparison: no scope resolution, no auth, no await. */
-export function configPins(config: AgentConfig | undefined, registry: Pick<ModelRegistry, "find">): ProfilePins {
+export function configPins(config: AgentConfig | undefined, registry: ModelRegistry): ProfilePins {
   if (!config) return {};
-  const model = config.model ? (findConfiguredModel(registry, config.model) ?? null) : undefined;
-  return { model, thinking: config.thinking, scope: config.scopedModels === false || Array.isArray(config.scopedModels) };
+  const resolved = config.model ? resolveModelPin(registry, config.model, config.thinking) : undefined;
+  return {
+    model: resolved === undefined ? undefined : "error" in resolved ? null : resolved.model,
+    thinking: resolved && !("error" in resolved) ? resolved.thinkingLevel : config.thinking,
+    scope: config.scopedModels === false || Array.isArray(config.scopedModels),
+  };
 }
 
 /** Entry-wise equality: the same models, in order, with the same `:thinking` suffixes. */
@@ -135,7 +146,7 @@ export function sameScope(a: readonly ScopedModel[], b: readonly ScopedModel[]):
   return a.length === b.length && a.every((entry, i) => modelsAreEqual(entry.model, b[i].model) && entry.thinkingLevel === b[i].thinkingLevel);
 }
 
-/** `Profile: Explore (anthropic/claude-haiku-4-5, high)` — what an apply notification names. */
+/** `Profile: reviewer (anthropic/claude-haiku-5-5, high)` — what an apply notification names. */
 export function profileSummary(name: string, state: ProfileState): string {
   const model = state.model ? `${state.model.provider}/${state.model.id}` : "no model";
   return `Profile: ${toSingleLine(name)} (${toSingleLine(model)}, ${state.thinking})`;
@@ -144,7 +155,7 @@ export function profileSummary(name: string, state: ProfileState): string {
 /** What the main-session profile reads and writes. Every getter is read live, per call. */
 export interface MainProfileHost {
   mode(): string;
-  registry(): ProfileRegistry;
+  registry(): ModelRegistry;
   model(): Model<any> | undefined;
   thinking(): EffectiveThinkingLevel;
   scope(): readonly ScopedModel[];
@@ -183,13 +194,18 @@ export async function resolveDefaultSpec(
   registry: ModelRegistry,
   warn: (message: string) => void,
 ): Promise<{ spec: ProfileSpec } | { refusal: string }> {
-  const configured = settingsDefaultModel(settings);
-  if (!configured) return { refusal: "settings name no defaultProvider/defaultModel" };
-  const model = findConfiguredModel(registry, configured);
-  if (!model) return { refusal: `default model ${toSingleLine(configured)} is not in the model registry` };
+  const { defaultProvider, defaultModel } = settings;
+  if (!defaultProvider || !defaultModel) return { refusal: "settings name no defaultProvider/defaultModel" };
+  // Exact, not through pi's CLI resolver: this is the saved default, which pi itself looks up
+  // with `getModel(defaultProvider, defaultModel)` (`findInitialModel`).
+  const model = registry.find(defaultProvider, defaultModel) as Model<any> | undefined;
+  if (!model) {
+    const configured = `${defaultProvider}/${defaultModel}`;
+    return { refusal: `default model ${toSingleLine(configured)} is not in the model registry` };
+  }
   const patterns = settings.enabledModels ?? [];
   const scope = patterns.length ? await resolveScopedModels(patterns, undefined, registry, warn) : [];
-  return { spec: { model, scope } };
+  return { spec: { model: { model, pin: `${defaultProvider}/${defaultModel}` }, scope } };
 }
 
 /**
@@ -235,8 +251,13 @@ export class MainProfile {
     // Read only on that branch: `pi.getSettings()` is a structuredClone, and this runs per render.
     let pins: ProfilePins;
     if (this.name === DEFAULT_PROFILE) {
-      const configured = settingsDefaultModel(this.host.settings());
-      pins = { model: configured ? (findConfiguredModel(registry, configured) ?? null) : undefined, scope: true };
+      const settings = this.host.settings();
+      pins = {
+        model: settings.defaultProvider && settings.defaultModel
+          ? ((registry.find(settings.defaultProvider, settings.defaultModel) as Model<any> | undefined) ?? null)
+          : undefined,
+        scope: true,
+      };
     } else {
       pins = configPins(this.host.config(this.name), registry);
     }
@@ -271,7 +292,7 @@ export class MainProfile {
       if (!config) return refuse(`unknown agent type ${toSingleLine(type)}`);
       resolved = await resolveProfileSpec(config, this.host.registry(), warn);
     }
-    if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
+    if ("refusal" in resolved) return refuse(nothingApplied(resolved.refusal));
     const spec = resolved.spec;
     if (options.restore) {
       // pi restores the model and thinking level from the session file itself on resume and fork —
@@ -285,6 +306,8 @@ export class MainProfile {
     // A scope already equal to the one asked for needs no write, so it never depends on reaching
     // the session object (outside the TUI, or before the capture fires).
     if (spec.scope && sameScope(this.host.scope(), spec.scope)) spec.scope = undefined;
+    // Read after the restore cleared it: a restore writes the scope only, never the model.
+    const pinned = spec.model;
     if (this.host.session() !== session) return refuse("the session changed; nothing applied");
     let deferScope = false;
     if (spec.scope) {
@@ -294,11 +317,13 @@ export class MainProfile {
         deferScope = true;
       }
     }
-    if (spec.model && this.host.registry().hasConfiguredAuth?.(spec.model) === false) {
-      return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+    if (pinned && this.host.registry().hasConfiguredAuth?.(pinned.model) === false) {
+      return refuse(nothingApplied(noApiKeyMessage(pinned.model.provider, pinned.pin)));
     }
-    if (spec.model) {
-      if (!(await this.host.setModel(spec.model))) return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+    if (pinned) {
+      if (!(await this.host.setModel(pinned.model))) {
+        return refuse(nothingApplied(noApiKeyMessage(pinned.model.provider, pinned.pin)));
+      }
       if (this.host.session() !== session) return refuse("the session changed while the model was switching; the rest was not applied");
     }
     if (spec.thinking) this.host.setThinkingLevel(spec.thinking as ThinkingLevel);

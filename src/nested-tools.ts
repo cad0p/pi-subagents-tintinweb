@@ -29,7 +29,7 @@ import { saveCheckpoint } from "./checkpoint.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents } from "./custom-agents.js";
 import { deliveryText } from "./delivery-text.js";
 import { isolatedParamError, isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
-import { resolveModel } from "./model-resolver.js";
+import { resolveSpawnModel } from "./model-resolver.js";
 import { modelScopeWarning } from "./model-scope.js";
 import { createOutputFilePath, getOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, IsolationMode, ThinkingLevel } from "./types.js";
@@ -192,10 +192,18 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       const invocation = resolveAgentInvocationConfig(config, params, {
         worktreeAllowed: isWorktreeIsolationEnabled(),
       });
+      // The agent file's pin, resolved by pi's resolver on this child's registry (which shares the
+      // parent's runtime). A pin pi refuses, or whose provider has no auth, refuses the nested call
+      // before any record exists — the same immediate refusal the top-level Agent tool gives.
       let model: Model<any> | undefined;
+      let pinWarning: string | undefined;
+      let thinkingLevel = invocation.thinking;
       if (invocation.modelInput) {
-        const resolvedModel = resolveModel(invocation.modelInput, ctx.modelRegistry);
-        if (typeof resolvedModel !== "string") model = resolvedModel;
+        const resolved = await resolveSpawnModel(ctx.modelRegistry, invocation.modelInput, invocation.thinking);
+        if ("error" in resolved) return textResult(`Agent "${resolvedType}" refused: ${resolved.error}`, true);
+        model = resolved.model;
+        pinWarning = resolved.warning;
+        thinkingLevel = resolved.thinkingLevel;
       }
       // Same scopeModels policy as the top-level Agent tool — a nested spawn
       // must not escape the allowlist. A child session has no UI surface to
@@ -230,10 +238,10 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         model,
         maxTurns: invocation.maxTurns,
         inheritContext: invocation.inheritContext,
-        thinkingLevel: invocation.thinking,
+        thinkingLevel,
         isolation: invocation.isolation,
         invocation: {
-          thinking: invocation.thinking,
+          thinking: thinkingLevel,
           maxTurns: invocation.maxTurns,
           inheritContext: invocation.inheritContext,
           isolation: invocation.isolation,
@@ -289,6 +297,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         `Description: ${params.description}\n` +
         (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
         (scopeWarning ? `Warning: ${scopeWarning}\n` : "") +
+        (pinWarning ? `Warning: ${pinWarning}\n` : "") +
         `\nUse get_subagent_result to retrieve its result. Do not duplicate its work.`,
       );
     },

@@ -18,6 +18,7 @@ import { NO_FALLBACK, registerAgents, setDefaultsDisabled, setFallbackSubagent }
 import { SubagentScheduler } from "../src/schedule.js";
 import { ScheduleStore } from "../src/schedule-store.js";
 import type { ScheduledSubagent } from "../src/types.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 function makeMockManager() {
   const spawnFn = vi.fn(() => "agent-" + Math.random().toString(36).slice(2, 10));
@@ -36,7 +37,9 @@ function makeMockPi() {
 function makeMockCtx() {
   return {
     cwd: "/tmp",
-    modelRegistry: { find: vi.fn(), getAll: () => [], getAvailable: () => [] },
+    // A real runtime behind the facade: an unpinned job never reaches pi's resolver,
+    // a pinned one does.
+    modelRegistry: fakeModelRegistry([]),
     sessionManager: { getSessionId: () => "sess-1" },
   } as any;
 }
@@ -549,11 +552,7 @@ describe("SubagentScheduler — fire path", () => {
 
   it("resolves a pinned job model at fire time", () => {
     const pinned = { provider: "acme", id: "pinned", name: "Pinned" };
-    ctx.modelRegistry = {
-      find: (provider: string, id: string) => provider === pinned.provider && id === pinned.id ? pinned : undefined,
-      getAll: () => [pinned],
-      getAvailable: () => [pinned],
-    };
+    ctx.modelRegistry = fakeModelRegistry([pinned], { authed: ["acme"] });
     scheduler.addJob({
       name: "pinned-model", description: "x", schedule: "1s",
       subagent_type: "general-purpose", prompt: "x", model: "acme/pinned",
@@ -561,6 +560,193 @@ describe("SubagentScheduler — fire path", () => {
 
     vi.advanceTimersByTime(1_000);
     expect(manager.spawn.mock.calls[0][4].model).toBe(pinned);
+  });
+
+  it("an authed pin spawns synchronously and writes running", () => {
+    // The normal case stays synchronous: the fire's spawn happens inside the timer tick.
+    const job = scheduler.addJob({
+      name: "sync-pin", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "acme/pinned",
+    });
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "acme", id: "pinned" }], { authed: ["acme"] });
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(store.get(job.id)?.lastStatus).toBe("running");
+  });
+
+  it("refuses a pin pi cannot resolve: a job error, no spawn", () => {
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "acme", id: "pinned" }], { authed: ["acme"] });
+    scheduler.addJob({
+      name: "bad-pin", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "nope/x",
+    });
+
+    expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(pi.events.emit).toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({
+      type: "error",
+      error: 'Model "nope/x" not found. Use --list-models to see available models.',
+    }));
+  });
+
+  it("refuses an unauthed pin at fire time: a job error, no spawn", async () => {
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], { authed: [] });
+    scheduler.addJob({
+      name: "no-key-pin", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(pi.events.emit).toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({
+      type: "error",
+      error: 'No API key found for cerebras (model "cerebras/gpt-oss-120b"). Use /login to log into a provider via OAuth or API key.',
+    }));
+  });
+
+  it("fires through a pending checkAuth: one-shot ends success, not running", async () => {
+    // The async pass path (snapshot unauthed, a /login found by checkAuth) spawns, emits,
+    // and finalizes. A .then that re-checked the enabled flag would drop the fire: the
+    // one-shot callback disables the job the moment executeJob returns.
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: async () => ({ type: "api_key" }),
+    });
+    const job = scheduler.addJob({
+      name: "async-pass", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b:high",
+    });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(manager.spawn.mock.calls[0][4].model.id).toBe("gpt-oss-120b");
+    expect(manager.spawn.mock.calls[0][4].thinkingLevel).toBe("high");
+    expect(pi.events.emit).toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({ type: "fired", jobId: job.id }));
+    expect(store.get(job.id)?.lastStatus).toBe("success");
+    expect(store.get(job.id)?.enabled).toBe(false);
+  });
+
+  it("drops a fire whose scheduler stopped during checkAuth, touching no state", async () => {
+    // D8: stop() during the await (a session switch, a shutdown/reload, scheduling off) must
+    // not spawn into the torn-down activation, and must not leave the old store at running.
+    let release: (value: unknown) => void = () => {};
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: () => new Promise((resolve) => { release = resolve; }),
+    });
+    const job = scheduler.addJob({
+      name: "dropped", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    scheduler.stop();
+    release({ type: "api_key" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(pi.events.emit).not.toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({ type: "fired" }));
+    expect(store.get(job.id)?.lastStatus).not.toBe("running");
+    // The one-shot callback disabled it; the dropped fire changed nothing else.
+    expect(store.get(job.id)?.enabled).toBe(false);
+  });
+
+  it("drops a late refusal after a restart, leaving the new activation's store untouched", async () => {
+    // The refusal is the old activation's, but reportJobError writes through `this.store` and
+    // emits on `this.pi`: with scheduling toggled off then on (the same per-session file, a new
+    // store) an unguarded branch would mark the new activation's job errored and announce it there.
+    let release: (value: unknown) => void = () => {};
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: () => new Promise((resolve) => { release = resolve; }),
+    });
+    const job = scheduler.addJob({
+      name: "late-refusal", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    scheduler.stop();
+    const restarted = new ScheduleStore(join(tmp, "s.json"));
+    const restartedPi = makeMockPi();
+    scheduler.start(restartedPi, ctx, manager, restarted);
+
+    release(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(restarted.get(job.id)?.lastStatus).not.toBe("error");
+    expect(restartedPi.events.emit).not.toHaveBeenCalledWith(
+      "subagents:scheduled",
+      expect.objectContaining({ type: "error" }),
+    );
+  });
+
+  it("drops a late checkAuth rejection the same way", async () => {
+    let reject: (reason: unknown) => void = () => {};
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: () => new Promise((_resolve, rejectPromise) => { reject = rejectPromise; }),
+    });
+    const job = scheduler.addJob({
+      name: "late-rejection", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    scheduler.stop();
+    const restarted = new ScheduleStore(join(tmp, "s.json"));
+    const restartedPi = makeMockPi();
+    scheduler.start(restartedPi, ctx, manager, restarted);
+
+    reject(new Error("auth probe failed"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(restarted.get(job.id)?.lastStatus).not.toBe("error");
+    expect(restartedPi.events.emit).not.toHaveBeenCalledWith(
+      "subagents:scheduled",
+      expect.objectContaining({ type: "error" }),
+    );
+  });
+
+  it("resolves an agent-config pin at fire time", () => {
+    registerAgents(new Map([["pinned-agent", {
+      name: "pinned-agent", description: "pinned", builtinToolNames: [], extensions: false, skills: false,
+      systemPrompt: "pinned", promptMode: "replace", model: "acme/pinned",
+    }]]));
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "acme", id: "pinned" }], { authed: ["acme"] });
+    scheduler.addJob({
+      name: "agent-pin", description: "x", schedule: "1s",
+      subagent_type: "pinned-agent", prompt: "x",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn.mock.calls[0][4].model.id).toBe("pinned");
+  });
+
+  it("keeps a suffix level out of the stored job but derives it on every fire", () => {
+    // D6: registration stores frontmatter thinking: only; a later edit of the suffix applies.
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "acme", id: "pinned" }], { authed: ["acme"] });
+    const suffixed = scheduler.addJob({
+      name: "suffix-only", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "acme/pinned:max",
+    });
+    expect(suffixed.thinking).toBeUndefined();
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn.mock.calls[0][4].thinkingLevel).toBe("max");
+
+    // Negative control: frontmatter thinking: is stored, and is what the fire passes.
+    const explicit = scheduler.addJob({
+      name: "thinking-set", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "acme/pinned:max", thinking: "low",
+    });
+    expect(explicit.thinking).toBe("low");
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn.mock.calls[1][4].thinkingLevel).toBe("low");
   });
 
   it("disabled jobs do not fire", () => {

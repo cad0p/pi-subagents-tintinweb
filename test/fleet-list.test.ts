@@ -7,6 +7,7 @@ import type { AgentManager } from "../src/agent-manager.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
 import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel, resolveFleetKeys } from "../src/fleet-keys.js";
+import { describeModel } from "../src/model-resolver.js";
 import type { AgentRecord } from "../src/types.js";
 import { type AgentActivity, getDisplayName } from "../src/ui/agent-display.js";
 import { FleetList, type FleetUICtx, formatFleetElapsed } from "../src/ui/fleet-list.js";
@@ -430,6 +431,19 @@ describe("FleetList row figures", () => {
     expect(on).toContain("sonnet 4.6 · thinking: high");
     const off = harness([rec]).render(120).find(l => l.includes("model one"));
     expect(off).not.toContain("sonnet 4.6");
+  });
+
+  it("collapses a custom model id's control characters in the model column", () => {
+    // pi's custom-id fallback builds the model with name and id both equal to the pin's id part, so a
+    // project agent file can put an escape sequence and a newline into a row (#277, decision 4).
+    const { modelName } = describeModel({ provider: "anthropic", id: "x\u001b[2J\nfake" });
+    const rec = makeRecord({ id: "ci1", description: "custom one", invocation: { modelName } });
+    const line = harness([rec], [], { showModel: () => true }).render(120).find(l => l.includes("custom one"));
+    expect(line).toBeDefined();
+    expect(line).not.toContain("\u001b");
+    expect(line).not.toContain("\n");
+    // The payload stays visible as text: the row still names what it runs.
+    expect(line).toContain("x fake");
   });
 
   it("shows turns against the cap and tool uses on a running row", () => {

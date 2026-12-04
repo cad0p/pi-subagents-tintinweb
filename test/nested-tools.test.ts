@@ -20,6 +20,7 @@ import { createNestedSubagentTools, type NestedAgentManager, type NestedSpawnOpt
 import { loadSettings } from "../src/settings.js";
 import type { AgentRecord } from "../src/types.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 const MODELS = [
   { id: "allowed", name: "Allowed", provider: "anthropic" },
@@ -30,6 +31,7 @@ let cwd: string;
 let records: Map<string, AgentRecord>;
 let spawns: Array<{ type: string; prompt: string; options: NestedSpawnOptions }>;
 let manager: NestedAgentManager;
+let registry: ReturnType<typeof fakeModelRegistry>;
 
 /** A custom agent file in the branch's config root. */
 function writeAgent(name: string, extra = ""): void {
@@ -73,11 +75,7 @@ function ctx() {
   return {
     cwd,
     model: undefined,
-    modelRegistry: {
-      find: (provider: string, id: string) => ({ provider, id }),
-      getAvailable: () => MODELS,
-      getAll: () => MODELS,
-    },
+    modelRegistry: registry,
     sessionManager: { getSessionId: () => "child-session" },
   };
 }
@@ -113,6 +111,7 @@ beforeEach(() => {
   records = new Map();
   spawns = [];
   manager = makeManager();
+  registry = fakeModelRegistry(MODELS, { authed: ["anthropic"] });
 });
 
 afterEach(() => {
@@ -151,6 +150,64 @@ describe("nested Agent tool", () => {
 
     expect(textOf(result)).toContain("Agent ID: child-1");
     expect(spawns[0].options.model).toBeUndefined();
+  });
+
+  it("refuses a pin pi cannot resolve, before any record exists", async () => {
+    writeAgent("broken-pin", "model: nope/x\n");
+
+    const result = await run(0, { subagent_type: "broken-pin", description: "d", prompt: "p" });
+
+    expect((result as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(result)).toBe('Agent "broken-pin" refused: Model "nope/x" not found. Use --list-models to see available models.');
+    expect(spawns).toHaveLength(0);
+  });
+
+  it("refuses a pin whose provider has no API key, before any record exists", async () => {
+    // D7: the nested tool awaits, so its refusal is immediate — no record is created.
+    writeAgent("cerebras-pin", "model: cerebras/keyed\n");
+    registry = fakeModelRegistry([...MODELS, { id: "keyed", name: "Keyed", provider: "cerebras" }], { authed: [] });
+
+    const result = await run(0, { subagent_type: "cerebras-pin", description: "d", prompt: "p" });
+
+    expect((result as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(result)).toBe('Agent "cerebras-pin" refused: No API key found for cerebras (model "cerebras/keyed"). Use /login to log into a provider via OAuth or API key.');
+    expect(spawns).toHaveLength(0);
+  });
+
+  it("negative control: a checkAuth credential lets the same pin spawn", async () => {
+    writeAgent("cerebras-pin", "model: cerebras/keyed\n");
+    registry = fakeModelRegistry([...MODELS, { id: "keyed", name: "Keyed", provider: "cerebras" }], {
+      authed: [],
+      checkAuth: async () => ({ type: "api_key" }),
+    });
+
+    const result = await run(0, { subagent_type: "cerebras-pin", description: "d", prompt: "p" });
+
+    expect(textOf(result)).toContain("Agent ID: child-1");
+    expect(spawns[0].options.model).toMatchObject({ provider: "cerebras", id: "keyed" });
+  });
+
+  it("a pin's suffix sets the nested spawn's thinking level", async () => {
+    writeAgent("suffix-pin", "model: anthropic/blocked:high\n");
+
+    const result = await run(0, { subagent_type: "suffix-pin", description: "d", prompt: "p" });
+
+    expect(textOf(result)).toContain("Agent ID: child-1");
+    expect(spawns[0].options).toMatchObject({
+      model: expect.objectContaining({ provider: "anthropic", id: "blocked" }),
+      thinkingLevel: "high",
+      invocation: expect.objectContaining({ thinking: "high" }),
+    });
+  });
+
+  it("reports pi's custom-id warning in the nested result", async () => {
+    writeAgent("custom-id", "model: anthropic/zz\n");
+
+    const result = await run(0, { subagent_type: "custom-id", description: "d", prompt: "p" });
+
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0].options.model).toMatchObject({ provider: "anthropic", id: "zz" });
+    expect(textOf(result)).toContain('Warning: Model "zz" not found for provider "anthropic". Using custom model id.');
   });
 
   it("blocks at the depth cap", async () => {
@@ -348,7 +405,7 @@ describe("nested Agent tool", () => {
     // still happens, and the warning rides back where the parent model can see it.
     const result = await run(0, { subagent_type: "pinned", description: "d", prompt: "p" });
     expect(spawns).toHaveLength(1);
-    expect(spawns[0].options.model).toEqual({ provider: "anthropic", id: "blocked" });
+    expect(spawns[0].options.model).toMatchObject({ provider: "anthropic", id: "blocked" });
     expect(textOf(result)).toContain("out-of-scope model");
 
     // In scope → no warning.

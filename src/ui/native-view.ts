@@ -39,8 +39,8 @@ import {
 import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type MarkdownTheme, matchesKey, type SlashCommand, Spacer, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { type AgentManager, adoptSessionModel } from "../agent-manager.js";
 import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../fleet-keys.js";
-import { describeModel, type ModelRegistry } from "../model-resolver.js";
-import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, type ProfileRegistry, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
+import { describeModel, type ModelRegistry, noApiKeyMessage } from "../model-resolver.js";
+import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, nothingApplied, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
 import { toSingleLine } from "../text-safety.js";
 import { type AgentConfig, type AgentRecord, DEFAULT_THINKING_LEVEL, type EffectiveThinkingLevel, THINKING_LEVELS } from "../types.js";
 import {
@@ -423,7 +423,7 @@ export interface ChildProfiles {
   /** Enabled agent types, in registry order: the picker rows and the ctrl+space cycle. */
   types(): string[];
   config(type: string): AgentConfig | undefined;
-  registry(): ProfileRegistry | undefined;
+  registry(): ModelRegistry | undefined;
 }
 
 export interface NativeViewOptions {
@@ -547,7 +547,7 @@ export class RecordFooter implements Component {
     const elapsed = `${Math.max(0, Math.round(((record.completedAt ?? Date.now()) - record.startedAt) / 1000))}s`;
     const stats = record.sessionSnapshot?.getSessionStats?.();
     const tokens = stats ? stats.tokens.input + stats.tokens.output + stats.tokens.cacheWrite : 0;
-    const model = record.invocation?.modelId ?? record.invocation?.modelName ?? "-";
+    const model = toSingleLine(record.invocation?.modelId ?? record.invocation?.modelName ?? "-");
     const lines = [
       `${record.id} · ${toSingleLine(record.type)} · ${toSingleLine(status)} · ${elapsed}`,
       [`model ${model}`, tokens > 0 ? `${tokens} tokens` : "", record.runCwd ?? ""].filter(Boolean).join(" · "),
@@ -1740,40 +1740,43 @@ export class NativeTranscriptView {
     const config = profiles.config(type);
     if (!registry || !config) return;
     const warnings: string[] = [];
-    const resolved = await resolveProfileSpec(config, registry as ModelRegistry, (message) => warnings.push(message));
+    const resolved = await resolveProfileSpec(config, registry, (message) => warnings.push(message));
     const refuse = (reason: string): void => {
       if (this.canPaint(im, state)) this.notice(im, state, `Agent profile ${toSingleLine(type)}: ${reason}`);
     };
-    if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
+    if ("refusal" in resolved) return refuse(nothingApplied(resolved.refusal));
     const spec = resolved.spec;
+    const pinned = spec.model;
     const record = this.options.manager.getRecord(state.id);
     if (!record) return;
     const session = record.session;
     if (session) {
-      if (spec.model && registry.hasConfiguredAuth?.(spec.model) === false) return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
-      if (spec.model) {
+      if (pinned && registry.hasConfiguredAuth?.(pinned.model) === false) {
+        return refuse(nothingApplied(noApiKeyMessage(pinned.model.provider, pinned.pin)));
+      }
+      if (pinned) {
         try {
-          await session.setModel(spec.model, { persist: false });
+          await session.setModel(pinned.model, { persist: false });
         } catch (error) {
           return refuse(`${error instanceof Error ? error.message : String(error)}; nothing applied`);
         }
       }
       if (spec.thinking) session.setThinkingLevel(spec.thinking, { persist: false });
       if (spec.scope) session.setScopedModels(spec.scope);
-      this.writeChildProfile(record, type, session.model, session.thinkingLevel, spec.scope, { viaSession: true, modelSwitched: spec.model !== undefined });
+      this.writeChildProfile(record, type, session.model, session.thinkingLevel, spec.scope, { viaSession: true, modelSwitched: pinned !== undefined });
       state.footer?.invalidate();
     } else {
       if (!record.childSettings) return refuse("this child has no resume settings yet; resume it first");
       const surface = this.childSurface(im, record);
-      if (spec.model && !(await surface.modelRuntime.checkAuth(spec.model.provider))) {
-        return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+      if (pinned && !(await surface.modelRuntime.checkAuth(pinned.model.provider))) {
+        return refuse(nothingApplied(noApiKeyMessage(pinned.model.provider, pinned.pin)));
       }
-      const model = spec.model ?? surface.model;
+      const model = pinned?.model ?? surface.model;
       if (!model) return refuse(NO_CHILD_MODEL);
       const level = spec.thinking
         ? clampThinkingLevel(model, spec.thinking)
-        : spec.model ? this.levelForModelSwitch(surface, model) : surface.thinkingLevel;
-      if (!this.writeChildProfile(this.options.manager.getRecord(state.id) ?? record, type, model, level, spec.scope, { viaSession: false, modelSwitched: spec.model !== undefined })) {
+        : pinned ? this.levelForModelSwitch(surface, model) : surface.thinkingLevel;
+      if (!this.writeChildProfile(this.options.manager.getRecord(state.id) ?? record, type, model, level, spec.scope, { viaSession: false, modelSwitched: pinned !== undefined })) {
         if (this.canPaint(im, state)) this.notice(im, state, CHILD_BUSY_REFUSAL);
         return;
       }

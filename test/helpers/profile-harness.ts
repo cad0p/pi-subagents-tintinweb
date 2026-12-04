@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { InteractiveMode } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 import subagentsExtension from "../../src/index.js";
+import { fakeModelRegistry } from "./model-registry.js";
 import { makePi } from "./subagents-harness.js";
 
 /** The models every agent-profile suite resolves against. */
@@ -62,12 +63,7 @@ export function setupProfile(cwd: string, options: ProfileSetupOptions = {}) {
     cwd,
     get model() { return state.model; },
     get scopedModels() { return state.scope; },
-    modelRegistry: {
-      find: (provider: string, id: string) => MODELS.find((m) => m.provider === provider && m.id === id),
-      getAll: () => MODELS,
-      getAvailable: () => MODELS,
-      hasConfiguredAuth: () => true,
-    },
+    modelRegistry: fakeModelRegistry(MODELS, { authed: ["anthropic"] }),
     sessionManager: {
       getSessionId: () => "s1",
       getBranch: () => [],

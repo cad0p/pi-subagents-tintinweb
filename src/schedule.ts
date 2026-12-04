@@ -16,12 +16,13 @@
  *     delivery code.
  */
 
+import type { Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Cron } from "croner";
 import { nanoid } from "nanoid";
 import type { AgentManager } from "./agent-manager.js";
-import { resolveSpawnType } from "./agent-types.js";
-import { resolveModel } from "./model-resolver.js";
+import { getAgentConfig, resolveSpawnType } from "./agent-types.js";
+import { modelRuntimeOf, noApiKeyMessage, resolveModelPin } from "./model-resolver.js";
 import type { ScheduleStore } from "./schedule-store.js";
 import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.js";
 
@@ -346,61 +347,97 @@ export class SubagentScheduler {
         return;
       }
 
-      // Persist the running state before spawning. A missing record means the
-      // job vanished (removed elsewhere) between get() and update() — abort.
-      if (!store.update(id, { lastStatus: "running" })) return;
+      // The spawn, the `fired` emit and the completion tracking, shared by the synchronous
+      // (authed) and asynchronous (a pending `checkAuth`) branches. The `running` write is its
+      // first statement, so a fire dropped after the auth await leaves the store as it was.
+      const spawnAndTrack = (resolvedModel: Model<any> | undefined, thinkingLevel: ThinkingLevel | undefined): void => {
+        // A missing record means the job vanished (removed elsewhere) between get() and
+        // update() — abort.
+        if (!store.update(id, { lastStatus: "running" })) return;
 
-      // Resolve model at fire time — registry contents may have changed since the
-      // job was created (auth added/removed). Fall back silently to spawn-default
-      // if resolution fails; the spawn path handles undefined model gracefully.
-      let resolvedModel: any | undefined;
-      if (job.model) {
-        const r = resolveModel(job.model, ctx.modelRegistry);
-        if (typeof r !== "string") resolvedModel = r;
-      }
+        const agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
+          description: job.description,
+          bypassQueue: true,
+          model: resolvedModel,
+          maxTurns: job.max_turns,
+          thinkingLevel,
+          isolation: job.isolation,
+        });
 
-      const agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
-        description: job.description,
-        bypassQueue: true,
-        model: resolvedModel,
-        maxTurns: job.max_turns,
-        thinkingLevel: job.thinking,
-        isolation: job.isolation,
-      });
+        this.emit({ type: "fired", jobId: id, agentId, name: job.name });
 
-      this.emit({ type: "fired", jobId: id, agentId, name: job.name });
+        const finalize = (status: "success" | "error") => {
+          try {
+            const next = this.getNextRun(id);
+            const current = store.get(id);
+            store.update(id, {
+              lastRun: new Date().toISOString(),
+              lastStatus: status,
+              runCount: (current?.runCount ?? 0) + 1,
+              nextRun: next,
+            });
+          } catch (err) {
+            this.reportJobError(id, err);
+          }
+        };
 
-      const finalize = (status: "success" | "error") => {
-        try {
-          const next = this.getNextRun(id);
-          const current = store.get(id);
-          store.update(id, {
-            lastRun: new Date().toISOString(),
-            lastStatus: status,
-            runCount: (current?.runCount ?? 0) + 1,
-            nextRun: next,
-          });
-        } catch (err) {
-          this.reportJobError(id, err);
+        const record = manager.getRecord(agentId);
+        // AgentManager's promise resolves either way (its .catch returns ""), so we
+        // can't infer success/failure from the promise — read record.status instead.
+        // Terminal states: completed/steered = success; error/aborted/stopped = error.
+        if (record?.promise) {
+          record.promise
+            .then(() => {
+              const r = manager.getRecord(agentId);
+              const failed = r?.status === "error" || r?.status === "aborted" || r?.status === "stopped" || r?.status === "interrupted";
+              finalize(failed ? "error" : "success");
+            })
+            .catch(() => finalize("error"));
+        } else {
+          // Spawn returned without a promise (defensive — bypassQueue path always sets one).
+          finalize("success");
         }
       };
 
-      const record = manager.getRecord(agentId);
-      // AgentManager's promise resolves either way (its .catch returns ""), so we
-      // can't infer success/failure from the promise — read record.status instead.
-      // Terminal states: completed/steered = success; error/aborted/stopped = error.
-      if (record?.promise) {
-        record.promise
-          .then(() => {
-            const r = manager.getRecord(agentId);
-            const failed = r?.status === "error" || r?.status === "aborted" || r?.status === "stopped" || r?.status === "interrupted";
-            finalize(failed ? "error" : "success");
-          })
-          .catch(() => finalize("error"));
-      } else {
-        // Spawn returned without a promise (defensive — bypassQueue path always sets one).
-        finalize("success");
+      // Resolve the pin at fire time — registry contents may have changed since the job was
+      // created (auth added/removed). The job stores frontmatter `thinking:` only, so the pin's
+      // `:suffix` is derived again on every fire. A pin pi refuses is a job error, no spawn.
+      const pin = job.model ?? getAgentConfig(dispatch.type)?.model;
+      if (pin === undefined) {
+        spawnAndTrack(undefined, job.thinking);
+        return;
       }
+      const resolved = resolveModelPin(ctx.modelRegistry, pin, job.thinking);
+      if ("error" in resolved) {
+        this.reportJobError(id, resolved.error);
+        return;
+      }
+      if (resolved.hasAuth) {
+        spawnAndTrack(resolved.model, resolved.thinkingLevel);
+        return;
+      }
+      // Unauthed snapshot: pi's first-prompt predicate may still find a key (a `/login` in
+      // another process). This await is the only one a fire adds, so the liveness check runs
+      // after it, and the rejection path keeps the error inside the timer.
+      const auth = modelRuntimeOf(ctx.modelRegistry)?.checkAuth(resolved.model.provider) ?? Promise.resolve(undefined);
+      void auth
+        .then((credential) => {
+          // The scheduler was stopped meanwhile (`session_before_switch`, `session_shutdown`,
+          // the scheduling-off toggle) and may since have restarted on a new store: drop the fire
+          // before either branch reports into that store or emits on its events. `enabled` is
+          // deliberately not re-checked — a one-shot's timer callback disables it the moment
+          // executeJob returns.
+          if (this.store !== store) return;
+          if (credential === undefined) {
+            this.reportJobError(id, noApiKeyMessage(resolved.model.provider, pin));
+            return;
+          }
+          spawnAndTrack(resolved.model, resolved.thinkingLevel);
+        })
+        .catch((err) => {
+          if (this.store !== store) return;
+          this.reportJobError(id, err);
+        });
     } catch (err) {
       this.reportJobError(id, err);
     }

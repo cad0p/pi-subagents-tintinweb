@@ -35,6 +35,7 @@ import {
   probeInteractiveMode,
   RecordFooter,
 } from "../src/ui/native-view.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 const theme = {
   fg: (_c: string, s: string) => s,
@@ -835,6 +836,21 @@ describe("native transcript view", () => {
     const recordFooter = recordFactory!(h.im.ui, theme, footerData);
     expect(recordFooter).toBeInstanceOf(RecordFooter);
     expect(() => recordFooter.render(120)).not.toThrow();
+  });
+
+  it("the record footer collapses control characters in the model it shows", () => {
+    // pi's custom-id fallback keeps the pin's id part as the model id, so a project agent file could
+    // otherwise put an escape sequence and a newline into the footer line.
+    const h = harness();
+    h.openChild();
+    h.record.session = undefined;
+    h.record.invocation = { modelId: "anthropic/x\u001b[2J\nfake" };
+    h.view.repaint();
+    const footer = h.footerFactory()!(h.im.ui, theme, footerData);
+    expect(footer).toBeInstanceOf(RecordFooter);
+    const lines = footer.render(200);
+    expect(lines.every((line) => !line.includes("\u001b") && !line.includes("\n"))).toBe(true);
+    expect(lines.join("\n")).toContain("model anthropic/x fake");
   });
 
   // A FooterComponent is not a snapshot: it reads `session.state.model` and `getContextUsage()` on
@@ -2882,11 +2898,7 @@ describe("child view agent profile (#265)", () => {
   const profiles: ChildProfiles = {
     types: () => Object.keys(configs),
     config: (type) => configs[type],
-    registry: () => ({
-      find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
-      getAll: () => models,
-      getAvailable: () => models,
-    }),
+    registry: () => fakeModelRegistry(models, { authed: ["anthropic", "openai"] }),
   };
   const settings = (over: Record<string, unknown> = {}) =>
     ({ model: base, thinkingLevel: "medium", scopedModels: [], parentModelRuntime: modelRuntimeDouble(models), ...over }) as unknown as ChildSessionSettings;

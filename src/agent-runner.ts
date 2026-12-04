@@ -32,7 +32,7 @@ import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
 import { routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
-import { type ModelRegistry as ModelLookupRegistry, resolveModel } from "./model-resolver.js";
+import { type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import { buildAgentPrompt, type PromptExtras, retargetToolsSection } from "./prompts.js";
@@ -322,21 +322,6 @@ let graceTurns = 5;
 export function getGraceTurns(): number { return graceTurns; }
 /** Set the grace turns value (minimum 1). */
 export function setGraceTurns(n: number): void { graceTurns = Math.max(1, n); }
-
-/**
- * Resolve an agent type's configured model pin. Forgiving on purpose: pins use
- * the same exact-or-fuzzy resolution as the tool callers, and an unresolvable
- * pin means "no pin" so the settings-default chain below engages instead of a
- * same-session substitute.
- */
-function resolveDefaultModel(
-  registry: ModelLookupRegistry,
-  configModel?: string,
-): Model<any> | undefined {
-  if (!configModel) return undefined;
-  const resolved = resolveModel(configModel, registry);
-  return typeof resolved === "string" ? undefined : resolved;
-}
 
 /**
  * Resolve the child session's model scope from `scoped_models` frontmatter.
@@ -1428,11 +1413,25 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
 
   // Resolve model: explicit option > config.model pin > pi's startup scope
   // pivot > undefined (pi's own settings-default chain inside createAgentSession).
-  let model = options.model ?? resolveDefaultModel(parentModelRegistry, agentConfig?.model);
+  // The pin goes through pi's resolver, and an unauthed provider refuses the run
+  // here — before createAgentSession, so the record settles `error` with the text
+  // and no session or request exists. This is the run-start refusal of the
+  // synchronous callers (the Symbol.for registry and the reload hand-over); a
+  // resume never reads the pin (D3, #264): pi restores the session's own model.
+  let model = options.model;
+  let pinThinkingLevel: ThinkingLevel | undefined;
+  if (model === undefined && options.forResume !== true && agentConfig?.model) {
+    // An explicit level (already a spawn option or the agent's `thinking:`) beats the
+    // pin's `:suffix`, exactly as `--thinking` does.
+    const resolved = await resolveSpawnModel(parentModelRegistry, agentConfig.model, options.thinkingLevel ?? agentConfig.thinking);
+    if ("error" in resolved) throw new Error(resolved.error);
+    model = resolved.model;
+    pinThinkingLevel = resolved.thinkingLevel;
+  }
 
-  // Resolve thinking level: explicit option > agent config > a scoped entry's
-  // `:thinking` suffix > undefined (pi's per-model/default/medium chain).
-  let thinkingLevel: EffectiveThinkingLevel | undefined = options.thinkingLevel ?? agentConfig?.thinking;
+  // Resolve thinking level: explicit option > agent config > the pin's `:suffix` >
+  // a scoped entry's `:thinking` suffix > undefined (pi's per-model/default/medium chain).
+  let thinkingLevel: EffectiveThinkingLevel | undefined = options.thinkingLevel ?? agentConfig?.thinking ?? pinThinkingLevel;
 
   // Mirror pi's startup pivot (pi 1.5+ buildSessionOptions: the saved default
   // when it is in scope, else the first scoped entry). pi keeps this in its CLI
@@ -1455,9 +1454,7 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
   // ExtensionContext exposes only the ModelRegistry facade; the runtime it wraps
   // is what createAgentSession needs to keep extension-registered providers
   // (test/e2e/isolated-provider.e2e.test.ts guards the private `.runtime` reach).
-  const parentModelRuntime = (
-    parentModelRegistry as unknown as { runtime?: AgentSessionOptions["modelRuntime"] }
-  ).runtime;
+  const parentModelRuntime: AgentSessionOptions["modelRuntime"] = modelRuntimeOf(parentModelRegistry);
   const settings: ChildSessionSettings = {
     type,
     agentConfig,

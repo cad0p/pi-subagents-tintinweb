@@ -20,6 +20,7 @@
 import { vi } from "vitest";
 import { runInChildSessionContext } from "../../src/child-context.js";
 import subagentsExtension from "../../src/index.js";
+import { fakeModelRegistry } from "./model-registry.js";
 
 /** Symbol under which `src/index.ts` publishes the manager handle on
  *  `globalThis` for cross-package RPC. The test suites read/write it directly
@@ -130,6 +131,8 @@ export function spawnCtx(cwd: string) {
     isProjectTrusted: vi.fn(() => true),
     getSystemPrompt: vi.fn(() => "parent"),
     model: undefined,
-    modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
+    // A registry with a real `runtime`, so a pinned agent a suite spawns through this ctx reaches
+    // pi's resolver. Empty catalog: the built-ins this harness spawns pin nothing.
+    modelRegistry: fakeModelRegistry([]),
   } as any;
 }

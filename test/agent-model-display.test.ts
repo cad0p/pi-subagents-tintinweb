@@ -17,8 +17,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The label must call pi's exported resolver, never match on its own.
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
+  return { ...actual, resolveCliModel: vi.fn(actual.resolveCliModel) };
+});
 
 vi.mock("../src/agent-runner.js", async () => {
   const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
@@ -40,11 +46,12 @@ vi.mock("../src/worktree.js", async (importOriginal) => {
 
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
 import { runAgent } from "../src/agent-runner.js";
-import { registerAgents } from "../src/agent-types.js";
+import { getAgentConfig, registerAgents } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
 import { agentModelLabel, buildInvocationTags, type Theme } from "../src/ui/agent-display.js";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 import { MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
 
 // Settles wait a quiet window; a few ms keeps the suite fast (production keeps 1000 ms).
@@ -289,12 +296,17 @@ describe("the read-back reaching the surfaces", () => {
 });
 
 describe("the /agents model label", () => {
-  const available = { provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5" };
-  const registry = {
-    find: (provider: string, id: string) => provider === available.provider && id === available.id ? available : undefined,
-    getAll: () => [available],
-    getAvailable: () => [available],
-  };
+  const registry = fakeModelRegistry([
+    { provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
+    { provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus 4.6" },
+    { provider: "openrouter", id: "anthropic/claude-haiku-4.5", name: "Haiku 4.5" },
+    { provider: "cerebras", id: "gpt-oss-120b", name: "GPT OSS 120B" },
+    { provider: "p", id: "gpt-oss:120b", name: "GPT OSS 120B" },
+  ], { authed: ["anthropic", "p", "openrouter"] });
+
+  it("labels the built-in Explore as settings default (it pins no model)", () => {
+    expect(agentModelLabel(getAgentConfig("Explore")?.model, registry)).toBe("settings default");
+  });
 
   it("names pi's settings default for an unpinned agent, synchronously", () => {
     // The menu cannot run the async scope pivot; the honest static label is the
@@ -302,12 +314,41 @@ describe("the /agents model label", () => {
     expect(agentModelLabel(undefined, registry)).toBe("settings default");
   });
 
-  it("names the settings-default chain for an unavailable pin", () => {
-    expect(agentModelLabel("missing/no-such-model", registry)).toBe("no-such-model (unavailable, fallback: settings default)");
+  it("reads (unavailable) for a pin pi cannot resolve", () => {
+    expect(agentModelLabel("missing/no-such-model", registry)).toBe("no-such-model (unavailable)");
+  });
+
+  it("reads (no API key) for a resolvable pin on an unauthed provider", () => {
+    expect(agentModelLabel("cerebras/gpt-oss-120b", registry)).toBe("gpt-oss-120b (no API key)");
+  });
+
+  it("reads (custom id) for pi's custom-id fallback", () => {
+    expect(agentModelLabel("anthropic/zz", registry)).toBe("zz (custom id)");
+  });
+
+  it("names the provider pi resolved instead (the gateway rule)", () => {
+    expect(agentModelLabel("anthropic/claude-haiku-4.5", registry)).toBe("claude-haiku-4.5 (→ openrouter/anthropic/claude-haiku-4.5)");
   });
 
   it("keeps a resolvable pin's label unchanged", () => {
     expect(agentModelLabel("anthropic/claude-haiku-4-5", registry)).toBe("claude-haiku-4-5");
+  });
+
+  it("strips a suffix for the arrow comparison but keeps it in the label", () => {
+    expect(agentModelLabel("anthropic/claude-opus-4-6:high", registry)).toBe("claude-opus-4-6:high");
+  });
+
+  it("never cuts a colon-bearing id carried verbatim", () => {
+    // "120b" is no level, so the whole id is the pin; stripping a colon suffix here would cut it.
+    expect(agentModelLabel("p/gpt-oss:120b", registry)).toBe("gpt-oss:120b");
+  });
+
+  it("asks pi's resolver once with the raw pin", () => {
+    const spy = vi.mocked(resolveCliModel);
+    spy.mockClear();
+    agentModelLabel("anthropic/claude-haiku-4.5", registry);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0].cliModel).toBe("anthropic/claude-haiku-4.5");
   });
 });
 
