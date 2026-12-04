@@ -74,6 +74,28 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(run.modelCalls).toBeGreaterThanOrEqual(3);
   });
 
+  it("an unpinned child resolves the settings default rather than the parent model", async () => {
+    run = await runPrintMode({
+      prompt: "Delegate the settings-default probe.",
+      fauxParentModel: "faux-parent",
+      respond: routeBySession({
+        parentInitial: agentCall({
+          subagent_type: "general-purpose",
+          description: "settings default probe",
+          prompt: "Reply with SETTINGS_DEFAULT_OK.",
+        }),
+        parentFinal: "Parent relays.",
+        subagent: "SETTINGS_DEFAULT_OK",
+      }),
+    });
+
+    expect(run.parentSession.model?.id).toBe("faux-parent");
+    const record = run.subagents.find((agent) => agent.description === "settings default probe");
+    expect(record).toBeDefined();
+    const invocation = record?.invocation as { modelId?: string } | undefined;
+    expect(invocation?.modelId).toBe("faux/faux-1");
+  });
+
   it("accepts a stale run_in_background argument through real tool-call validation", async () => {
     run = await runPrintMode({
       prompt: "Delegate despite the stale execution flag.",

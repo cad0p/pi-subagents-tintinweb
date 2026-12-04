@@ -43,7 +43,7 @@ import { runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
-import { buildInvocationTags, type Theme } from "../src/ui/agent-display.js";
+import { agentModelLabel, buildInvocationTags, type Theme } from "../src/ui/agent-display.js";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.js";
 import { MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
 
@@ -222,8 +222,8 @@ describe("the read-back reaching the surfaces", () => {
   const handle = () =>
     (globalThis as Record<symbol, { listAgents(): AgentRecord[] }>)[MANAGER_KEY];
 
-  /** Spawn through the real Agent tool against a parent model, then let the
-   *  child session report its own — the record must end up with the child's. */
+  /** Spawn through the real Agent tool, then let the child session report
+   *  its own model — the record must end up with the child's. */
   async function spawnAndReport(tools: Map<string, unknown>, level: string, cost = 0.01): Promise<AgentRecord> {
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
       // The session's own totals move, then the run says usage may have been appended: the
@@ -243,16 +243,16 @@ describe("the read-back reaching the surfaces", () => {
       { prompt: "go", description: "model", subagent_type: "general-purpose" },
       undefined,
       undefined,
-      // The parent runs a different model: the pre-session snapshot can only
-      // guess at that one, so the assertion below is about the read-back.
+      // The parent runs a different model. An unpinned spawn has no
+      // pre-session model snapshot, so the assertion below is about the read-back.
       { ...spawnCtx(cwd), model: PARENT_MODEL },
     );
     return handle().listAgents()[0];
   }
 
-  it("makes the record authoritative, not the parent model it started from", async () => {
-    // Catches a surface that re-derives "the request, else the parent": it would
-    // report gpt-5.5 while the child ran haiku.
+  it("makes the record authoritative once the child session reports", async () => {
+    // Catches a surface that re-derives the spawn request instead of adopting
+    // the session: it would miss that the child ran haiku.
     const { tools } = boot();
     const record = await spawnAndReport(tools, "low");
 
@@ -285,6 +285,29 @@ describe("the read-back reaching the surfaces", () => {
     record.invocation = { ...record.invocation, requestedThinking: "max" };
 
     expect(buildInvocationTags(record.invocation).tags).toContain("thinking: low (asked max)");
+  });
+});
+
+describe("the /agents model label", () => {
+  const available = { provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5" };
+  const registry = {
+    find: (provider: string, id: string) => provider === available.provider && id === available.id ? available : undefined,
+    getAll: () => [available],
+    getAvailable: () => [available],
+  };
+
+  it("names pi's settings default for an unpinned agent, synchronously", () => {
+    // The menu cannot run the async scope pivot; the honest static label is the
+    // rule itself, not a guess at which model will win it.
+    expect(agentModelLabel(undefined, registry)).toBe("settings default");
+  });
+
+  it("names the settings-default chain for an unavailable pin", () => {
+    expect(agentModelLabel("missing/no-such-model", registry)).toBe("no-such-model (unavailable, fallback: settings default)");
+  });
+
+  it("keeps a resolvable pin's label unchanged", () => {
+    expect(agentModelLabel("anthropic/claude-haiku-4-5", registry)).toBe("claude-haiku-4-5");
   });
 });
 
@@ -327,9 +350,9 @@ describe("FleetView's model row", () => {
   }
 
   it("names the model and level when enabled", () => {
-    // Catches the common case the old widget could not express: an agent that
-    // inherited the parent's model showed a thinking level with no model beside
-    // it. Both come from the record's single snapshot.
+    // Catches the common case the old widget could not express: model and
+    // thinking level must travel together. Both come from the record's single
+    // snapshot.
     const row = renderRow(true);
     expect(row).toContain("haiku 4.5");
     expect(row).toContain("thinking: low");

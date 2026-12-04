@@ -399,8 +399,9 @@ function inheritField(val: unknown): true | string[] | false {
 
 /**
  * Parse scoped_models (alias inherit_scoped_models), the child session's
- * model scope. omitted/true/"inherit" → true (inherit the parent session's
- * scope); false/"none"/empty → false; csv → explicit list of model patterns
+ * model scope. omitted/true/"inherit" → true (resolve pi's merged
+ * `enabledModels` settings scope per spawn); false/"none"/empty → false; csv →
+ * explicit list of model patterns
  * (pi's `--models` grammar — globs and `:thinking` suffixes are resolved
  * later, by pi, in agent-runner's resolveScopedModels). Quote a glob that
  * starts with `*` or `[`: a leading `*` is a YAML alias and rejects the whole

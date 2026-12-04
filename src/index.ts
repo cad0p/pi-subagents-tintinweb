@@ -13,6 +13,7 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
+import type { Model } from "@earendil-works/pi-ai";
 import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getMarkdownTheme, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, Markdown, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
@@ -48,7 +49,7 @@ import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILIN
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS } from "./types.js";
-import { type AgentActivity, type AgentDetails, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatMs, formatTokens, formatTurns, getDisplayName, getPromptModeLabel, type Theme } from "./ui/agent-display.js";
+import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatMs, formatTokens, formatTurns, getDisplayName, getPromptModeLabel, shortModelLabel, type Theme } from "./ui/agent-display.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
 import { isProfileEditorFactory, markProfileEditorFactory, ProfileEditor, profilePicker } from "./ui/profile-editor.js";
@@ -1496,6 +1497,7 @@ export default function (pi: ExtensionAPI) {
       cwd,
       configCwd: record.configCwd && existsSync(record.configCwd) ? record.configCwd : cwd,
       worktree: record.worktree && existsSync(record.worktree.path) ? { path: record.worktree.path, parentCwd } : undefined,
+      forResume: true,
     });
     if (requested === "off") settings.thinkingLevel = "off";
     return settings;
@@ -1679,7 +1681,7 @@ export default function (pi: ExtensionAPI) {
 
     return available.map((name) => {
       const cfg = getAgentConfig(name);
-      const modelSuffix = cfg?.model ? ` (${getModelLabelFromConfig(cfg.model)})` : "";
+      const modelSuffix = cfg?.model ? ` (${shortModelLabel(cfg.model)})` : "";
       const toolsSuffix = ` (Tools: ${formatToolsSuffix(cfg)})`;
       return `- ${name}: ${cfg?.description ?? name}${modelSuffix}${toolsSuffix}`;
     }).join("\n");
@@ -1698,13 +1700,6 @@ export default function (pi: ExtensionAPI) {
       return `- ${name}: ${firstSentence(cfg?.description ?? name)} (Tools: ${formatToolsSuffix(cfg)})`;
     }).join("\n");
 
-  /** Derive a short model label from a model string. */
-  function getModelLabelFromConfig(model: string): string {
-    // Strip provider prefix (e.g. "anthropic/claude-sonnet-4-6" → "claude-sonnet-4-6")
-    const name = model.includes("/") ? model.split("/").pop()! : model;
-    // Strip trailing date suffix (e.g. "claude-haiku-4-5-20251001" → "claude-haiku-4-5")
-    return name.replace(/-\d{8}$/, "");
-  }
 
   // Apply persisted settings on startup and emit `subagents:settings_loaded`.
   // Global + project merged; missing → defaults; corrupt file emits a warning
@@ -2080,13 +2075,14 @@ Terse command-style prompts produce shallow, generic work.
       // override). Shared by fresh spawns and scheduled registrations: a
       // schedule registers a job here and the pinned model resolves at fire
       // time, but the scope warning still belongs to registration.
-      let model = ctx.model;
+      let model: Model<any> | undefined;
       if (resolvedConfig.modelInput) {
         const resolved = resolveModel(resolvedConfig.modelInput, ctx.modelRegistry);
         if (typeof resolved !== "string") {
           model = resolved;
         }
-        // config-specified but unresolvable: silent fallback to parent (existing behavior)
+        // Config-specified but unresolvable: no pin reaches the run, so the
+        // central settings-default chain engages.
       }
 
       // Scope validation: the effective resolved model is checked against the
@@ -2112,12 +2108,11 @@ Terse command-style prompts produce shallow, generic work.
         } catch { /* ignore notification errors */ }
       };
 
-      // Display name for the resolved model, captured in the fresh-spawn
-      // invocation snapshot. Unconditional, not "only when it differs from the
-      // parent": a thinking level reads as a property of a model, and an agent
-      // that inherited the parent's model used to show the level with nothing to
-      // attach it to. This is the pre-session snapshot — agent-manager overwrites
-      // it with the effective values the moment a session reports them.
+      // Display name for a resolved frontmatter pin, captured in the
+      // fresh-spawn invocation snapshot. An unpinned agent has no synchronous
+      // winner to display: the settings pivot is resolved inside the spawn. This
+      // is the pre-session snapshot — agent-manager overwrites it with the
+      // effective values the moment a session reports them.
       const { modelName, modelId } = model ? describeModel(model) : { modelName: undefined, modelId: undefined };
 
       // ---- Schedule: register a job, don't spawn now ----
@@ -2498,21 +2493,7 @@ Terse command-style prompts produce shallow, generic work.
   }
 
   function getModelLabel(type: string, registry?: ModelRegistry): string {
-    const cfg = getAgentConfig(type);
-    if (!cfg?.model) return "inherit"; // no model configured → really inherits parent
-    const label = getModelLabelFromConfig(cfg.model);
-    if (!registry) return label;
-    const resolved = resolveModel(cfg.model, registry);
-    // Configured but unresolvable: the runtime silently falls back to the parent
-    // model, so flag it (and the fallback) rather than hiding the config.
-    if (typeof resolved === "string") return `${label} (unavailable, fallback: inherit)`;
-    // Surface what it actually resolved to when that differs from the config —
-    // e.g. a provider fallback or a looser version pin. Cosmetic separator/date
-    // differences are normalized away so an effectively-identical match stays quiet.
-    const resolvedFull = `${resolved.provider}/${resolved.id}`;
-    const norm = (s: string) => s.toLowerCase().replace(/\./g, "-").replace(/-\d{8}$/, "");
-    if (norm(cfg.model) === norm(resolvedFull)) return label;
-    return `${label} (→ ${resolvedFull.replace(/-\d{8}$/, "")})`;
+    return agentModelLabel(getAgentConfig(type)?.model, registry);
   }
 
   async function showAgentsMenu(ctx: ExtensionCommandContext) {
@@ -2934,8 +2915,8 @@ The file format is a markdown file with YAML frontmatter and a system prompt bod
 ---
 description: <one-line description shown in UI>
 tools: <comma-separated built-in tools: read, bash, edit, write, grep, find, ls. Use "none" for no tools. Omit for all tools>
-model: <optional model as "provider/modelId", e.g. "anthropic/claude-haiku-4-5". Omit to inherit parent model>
-thinking: <optional thinking level: ${THINKING_LEVELS.join(", ")}. Omit to inherit>
+model: <optional model as "provider/modelId", e.g. "anthropic/claude-haiku-4-5". Omit to use pi's settings default>
+thinking: <optional thinking level: ${THINKING_LEVELS.join(", ")}. Omit to use pi's settings default resolution>
 max_turns: <optional max agentic turns. 0 or omit for unlimited (default)>
 prompt_mode: <"replace" (body IS the full system prompt) or "append" (body is appended to default prompt). Default: replace>
 extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
@@ -3041,7 +3022,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 
     // 4. Model
     const modelChoice = await ctx.ui.select("Model", [
-      "inherit (parent model)",
+      "settings default",
       "haiku",
       "sonnet",
       "opus",
@@ -3059,12 +3040,12 @@ Write the file using the write tool. Only write the file, nothing else.`;
     }
 
     // 5. Thinking
-    // "inherit" is a UI-only pseudo-choice (omit the field); the rest mirror pi.
-    const thinkingChoice = await ctx.ui.select("Thinking level", ["inherit", ...THINKING_LEVELS]);
+    // "settings default" is a UI-only pseudo-choice (omit the field); the rest mirror pi.
+    const thinkingChoice = await ctx.ui.select("Thinking level", ["settings default", ...THINKING_LEVELS]);
     if (!thinkingChoice) return;
 
     let thinkingLine = "";
-    if (thinkingChoice !== "inherit") thinkingLine = `\nthinking: ${thinkingChoice}`;
+    if (thinkingChoice !== "settings default") thinkingLine = `\nthinking: ${thinkingChoice}`;
 
     // 6. System prompt
     const systemPrompt = await ctx.ui.editor("System prompt", "");

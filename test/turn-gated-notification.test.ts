@@ -661,8 +661,8 @@ describe("Agent result rendering", () => {
       writeFileSync(
         join(dir, ".pi", "agents", "evil.md"),
         // The model is a quoted YAML scalar whose escapes decode to an OSC and
-        // a newline. It is unresolvable, so the parent model is checked and the
-        // warning label uses this raw frontmatter value.
+        // a newline. It resolves (so the pinned model is what the scope check
+        // validates), and the warning label uses this raw frontmatter value.
         `---\ndisplay_name: ${JSON.stringify(`evil${control}\nforged`)}\nmodel: "scope/evil-model\\x1b]52;c;cGF3bmVk\\x07\\nforged"\n---\n\nbody\n`,
         "utf-8",
       );
@@ -681,8 +681,14 @@ describe("Agent result rendering", () => {
         cwd: hermeticHome,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
         modelRegistry: {
-          find: vi.fn(() => undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          find: vi.fn((provider: string, modelId: string) =>
+            provider === "scope" && modelId === `evil-model${control}\nforged`
+              ? { provider, id: modelId, name: "Evil Model" }
+              : undefined),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            { provider: "scope", id: `evil-model${control}\nforged`, name: "Evil Model" },
+          ]),
         },
       };
 
@@ -712,8 +718,8 @@ describe("Agent result rendering", () => {
     const previousCwd = process.cwd();
     try {
       // The custom type's model is in scope, so the spawn warns about nothing.
-      // The resume call uses general-purpose (parent model, out of scope): the
-      // resume must neither warn nor mirror the call's model fields.
+      // The resume is not a fresh spawn: it re-resolves no model, so it must
+      // neither warn nor mirror the call's model fields.
       writeFileSync(join(hermeticHome, "subagents.json"), JSON.stringify({ scopeModels: true }), "utf-8");
       writeFileSync(join(hermeticHome, "settings.json"), JSON.stringify({ enabledModels: ["scope/tagged-model"] }), "utf-8");
       mkdirSync(join(dir, ".pi", "agents"), { recursive: true });
@@ -763,8 +769,8 @@ describe("Agent result rendering", () => {
         undefined, undefined, c,
       );
 
-      // The resume re-resolves nothing: no out-of-scope warning for the
-      // parent-inherited model the call's type would have used.
+      // The resume re-resolves nothing: no fresh-spawn scope warning and no
+      // spawn-time model fields.
       const warnings = c.ui.notify.mock.calls
         .map(([msg]: [string]) => msg)
         .filter((msg: string) => msg.includes("out-of-scope"));
@@ -802,7 +808,13 @@ describe("Agent result rendering", () => {
             provider === "scope" && modelId === "pinned-model"
               ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
               : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            // Available to pi's registry, but absent from enabledModels: that is
+            // the out-of-scope pinned case the warning exists for. Without this
+            // entry the pin is unavailable instead and falls to the settings chain.
+            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+          ]),
         },
       };
       // The schedule branch only registers while the scheduler is active.
@@ -853,7 +865,13 @@ describe("Agent result rendering", () => {
             provider === "scope" && modelId === "pinned-model"
               ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
               : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            // Available to pi's registry, but absent from enabledModels: that is
+            // the out-of-scope pinned case the warning exists for. Without this
+            // entry the pin is unavailable instead and falls to the settings chain.
+            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+          ]),
         },
       };
 
@@ -902,7 +920,13 @@ describe("Agent result rendering", () => {
             provider === "scope" && modelId === "pinned-model"
               ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
               : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            // Available to pi's registry, but absent from enabledModels: that is
+            // the out-of-scope pinned case the warning exists for. Without this
+            // entry the pin is unavailable instead and falls to the settings chain.
+            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+          ]),
         },
       };
       await lifecycle.get("session_start")({}, c);
@@ -967,7 +991,13 @@ describe("Agent result rendering", () => {
             provider === "scope" && modelId === "pinned-model"
               ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
               : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
+          getAvailable: vi.fn(() => [
+            { provider: "allowed", id: "only-model", name: "Only Model" },
+            // Available to pi's registry, but absent from enabledModels: that is
+            // the out-of-scope pinned case the warning exists for. Without this
+            // entry the pin is unavailable instead and falls to the settings chain.
+            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+          ]),
         },
       };
       // The warning is advisory: the admitted run must survive a UI that

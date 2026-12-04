@@ -511,7 +511,7 @@ All.`);
     expect(agent.skills).toBe(true);
   });
 
-  it("scoped_models omitted → true (inherit parent scope)", () => {
+  it("scoped_models omitted → true (pi settings scope)", () => {
     writeAgent("scope-default", `---
 description: Default scope
 ---

@@ -32,7 +32,7 @@ import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
 import { routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
-import type { ModelRegistry as ModelLookupRegistry } from "./model-resolver.js";
+import { type ModelRegistry as ModelLookupRegistry, resolveModel } from "./model-resolver.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import { buildAgentPrompt, type PromptExtras, retargetToolsSection } from "./prompts.js";
@@ -324,43 +324,26 @@ export function getGraceTurns(): number { return graceTurns; }
 export function setGraceTurns(n: number): void { graceTurns = Math.max(1, n); }
 
 /**
- * Try to find the right model for an agent type.
- * Priority: explicit option > config.model > parent model.
+ * Resolve an agent type's configured model pin. Forgiving on purpose: pins use
+ * the same exact-or-fuzzy resolution as the tool callers, and an unresolvable
+ * pin means "no pin" so the settings-default chain below engages instead of a
+ * same-session substitute.
  */
 function resolveDefaultModel(
-  parentModel: Model<any> | undefined,
-  registry: { find(provider: string, modelId: string): Model<any> | undefined; getAvailable?(): Model<any>[] },
+  registry: ModelLookupRegistry,
   configModel?: string,
 ): Model<any> | undefined {
-  if (configModel) {
-    const slashIdx = configModel.indexOf("/");
-    if (slashIdx !== -1) {
-      const provider = configModel.slice(0, slashIdx);
-      const modelId = configModel.slice(slashIdx + 1);
-
-      // Build a set of available model keys for fast lookup
-      const available = registry.getAvailable?.();
-      const availableKeys = available
-        ? new Set(available.map((m: any) => `${m.provider}/${m.id}`))
-        : undefined;
-      const isAvailable = (p: string, id: string) =>
-        !availableKeys || availableKeys.has(`${p}/${id}`);
-
-      const found = registry.find(provider, modelId);
-      if (found && isAvailable(provider, modelId)) return found;
-    }
-  }
-
-  return parentModel;
+  if (!configModel) return undefined;
+  const resolved = resolveModel(configModel, registry);
+  return typeof resolved === "string" ? undefined : resolved;
 }
 
 /**
  * Resolve the child session's model scope from `scoped_models` frontmatter.
  *
- * undefined/true → inherit the parent session's resolved scope, so in-session
- * extensions that read `ctx.scopedModels` — notably pi-fallback-provider's
- * settle-boundary fallback — work inside subagents too. false → no scope;
- * string[] → an explicit list, resolved by pi.
+ * undefined/true ("inherit" in frontmatter) → pi's settings scope, the
+ * merged `enabledModels` list read per spawn. false → no scope; string[] → an
+ * explicit list, resolved by pi.
  *
  * Delegated, not re-implemented: a pattern means what it means in pi's
  * `enabledModels` / `--models` (globs, `:thinking` suffixes, available-only
@@ -369,14 +352,16 @@ function resolveDefaultModel(
  */
 export async function resolveScopedModels(
   configured: true | string[] | false | undefined,
-  parentScoped: readonly ScopedModel[] | undefined,
+  settingsPatterns: readonly string[] | undefined,
   registry: ModelLookupRegistry,
   warn: (message: string) => void = () => {},
 ): Promise<ScopedModel[]> {
-  if (configured === undefined || configured === true) {
-    return parentScoped ? [...parentScoped] : [];
-  }
-  if (configured === false) return [];
+  const patterns = configured === undefined || configured === true
+    ? settingsPatterns
+    : configured === false
+      ? []
+      : configured;
+  if (!patterns || patterns.length === 0) return [];
 
   // pi's resolver reads only `getAvailable`, so it gets the registry's list
   // rather than the live ModelRuntime: there, `getAvailable(undefined)` queues a
@@ -393,18 +378,18 @@ export async function resolveScopedModels(
         return available;
       },
     } as unknown as ModelRuntime;
-    const { scopedModels, diagnostics } = await resolveModelScopeWithDiagnostics(configured, runtime);
+    const { scopedModels, diagnostics } = await resolveModelScopeWithDiagnostics([...patterns], runtime);
     // Embeds the user's pattern: a multi-line YAML scalar would put a newline
     // into an activity name.
     for (const diagnostic of diagnostics) warn(`scoped_models: ${toSingleLine(diagnostic.message)}`);
     return scopedModels;
   } catch (err) {
-    // An empty scope, never the parent's (it may carry the models this list
-    // excludes). Not a fence — pi reads empty as no scope — but it is what an
-    // unmatched entry already produced, and pi-fallback-provider finds no
-    // candidates in it.
+    // An empty scope, never another scope (the parent's or the settings one may
+    // carry the models this list excludes). Not a fence — pi reads empty as no
+    // scope — but it is what an unmatched entry already produced, and
+    // pi-fallback-provider finds no candidates in it.
     const reason = toSingleLine(err instanceof Error ? err.message : String(err));
-    warn(`scoped_models: "${configured.join(", ")}" could not be resolved — no scope${reason ? ` (${reason})` : ""}`);
+    warn(`scoped_models: "${patterns.map((pattern) => toSingleLine(pattern)).join(", ")}" could not be resolved — no scope${reason ? ` (${reason})` : ""}`);
     return [];
   }
 }
@@ -508,6 +493,13 @@ export interface RunOptions {
    * pre-compaction context size estimate. Aborted compactions don't fire.
    */
   onCompaction?: (info: { reason: "manual" | "threshold" | "overflow"; tokensBefore: number }) => void;
+  /**
+   * True when this resolution reopens an existing session (resume or crash
+   * recovery): resolve the scope, but never apply pi's fresh-session scope
+   * pivot. pi itself gates that pivot on `!hasExistingSession`; overriding a
+   * restored session's model would freeze the wrong default into it.
+   */
+  forResume?: boolean;
   /**
    * Runtime bridge for opt-in nested delegation. Present only for agents the
    * manager spawned (a top-level run has no parent to scope children to).
@@ -1316,9 +1308,7 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
   // happens to be loaded. Read per run: the parent's set changes with `--tools` and
   // with whatever `tool_search` activated.
   const parentActiveTools = new Set(options.pi.getActiveTools?.() ?? []);
-  const parentModel = ctx.model;
   const parentModelRegistry = ctx.modelRegistry;
-  const parentScopedModels = ctx.scopedModels;
 
   const env = await detectEnv(options.pi, effectiveCwd);
 
@@ -1408,22 +1398,46 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
         configCwd,
       })
     : [];
-  // Resolve model: explicit option > config.model > parent model
-  const model = options.model ?? resolveDefaultModel(
-    parentModel, parentModelRegistry, agentConfig?.model,
-  );
+  // pi's settings, merged exactly as the child session's own manager merges
+  // them — but deliberately a throwaway reader. It is not stored in the frozen
+  // ChildSessionSettings: a resume must build fresh managers for compaction,
+  // retry and every other setting rather than reusing spawn-time state forever.
+  const resolutionSettings = SettingsManager.create(configCwd, getAgentDir(), { projectTrusted });
 
-  // Resolve thinking level: explicit option > agent config > undefined (inherit)
-  const thinkingLevel = options.thinkingLevel ?? agentConfig?.thinking;
-
-  // Child-session model scope: agent frontmatter override, else inherit the
-  // parent's resolved scope.
+  // Child-session model scope: agent frontmatter override, else pi's settings
+  // scope (`enabledModels`). The parent session's live scope is never read.
   const scopedModels = await resolveScopedModels(
     agentConfig?.scopedModels,
-    parentScopedModels,
+    resolutionSettings.getEnabledModels(),
     parentModelRegistry,
     (message) => options.onToolActivity?.({ type: "end", toolName: `scoped-models-error:${message}` }),
   );
+
+  // Resolve model: explicit option > config.model pin > pi's startup scope
+  // pivot > undefined (pi's own settings-default chain inside createAgentSession).
+  let model = options.model ?? resolveDefaultModel(parentModelRegistry, agentConfig?.model);
+
+  // Resolve thinking level: explicit option > agent config > a scoped entry's
+  // `:thinking` suffix > undefined (pi's per-model/default/medium chain).
+  let thinkingLevel: EffectiveThinkingLevel | undefined = options.thinkingLevel ?? agentConfig?.thinking;
+
+  // Mirror pi's startup pivot (pi 1.5+ buildSessionOptions: the saved default
+  // when it is in scope, else the first scoped entry). pi keeps this in its CLI
+  // rather than exporting it; the fallback chain stays delegated because an
+  // empty scope passes no model at all. Fresh spawns only — a resume reopens an
+  // existing session file, where pi restores the file's own model.
+  if (model === undefined && options.forResume !== true && scopedModels.length > 0) {
+    const savedProvider = resolutionSettings.getDefaultProvider();
+    const savedModelId = resolutionSettings.getDefaultModel();
+    const savedInScope = savedProvider && savedModelId
+      ? scopedModels.find((scoped) => scoped.model.provider === savedProvider && scoped.model.id === savedModelId)
+      : undefined;
+    const pivot = savedInScope ?? scopedModels[0];
+    model = pivot.model;
+    if (thinkingLevel === undefined && pivot.thinkingLevel !== undefined) {
+      thinkingLevel = pivot.thinkingLevel;
+    }
+  }
 
   // ExtensionContext exposes only the ModelRegistry facade; the runtime it wraps
   // is what createAgentSession needs to keep extension-registered providers

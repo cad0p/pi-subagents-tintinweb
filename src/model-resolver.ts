@@ -103,7 +103,7 @@ export function resolveModel(
   // 3. Provider fallback: a "provider/modelId" query that didn't match under the
   // named provider (exact or fuzzy above) retries against all providers. The
   // named provider is preferred when present; this only kicks in when it isn't,
-  // so the same model from another provider beats falling back to "inherit".
+  // so the same model from another provider beats falling into the settings-default chain.
   if (slashIdx !== -1) {
     const bare = resolveModel(input.slice(slashIdx + 1), registry);
     if (typeof bare !== "string") return bare;

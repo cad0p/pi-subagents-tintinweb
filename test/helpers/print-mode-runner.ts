@@ -44,7 +44,7 @@
  * what you register in `beforeRun` and which `subagent_type` the `Agent` call
  * names. See `test/subagents-print-mode-e2e.test.ts` for usage.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -129,6 +129,13 @@ export interface RunPrintModeOptions {
    * runs, so the before_provider_request slot gate sees faux requests. Off by default.
    */
   awaitPayload?: boolean;
+  /**
+   * Faux mode: run the parent on this model id instead of the seeded settings
+   * default (`faux-1`). Any id other than `faux-1` is registered as a second
+   * faux model, so there is no typo detection: the parent runs on whatever id
+   * is given.
+   */
+  fauxParentModel?: string;
   /**
    * Honor the subagent hold condition — block the parent agent loop until
    * background subagents finish (the pi-chonky-step monkey-patch). Default true.
@@ -398,6 +405,16 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     process.env.PI_CODING_AGENT_DIR = agentDir;
   }
 
+  // Faux runs are hermetic, but unpinned children now resolve pi's settings
+  // defaults. Give this run's isolated agent dir a faux default so no real
+  // provider with ambient credentials can win pi's fallback chain. Seeded per
+  // run rather than in the shared hermetic fixture: unit tests reading settings
+  // defaults must still see an empty pi configuration. A caller that explicitly
+  // disables isolation owns its settings instead.
+  if (!live && isolateGlobals) {
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }));
+  }
+
   // --- build the parent host session with the extension loaded ---
   // The loader runs first: extension factories queue provider registrations
   // during reload(), and the live branch below flushes them into the model
@@ -456,11 +473,16 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     if (!options.steps && !options.respond) {
       throw new Error("runPrintMode (faux mode): provide `respond` or `steps`");
     }
-    faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+    const parentModelId = options.fauxParentModel ?? "faux-1";
+    const fauxModels = [{ id: "faux-1", contextWindow: 200_000 }];
+    if (parentModelId !== "faux-1") fauxModels.push({ id: parentModelId, contextWindow: 200_000 });
+    faux = registerFauxProvider({ provider: "faux", models: fauxModels });
     if (options.awaitPayload) {
       releasePayloadWrap = awaitPayloadOnFaux(faux.api);
     }
-    model = faux.getModel();
+    model = faux.getModel(parentModelId);
+    // Unreachable (the id was just registered); narrows `model` for the type checker.
+    if (!model) throw new Error(`runPrintMode (faux mode): parent model "${parentModelId}" was not registered`);
     // Pi >=0.80.8 resolves auth through the session's ModelRuntime, so a
     // structural faux registry is ignored. Build a real runtime with the faux
     // provider registered and keyed; the faux api impl is registered globally.
