@@ -26,17 +26,13 @@ export const CUSTOM_PROFILE = "(custom)";
 /** The picker's row for the settings profile. */
 export const DEFAULT_PROFILE_LABEL = "default (settings.json)";
 
-/** A model registry that can also answer the auth question pi's `setModel` asks. */
-export type ProfileRegistry = ModelRegistry & { hasConfiguredAuth?(model: Model<any>): boolean };
-
 /** The pins a profile applies. `undefined` means the profile leaves that field alone. */
 export interface ProfileSpec {
-  model?: Model<any>;
   /**
-   * The `model:` text the pin was resolved from, set whenever `model` is: a refusal names
-   * the pin the user wrote, not the model pi resolved it to.
+   * The resolved model with the `model:` text it came from, always produced together: a
+   * refusal names the pin the user wrote, not the model pi resolved it to.
    */
-  pin?: string;
+  model?: { model: Model<any>; pin: string };
   thinking?: EffectiveThinkingLevel;
   /** Written as-is: `[]` clears the scope. */
   scope?: ScopedModel[];
@@ -96,8 +92,7 @@ export async function resolveProfileSpec(
     const resolved = resolveModelPin(registry, config.model, config.thinking);
     if ("error" in resolved) return { refusal: resolved.error };
     if (resolved.warning) warn(resolved.warning);
-    spec.model = resolved.model;
-    spec.pin = config.model;
+    spec.model = { model: resolved.model, pin: config.model };
     if (resolved.thinkingLevel) spec.thinking = resolved.thinkingLevel;
   } else if (config.thinking) {
     spec.thinking = config.thinking;
@@ -160,7 +155,7 @@ export function profileSummary(name: string, state: ProfileState): string {
 /** What the main-session profile reads and writes. Every getter is read live, per call. */
 export interface MainProfileHost {
   mode(): string;
-  registry(): ProfileRegistry;
+  registry(): ModelRegistry;
   model(): Model<any> | undefined;
   thinking(): EffectiveThinkingLevel;
   scope(): readonly ScopedModel[];
@@ -210,7 +205,7 @@ export async function resolveDefaultSpec(
   }
   const patterns = settings.enabledModels ?? [];
   const scope = patterns.length ? await resolveScopedModels(patterns, undefined, registry, warn) : [];
-  return { spec: { model, pin: `${defaultProvider}/${defaultModel}`, scope } };
+  return { spec: { model: { model, pin: `${defaultProvider}/${defaultModel}` }, scope } };
 }
 
 /**
@@ -311,6 +306,8 @@ export class MainProfile {
     // A scope already equal to the one asked for needs no write, so it never depends on reaching
     // the session object (outside the TUI, or before the capture fires).
     if (spec.scope && sameScope(this.host.scope(), spec.scope)) spec.scope = undefined;
+    // Read after the restore cleared it: a restore writes the scope only, never the model.
+    const pinned = spec.model;
     if (this.host.session() !== session) return refuse("the session changed; nothing applied");
     let deferScope = false;
     if (spec.scope) {
@@ -320,12 +317,12 @@ export class MainProfile {
         deferScope = true;
       }
     }
-    if (spec.model && this.host.registry().hasConfiguredAuth?.(spec.model) === false) {
-      return refuse(nothingApplied(noApiKeyMessage(spec.model.provider, spec.pin ?? `${spec.model.provider}/${spec.model.id}`)));
+    if (pinned && this.host.registry().hasConfiguredAuth?.(pinned.model) === false) {
+      return refuse(nothingApplied(noApiKeyMessage(pinned.model.provider, pinned.pin)));
     }
-    if (spec.model) {
-      if (!(await this.host.setModel(spec.model))) {
-        return refuse(nothingApplied(noApiKeyMessage(spec.model.provider, spec.pin ?? `${spec.model.provider}/${spec.model.id}`)));
+    if (pinned) {
+      if (!(await this.host.setModel(pinned.model))) {
+        return refuse(nothingApplied(noApiKeyMessage(pinned.model.provider, pinned.pin)));
       }
       if (this.host.session() !== session) return refuse("the session changed while the model was switching; the rest was not applied");
     }

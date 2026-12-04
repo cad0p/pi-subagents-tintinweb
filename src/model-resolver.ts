@@ -49,12 +49,18 @@ export function modelRuntimeOf(registry: ModelRegistry): ModelRuntime | undefine
  * One function, because `index.ts` labels the model it resolved before the run
  * and `agent-manager.ts` relabels it from the live session afterwards — the two
  * must agree or the label would visibly change the moment the session starts.
+ *
+ * The short form is a display copy and is sanitized: pi builds a custom model
+ * with `name` and `id` both equal to the raw pin (a project agent file's
+ * `model:`), so it can carry an escape sequence or a newline straight into a
+ * row. The canonical id stays raw: the record's `modelId` is also a lookup key
+ * (`registry.find`, the usage ledger's model), not only a label.
  */
 export function describeModel(
   model: { provider: string; id: string; name?: string },
 ): { modelName: string; modelId: string } {
   return {
-    modelName: (model.name ?? model.id).replace(/^Claude\s+/i, "").toLowerCase(),
+    modelName: toSingleLine((model.name ?? model.id).replace(/^Claude\s+/i, "").toLowerCase()),
     modelId: `${model.provider}/${model.id}`,
   };
 }

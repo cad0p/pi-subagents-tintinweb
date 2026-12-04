@@ -422,18 +422,22 @@ export class SubagentScheduler {
       const auth = modelRuntimeOf(ctx.modelRegistry)?.checkAuth(resolved.model.provider) ?? Promise.resolve(undefined);
       void auth
         .then((credential) => {
+          // The scheduler was stopped meanwhile (`session_before_switch`, `session_shutdown`,
+          // the scheduling-off toggle) and may since have restarted on a new store: drop the fire
+          // before either branch reports into that store or emits on its events. `enabled` is
+          // deliberately not re-checked — a one-shot's timer callback disables it the moment
+          // executeJob returns.
+          if (this.store !== store) return;
           if (credential === undefined) {
             this.reportJobError(id, noApiKeyMessage(resolved.model.provider, pin));
             return;
           }
-          // The scheduler was stopped meanwhile (`session_before_switch`, `session_shutdown`,
-          // the scheduling-off toggle): drop the fire without spawning and without touching the
-          // old store. `enabled` is deliberately not re-checked — a one-shot's timer callback
-          // disables it the moment executeJob returns.
-          if (this.store !== store) return;
           spawnAndTrack(resolved.model, resolved.thinkingLevel);
         })
-        .catch((err) => this.reportJobError(id, err));
+        .catch((err) => {
+          if (this.store !== store) return;
+          this.reportJobError(id, err);
+        });
     } catch (err) {
       this.reportJobError(id, err);
     }
