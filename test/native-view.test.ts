@@ -836,7 +836,7 @@ describe("native transcript view", () => {
   });
 
   it("the record footer collapses control characters in the model it shows", () => {
-    // pi's custom-id fallback keeps the raw pin as the model id, so a project agent file could
+    // pi's custom-id fallback keeps the pin's id part as the model id, so a project agent file could
     // otherwise put an escape sequence and a newline into the footer line.
     const h = harness();
     h.openChild();

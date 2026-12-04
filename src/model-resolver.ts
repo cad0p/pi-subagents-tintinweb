@@ -51,8 +51,8 @@ export function modelRuntimeOf(registry: ModelRegistry): ModelRuntime | undefine
  * must agree or the label would visibly change the moment the session starts.
  *
  * The short form is a display copy and is sanitized: pi builds a custom model
- * with `name` and `id` both equal to the raw pin (a project agent file's
- * `model:`), so it can carry an escape sequence or a newline straight into a
+ * with `name` and `id` both equal to the pin's id part, the text after
+ * `provider/` (a project agent file's `model:`), so it can carry an escape sequence or a newline straight into a
  * row. The canonical id stays raw: the record's `modelId` is also a lookup key
  * (`registry.find`, the usage ledger's model), not only a label.
  */

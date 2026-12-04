@@ -434,7 +434,7 @@ describe("FleetList row figures", () => {
   });
 
   it("collapses a custom model id's control characters in the model column", () => {
-    // pi's custom-id fallback builds the model with name and id both equal to the raw pin, so a
+    // pi's custom-id fallback builds the model with name and id both equal to the pin's id part, so a
     // project agent file can put an escape sequence and a newline into a row (#277, decision 4).
     const { modelName } = describeModel({ provider: "anthropic", id: "x\u001b[2J\nfake" });
     const rec = makeRecord({ id: "ci1", description: "custom one", invocation: { modelName } });
