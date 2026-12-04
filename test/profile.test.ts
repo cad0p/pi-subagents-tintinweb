@@ -1,6 +1,14 @@
 import type { Model } from "@earendil-works/pi-ai";
 import type { ScopedModel } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
+
+// The apply path must call pi's exported resolver with the raw pin, never match on its own.
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
+  return { ...actual, resolveCliModel: vi.fn(actual.resolveCliModel) };
+});
+
+import { resolveCliModel } from "@earendil-works/pi-coding-agent";
 import {
   ApplyQueue,
   CUSTOM_PROFILE,
@@ -16,6 +24,7 @@ import {
   withinProfile,
 } from "../src/profile.js";
 import type { AgentConfig, EffectiveThinkingLevel } from "../src/types.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 function model(provider: string, id: string, reasoning = true): Model<any> {
   return { provider, id, api: "anthropic-messages", reasoning, thinkingLevelMap: { xhigh: "xhigh" } } as unknown as Model<any>;
@@ -27,11 +36,7 @@ const C = model("q", "c");
 const PLAIN = model("p", "plain", false);
 const ALL = [A, B, C, PLAIN];
 
-const registry = {
-  find: (provider: string, id: string) => ALL.find((m) => m.provider === provider && m.id === id),
-  getAll: () => ALL,
-  getAvailable: () => ALL,
-};
+const registry = fakeModelRegistry(ALL, { authed: ["p", "q"] });
 
 function config(fields: Partial<AgentConfig>): AgentConfig {
   return { name: "x", description: "x", extensions: true, skills: true, ...fields };
@@ -70,8 +75,42 @@ describe("resolveProfileSpec", () => {
     expect("spec" in listed && listed.spec.scope?.map((s) => [s.model.id, s.thinkingLevel])).toEqual([["a", undefined], ["b", "low"]]);
   });
 
-  it("refuses a model the registry does not know", async () => {
-    expect(await resolveProfileSpec(config({ model: "p/nope" }), registry, () => {})).toEqual({ refusal: "model p/nope is not in the model registry" });
+  it("applies an unknown id under a known provider as pi's custom id, with pi's warning", async () => {
+    const warn = vi.fn();
+    const resolved = await resolveProfileSpec(config({ model: "p/nope" }), registry, warn);
+    if (!("spec" in resolved)) throw new Error(resolved.refusal);
+    expect(resolved.spec.model?.id).toBe("nope");
+    expect(resolved.spec.pin).toBe("p/nope");
+    expect(warn).toHaveBeenCalledWith('Model "nope" not found for provider "p". Using custom model id.');
+  });
+
+  it("refuses an unknown provider with pi's not-found text", async () => {
+    expect(await resolveProfileSpec(config({ model: "nope/x" }), registry, () => {})).toEqual({
+      refusal: 'Model "nope/x" not found. Use --list-models to see available models.',
+    });
+  });
+
+  it("applies a fuzzy pin and sets configPins to the model pi resolved", async () => {
+    // #277's acceptance: the same resolver on the apply and on the label.
+    const resolved = await resolveProfileSpec(config({ model: "pla" }), registry, () => {});
+    if (!("spec" in resolved)) throw new Error(resolved.refusal);
+    expect(resolved.spec.model).toBe(PLAIN);
+    expect(configPins(config({ model: "pla" }), registry).model).toBe(PLAIN);
+  });
+
+  it("takes a suffix pin's level on both the apply and the label", async () => {
+    const resolved = await resolveProfileSpec(config({ model: "p/a:high" }), registry, () => {});
+    if (!("spec" in resolved)) throw new Error(resolved.refusal);
+    expect(resolved.spec.thinking).toBe("high");
+    expect(configPins(config({ model: "p/a:high" }), registry).thinking).toBe("high");
+  });
+
+  it("asks pi's resolver once with the raw pin on the apply path", async () => {
+    const spy = vi.mocked(resolveCliModel);
+    spy.mockClear();
+    await resolveProfileSpec(config({ model: "p/a", thinking: "high" }), registry, () => {});
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith({ cliModel: "p/a", cliThinking: "high", modelRuntime: registry.runtime });
   });
 });
 
@@ -117,7 +156,9 @@ function host(overrides: Partial<MainProfileHost> = {}) {
   const configs: Record<string, AgentConfig> = {
     Explore: config({ model: "p/a", thinking: "high", scopedModels: ["p/a", "p/b"] }),
     Plain: config({ thinking: "low" }),
-    Ghost: config({ model: "p/nope" }),
+    Suffix: config({ model: "p/a:high" }),
+    Fuzzy: config({ model: "pla" }),
+    Ghost: config({ model: "nope/x" }),
   };
   const h: MainProfileHost = {
     mode: () => state.mode,
@@ -213,13 +254,26 @@ describe("MainProfile", () => {
     expect(profile.name).toBe("Plain");
   });
 
-  it("refuses the whole apply when the model has no auth: nothing written", async () => {
+  it("refuses the whole apply when setModel reports no auth: pi's text, the raw pin, nothing written", async () => {
     const { h, writes } = host({ setModel: vi.fn(async () => false) });
     const profile = new MainProfile(h);
     const outcome = await profile.apply("Explore");
-    expect(outcome).toMatchObject({ ok: false, reason: "No API key for p/a; nothing applied" });
+    expect(outcome).toMatchObject({
+      ok: false,
+      reason: 'No API key found for p (model "p/a"). Use /login to log into a provider via OAuth or API key. Nothing applied.',
+    });
     expect(writes).toEqual([]);
     expect(profile.name).toBe(DEFAULT_PROFILE);
+  });
+
+  it("names the raw fuzzy pin in a no-auth refusal, not the model pi resolved", async () => {
+    const { h, writes } = host({ registry: () => fakeModelRegistry(ALL, { authed: [] }) });
+    const profile = new MainProfile(h);
+    expect(await profile.apply("Fuzzy")).toMatchObject({
+      ok: false,
+      reason: 'No API key found for p (model "pla"). Use /login to log into a provider via OAuth or API key. Nothing applied.',
+    });
+    expect(writes).toEqual([]);
   });
 
   it("refuses before any write when the registry reports no configured auth", async () => {
@@ -245,7 +299,10 @@ describe("MainProfile", () => {
     const profile = new MainProfile(h);
     setSession(undefined);
     expect(await profile.apply("Explore")).toMatchObject({ ok: false, reason: "scoped_models cannot be written in this pi version; nothing applied" });
-    expect(await profile.apply("Ghost")).toMatchObject({ ok: false, reason: "model p/nope is not in the model registry; nothing applied" });
+    expect(await profile.apply("Ghost")).toMatchObject({
+      ok: false,
+      reason: 'Model "nope/x" not found. Use --list-models to see available models. Nothing applied.',
+    });
     expect(writes).toEqual([]);
   });
 

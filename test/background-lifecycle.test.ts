@@ -15,6 +15,14 @@ vi.mock("../src/agent-runner.js", async () => {
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn(), createChildSession: vi.fn(async () => mockSession()) };
 });
 
+// The built-in Explore pins no model (Q1), so a plain spawn must never reach pi's resolver;
+// only a project Explore.md override with a model pin does.
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
+  return { ...actual, resolveCliModel: vi.fn(actual.resolveCliModel) };
+});
+
+import { resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
 import {
   attachSessionLifecycle,
@@ -24,6 +32,7 @@ import {
   runAgent,
 } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 import { agentIdOf, MANAGER_KEY, makePi, spawnCtx, textOf, withStubProjection } from "./helpers/subagents-harness.js";
 
 // Settles wait a quiet window; a few ms keeps the suite fast (production keeps 1000 ms).
@@ -935,6 +944,51 @@ describe("background lifecycle — model-visible surfaces", () => {
       .map(([event, payload]: [string, any]) => (event === "subagents:created" ? payload : undefined))
       .find(payload => payload?.id === id);
     expect(created).toEqual({ id, type: "general-purpose", description: "d" });
+  });
+
+  it("spawns the built-in Explore unpinned: no model reaches the run", async () => {
+    // Q1: Explore pins nothing, so it follows the settings-default chain like general-purpose
+    // and never reaches the resolver — no provider is needed for it to exist.
+    resolvedRun();
+    const { tools } = registerExtension();
+    const spy = vi.mocked(resolveCliModel);
+    spy.mockClear();
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-explore-unpinned",
+      { prompt: "go", description: "d", subagent_type: "Explore" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+
+    expect(agentIdOf(spawn)).toBeTruthy();
+    expect(vi.mocked(runAgent).mock.calls.at(-1)?.[3].model).toBeUndefined();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("refuses a project Explore.md pinned to an unauthed provider, creating no record", async () => {
+    // The negative control for the test above: an override with a model pin reaches the resolver
+    // through the Agent tool's moment, so it refuses before a record exists.
+    mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
+    writeFileSync(
+      join(tmpDir, ".pi", "agents", "Explore.md"),
+      "---\ndescription: explore\nmodel: cerebras/gpt-oss-120b\n---\nbody\n",
+      "utf-8",
+    );
+    const { tools } = registerExtension();
+    const context = {
+      ...spawnCtx(tmpDir),
+      modelRegistry: fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], { authed: [] }),
+    };
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-explore-refused",
+      { prompt: "go", description: "d", subagent_type: "Explore" },
+      undefined, undefined, context,
+    );
+
+    expect((spawn as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(spawn)).toBe('Agent "Explore" refused: No API key found for cerebras (model "cerebras/gpt-oss-120b"). Use /login to log into a provider via OAuth or API key.');
+    expect((globalThis as Record<symbol, any>)[MANAGER_KEY].listAgents()).toEqual([]);
   });
 
   it("tolerates a stale run_in_background argument and still backgrounds the spawn", async () => {

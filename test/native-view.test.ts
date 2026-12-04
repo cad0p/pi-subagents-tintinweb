@@ -35,6 +35,7 @@ import {
   probeInteractiveMode,
   RecordFooter,
 } from "../src/ui/native-view.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 const theme = {
   fg: (_c: string, s: string) => s,
@@ -2763,11 +2764,7 @@ describe("child view agent profile (#265)", () => {
   const profiles: ChildProfiles = {
     types: () => Object.keys(configs),
     config: (type) => configs[type],
-    registry: () => ({
-      find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
-      getAll: () => models,
-      getAvailable: () => models,
-    }),
+    registry: () => fakeModelRegistry(models, { authed: ["anthropic", "openai"] }),
   };
   const settings = (over: Record<string, unknown> = {}) =>
     ({ model: base, thinkingLevel: "medium", scopedModels: [], parentModelRuntime: modelRuntimeDouble(models), ...over }) as unknown as ChildSessionSettings;

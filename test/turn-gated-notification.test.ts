@@ -28,6 +28,7 @@ import { join } from "node:path";
 import { type AgentSession, initTheme } from "@earendil-works/pi-coding-agent";
 import { Markdown } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 vi.mock("../src/agent-runner.js", async () => {
   const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
@@ -680,16 +681,10 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: hermeticHome,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === `evil-model${control}\nforged`
-              ? { provider, id: modelId, name: "Evil Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [
-            { provider: "allowed", id: "only-model", name: "Only Model" },
-            { provider: "scope", id: `evil-model${control}\nforged`, name: "Evil Model" },
-          ]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          { provider: "scope", id: `evil-model${control}\nforged`, name: "Evil Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
 
       await tools.get("Agent").execute(
@@ -740,13 +735,10 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "tagged-model"
-              ? { provider: "scope", id: "tagged-model", name: "Tagged Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [{ provider: "scope", id: "tagged-model", name: "Tagged Model" }]),
-        },
+        modelRegistry: fakeModelRegistry(
+          [{ provider: "scope", id: "tagged-model", name: "Tagged Model" }],
+          { authed: ["scope"] },
+        ),
       };
 
       const spawn = await tools.get("Agent").execute(
@@ -803,19 +795,13 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "pinned-model"
-              ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [
-            { provider: "allowed", id: "only-model", name: "Only Model" },
-            // Available to pi's registry, but absent from enabledModels: that is
-            // the out-of-scope pinned case the warning exists for. Without this
-            // entry the pin is unavailable instead and falls to the settings chain.
-            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
-          ]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          // Available to pi's registry, but absent from enabledModels: that is
+          // the out-of-scope pinned case the warning exists for. Without this
+          // entry the pin is unavailable instead.
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
       // The schedule branch only registers while the scheduler is active.
       await lifecycle.get("session_start")({}, c);
@@ -860,19 +846,13 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "pinned-model"
-              ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [
-            { provider: "allowed", id: "only-model", name: "Only Model" },
-            // Available to pi's registry, but absent from enabledModels: that is
-            // the out-of-scope pinned case the warning exists for. Without this
-            // entry the pin is unavailable instead and falls to the settings chain.
-            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
-          ]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          // Available to pi's registry, but absent from enabledModels: that is
+          // the out-of-scope pinned case the warning exists for. Without this
+          // entry the pin is unavailable instead.
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
 
       const rejected = await tools.get("Agent").execute(
@@ -915,19 +895,13 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "pinned-model"
-              ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [
-            { provider: "allowed", id: "only-model", name: "Only Model" },
-            // Available to pi's registry, but absent from enabledModels: that is
-            // the out-of-scope pinned case the warning exists for. Without this
-            // entry the pin is unavailable instead and falls to the settings chain.
-            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
-          ]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          // Available to pi's registry, but absent from enabledModels: that is
+          // the out-of-scope pinned case the warning exists for. Without this
+          // entry the pin is unavailable instead.
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
       await lifecycle.get("session_start")({}, c);
       // The warning is advisory: the registered job must survive a UI that
@@ -986,19 +960,13 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "pinned-model"
-              ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [
-            { provider: "allowed", id: "only-model", name: "Only Model" },
-            // Available to pi's registry, but absent from enabledModels: that is
-            // the out-of-scope pinned case the warning exists for. Without this
-            // entry the pin is unavailable instead and falls to the settings chain.
-            { provider: "scope", id: "pinned-model", name: "Pinned Model" },
-          ]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          // Available to pi's registry, but absent from enabledModels: that is
+          // the out-of-scope pinned case the warning exists for. Without this
+          // entry the pin is unavailable instead.
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
       // The warning is advisory: the admitted run must survive a UI that
       // cannot accept the notification.

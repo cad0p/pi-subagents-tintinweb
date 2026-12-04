@@ -29,7 +29,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { ModelEntry } from "./model-resolver.js";
 
 /** Minimal registry shape — only the methods resolveEnabledModels actually calls. */
 export interface ModelRegistryRef {
@@ -120,7 +119,7 @@ export function resolveEnabledModels(
     return undefined;
   }
 
-  const available = (registry.getAvailable?.() ?? registry.getAll()) as ModelEntry[];
+  const available = (registry.getAvailable?.() ?? registry.getAll()) as { provider: string; id: string }[];
   const allowed = new Set<string>();
 
   for (const pattern of patterns) {
@@ -160,7 +159,7 @@ function modelKey(model: { provider: string; id: string }): string {
  */
 function resolveExact(
   pattern: string,
-  available: ModelEntry[],
+  available: Array<{ provider: string; id: string }>,
   allowed: Set<string>,
 ): void {
   // "provider/modelId" — exact (colon is part of id, not split)

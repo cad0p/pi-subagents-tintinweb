@@ -39,8 +39,8 @@ import {
 import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type MarkdownTheme, matchesKey, type SlashCommand, Spacer, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { type AgentManager, adoptSessionModel } from "../agent-manager.js";
 import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../fleet-keys.js";
-import { describeModel, type ModelRegistry } from "../model-resolver.js";
-import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, type ProfileRegistry, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
+import { describeModel, type ModelRegistry, noApiKeyMessage } from "../model-resolver.js";
+import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, nothingApplied, type ProfileRegistry, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
 import { toSingleLine } from "../text-safety.js";
 import { type AgentConfig, type AgentRecord, DEFAULT_THINKING_LEVEL, type EffectiveThinkingLevel, THINKING_LEVELS } from "../types.js";
 import {
@@ -1700,13 +1700,15 @@ export class NativeTranscriptView {
     const refuse = (reason: string): void => {
       if (this.canPaint(im, state)) this.notice(im, state, `Agent profile ${toSingleLine(type)}: ${reason}`);
     };
-    if ("refusal" in resolved) return refuse(`${resolved.refusal}; nothing applied`);
+    if ("refusal" in resolved) return refuse(nothingApplied(resolved.refusal));
     const spec = resolved.spec;
     const record = this.options.manager.getRecord(state.id);
     if (!record) return;
     const session = record.session;
     if (session) {
-      if (spec.model && registry.hasConfiguredAuth?.(spec.model) === false) return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+      if (spec.model && registry.hasConfiguredAuth?.(spec.model) === false) {
+        return refuse(nothingApplied(noApiKeyMessage(spec.model.provider, spec.pin ?? `${spec.model.provider}/${spec.model.id}`)));
+      }
       if (spec.model) {
         try {
           await session.setModel(spec.model, { persist: false });
@@ -1722,7 +1724,7 @@ export class NativeTranscriptView {
       if (!record.childSettings) return refuse("this child has no resume settings yet; resume it first");
       const surface = this.childSurface(im, record);
       if (spec.model && !(await surface.modelRuntime.checkAuth(spec.model.provider))) {
-        return refuse(`No API key for ${spec.model.provider}/${spec.model.id}; nothing applied`);
+        return refuse(nothingApplied(noApiKeyMessage(spec.model.provider, spec.pin ?? `${spec.model.provider}/${spec.model.id}`)));
       }
       const model = spec.model ?? surface.model;
       if (!model) return refuse(NO_CHILD_MODEL);

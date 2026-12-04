@@ -1,17 +1,44 @@
 /**
- * Model resolution: exact match ("provider/modelId") with fuzzy fallback.
+ * model-resolver.ts — model pins through pi's own resolver.
+ *
+ * Every `model:` pin and every model string is resolved by pi's exported
+ * `resolveCliModel`, the function behind `pi --model`, so an agent file accepts
+ * exactly what the CLI accepts and refuses exactly what it refuses. Nothing here
+ * matches, normalizes or filters models: a pin pi cannot resolve is an error,
+ * never a silent fallback to the settings default or to another provider.
+ *
+ * Two entry points, one resolver: `resolveModelPin` is synchronous and reads the
+ * cached auth snapshot (labels, `/agent`), `resolveSpawnModel` adds pi's full
+ * first-prompt auth predicate (snapshot, else `checkAuth`) for every spawn path.
  */
 
-export interface ModelEntry {
-  id: string;
-  name: string;
-  provider: string;
-}
+import type { Model } from "@earendil-works/pi-ai";
+import { type ModelRuntime, resolveCliModel } from "@earendil-works/pi-coding-agent";
+import { toSingleLine } from "./text-safety.js";
+import type { ThinkingLevel } from "./types.js";
 
 export interface ModelRegistry {
   find(provider: string, modelId: string): any;
   getAll(): any[];
   getAvailable?(): any[];
+  /** pi's cached auth snapshot for a model's provider, when the facade carries it. */
+  hasConfiguredAuth?(model: Model<any>): boolean;
+}
+
+/** A pin's resolution, before (or without) the auth question. */
+export type ResolvedPin =
+  | { model: Model<any>; thinkingLevel?: ThinkingLevel; warning?: string; hasAuth: boolean }
+  | { error: string };
+
+/**
+ * The ModelRuntime behind pi's registry facade. `ExtensionContext.modelRegistry`
+ * is a `ModelRegistry` wrapping the session's runtime, which `resolveCliModel`
+ * (and every spawn's `createAgentSession`) needs. The one private reach in this
+ * code base; `test/e2e/isolated-provider.e2e.test.ts` guards it against a pi
+ * release that renames the field.
+ */
+export function modelRuntimeOf(registry: ModelRegistry): ModelRuntime | undefined {
+  return (registry as unknown as { runtime?: ModelRuntime }).runtime;
 }
 
 /**
@@ -33,86 +60,53 @@ export function describeModel(
 }
 
 /**
- * Resolve a model string to a Model instance.
- * Tries exact match first ("provider/modelId"), then fuzzy match against all available models.
- * Returns the Model on success, or an error message string on failure.
+ * Resolve a pin with pi's resolver, synchronously. `thinking` is an explicit
+ * request (frontmatter `thinking:` or a caller's option) and beats the pin's
+ * `:suffix`, exactly as `--thinking` beats the suffix in `pi --model`.
+ *
+ * pi's `error` and `warning` echo the pin verbatim, and the pin is frontmatter
+ * text, so both go through `toSingleLine` before any consumer can render them.
  */
-export function resolveModel(
-  input: string,
-  registry: ModelRegistry,
-): any | string {
-  // Available models (those with auth configured)
-  const all = (registry.getAvailable?.() ?? registry.getAll()) as ModelEntry[];
-  const availableSet = new Set(all.map(m => `${m.provider}/${m.id}`.toLowerCase()));
-
-  // 1. Exact match: "provider/modelId" — only if available (has auth)
-  const slashIdx = input.indexOf("/");
-  if (slashIdx !== -1) {
-    const provider = input.slice(0, slashIdx);
-    const modelId = input.slice(slashIdx + 1);
-    if (availableSet.has(input.toLowerCase())) {
-      const found = registry.find(provider, modelId);
-      if (found) return found;
-    }
+export function resolveModelPin(registry: ModelRegistry, text: string, thinking?: ThinkingLevel): ResolvedPin {
+  const modelRuntime = modelRuntimeOf(registry);
+  if (!modelRuntime) return { error: "the model registry exposes no ModelRuntime" };
+  const result = resolveCliModel({ cliModel: text, cliThinking: thinking, modelRuntime });
+  if (!result.model) {
+    // `resolveCliModel` returns all-undefined for an empty `cliModel`; an undefined
+    // error must never read as success.
+    return { error: toSingleLine(result.error ?? `Model "${text}" not found.`) };
   }
+  return {
+    model: result.model,
+    // pi's resolver returns pi-agent-core's level type, which includes "off" (a `:off` suffix);
+    // the spawn surfaces take pi-ai's narrower `ThinkingLevel` and pi honours "off" at runtime,
+    // the same cast `MainProfile.apply` makes for `setThinkingLevel`.
+    thinkingLevel: (thinking ?? result.thinkingLevel) as ThinkingLevel | undefined,
+    warning: result.warning ? toSingleLine(result.warning) : undefined,
+    hasAuth: modelRuntime.hasConfiguredAuth(result.model.provider),
+  };
+}
 
-  // 2. Fuzzy match against available models. Normalize separators so cosmetic
-  // punctuation differences still match — e.g. "claude-haiku-4.5" and
-  // "claude-haiku-4-5" (dot vs dash in the version) resolve to the same model.
-  const normalize = (s: string) => s.toLowerCase().replace(/\./g, "-");
-  const query = normalize(input);
+/**
+ * Resolve a pin for a spawn. On top of `resolveModelPin`, an unauthed provider is
+ * checked the way pi's first prompt checks it: the snapshot, else `checkAuth`, so
+ * a `/login` in another pi process is honoured. Only a pin about to be refused
+ * awaits, and nothing here queues an availability refresh.
+ */
+export async function resolveSpawnModel(registry: ModelRegistry, text: string, thinking?: ThinkingLevel): Promise<ResolvedPin> {
+  const resolved = resolveModelPin(registry, text, thinking);
+  if ("error" in resolved) return resolved;
+  if (resolved.hasAuth) return resolved;
+  if ((await modelRuntimeOf(registry)?.checkAuth(resolved.model.provider)) !== undefined) return resolved;
+  return { error: noApiKeyMessage(resolved.model.provider, text) };
+}
 
-  // Score each model: prefer exact id match > id contains > name contains > provider+id contains
-  let bestMatch: ModelEntry | undefined;
-  let bestScore = 0;
-
-  for (const m of all) {
-    const id = normalize(m.id);
-    const name = normalize(m.name);
-    const full = normalize(`${m.provider}/${m.id}`);
-
-    let score = 0;
-    if (id === query || full === query) {
-      score = 100; // exact
-    } else if (id.includes(query) || full.includes(query)) {
-      score = 60 + (query.length / id.length) * 30; // substring, prefer tighter matches
-    } else if (name.includes(query)) {
-      score = 40 + (query.length / name.length) * 20;
-    } else if (
-      // A trailing date-stamp token (e.g. "20251001") is optional, so a
-      // date-pinned config like "claude-haiku-4-5-20251001" still matches an
-      // undated registry id like "claude-haiku-4-5".
-      query
-        .split(/[\s\-/]+/)
-        .every(part => /^\d{8}$/.test(part) || id.includes(part) || name.includes(part) || m.provider.toLowerCase().includes(part))
-    ) {
-      score = 20; // all parts present somewhere
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestMatch = m;
-    }
-  }
-
-  if (bestMatch && bestScore >= 20) {
-    const found = registry.find(bestMatch.provider, bestMatch.id);
-    if (found) return found;
-  }
-
-  // 3. Provider fallback: a "provider/modelId" query that didn't match under the
-  // named provider (exact or fuzzy above) retries against all providers. The
-  // named provider is preferred when present; this only kicks in when it isn't,
-  // so the same model from another provider beats falling into the settings-default chain.
-  if (slashIdx !== -1) {
-    const bare = resolveModel(input.slice(slashIdx + 1), registry);
-    if (typeof bare !== "string") return bare;
-  }
-
-  // 4. No match — list available models
-  const modelList = all
-    .map(m => `  ${m.provider}/${m.id}`)
-    .sort()
-    .join("\n");
-  return `Model not found: "${input}".\n\nAvailable models:\n${modelList}`;
+/**
+ * The refusal a pin whose provider has no auth reads, shared by every spawn path
+ * and by `/agent` in every view. Adapted from pi's own first-prompt text
+ * (`core/auth-guidance.js`, not exported): its first sentence with the pin named,
+ * and a `/login` hint in place of pi's doc-path line.
+ */
+export function noApiKeyMessage(provider: string, text: string): string {
+  return `No API key found for ${provider} (model "${toSingleLine(text)}"). Use /login to log into a provider via OAuth or API key.`;
 }

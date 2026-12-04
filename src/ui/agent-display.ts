@@ -3,7 +3,7 @@
  */
 
 import { getConfig } from "../agent-types.js";
-import { type ModelRegistry, resolveModel } from "../model-resolver.js";
+import { type ModelRegistry, resolveModelPin } from "../model-resolver.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
 import type { AgentInvocation, AgentRecord, SubagentType } from "../types.js";
 import { type LifetimeUsage, type SessionLike } from "../usage.js";
@@ -82,24 +82,26 @@ export function shortModelLabel(model: string): string {
 }
 
 /**
- * The `/agents` model-column label for an agent frontmatter pin. An unpinned
- * agent is deliberately static — the real settings default is resolved
- * asynchronously at spawn — while an unresolvable pin names the chain it now
- * falls into rather than pretending the pin runs.
+ * The `/agents` model-column label for an agent frontmatter pin, resolved by pi's
+ * own resolver. An unpinned agent is deliberately static — the real settings
+ * default is resolved asynchronously at spawn. A pin pi cannot resolve reads
+ * `(unavailable)`; there is no fallback to name.
  */
 export function agentModelLabel(model: string | undefined, registry?: ModelRegistry): string {
   if (!model) return "settings default";
   const label = shortModelLabel(model);
   if (!registry) return label;
-  const resolved = resolveModel(model, registry);
-  if (typeof resolved === "string") return `${label} (unavailable, fallback: settings default)`;
-  // Surface what it actually resolved to when that differs from the config —
-  // e.g. a provider fallback or a looser version pin. Cosmetic separator/date
-  // differences are normalized away so an effectively-identical match stays quiet.
-  const resolvedFull = `${resolved.provider}/${resolved.id}`;
-  const norm = (s: string) => s.toLowerCase().replace(/\./g, "-").replace(/-\d{8}$/, "");
-  if (norm(model) === norm(resolvedFull)) return label;
-  return `${label} (→ ${resolvedFull.replace(/-\d{8}$/, "")})`;
+  const resolved = resolveModelPin(registry, model);
+  if ("error" in resolved) return `${label} (unavailable)`;
+  if (!resolved.hasAuth) return `${label} (no API key)`;
+  if (resolved.warning) return `${label} (custom id)`;
+  // Surface what it actually resolved to when pi picked another provider (a gateway's literal
+  // id). The pin's `:suffix` is stripped only when the wrapper returned a level: a colon-bearing
+  // id the pin carries verbatim is part of the id, never a suffix.
+  const resolvedFull = `${resolved.model.provider}/${resolved.model.id}`;
+  const pin = resolved.thinkingLevel ? model.replace(new RegExp(`:${resolved.thinkingLevel}$`), "") : model;
+  if (pin.toLowerCase() === resolvedFull.toLowerCase()) return label;
+  return `${label} (→ ${resolvedFull})`;
 }
 
 /** What a parked child shows instead of its status word: `blocked · <title>`, or undefined when none is parked. */

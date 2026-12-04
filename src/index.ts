@@ -34,7 +34,7 @@ import { publishImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, ownEntries, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, shutdownStops, spawnsOf } from "./ledger.js";
-import { describeModel, type ModelRegistry, resolveModel } from "./model-resolver.js";
+import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
 import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
@@ -48,7 +48,7 @@ import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
-import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS } from "./types.js";
+import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
 import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatMs, formatTokens, formatTurns, getDisplayName, getPromptModeLabel, shortModelLabel, type Theme } from "./ui/agent-display.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
@@ -986,7 +986,23 @@ export default function (pi: ExtensionAPI) {
   // nested tools — a forged `parentAgentId` would hide a top-level agent from
   // every surface, and `rootSessionId` names a transcript directory, so a
   // forged value is a path-traversal primitive.
-  const spawnTopLevel = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: SubagentType, prompt: string, options: SpawnOptions) => {
+  /** What `prepareTopLevel` hands to a spawner: the canonical type, the sanitized options, and an unauthed pin, if any. */
+  interface PreparedTopLevel {
+    type: SubagentType;
+    options: SpawnOptions;
+    /**
+     * A pin whose provider has no auth in the cached snapshot: the model is left off the options.
+     * The synchronous `spawnTopLevel` lets `resolveChildSettings` refuse at run start (pi's own
+     * moment, before any session exists); `spawnTopLevelChecked` asks `checkAuth` first.
+     */
+    unauthed?: { provider: string; pin: string; model: Model<any>; thinkingLevel?: ThinkingLevel };
+  }
+
+  // Everything a caller-supplied top-level spawn shares: reload, dispatch, the option
+  // stripping, and the agent file's model pin resolved the way every other path resolves it.
+  // A pin pi refuses throws here, synchronously, so the Symbol.for registry and the reload
+  // hand-over (whose catch adopts a failed record) both report it without a record.
+  const prepareTopLevel = (ctxRef: ExtensionContext, type: SubagentType, options: SpawnOptions): PreparedTopLevel => {
     reloadCustomAgents();
     const dispatch = resolveSpawnType(type);
     if (!dispatch.ok) throw new Error(dispatch.message);
@@ -996,7 +1012,47 @@ export default function (pi: ExtensionAPI) {
     delete safeOptions.maxSubagentDepth;
     delete safeOptions.configCwd;
     delete safeOptions.rootSessionId;
-    return manager.spawn(piRef, ctxRef, dispatch.type, prompt, safeOptions);
+    let unauthed: PreparedTopLevel["unauthed"];
+    const pin = safeOptions.model === undefined ? getAgentConfig(dispatch.type)?.model : undefined;
+    if (pin !== undefined) {
+      // The caller's explicit level (or the agent's `thinking:`) beats the pin's `:suffix`.
+      const resolved = resolveModelPin(ctxRef.modelRegistry, pin, safeOptions.thinkingLevel ?? getAgentConfig(dispatch.type)?.thinking);
+      if ("error" in resolved) throw new Error(resolved.error);
+      if (resolved.hasAuth) {
+        safeOptions.model = resolved.model;
+        safeOptions.thinkingLevel = resolved.thinkingLevel;
+      } else {
+        unauthed = { provider: resolved.model.provider, pin, model: resolved.model, thinkingLevel: resolved.thinkingLevel };
+      }
+    }
+    return { type: dispatch.type, options: safeOptions, unauthed };
+  };
+  // Synchronous, and it stays that way: the cross-package Symbol.for registry's contract is
+  // `string`. A snapshot miss spawns with no model, so `resolveChildSettings` refuses the run
+  // at start with the same text `spawnTopLevelChecked` would have thrown before the record.
+  const spawnTopLevel = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: SubagentType, prompt: string, options: SpawnOptions): string => {
+    const prepared = prepareTopLevel(ctxRef, type, options);
+    return manager.spawn(piRef, ctxRef, prepared.type, prompt, prepared.options);
+  };
+  /**
+   * The RPC facade's spawner: the same preparation, then pi's full first-prompt auth
+   * predicate for an unauthed pin, then — because an await may have straddled a reload or a
+   * shutdown — a liveness check immediately before `manager.spawn`.
+   */
+  const spawnTopLevelChecked = async (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: SubagentType, prompt: string, options: SpawnOptions): Promise<string> => {
+    const prepared = prepareTopLevel(ctxRef, type, options);
+    const unauthed = prepared.unauthed;
+    if (unauthed) {
+      if ((await modelRuntimeOf(ctxRef.modelRegistry)?.checkAuth(unauthed.provider)) === undefined) {
+        throw new Error(noApiKeyMessage(unauthed.provider, unauthed.pin));
+      }
+      prepared.options.model = unauthed.model;
+      prepared.options.thinkingLevel = unauthed.thinkingLevel;
+    }
+    // The RPC handler may have awaited a string model before calling this, so the check runs on
+    // every call, whether or not this one awaited. A torn-down activation spawns nothing.
+    if (shutDown || currentCtx !== ctxRef) throw new Error("session ended");
+    return manager.spawn(piRef, ctxRef, prepared.type, prompt, prepared.options);
   };
   const registryEntry = {
     waitForAll: () => manager.waitForAll(),
@@ -1174,7 +1230,7 @@ export default function (pi: ExtensionAPI) {
         // caller cannot forge nested ownership, and cannot stop, steer or
         // consume a nested child it does not own.
         manager: {
-          spawn: spawnTopLevel,
+          spawn: spawnTopLevelChecked,
           resolveRecord: (idOrPrefix) => manager.resolveRecord(idOrPrefix),
           refusalOf: (id) => manager.refusalOf(id),
           abort: (id) => {
@@ -2054,7 +2110,11 @@ Terse command-style prompts produce shallow, generic work.
         worktreeAllowed: isWorktreeIsolationEnabled(),
       });
 
-      const thinking = resolvedConfig.thinking;
+      // The frontmatter level; a pin's `:suffix` (below) can set it when this is unset, but a
+      // schedule registration stores this value only (D6) so a later edit of the suffix takes
+      // effect, and a custom id never freezes a level.
+      const configuredThinking = resolvedConfig.thinking;
+      let thinking = configuredThinking;
       const inheritContext = resolvedConfig.inheritContext;
       const isolation = resolvedConfig.isolation;
       // Whether this spawn writes its .output transcript. Per-agent
@@ -2072,17 +2132,21 @@ Terse command-style prompts produce shallow, generic work.
       const effectiveMaxTurns = normalizeMaxTurns(resolvedConfig.maxTurns ?? getDefaultMaxTurns());
 
       // Resolve the call's model from agent frontmatter only (no LLM-authored
-      // override). Shared by fresh spawns and scheduled registrations: a
-      // schedule registers a job here and the pinned model resolves at fire
-      // time, but the scope warning still belongs to registration.
+      // override). Shared by fresh spawns and scheduled registrations: the pin is
+      // pi's own (`pi --model`'s resolver), and a pin pi refuses — or whose provider
+      // has no auth — refuses the call itself, for a spawn and for a schedule
+      // registration alike, before any record or job exists. The returned level is
+      // the pin's `:suffix` unless `thinking:` set one.
       let model: Model<any> | undefined;
+      let pinWarning: string | undefined;
       if (resolvedConfig.modelInput) {
-        const resolved = resolveModel(resolvedConfig.modelInput, ctx.modelRegistry);
-        if (typeof resolved !== "string") {
-          model = resolved;
+        const resolved = await resolveSpawnModel(ctx.modelRegistry, resolvedConfig.modelInput, configuredThinking);
+        if ("error" in resolved) {
+          return refusal(`Agent "${subagentType}" refused: ${resolved.error}`);
         }
-        // Config-specified but unresolvable: no pin reaches the run, so the
-        // central settings-default chain engages.
+        model = resolved.model;
+        pinWarning = resolved.warning;
+        if (resolved.thinkingLevel) thinking = resolved.thinkingLevel;
       }
 
       // Scope validation: the effective resolved model is checked against the
@@ -2105,6 +2169,14 @@ Terse command-style prompts produce shallow, generic work.
         if (!warning) return;
         try {
           ctx.ui.notify(warning, "warning");
+        } catch { /* ignore notification errors */ }
+      };
+      // pi's custom-id warning, on the same surface and under the same rule: only a call the
+      // extension accepted says anything, and a throwing notify cannot fail it.
+      const notifyPinWarning = (): void => {
+        if (!pinWarning) return;
+        try {
+          ctx.ui.notify(pinWarning, "warning");
         } catch { /* ignore notification errors */ }
       };
 
@@ -2135,11 +2207,12 @@ Terse command-style prompts produce shallow, generic work.
             // at fire time, and the original is what a user edits.
             subagent_type: requestedType,
             prompt: params.prompt as string,
-            thinking: thinking,
+            thinking: configuredThinking,
             max_turns: effectiveMaxTurns,
             isolation: isolation,
           });
           warnOnOutOfScopeModel();
+          notifyPinWarning();
           const next = scheduler.getNextRun(job.id);
           return textResult(
             `${fallbackNote}Scheduled "${job.name}" (id: ${job.id}, type: ${job.scheduleType}). ` +
@@ -2211,6 +2284,7 @@ Terse command-style prompts produce shallow, generic work.
           return refusal(err instanceof Error ? err.message : String(err));
         }
         warnOnOutOfScopeModel();
+        notifyPinWarning();
 
         // Set the output file synchronously after spawn, before the event loop
         // yields — onSessionCreated is async so this is safe.
