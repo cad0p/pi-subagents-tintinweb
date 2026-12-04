@@ -331,6 +331,38 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(transcript).not.toMatch(/Unknown agent type/i);
   });
 
+  it("refuses a frontmatter pin whose provider has no API key, before any child exists", async () => {
+    // #277: an unkeyed pin is an immediate isError result of the Agent tool, not a silent
+    // settings-default child. cerebras is keyless in the hermetic home; the runner passes
+    // the environment through, so the variable is cleared for this run and restored after.
+    const cwd = mkdtempSync(join(tmpdir(), "subagents-noauth-pin-"));
+    tmpDirs.push(cwd);
+    mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".pi", "agents", "keyless-pin.md"),
+      "---\ndescription: \"Pins a provider this machine has no key for.\"\nmodel: cerebras/gpt-oss-120b\n---\nbody\n",
+    );
+    const previous = process.env.CEREBRAS_API_KEY;
+    delete process.env.CEREBRAS_API_KEY;
+    try {
+      run = await runPrintMode({
+        prompt: "Delegate to the keyless-pin agent.",
+        cwd,
+        respond: routeBySession({
+          parentInitial: agentCall({ subagent_type: "keyless-pin", description: "keyless", prompt: "go" }),
+          parentFinal: "Refused.",
+        }),
+      });
+    } finally {
+      if (previous === undefined) delete process.env.CEREBRAS_API_KEY;
+      else process.env.CEREBRAS_API_KEY = previous;
+    }
+
+    expect(agentToolResults(run.parentSession)[0]).toContain("No API key found for cerebras");
+    expect(conversationText(run.parentSession)).toContain("refused");
+    expect(run.responseText).toContain("Refused.");
+  });
+
   it("spawns a FRONTMATTER-defined (.agents/agents/*.md) agent and its prompt reaches the child", async () => {
     const MARKER = "SPYMARKER_AGENTS_FRONTMATTER_REACHED_CHILD";
     const cwd = mkdtempSync(join(tmpdir(), "subagents-agents-fm-"));

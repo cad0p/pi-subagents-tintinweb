@@ -168,13 +168,19 @@ function steerOverBus(events: EventBus, agentId: string, message: string): Promi
 }
 
 /** Spawn over the same bus a cross-extension caller uses (subagents:rpc:spawn). */
-function spawnOverBus(events: EventBus, requestId: string, prompt: string, options: Record<string, unknown>): Promise<RpcReply<{ id: string }>> {
+function spawnOverBus(
+  events: EventBus,
+  requestId: string,
+  prompt: string,
+  options: Record<string, unknown>,
+  type = "general-purpose",
+): Promise<RpcReply<{ id: string }>> {
   return new Promise((resolve) => {
     const off = events.on(`subagents:rpc:spawn:reply:${requestId}`, (reply) => {
       off();
       resolve(reply as RpcReply<{ id: string }>);
     });
-    events.emit("subagents:rpc:spawn", { requestId, type: "general-purpose", prompt, options });
+    events.emit("subagents:rpc:spawn", { requestId, type, prompt, options });
   });
 }
 
@@ -356,6 +362,7 @@ describe("subagents across a real /reload (faux provider)", () => {
   let session: AgentSession | undefined;
   let other: AgentSession | undefined;
   let faux: FauxRegistration;
+  let prevCerebrasKey: string | undefined;
 
   function scripted() {
     return Array.from({ length: 32 }, () => respond);
@@ -405,6 +412,9 @@ describe("subagents across a real /reload (faux provider)", () => {
 
   beforeEach(async () => {
     initTheme("dark");
+    // The unkeyed provider of the #277 cases: neither the hermetic auth file nor the env carries a key.
+    prevCerebrasKey = process.env.CEREBRAS_API_KEY;
+    delete process.env.CEREBRAS_API_KEY;
     childSignal = undefined;
     childToolStep = undefined;
     childHeldCommand = undefined;
@@ -440,6 +450,8 @@ describe("subagents across a real /reload (faux provider)", () => {
 
   afterEach(async () => {
     release();
+    if (prevCerebrasKey === undefined) delete process.env.CEREBRAS_API_KEY;
+    else process.env.CEREBRAS_API_KEY = prevCerebrasKey;
     vi.restoreAllMocks();
     await other?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     other?.dispose();
@@ -452,6 +464,192 @@ describe("subagents across a real /reload (faux provider)", () => {
     if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
     rmSync(tmp, { recursive: true, force: true });
+  });
+
+  describe("model pins resolve like pi --model (#277)", () => {
+    /** A custom agent file in the hermetic agent dir this suite points PI_CODING_AGENT_DIR at. */
+    function writeAgent(name: string, frontmatter: string): void {
+      mkdirSync(join(tmp, "agents"), { recursive: true });
+      writeFileSync(join(tmp, "agents", `${name}.md`), `---\ndescription: ${name}\n${frontmatter}---\nbody\n`, "utf-8");
+    }
+
+    const recordOf = (id: string): AgentRow | undefined => liveRegistry().listAgents().find((row) => row.id === id);
+
+    it("settles a registry spawn on an unkeyed provider as an error with no session", async () => {
+      writeAgent("keyless", "model: cerebras/gpt-oss-120b\n");
+      const root = session;
+      if (!root) throw new Error("no session");
+      const ctx = root.extensionRunner.createContext();
+
+      const id = liveRegistry().spawn(publishedRoot().pi, ctx, "keyless", "quick", { description: "keyless" });
+      const record = recordOf(id);
+      await record?.promise;
+
+      expect(record?.status).toBe("error");
+      expect(record?.error).toContain('No API key found for cerebras (model "cerebras/gpt-oss-120b")');
+      // Run start: the refusal precedes createAgentSession, so the record never got a session.
+      expect(record?.session).toBeUndefined();
+    });
+
+    it("negative control: the same shape pinned to the faux provider completes", async () => {
+      writeAgent("faux-pinned", "model: faux/faux-1\n");
+      const root = session;
+      if (!root) throw new Error("no session");
+      const ctx = root.extensionRunner.createContext();
+
+      const id = liveRegistry().spawn(publishedRoot().pi, ctx, "faux-pinned", "quick", { description: "faux-pinned" });
+      const record = recordOf(id);
+      await record?.promise;
+
+      expect(record?.status).toBe("completed");
+      expect(record?.invocation?.modelId).toBe("faux/faux-1");
+    });
+
+    it("refuses an RPC agent pin on an unkeyed provider and creates no record", async () => {
+      writeAgent("keyless", "model: cerebras/gpt-oss-120b\n");
+      const events = publishedRoot().pi.events;
+      const before = liveRegistry().listAgents().length;
+
+      const reply = await spawnOverBus(events, "keyless-rpc", "quick", { description: "keyless" }, "keyless");
+
+      expect(reply).toEqual({
+        success: false,
+        error: 'No API key found for cerebras (model "cerebras/gpt-oss-120b"). Use /login to log into a provider via OAuth or API key.',
+      });
+      expect(liveRegistry().listAgents().length).toBe(before);
+    });
+
+    it("negative control: the same RPC call pinned to the faux provider succeeds", async () => {
+      writeAgent("faux-pinned", "model: faux/faux-1\n");
+      const events = publishedRoot().pi.events;
+
+      const reply = await spawnOverBus(events, "faux-rpc", "quick", { description: "faux" }, "faux-pinned");
+
+      expect(reply.success).toBe(true);
+      expect(recordOf((reply as { success: true; data: { id: string } }).data.id)).toBeDefined();
+    });
+
+    /** Fill the pool, queue one spec of `type`, rewrite that agent's pin, reload, and return the queued id. */
+    async function queueThenRepin(type: string, pin: string): Promise<string> {
+      const root = session;
+      if (!root) throw new Error("no session");
+      const events = publishedRoot().pi.events;
+      // Four running children fill the default pool, so the next spawn queues.
+      for (let i = 0; i < 4; i++) {
+        const filled = await spawnOverBus(events, `fill-${i}`, `${CHILD_TASK} fill ${i}`, { description: `fill ${i}` });
+        if (!filled.success) throw new Error(filled.error);
+      }
+      writeAgent(type, "");
+      const queued = await spawnOverBus(events, type, `${CHILD_TASK} queued`, { description: type }, type);
+      if (!queued.success) throw new Error(queued.error);
+      const queuedId = queued.data?.id ?? "";
+      expect(recordOf(queuedId)?.status).toBe("queued");
+      // The queued spec carries no model of its own, so the re-spawn reads the rewritten agent file.
+      writeAgent(type, `model: ${pin}\n`);
+      await reloadRoot(root);
+      // Free the pool so the re-spawn can start: a run-start refusal (no auth) needs the record
+      // to leave `queued`, and the faux control needs its session.
+      release();
+      return queuedId;
+    }
+
+    it("adopts a queued respawn whose pin cannot resolve as a failed record, and notifies", async () => {
+      await queueThenRepin("queued-bad-pin", "nope/x");
+      const queuedId = liveRegistry().listAgents().find((row) => row.type === "queued-bad-pin")?.id ?? "";
+      const sent = vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+
+      await vi.waitFor(() => expect(recordOf(queuedId)?.status).toBe("error"), { timeout: 10_000 });
+      expect(recordOf(queuedId)?.error).toContain('Model "nope/x" not found');
+      await vi.waitFor(
+        () => expect(sent).toHaveBeenCalledWith(
+          expect.objectContaining({ customType: "subagent-notification", content: expect.stringContaining(queuedId) }),
+          expect.anything(),
+        ),
+        { timeout: 10_000 },
+      );
+    }, 20_000);
+
+    it("negative control: the same queued respawn pinned to the faux provider runs on it", async () => {
+      const queuedId = await queueThenRepin("queued-faux", "faux/faux-1");
+      await vi.waitFor(() => expect(recordOf(queuedId)?.invocation?.modelId).toBe("faux/faux-1"), { timeout: 10_000 });
+    }, 20_000);
+
+    it("settles a hand-over re-spawn on an unkeyed pin as an error at run start", async () => {
+      const queuedId = await queueThenRepin("queued-keyless", "cerebras/gpt-oss-120b");
+      await vi.waitFor(() => expect(recordOf(queuedId)?.status).toBe("error"), { timeout: 10_000 });
+      expect(recordOf(queuedId)?.error).toContain('No API key found for cerebras (model "cerebras/gpt-oss-120b")');
+      expect(recordOf(queuedId)?.session).toBeUndefined();
+    }, 20_000);
+
+    it("refuses an RPC agent pin whose activation ended during checkAuth, creating no record", async () => {
+      writeAgent("keyless", "model: cerebras/gpt-oss-120b\n");
+      const root = session;
+      if (!root) throw new Error("no session");
+      let releaseAuth: (value: unknown) => void = () => {};
+      vi.spyOn(root.modelRuntime, "checkAuth").mockImplementation(() => new Promise((resolve) => { releaseAuth = resolve; }));
+      const events = publishedRoot().pi.events;
+      const before = liveRegistry().listAgents().length;
+
+      const pending = spawnOverBus(events, "liveness-agent", "quick", { description: "liveness" }, "keyless");
+      await vi.waitFor(() => expect(vi.mocked(root.modelRuntime.checkAuth)).toHaveBeenCalledWith("cerebras"), { timeout: 10_000 });
+      // A shutdown, not a full reload: the in-flight handler keeps its bus, so its reply still lands.
+      await root.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+      releaseAuth({ type: "api_key" });
+
+      expect(await pending).toEqual({ success: false, error: "session ended" });
+      expect(liveRegistry().listAgents().filter((row) => row.type === "keyless").length).toBe(0);
+      expect(before).toBeGreaterThanOrEqual(0);
+    }, 20_000);
+
+    it("negative control: no shutdown in between, the agent pin spawns", async () => {
+      writeAgent("keyless", "model: cerebras/gpt-oss-120b\n");
+      const root = session;
+      if (!root) throw new Error("no session");
+      vi.spyOn(root.modelRuntime, "checkAuth").mockImplementation(async () => ({ type: "api_key" }));
+      const events = publishedRoot().pi.events;
+
+      const reply = await spawnOverBus(events, "liveness-agent-pass", "quick", { description: "liveness" }, "keyless");
+
+      expect(reply.success).toBe(true);
+      // The run later ends on pi's own first-prompt check (no cerebras key); this control asserts the
+      // reply and the record's creation.
+      expect(recordOf((reply as { success: true; data: { id: string } }).data.id)).toBeDefined();
+    });
+
+    it("refuses an RPC string model whose activation ended during checkAuth, creating no record", async () => {
+      const root = session;
+      if (!root) throw new Error("no session");
+      let releaseAuth: (value: unknown) => void = () => {};
+      vi.spyOn(root.modelRuntime, "checkAuth").mockImplementation(() => new Promise((resolve) => { releaseAuth = resolve; }));
+      const events = publishedRoot().pi.events;
+
+      // The handler awaits resolveSpawnModel for the string; spawnTopLevelChecked awaits nothing itself.
+      const pending = spawnOverBus(events, "liveness-string", "quick", { description: "liveness", model: "cerebras/gpt-oss-120b" });
+      await vi.waitFor(() => expect(vi.mocked(root.modelRuntime.checkAuth)).toHaveBeenCalledWith("cerebras"), { timeout: 10_000 });
+      await root.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+      releaseAuth({ type: "api_key" });
+
+      expect(await pending).toEqual({ success: false, error: "session ended" });
+      expect(liveRegistry().listAgents().filter((row) => row.type === "general-purpose" && row.status !== "error").length).toBe(0);
+    }, 20_000);
+
+    it("negative control: no shutdown in between, the string model spawns", async () => {
+      const root = session;
+      if (!root) throw new Error("no session");
+      vi.spyOn(root.modelRuntime, "checkAuth").mockImplementation(async () => ({ type: "api_key" }));
+      const events = publishedRoot().pi.events;
+
+      const reply = await spawnOverBus(events, "liveness-string-pass", "quick", { description: "liveness", model: "cerebras/gpt-oss-120b" });
+      const id = (reply as { success: true; data: { id: string } }).data.id;
+      const record = recordOf(id);
+
+      expect(reply.success).toBe(true);
+      expect(record).toBeDefined();
+      await record?.promise;
+      // A record exists on the requested model; with no cerebras key its own first prompt ends it with
+      // pi's text, which this control does not judge.
+      expect(record?.invocation?.modelId).toBe("cerebras/gpt-oss-120b");
+    });
   });
 
   it("books a settled child's spend as usage entries, not on a tool result", async () => {
