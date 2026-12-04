@@ -42,6 +42,28 @@ export function modelRuntimeOf(registry: ModelRegistry): ModelRuntime | undefine
 }
 
 /**
+ * The registry's availability list, seen as the `ModelRuntime` pi's scope
+ * resolver (`resolveModelScopeWithDiagnostics`) reads.
+ *
+ * pi's resolver reads only `getAvailable`, so it gets the registry's list rather
+ * than the live ModelRuntime: there, `getAvailable(undefined)` queues a
+ * per-provider auth refresh on every call and rethrows a credential error. Only
+ * the availability list — `getAll()` would admit uncredentialed models. The
+ * stand-in is cast because ModelRuntime is a class with private fields, so a pi
+ * release that reads another member, or a registry that exposes no list, throws
+ * at the call site rather than here. Read per call, so it is current.
+ */
+export function availableModelsRuntime(registry: ModelRegistry): ModelRuntime {
+  return {
+    getAvailable: async () => {
+      const available = registry.getAvailable?.();
+      if (!available) throw new Error("the model registry exposes no availability list");
+      return available;
+    },
+  } as unknown as ModelRuntime;
+}
+
+/**
  * Both display forms of a model. The short one goes on tight rows (FleetView,
  * the Agent tool result), the canonical one where there is room to disambiguate
  * two providers serving a similarly-named model (the conversation viewer).

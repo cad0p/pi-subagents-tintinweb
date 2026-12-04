@@ -2180,8 +2180,8 @@ Terse command-style prompts produce shallow, generic work.
       // never warns for work that never happens.
       // A throwing notify is swallowed: the warning is advisory and cannot
       // fail the accepted call.
-      const warnOnOutOfScopeModel = (): void => {
-        const warning = modelScopeWarning({
+      const warnOnOutOfScopeModel = async (): Promise<void> => {
+        const warning = await modelScopeWarning({
           model,
           cwd: ctx.cwd,
           modelRegistry: ctx.modelRegistry,
@@ -2233,7 +2233,7 @@ Terse command-style prompts produce shallow, generic work.
             max_turns: effectiveMaxTurns,
             isolation: isolation,
           });
-          warnOnOutOfScopeModel();
+          await warnOnOutOfScopeModel();
           notifyPinWarning();
           const next = scheduler.getNextRun(job.id);
           return textResult(
@@ -2305,13 +2305,15 @@ Terse command-style prompts produce shallow, generic work.
         } catch (err) {
           return refusal(err instanceof Error ? err.message : String(err));
         }
-        warnOnOutOfScopeModel();
-        notifyPinWarning();
-
         // Set the output file synchronously after spawn, before the event loop
-        // yields — onSessionCreated is async so this is safe.
+        // yields — onSessionCreated is async so this is safe. The scope warning
+        // is awaited AFTER this: awaiting before it yields the loop, and a spawn
+        // that reports its session in that window would find no transcript.
         const record = manager.getRecord(id);
         if (record) attachTranscript(record, id);
+
+        await warnOnOutOfScopeModel();
+        notifyPinWarning();
 
         // A spawned record can settle before spawn returns: a `subagents:started`
         // listener stopping it, or an already-aborted parent signal. The
