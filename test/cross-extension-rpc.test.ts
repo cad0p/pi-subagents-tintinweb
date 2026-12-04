@@ -27,7 +27,7 @@ describe("cross-extension RPC", () => {
   beforeEach(() => {
     events = createEventBus();
     manager = {
-      spawn: vi.fn().mockReturnValue("agent-42"),
+      spawn: vi.fn().mockReturnValue({ id: "agent-42" }),
       abort: vi.fn().mockReturnValue(true),
       // A top-level record by default: the ownership guard lets it through.
       resolveRecord: vi.fn((idOrPrefix: string) => ({
@@ -378,7 +378,7 @@ describe("cross-extension RPC", () => {
   describe("concurrent requests", () => {
     it("handles multiple simultaneous spawn requests independently", async () => {
       let callCount = 0;
-      (manager.spawn as ReturnType<typeof vi.fn>).mockImplementation(() => `agent-${++callCount}`);
+      (manager.spawn as ReturnType<typeof vi.fn>).mockImplementation(() => ({ id: `agent-${++callCount}` }));
       registerRpcHandlers(deps);
 
       const reply1 = vi.fn();
@@ -510,6 +510,43 @@ describe("cross-extension RPC", () => {
       expect(manager.spawn).not.toHaveBeenCalled();
     });
 
+    // Issue #294: pi resolves an unknown id as a custom model id with a warning. A
+    // caller that typoed the id has no UI to read it on, so the reply carries it.
+    it("carries pi's custom-id warning for a string it resolved as a custom id", async () => {
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-m5", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-m5", type: "general-purpose", prompt: "x",
+        options: { model: "openai-codex/gpt-9-exotic" },
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({
+        success: true,
+        data: {
+          id: "agent-42",
+          warnings: ['Model "gpt-9-exotic" not found for provider "openai-codex". Using custom model id.'],
+        },
+      });
+      // The warning is about the model the spawn actually uses.
+      expect((manager.spawn as ReturnType<typeof vi.fn>).mock.calls[0][4].model.id).toBe("gpt-9-exotic");
+    });
+
+    it("omits warnings for a string pi resolved from its catalog", async () => {
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-m6", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-m6", type: "general-purpose", prompt: "x",
+        options: { model: "openai-codex/gpt-5.5" },
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      // Exact equality: no `warnings` key at all, not `warnings: []`.
+      expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
+    });
+
     it("errors when ctx has no modelRegistry but a string model is given", async () => {
       ctx = { session: true }; // no modelRegistry
       registerRpcHandlers(deps);
@@ -528,9 +565,56 @@ describe("cross-extension RPC", () => {
     });
   });
 
+  // The spawner resolves an agent's own `model:` pin (prepareTopLevel), where the
+  // Agent tool notifies the warning. An RPC caller has no UI: the warning it hands
+  // back is the reply's, sanitized the same way.
+  describe("spawn RPC warnings from the spawner", () => {
+    it("carries the warnings the spawner hands back", async () => {
+      manager.spawn = vi.fn().mockReturnValue({
+        id: "agent-42",
+        warnings: ['Model "gpt-9-exotic" not found for provider "openai-codex". Using custom model id.'],
+      });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-w1", reply);
+      events.emit("subagents:rpc:spawn", { requestId: "req-w1", type: "general-purpose", prompt: "x" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({
+        success: true,
+        data: {
+          id: "agent-42",
+          warnings: ['Model "gpt-9-exotic" not found for provider "openai-codex". Using custom model id.'],
+        },
+      });
+    });
+
+    it("sanitizes a spawner's warning into a single control-free line", async () => {
+      manager.spawn = vi.fn().mockReturnValue({ id: "agent-42", warnings: ["\u001b[31mred\u001b[0m\ncustom\tid"] });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-w2", reply);
+      events.emit("subagents:rpc:spawn", { requestId: "req-w2", type: "general-purpose", prompt: "x" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42", warnings: ["red custom id"] } });
+    });
+
+    it("omits the field when the spawner hands back no warnings", async () => {
+      manager.spawn = vi.fn().mockReturnValue({ id: "agent-42", warnings: [] });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-w3", reply);
+      events.emit("subagents:rpc:spawn", { requestId: "req-w3", type: "general-purpose", prompt: "x" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
+    });
+  });
+
   describe("spawn RPC awaits an async SpawnCapable.spawn", () => {
     it("replies with the id an adopting facade resolves", async () => {
-      manager.spawn = vi.fn().mockReturnValue(Promise.resolve("agent-42"));
+      manager.spawn = vi.fn().mockReturnValue(Promise.resolve({ id: "agent-42" }));
       registerRpcHandlers(deps);
       const reply = vi.fn();
       events.on("subagents:rpc:spawn:reply:req-a1", reply);

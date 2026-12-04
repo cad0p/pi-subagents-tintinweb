@@ -597,7 +597,7 @@ pi.events.emit("subagents:rpc:ping", { requestId });
 
 ### Spawn
 
-Spawn a subagent and receive its ID:
+Spawn a subagent and receive its ID (and any warning the `Agent` tool would have shown):
 
 ```typescript
 const requestId = crypto.randomUUID();
@@ -607,6 +607,7 @@ const unsub = pi.events.on(`subagents:rpc:spawn:reply:${requestId}`, (reply) => 
     console.error("Spawn failed:", reply.error);
   } else {
     console.log("Agent ID:", reply.data.id);
+    for (const warning of reply.data.warnings ?? []) console.warn(warning);
   }
 });
 pi.events.emit("subagents:rpc:spawn", {
@@ -618,6 +619,8 @@ pi.events.emit("subagents:rpc:spawn", {
 ```
 
 RPC spawns share the same pool as `Agent`-tool spawns: they count toward `maxConcurrent`, queue behind a full pool, and deliver the standard completion notification to the session (unless the result was consumed via `get_subagent_result` first).
+
+A successful spawn replies `{ success: true, data: { id, warnings? } }`. `warnings` carries every warning the `Agent` tool would show for the same spawn — pi's custom-id warning for an `options.model` string (or an agent's `model:` pin) that resolved as a model id no provider in the catalog serves. Each entry is a single sanitized line, and the field is omitted when there is nothing to warn about, so a caller that ignores it is unaffected (protocol version stays 2). The out-of-scope-model warning (`scopeModels`) is not included: only the `Agent` tool path emits it today.
 
 `options.model` accepts either a `Model` object (e.g. `ctx.model`) or a `"provider/modelId"` string — strings are resolved against `ctx.modelRegistry` at the RPC boundary, resolved like `pi --model`; a string pi refuses, or whose provider has no API key, returns an error reply. `options.thinkingLevel` and the string's `:suffix` are the call's explicit level and beat the agent's `thinking:`.
 
