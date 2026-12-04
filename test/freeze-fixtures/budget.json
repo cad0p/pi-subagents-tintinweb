@@ -1,0 +1,27 @@
+{
+  "freeze": {
+    "scenarios": ["fresh", "child"],
+    "defaults": { "syncSpawn": 0, "moduleReEvals": 0, "identicalRewrites": 0 },
+    "expect": {
+      "any": { "fresh": { "qualifiedBlocks": 1 } },
+      "@cad0p/pi-subagents-tintinweb": {
+        "fresh": {
+          "asyncSpawn": 1,
+          "bigSyncFs": 1,
+          "longLivedTimers": 1,
+          "providerRegistrations": 1,
+          "snapshotRebuilds": 3
+        },
+        "child": {
+          "asyncSpawn": 3,
+          "bigSyncFs": 0,
+          "longLivedTimers": 0,
+          "providerRegistrations": 2,
+          "snapshotRebuilds": 2
+        }
+      }
+    },
+    "thresholds": { "blockMs": 75, "bigSyncFsKb": 256 },
+    "repeat": 2
+  }
+}

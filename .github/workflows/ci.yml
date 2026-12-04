@@ -48,3 +48,46 @@ jobs:
         run: pnpm add @earendil-works/pi-coding-agent@latest @earendil-works/pi-ai@latest @earendil-works/pi-tui@latest # ephemeral job: package.json mutation is fine here
       - name: Full test suite against current Pi
         run: pnpm run test
+
+  # What one subagent child costs to start, on the counts that made children
+  # slow: provider registrations, subprocesses, module re-evaluations, timers.
+  # Pinned fixtures only (test/freeze-fixtures/), never the live set.
+  freeze-child:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the freeze checker
+        # Resolve the tag with npm first: pnpm's cached packument has handed
+        # this job a two-week-old `next` (0.1.0-20261121.0) whose CLI has no
+        # freeze command at all.
+        run: |
+          version="$(npm view @cad0p/pi-memory-budget@next version)"
+          echo "freeze checker $version"
+          pnpm add -D "@cad0p/pi-memory-budget@$version"
+      - name: 'Freeze gate: subagent child startup'
+        run: |
+          pnpm exec pi-memory-budget freeze \
+            --cwd "$PWD/test/freeze-fixtures/project" \
+            --fixtures-dir "$PWD/test/freeze-fixtures" \
+            --scenarios fresh,child \
+            --runs 2 \
+            --pi "$PWD/node_modules/.bin/pi" \
+            --extension "$PWD/src/index.ts" \
+            --extension "$PWD/test/freeze-fixtures/fx-provider.js" \
+            --extension "$PWD/test/freeze-fixtures/fx-spawn.js" \
+            --extension "$PWD/test/freeze-fixtures/fx-ts.ts" \
+            --config "$PWD/test/freeze-fixtures/budget.json" \
+            --report freeze-report.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: freeze-report
+          path: freeze-report.md
