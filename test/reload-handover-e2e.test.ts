@@ -598,7 +598,8 @@ describe("subagents across a real /reload (faux provider)", () => {
 
       expect(await pending).toEqual({ success: false, error: "session ended" });
       expect(liveRegistry().listAgents().filter((row) => row.type === "keyless").length).toBe(0);
-      expect(before).toBeGreaterThanOrEqual(0);
+      // Nothing at all was adopted: a record created before the liveness check would show here.
+      expect(liveRegistry().listAgents().length).toBe(before);
     }, 20_000);
 
     it("negative control: no shutdown in between, the agent pin spawns", async () => {
@@ -630,7 +631,9 @@ describe("subagents across a real /reload (faux provider)", () => {
       releaseAuth({ type: "api_key" });
 
       expect(await pending).toEqual({ success: false, error: "session ended" });
-      expect(liveRegistry().listAgents().filter((row) => row.type === "general-purpose" && row.status !== "error").length).toBe(0);
+      // Whatever its status: a record created before the liveness check may already have settled,
+      // so a status filter would let it through.
+      expect(liveRegistry().listAgents().filter((row) => row.type === "general-purpose").length).toBe(0);
     }, 20_000);
 
     it("negative control: no shutdown in between, the string model spawns", async () => {

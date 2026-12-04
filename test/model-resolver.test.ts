@@ -20,7 +20,8 @@ const MODELS = [
   { provider: "anthropic", id: "claude-sonnet-4-5-20250929", name: "Claude Sonnet 4.5" },
   { provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus 4.6" },
   { provider: "anthropic", id: "claude-haiku-4-5" },
-  { provider: "mistral-2-api", id: "deepseek-v4-1-flash" },
+  // One candidate only, as the live catalog has: the undated alias is what #277 resolved by
+  // accident, so a fixture that carries it hides the fuzzy path.
   { provider: "mistral-2-api", id: "deepseek-v4-1-flash-1017" },
   { provider: "cerebras", id: "gpt-oss-120b", name: "GPT OSS 120B" },
   { provider: "ollama", id: "gpt-oss:120b", name: "GPT OSS 120B" },
@@ -86,8 +87,9 @@ describe("parity with pi, over the real resolver", () => {
   const rows: ParityRow[] = [
     // A partial id under a named provider.
     { text: "anthropic/opus", model: "anthropic/claude-opus-4-6" },
-    // A partial id plus a valid `:suffix`: the suffix sets the level and leaves the id.
-    { text: "mistral-2-api/deepseek-v4-1-flash:max", model: "mistral-2-api/deepseek-v4-1-flash", level: "max" },
+    // A partial id plus a valid `:suffix`: pi fuzzily picks the only dated candidate and the
+    // suffix sets the level (#277's headline shape: main's matcher never matched this pin).
+    { text: "mistral-2-api/deepseek-v4-1-flash:max", model: "mistral-2-api/deepseek-v4-1-flash-1017", level: "max" },
     // A name substring, with pi's own case folding.
     { text: "Opus 4.6", model: "anthropic/claude-opus-4-6" },
     // An exact id with a level suffix.
@@ -155,10 +157,15 @@ describe("parity with pi, over the real resolver", () => {
   });
 
   it("rejects an invalid suffix instead of resolving a different model", () => {
-    // `strict`: `flash:mx` is not a level, so the whole text is the custom id — not the 1017 model.
+    // `strict`: `flash:mx` is not a level, so the whole text stays a custom id — it is neither
+    // fuzzy-matched to the 1017 model (the row above) nor given a level. A wrapper that loosened
+    // the suffix or matched fuzzily on its own lands on `deepseek-v4-1-flash-1017` and fails both
+    // assertions.
     const resolved = resolveModelPin(registry(), "mistral-2-api/deepseek-v4-1-flash:mx");
-    expect("error" in resolved ? resolved.error : resolved.model.id).toBe("deepseek-v4-1-flash:mx");
-    expect(resolved).toMatchObject({ warning: 'Model "deepseek-v4-1-flash:mx" not found for provider "mistral-2-api". Using custom model id.' });
+    if ("error" in resolved) throw new Error(resolved.error);
+    expect(resolved.model.id).toBe("deepseek-v4-1-flash:mx");
+    expect(resolved.thinkingLevel).toBeUndefined();
+    expect(resolved.warning).toBe('Model "deepseek-v4-1-flash:mx" not found for provider "mistral-2-api". Using custom model id.');
   });
 
   it("never throws without a runtime, and never resolves", () => {

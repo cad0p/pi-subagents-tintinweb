@@ -835,6 +835,21 @@ describe("native transcript view", () => {
     expect(() => recordFooter.render(120)).not.toThrow();
   });
 
+  it("the record footer collapses control characters in the model it shows", () => {
+    // pi's custom-id fallback keeps the raw pin as the model id, so a project agent file could
+    // otherwise put an escape sequence and a newline into the footer line.
+    const h = harness();
+    h.openChild();
+    h.record.session = undefined;
+    h.record.invocation = { modelId: "anthropic/x\u001b[2J\nfake" };
+    h.view.repaint();
+    const footer = h.footerFactory()!(h.im.ui, theme, footerData);
+    expect(footer).toBeInstanceOf(RecordFooter);
+    const lines = footer.render(200);
+    expect(lines.every((line) => !line.includes("\u001b") && !line.includes("\n"))).toBe(true);
+    expect(lines.join("\n")).toContain("model anthropic/x fake");
+  });
+
   // A FooterComponent is not a snapshot: it reads `session.state.model` and `getContextUsage()` on
   // every frame. The view is what fails to follow a model that moves inside the child, so these
   // tests hold the footer instance pi already has and read it after the record moved.

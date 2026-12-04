@@ -70,7 +70,7 @@ describe("resolveProfileSpec", () => {
     expect(await resolveProfileSpec(config({ scopedModels: true }), registry, warn)).toEqual({ spec: {} });
     expect(await resolveProfileSpec(config({ scopedModels: false }), registry, warn)).toEqual({ spec: { scope: [] } });
     const listed = await resolveProfileSpec(config({ model: "p/a", thinking: "high", scopedModels: ["p/a", "p/b:low"] }), registry, warn);
-    expect("spec" in listed && listed.spec.model).toBe(A);
+    expect("spec" in listed && listed.spec.model?.model).toBe(A);
     expect("spec" in listed && listed.spec.thinking).toBe("high");
     expect("spec" in listed && listed.spec.scope?.map((s) => [s.model.id, s.thinkingLevel])).toEqual([["a", undefined], ["b", "low"]]);
   });
@@ -79,8 +79,8 @@ describe("resolveProfileSpec", () => {
     const warn = vi.fn();
     const resolved = await resolveProfileSpec(config({ model: "p/nope" }), registry, warn);
     if (!("spec" in resolved)) throw new Error(resolved.refusal);
-    expect(resolved.spec.model?.id).toBe("nope");
-    expect(resolved.spec.pin).toBe("p/nope");
+    expect(resolved.spec.model?.model.id).toBe("nope");
+    expect(resolved.spec.model?.pin).toBe("p/nope");
     expect(warn).toHaveBeenCalledWith('Model "nope" not found for provider "p". Using custom model id.');
   });
 
@@ -94,7 +94,7 @@ describe("resolveProfileSpec", () => {
     // #277's acceptance: the same resolver on the apply and on the label.
     const resolved = await resolveProfileSpec(config({ model: "pla" }), registry, () => {});
     if (!("spec" in resolved)) throw new Error(resolved.refusal);
-    expect(resolved.spec.model).toBe(PLAIN);
+    expect(resolved.spec.model?.model).toBe(PLAIN);
     expect(configPins(config({ model: "pla" }), registry).model).toBe(PLAIN);
   });
 

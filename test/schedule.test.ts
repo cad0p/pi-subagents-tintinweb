@@ -653,6 +653,65 @@ describe("SubagentScheduler — fire path", () => {
     expect(store.get(job.id)?.enabled).toBe(false);
   });
 
+  it("drops a late refusal after a restart, leaving the new activation's store untouched", async () => {
+    // The refusal is the old activation's, but reportJobError writes through `this.store` and
+    // emits on `this.pi`: with scheduling toggled off then on (the same per-session file, a new
+    // store) an unguarded branch would mark the new activation's job errored and announce it there.
+    let release: (value: unknown) => void = () => {};
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: () => new Promise((resolve) => { release = resolve; }),
+    });
+    const job = scheduler.addJob({
+      name: "late-refusal", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    scheduler.stop();
+    const restarted = new ScheduleStore(join(tmp, "s.json"));
+    const restartedPi = makeMockPi();
+    scheduler.start(restartedPi, ctx, manager, restarted);
+
+    release(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(restarted.get(job.id)?.lastStatus).not.toBe("error");
+    expect(restartedPi.events.emit).not.toHaveBeenCalledWith(
+      "subagents:scheduled",
+      expect.objectContaining({ type: "error" }),
+    );
+  });
+
+  it("drops a late checkAuth rejection the same way", async () => {
+    let reject: (reason: unknown) => void = () => {};
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: () => new Promise((_resolve, rejectPromise) => { reject = rejectPromise; }),
+    });
+    const job = scheduler.addJob({
+      name: "late-rejection", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    scheduler.stop();
+    const restarted = new ScheduleStore(join(tmp, "s.json"));
+    const restartedPi = makeMockPi();
+    scheduler.start(restartedPi, ctx, manager, restarted);
+
+    reject(new Error("auth probe failed"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(restarted.get(job.id)?.lastStatus).not.toBe("error");
+    expect(restartedPi.events.emit).not.toHaveBeenCalledWith(
+      "subagents:scheduled",
+      expect.objectContaining({ type: "error" }),
+    );
+  });
+
   it("resolves an agent-config pin at fire time", () => {
     registerAgents(new Map([["pinned-agent", {
       name: "pinned-agent", description: "pinned", builtinToolNames: [], extensions: false, skills: false,

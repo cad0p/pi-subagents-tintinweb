@@ -185,6 +185,19 @@ describe("nested Agent tool", () => {
     expect(spawns[0].options.model).toMatchObject({ provider: "cerebras", id: "keyed" });
   });
 
+  it("a pin's suffix sets the nested spawn's thinking level", async () => {
+    writeAgent("suffix-pin", "model: anthropic/blocked:high\n");
+
+    const result = await run(0, { subagent_type: "suffix-pin", description: "d", prompt: "p" });
+
+    expect(textOf(result)).toContain("Agent ID: child-1");
+    expect(spawns[0].options).toMatchObject({
+      model: expect.objectContaining({ provider: "anthropic", id: "blocked" }),
+      thinkingLevel: "high",
+      invocation: expect.objectContaining({ thinking: "high" }),
+    });
+  });
+
   it("reports pi's custom-id warning in the nested result", async () => {
     writeAgent("custom-id", "model: anthropic/zz\n");
 

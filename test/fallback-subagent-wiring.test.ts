@@ -60,6 +60,7 @@ function writeAgents(): void {
   writeFileSync(join(dir, "pinned-refused.md"), "---\ndescription: Refused pin\ntools: read\nmodel: nope/x\n---\nRefused.\n");
   writeFileSync(join(dir, "noauth-pin.md"), "---\ndescription: Keyless pin\ntools: read\nmodel: cerebras/keyed\n---\nKeyless.\n");
   writeFileSync(join(dir, "snapshot-pin.md"), "---\ndescription: Snapshot pin\ntools: read\nmodel: acme/pinned:high\n---\nPinned.\n");
+  writeFileSync(join(dir, "explicit-thinking.md"), "---\ndescription: Explicit thinking\ntools: read\nmodel: acme/pinned:high\nthinking: low\n---\nExplicit.\n");
   writeFileSync(join(dir, "custom-id.md"), "---\ndescription: Custom id\ntools: read\nmodel: anthropic/zz\n---\nCustom.\n");
 }
 
@@ -453,6 +454,48 @@ describe("fallbackSubagent gates dispatch through the real Agent tool", () => {
 
       expect(typeof id).toBe("string");
       expect(runAgent).toHaveBeenCalledWith(expect.anything(), "noauth-pin", "x", expect.objectContaining({ model: undefined }));
+    });
+
+    it("a pin's suffix sets the Agent tool spawn's thinking level and invocation", async () => {
+      resolvedRun();
+      const { tools } = boot();
+
+      const result = await tools.get("Agent").execute(
+        "tc-pin7",
+        { prompt: "x", description: "d", subagent_type: "snapshot-pin" },
+        undefined, undefined, ctx(),
+      );
+
+      expect((result as { isError?: boolean }).isError).toBeFalsy();
+      expect(vi.mocked(runAgent).mock.calls[0][3]).toMatchObject({ thinkingLevel: "high" });
+      // The invocation snapshot `execute` builds, read through the tag the tool-result row renders.
+      expect((result as { details?: { tags?: string[] } }).details?.tags).toContain("thinking: high");
+    });
+
+    it("a schedule registration stores the frontmatter level, not the pin's suffix (D6)", async () => {
+      const { tools, lifecycle } = boot();
+      await lifecycle.get("session_start")({}, ctx());
+
+      for (const [description, type] of [["suffix only", "snapshot-pin"], ["explicit level", "explicit-thinking"]]) {
+        const result = await tools.get("Agent").execute(
+          `tc-pin8-${type}`,
+          { prompt: "x", description, subagent_type: type, schedule: "+1h" },
+          undefined, undefined, ctx(),
+        );
+        expect(textOf(result)).toContain("Scheduled");
+      }
+
+      // D6: a suffix is derived again on every fire, so a later edit applies; only an explicit
+      // `thinking:` is frozen into the job. Reverting the registration to the resolved level
+      // stores "high" for snapshot-pin and fails here.
+      const storeDir = join(cwd, ".pi", "subagent-schedules");
+      const jobs = readdirSync(storeDir).flatMap((f) =>
+        JSON.parse(readFileSync(join(storeDir, f), "utf-8")).jobs ?? [],
+      );
+      expect(jobs.map((job) => [job.subagent_type, job.thinking])).toEqual([
+        ["snapshot-pin", undefined],
+        ["explicit-thinking", "low"],
+      ]);
     });
 
     it("negative control: an authed snapshot pin reaches runAgent with the model and level", () => {
