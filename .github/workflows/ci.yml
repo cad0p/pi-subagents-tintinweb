@@ -66,7 +66,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install the freeze checker
         run: pnpm add -D @cad0p/pi-memory-budget@next
-      - name: Freeze gate: subagent child startup
+      - name: 'Freeze gate: subagent child startup'
         run: |
           pnpm exec pi-memory-budget freeze \
             --cwd "$PWD/test/freeze-fixtures/project" \
