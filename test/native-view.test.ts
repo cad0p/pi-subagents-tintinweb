@@ -440,6 +440,9 @@ function harness(options: { record?: Partial<AgentRecord>; child?: any; abortRes
   };
   const manager = {
     getRecord: vi.fn((id: string) => id === record.id ? record : undefined),
+    // The one write site's settled arm. A test that asserts a refusal flips this, or ties it to the
+    // record's liveness the way the manager does (#264 §2).
+    recordSettledSelection: vi.fn((_id: string, _selection: unknown) => true),
     settledSessionManager: vi.fn(() => undefined),
     steer: vi.fn(async () => "delivered" as const),
     // A settled record refuses the stop; that is the only thing Esc branches on.
@@ -2301,11 +2304,15 @@ describe("child view model and thinking (#249 part 2)", () => {
     expect(h.record.childSettings?.thinkingLevel).toBe("high");
     expect(h.record.invocation?.thinking).toBe("high");
     expect(h.record.invocation?.requestedThinking).toBe("high");
+    // #264: the settled write is also pi's own entry in the child's session file — a level change
+    // appends no model_change, a /model does.
+    expect(h.manager.recordSettledSelection).toHaveBeenNthCalledWith(1, "child-1", { model: undefined, thinkingLevel: "high" });
     h.im.editor.onSubmit?.("/model openai/other-model");
     await tick();
     expect(h.record.childSettings?.model).toBe(target);
     expect(h.record.invocation?.modelId).toBe("openai/other-model");
     expect(h.record.invocation?.thinking).toBe("medium");
+    expect(h.manager.recordSettledSelection).toHaveBeenNthCalledWith(2, "child-1", { model: target, thinkingLevel: "medium" });
     // Settled: there was no session to touch.
     expect(h.record.session).toBeUndefined();
   });
@@ -2320,6 +2327,8 @@ describe("child view model and thinking (#249 part 2)", () => {
     expect(h.record.invocation?.requestedThinking).toBe("off");
     expect(h.record.invocation?.thinking).toBe("off");
     expect(h.record.invocation?.modelId).toBe("anthropic/child-model");
+    // No resume settings to write, but the child still has a session file to carry the level (#264).
+    expect(h.manager.recordSettledSelection).toHaveBeenCalledWith("child-1", { model: undefined, thinkingLevel: "off" });
   });
 
   // The record keeps the REQUEST it was spawned at; a bind's adoptSessionModel refresh must not
@@ -2353,6 +2362,116 @@ describe("child view model and thinking (#249 part 2)", () => {
     expect(render(h)).toContain('Unknown thinking level "bogus". Available levels: off, minimal, low, medium, high.');
     expect(h.record.childSettings?.thinkingLevel).toBe("medium");
     expect(h.record.invocation?.thinking).toBe("medium");
+  });
+
+  // F2 — the write site takes the liveness the CALLER observed, not the record's at write time: a
+  // settled caller that awaited past a reopen must not race the session that owns the write now.
+  it("T28a a settled /model refuses when the reopen lands during its auth check", async () => {
+    const model = fakeModel("anthropic", "child-model");
+    const target = fakeModel("openai", "other-model");
+    let release: () => void = () => {};
+    const runtime = modelRuntimeDouble([model, target]);
+    runtime.checkAuth.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve({ type: "apiKey" });
+    }));
+    const h = settledHarness({ childSettings: settledSettings({ model, parentModelRuntime: runtime }) });
+    // The manager's own refusal, modelled: a settled record with a session writes nothing (#264 §2).
+    h.manager.recordSettledSelection.mockImplementation((_id: string, _selection: unknown) => h.record.session === undefined);
+    h.openChild();
+    h.im.editor.onSubmit?.("/model openai/other-model");
+    await tick();
+    h.record.session = childSession();
+    release();
+    await tick();
+
+    expect(h.manager.recordSettledSelection).toHaveBeenCalledWith("child-1", { model: target, thinkingLevel: "medium" });
+    expect(render(h)).toContain("this child is busy; nothing applied");
+    expect(h.record.invocation?.modelId).toBe("anthropic/child-model");
+    expect(h.record.childSettings?.model).toBe(model);
+  });
+
+  it("T28c a refused settled write paints the state-neutral refusal and writes nothing", () => {
+    const h = settledHarness();
+    h.manager.recordSettledSelection.mockReturnValue(false);
+    h.openChild();
+    h.im.editor.onSubmit?.("/thinking high");
+
+    expect(render(h)).toContain("this child is busy; nothing applied");
+    expect(render(h)).not.toContain("(applies on resume)");
+    expect(h.record.childSettings?.thinkingLevel).toBe("medium");
+    expect(h.record.invocation?.thinking).toBe("medium");
+  });
+
+  // r2 F2 — a caller that went through the live session is never refused: pi already applied and
+  // persisted the switch. If the settle tail dropped the session mid-await, the record fields and
+  // the view's notice still land, and the append is best-effort.
+  it("T28d a live /model still applies when the settle tail drops the session mid-await", async () => {
+    const model = fakeModel("anthropic", "child-model");
+    const target = fakeModel("openai", "other-model");
+    const child = liveChild({ model, modelRuntime: modelRuntimeDouble([model, target]) });
+    let release: () => void = () => {};
+    child.setModel.mockImplementation(() => new Promise((resolve) => {
+      release = () => {
+        child.model = target;
+        resolve(undefined);
+      };
+    }));
+    const h = harness({ child, record: { childSettings: settledSettings({ model }) } });
+    h.manager.recordSettledSelection.mockReturnValue(false); // a teardown in progress refuses the append
+    h.openChild();
+    h.im.editor.onSubmit?.("/model openai/other-model");
+    await vi.waitFor(() => expect(child.setModel).toHaveBeenCalled());
+    h.record.session = undefined;
+    h.record.transition = "teardown";
+    release();
+    await vi.waitFor(() => expect(h.record.invocation?.modelId).toBe("openai/other-model"));
+
+    expect(render(h)).not.toContain("this child is busy");
+    expect(render(h)).toContain("Model: other-model (applies on resume)");
+    expect(h.record.invocation?.modelId).toBe("openai/other-model");
+    expect(h.manager.recordSettledSelection).toHaveBeenCalledWith("child-1", { model: target, thinkingLevel: "off" });
+    h.record.transition = undefined;
+  });
+
+  // The liveness this negative control rules out: a live caller whose record is still live never
+  // appends — pi's own setter wrote the file.
+  it("T28f a live /model on a live record does not append", async () => {
+    const model = fakeModel("anthropic", "child-model");
+    const target = fakeModel("openai", "other-model");
+    const child = liveChild({ model, modelRuntime: modelRuntimeDouble([model, target]) });
+    const h = harness({ child, record: { childSettings: settledSettings({ model }) } });
+    h.openChild();
+    h.im.editor.onSubmit?.("/model openai/other-model");
+    await tick();
+
+    expect(h.record.invocation?.modelId).toBe("openai/other-model");
+    expect(h.manager.recordSettledSelection).not.toHaveBeenCalled();
+  });
+
+  // §4 — after a switch that bypassed the view (a fallback rotation, a child extension's setModel)
+  // `invocation` is the truth and `childSettings.model` is stale: the surface reads the record's
+  // last reported model first.
+  it("T29 a settled surface reads invocation's model over childSettings' request", () => {
+    const a = fakeModel("anthropic", "a");
+    const b = fakeModel("anthropic", "b");
+    const rotated = settledHarness({
+      childSettings: settledSettings({ model: a, parentModelRuntime: modelRuntimeDouble([a, b]) }),
+      invocation: { modelId: "anthropic/b", thinking: "medium" },
+    });
+    rotated.openChild();
+    // ctrl+p walks from the model the record last ran on (b) to the next snapshot entry (a).
+    rotated.im.editor.actionHandlers.get("app.model.cycleForward")?.();
+    expect(rotated.record.childSettings?.model).toBe(a);
+
+    // Negative control: with nothing reported, the settings request is the current model, so the
+    // same cycle from a lands on b instead.
+    const fresh = settledHarness({
+      childSettings: settledSettings({ model: a, parentModelRuntime: modelRuntimeDouble([a, b]) }),
+      invocation: undefined,
+    });
+    fresh.openChild();
+    fresh.im.editor.actionHandlers.get("app.model.cycleForward")?.();
+    expect(fresh.record.childSettings?.model).toBe(b);
   });
 
   it("T11 ctrl+t runs pi's own toggle: the global flag and write, applied to the child's transcript", () => {
@@ -2893,6 +3012,17 @@ describe("child view agent profile (#265)", () => {
     expect(settled.record.childSettings?.scopedModels.map((s) => s.model.id)).toEqual(["fast", "child-model"]);
     expect(settled.record.invocation?.profile).toBe("Explore");
     expect(render(settled)).toContain("(applies on resume)");
+    // #264: the settled profile's model and level are pi's own entries in the child's session, and
+    // a profile without a `model:` pin appends no model_change.
+    expect(settled.manager.recordSettledSelection).toHaveBeenCalledWith("child-1", { model: fast, thinkingLevel: "high" });
+
+    const plain = harness({ child: null, record: { session: undefined, status: "completed", childSettings: settings(), invocation: { modelId: "anthropic/child-model", thinking: "medium" } }, profiles });
+    settledManager(plain);
+    plain.openChild();
+    plain.im.editor.onSubmit?.("/agent Plain");
+    await tick();
+    expect(plain.record.invocation?.profile).toBe("Plain");
+    expect(plain.manager.recordSettledSelection).toHaveBeenLastCalledWith("child-1", { model: undefined, thinkingLevel: "low" });
 
     const recovered = harness({ child: null, record: { session: undefined, status: "completed", invocation: { modelId: "anthropic/child-model" } }, profiles });
     settledManager(recovered);
@@ -2901,6 +3031,53 @@ describe("child view agent profile (#265)", () => {
     await tick();
     expect(recovered.record.invocation?.profile).toBeUndefined();
     expect(render(recovered)).toContain("Agent profile Plain: this child has no resume settings yet; resume it first");
+  });
+
+  // F2 (r2): the same two race arms on /agent, where the settled branch awaits its own auth check.
+  it("T28b a settled /agent refuses when the reopen lands during its auth check", async () => {
+    const runtime = modelRuntimeDouble(models);
+    let release: () => void = () => {};
+    runtime.checkAuth.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve({ type: "apiKey" });
+    }));
+    const h = harness({ child: null, record: { session: undefined, status: "completed", childSettings: settings({ parentModelRuntime: runtime }), invocation: { modelId: "anthropic/child-model", thinking: "medium" } }, profiles });
+    settledManager(h);
+    h.manager.recordSettledSelection.mockImplementation((_id: string, _selection: unknown) => h.record.session === undefined);
+    h.openChild();
+    h.im.editor.onSubmit?.("/agent Explore");
+    await tick();
+    h.record.session = live();
+    release();
+    await tick();
+
+    expect(render(h)).toContain("this child is busy; nothing applied");
+    expect(render(h)).not.toContain("(applies on resume)");
+    // The scope and the profile name land only when the model write did.
+    expect(h.record.childSettings?.scopedModels).toEqual([]);
+    expect(h.record.invocation?.profile).toBeUndefined();
+  });
+
+  // r2 F2: a caller that went through the live session is never refused, even when the settle tail
+  // drops it mid-await; the record fields and the scope still land, and the append is best-effort.
+  it("T28e a live /agent still applies when the settle tail drops the session mid-await", async () => {
+    const child = live();
+    let release: () => void = () => {};
+    child.setModel.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve(undefined);
+    }));
+    const h = harness({ child, record: { childSettings: settings() }, profiles });
+    h.manager.recordSettledSelection.mockReturnValue(false);
+    h.openChild();
+    h.im.editor.onSubmit?.("/agent Explore");
+    await vi.waitFor(() => expect(child.setModel).toHaveBeenCalled());
+    h.record.session = undefined;
+    h.record.transition = "teardown";
+    release();
+    await vi.waitFor(() => expect(h.record.invocation?.profile).toBe("Explore"));
+
+    expect(render(h)).not.toContain("this child is busy");
+    expect(h.record.childSettings?.scopedModels.map((entry) => entry.model.id)).toEqual(["fast", "child-model"]);
+    h.record.transition = undefined;
   });
 
   it("refuses an unknown type and default, naming the available types", async () => {

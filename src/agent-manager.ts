@@ -55,7 +55,7 @@ import {
   toSpawnData,
 } from "./reload-handover.js";
 import { toSingleLine } from "./text-safety.js";
-import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, IsolationMode, SubagentType, ThinkingLevel } from "./types.js";
+import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
 import { clearChildUI, dropChildDialogs } from "./ui/child-ui.js";
 import { addUsage, excessUsage, isEmptyUsage, type LifetimeUsage, readSessionUsage, type SessionLike } from "./usage.js";
@@ -392,6 +392,11 @@ export class AgentManager {
   private recreatedWorktrees = new Map<string, { prior: AgentRecord["worktreeResult"]; anchor: string }>();
   /** Why the last delivery to a record was refused, so every route can name it instead of listing the causes. */
   private refusals = new Map<string, string>();
+  /**
+   * What pi said when a reopen could not restore the session's model (#264): `Could not restore
+   * model …`, delivered to the next tool that reads it and cleared at the next delivery.
+   */
+  private modelFallbacks = new Map<string, string>();
   /** Where each record's ledger entries go: the session file of the run that spawned it (see writeLedger). */
   private ledgerWriters = new Map<string, LedgerWriter>();
   /** Supplied by the extension: re-derives the child settings of a recovered record, which has none until its run starts. */
@@ -413,6 +418,11 @@ export class AgentManager {
    * sink discards them when the gate is off.
    */
   onCapEvent?: (event: CapEvent) => void;
+  /**
+   * Supplied by the extension: a reopen could not restore the record's model and pi fell back to
+   * another one (#264). Shown as pi shows it on the main session — a warning naming both models.
+   */
+  onModelFallback?: (record: AgentRecord, message: string) => void;
   /** Records whose shutdown stop already wrote its settle entry (abortAll), so the settle does not write it twice. */
   private stopLedgered = new Set<string>();
   private cleanupInterval: ReturnType<typeof setInterval>;
@@ -1689,6 +1699,10 @@ export class AgentManager {
     const session = record.session;
     if (session) {
       try {
+        // The last word on what this run ran on: a session that switched a model without the view
+        // (an account rotation, a child extension's setModel) names it here, so every settled
+        // surface reads the model the next resume restores (#264).
+        adoptSessionModel(record, session);
         record.sessionSnapshot = snapshotSession(session);
         record.memoryEntries = captureMemoryEntries(session);
       } catch { /* the file keeps the transcript; the snapshot is best effort */ }
@@ -2034,6 +2048,10 @@ export class AgentManager {
     if (!sessionFile && !memoryEntries) return undefined;
     let reopen = this.reopening.get(id);
     if (!reopen) {
+      // A warning belongs to the reopen that recorded it. Clearing here, not at deliver entry,
+      // keeps it readable until its caller does: a second delivery that shares this reopen and
+      // re-enters `deliver` must not wipe it before the first one reads it.
+      this.modelFallbacks.delete(id);
       const refusal = this.ensureResumeWorktree(record);
       if (refusal) throw new Error(`Cannot resume ${id}: ${refusal}`);
       // Settings are resolved inside the shared promise, so concurrent callers share one resolution and one reopen.
@@ -2053,6 +2071,7 @@ export class AgentManager {
             onChildDialog: (dialog) => {
               record.dialog = dialog;
             },
+            onModelFallback: (message) => this.noteModelFallback(id, message),
           })
             .then(async (session) => {
               if (this.agents.get(id) !== record) {
@@ -2069,6 +2088,17 @@ export class AgentManager {
       this.reopening.set(id, reopen);
     }
     return reopen;
+  }
+
+  /**
+   * Keep pi's restore warning for the reopen's caller, and show it now: pi prints the same text as
+   * a startup warning on the main session (`main.js:775-776`), so the child does too (#264).
+   */
+  private noteModelFallback(id: string, message: string): void {
+    const record = this.agents.get(id);
+    if (!record) return;
+    this.modelFallbacks.set(id, message);
+    this.onModelFallback?.(record, message);
   }
 
   /**
@@ -2138,6 +2168,48 @@ export class AgentManager {
   }
 
   /**
+   * Append a settled record's view re-point to the child's own session, as pi's `setModel` /
+   * `setThinkingLevel` append on an idle main session (`core/agent-session.js:2149-2166`,
+   * `2249-2262`). The entry is what `createAgentSession` restores on the next reopen
+   * (`core/sdk.js:91-101`, `121-127`), so the pick survives a crash, a `/reload` and
+   * `pi --session <file>` alike (#264).
+   *
+   * Synchronous on purpose: the liveness checks and the append are one step, so a reopen that
+   * starts after them can never read a file this write is changing. Returns false — and writes
+   * nothing — when the record is no longer a settled one; the caller must then apply nothing.
+   */
+  recordSettledSelection(
+    id: string,
+    selection: { model?: Model<any>; thinkingLevel?: EffectiveThinkingLevel },
+  ): boolean {
+    const record = this.agents.get(id);
+    // A live or reopening record has a session that owns its own writes. A file-backed record in
+    // teardown too: pi already appended the switch to its file. An in-memory record's entries were
+    // captured before the teardown began, so the rescue append still lands in `memoryEntries`.
+    if (!record || record.session || this.reopening.has(id) || (record.transition && record.sessionFile)) return false;
+    // The same open `settledSessionManager` does. A file-backed child whose file is gone has no
+    // history to correct: the `childSettings` write is then the whole request.
+    const sessionManager = record.sessionFile
+      ? openChildSession(record.sessionFile)
+      : record.memoryEntries ? SessionManager.inMemory(undefined, undefined, record.memoryEntries) : undefined;
+    if (!sessionManager) return true;
+    // pi appends a model_change unconditionally, without an "unchanged" comparison
+    // (`core/agent-session.js:2156`): it restores the model through `getBranchSelection`, where a
+    // virtual model_change outranks a later physical response (`core/virtual-models.js:29-43`).
+    if (selection.model) sessionManager.appendModelChange(selection.model.provider, selection.model.id);
+    if (selection.thinkingLevel !== undefined) {
+      // pi appends only when the level changes (`core/agent-session.js:2249-2262`), and a branch
+      // with no thinking_level_change at all restores the settings default
+      // (`core/sdk.js:86`, `121-127`) — so it counts as different from every level.
+      const last = sessionManager.getBranch().filter((entry) => entry.type === "thinking_level_change").at(-1);
+      if (last?.type !== "thinking_level_change" || last.thinkingLevel !== selection.thinkingLevel) {
+        sessionManager.appendThinkingLevelChange(selection.thinkingLevel);
+      }
+    }
+    return true;
+  }
+
+  /**
    * A read-only `SessionManager` for a settled record, rebuilt from its session file (or the
    * in-memory entries of a `--no-session` child). Undefined for a record with neither — a queued
    * record, or a resume-failure retire — which is what lets the native view refuse it instead of
@@ -2166,7 +2238,8 @@ export class AgentManager {
    * (see `DeliverOutcome`). `callbacks` observe the run a finished record is resumed into.
    */
   async deliver(id: string, text: string, callbacks?: ResumeCallbacks): Promise<DeliverOutcome> {
-    // A refusal answers one delivery: the next one reports its own outcome.
+    // A refusal answers one delivery: the next one reports its own outcome. A model fallback clears
+    // where its reopen starts instead, so a re-entry cannot consume it before its caller reads it.
     this.refusals.delete(id);
     const parked = this.adopting.get(id);
     if (parked) {
@@ -2375,6 +2448,16 @@ export class AgentManager {
   }
 
   /**
+   * pi's `Could not restore model …` from the record's last reopen, once: reading it consumes it,
+   * so the SendMessage that triggered the resume reports it exactly once.
+   */
+  modelFallbackOf(id: string): string | undefined {
+    const message = this.modelFallbacks.get(id);
+    this.modelFallbacks.delete(id);
+    return message;
+  }
+
+  /**
    * Resolve a caller-supplied id: the exact id first, then a unique
    * case-insensitive prefix of at least 4 characters, over the same records
    * `getRecord` sees. `getRecord` itself stays exact — it is the internal
@@ -2468,6 +2551,7 @@ export class AgentManager {
     clearChildUI(id);
     // A refusal names a target that no longer exists: it would live for the process lifetime otherwise.
     this.refusals.delete(id);
+    this.modelFallbacks.delete(id);
     this.ledgerWriters.delete(id);
     this.stopLedgered.delete(id);
     this.clearCap(id);

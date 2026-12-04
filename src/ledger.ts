@@ -8,7 +8,7 @@
 import { existsSync, statSync } from "node:fs";
 import { type SessionEntry, type SessionHeader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { type OwnerHost, type OwnerStamp, ownerAlive } from "./owner-identity.js";
-import type { AgentRecord, EffectiveThinkingLevel } from "./types.js";
+import { type AgentRecord, type EffectiveThinkingLevel, THINKING_LEVELS } from "./types.js";
 import { type LifetimeUsage, readLifetimeUsage } from "./usage.js";
 
 export const LEDGER_VERSION = 1;
@@ -126,6 +126,31 @@ export function lastActivityOf(sessionFile: string): number | undefined {
   const last = openChildSession(sessionFile)?.getEntries().at(-1);
   const at = last ? Date.parse(last.timestamp) : Number.NaN;
   return Number.isNaN(at) ? undefined : at;
+}
+
+/** What a child's session file says it last ran on. Precisely what a resume restores (#264). */
+export interface SessionSelection {
+  model?: { provider: string; modelId: string };
+  thinkingLevel?: EffectiveThinkingLevel;
+}
+
+/**
+ * The model and level a child's session file last recorded, for a replayed record's display.
+ *
+ * Deliberately an approximation: `buildSessionContext()` reports the last `model_change` or
+ * assistant message (`core/session-manager.js:146-160`), while pi restores a session through
+ * `getBranchSelection` (`core/virtual-models.js:29-43`), where a virtual `model_change` outranks
+ * a later physical response. pi does not export it (`index.js:33`). The difference is
+ * display-only — the resume itself is pi's own restore.
+ */
+export function sessionSelection(sessionFile: string): SessionSelection | undefined {
+  const context = openChildSession(sessionFile)?.buildSessionContext();
+  if (!context) return undefined;
+  const thinkingLevel = THINKING_LEVELS.find((level) => level === context.thinkingLevel);
+  return {
+    model: context.model ?? undefined,
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+  };
 }
 
 /** The worktree state a settle wrote: the branch it kept (absent when nothing changed) and the checkout's HEAD. */
