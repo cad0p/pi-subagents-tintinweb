@@ -1066,6 +1066,42 @@ describe("background lifecycle — model-visible surfaces", () => {
     expect(payload.content).toContain(`Agent: ${id1}`);
   });
 
+  it("replies an RPC spawn's agent pin warning instead of notifying it", async () => {
+    // Issue #294: a project agent pinned to an id pi does not know resolves as a custom
+    // model id with a warning. The Agent tool notifies it; an RPC caller has no UI, so
+    // spawnTopLevelChecked hands it back and the reply carries it.
+    mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
+    writeFileSync(
+      join(tmpDir, ".pi", "agents", "Explore.md"),
+      "---\ndescription: explore\nmodel: openai-codex/gpt-9-exotic\n---\nbody\n",
+      "utf-8",
+    );
+    resolvedRun();
+    const { pi, lifecycle, busHandlers } = registerExtension();
+    const bindCtx = {
+      ...spawnCtx(tmpDir),
+      modelRegistry: fakeModelRegistry([{ provider: "openai-codex", id: "gpt-5.5" }], { authed: ["openai-codex"] }),
+      sessionManager: { getSessionId: () => undefined },
+    };
+    await lifecycle.get("session_start")({}, bindCtx);
+
+    const replyFor = (requestId: string) =>
+      pi.events.emit.mock.calls.find(([e]: [string]) => e === `subagents:rpc:spawn:reply:${requestId}`)?.[1];
+
+    busHandlers.get("subagents:rpc:spawn")!({ requestId: "rw1", type: "Explore", prompt: "a" });
+    await vi.waitFor(() => expect(replyFor("rw1")).toBeDefined());
+
+    expect(replyFor("rw1")).toEqual({
+      success: true,
+      data: {
+        id: expect.any(String),
+        warnings: ['Model "gpt-9-exotic" not found for provider "openai-codex". Using custom model id.'],
+      },
+    });
+    // The warning describes the model the run actually got.
+    expect(vi.mocked(runAgent).mock.calls.at(-1)?.[3].model?.id).toBe("gpt-9-exotic");
+  });
+
   it("routes a queued stop through the completion surface exactly once", async () => {
     vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
 

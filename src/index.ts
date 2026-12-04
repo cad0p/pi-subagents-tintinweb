@@ -25,7 +25,7 @@ import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, get
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
 import { saveCheckpoint } from "./checkpoint.js";
 import { inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
-import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.js";
+import { type RpcHandle, registerRpcHandlers, type SpawnOutcome } from "./cross-extension-rpc.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from "./custom-agents.js";
 import { capDebugEnabled } from "./debug.js";
 import { deliveryText } from "./delivery-text.js";
@@ -993,7 +993,7 @@ export default function (pi: ExtensionAPI) {
   // nested tools — a forged `parentAgentId` would hide a top-level agent from
   // every surface, and `rootSessionId` names a transcript directory, so a
   // forged value is a path-traversal primitive.
-  /** What `prepareTopLevel` hands to a spawner: the canonical type, the sanitized options, and an unauthed pin, if any. */
+  /** What `prepareTopLevel` hands to a spawner: the canonical type, the sanitized options, an unauthed pin if any, and the warning a pin's resolution carried. */
   interface PreparedTopLevel {
     type: SubagentType;
     options: SpawnOptions;
@@ -1003,6 +1003,11 @@ export default function (pi: ExtensionAPI) {
      * moment, before any session exists); `spawnTopLevelChecked` asks `checkAuth` first.
      */
     unauthed?: { provider: string; pin: string; model: Model<any>; thinkingLevel?: ThinkingLevel };
+    /**
+     * pi's warning for a pin it resolved as a custom id. The Agent tool notifies it;
+     * `spawnTopLevelChecked` hands it to the RPC reply, whose caller has no UI.
+     */
+    pinWarning?: string;
   }
 
   // Everything a caller-supplied top-level spawn shares: reload, dispatch, the option
@@ -1020,11 +1025,13 @@ export default function (pi: ExtensionAPI) {
     delete safeOptions.configCwd;
     delete safeOptions.rootSessionId;
     let unauthed: PreparedTopLevel["unauthed"];
+    let pinWarning: string | undefined;
     const pin = safeOptions.model === undefined ? getAgentConfig(dispatch.type)?.model : undefined;
     if (pin !== undefined) {
       // The caller's explicit level (or the agent's `thinking:`) beats the pin's `:suffix`.
       const resolved = resolveModelPin(ctxRef.modelRegistry, pin, safeOptions.thinkingLevel ?? getAgentConfig(dispatch.type)?.thinking);
       if ("error" in resolved) throw new Error(resolved.error);
+      pinWarning = resolved.warning;
       if (resolved.hasAuth) {
         safeOptions.model = resolved.model;
         safeOptions.thinkingLevel = resolved.thinkingLevel;
@@ -1032,7 +1039,7 @@ export default function (pi: ExtensionAPI) {
         unauthed = { provider: resolved.model.provider, pin, model: resolved.model, thinkingLevel: resolved.thinkingLevel };
       }
     }
-    return { type: dispatch.type, options: safeOptions, unauthed };
+    return { type: dispatch.type, options: safeOptions, unauthed, pinWarning };
   };
   // Synchronous, and it stays that way: the cross-package Symbol.for registry's contract is
   // `string`. A snapshot miss spawns with no model, so `resolveChildSettings` refuses the run
@@ -1044,9 +1051,10 @@ export default function (pi: ExtensionAPI) {
   /**
    * The RPC facade's spawner: the same preparation, then pi's full first-prompt auth
    * predicate for an unauthed pin, then — because an await may have straddled a reload or a
-   * shutdown — a liveness check immediately before `manager.spawn`.
+   * shutdown — a liveness check immediately before `manager.spawn`. Returns the id and the
+   * pin's custom-id warning, which the caller over the bus has no UI to receive otherwise.
    */
-  const spawnTopLevelChecked = async (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: SubagentType, prompt: string, options: SpawnOptions): Promise<string> => {
+  const spawnTopLevelChecked = async (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: SubagentType, prompt: string, options: SpawnOptions): Promise<SpawnOutcome> => {
     const prepared = prepareTopLevel(ctxRef, type, options);
     const unauthed = prepared.unauthed;
     if (unauthed) {
@@ -1059,7 +1067,8 @@ export default function (pi: ExtensionAPI) {
     // The RPC handler may have awaited a string model before calling this, so the check runs on
     // every call, whether or not this one awaited. A torn-down activation spawns nothing.
     if (shutDown || currentCtx !== ctxRef) throw new Error("session ended");
-    return manager.spawn(piRef, ctxRef, prepared.type, prompt, prepared.options);
+    const id = manager.spawn(piRef, ctxRef, prepared.type, prompt, prepared.options);
+    return prepared.pinWarning ? { id, warnings: [prepared.pinWarning] } : { id };
   };
   const registryEntry = {
     waitForAll: () => manager.waitForAll(),
