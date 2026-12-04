@@ -13,6 +13,7 @@ import { type AgentResolution, ambiguousAgentIdText } from "./agent-id.js";
 import { deliveryText } from "./delivery-text.js";
 import { isolatedParamError } from "./invocation-config.js";
 import { type ModelRegistry, resolveSpawnModel } from "./model-resolver.js";
+import { toSingleLine } from "./text-safety.js";
 import type { AgentRecord, DeliverOutcome } from "./types.js";
 
 /** Minimal event bus interface needed by the RPC handlers. */
@@ -29,9 +30,19 @@ export type RpcReply<T = void> =
 /** RPC protocol version — bumped when the envelope or method contracts change. */
 export const PROTOCOL_VERSION = 2;
 
+/**
+ * What a spawn hands back: the new agent's id, and every warning the Agent tool
+ * would show for the same spawn — pi's custom-id warning for a model string or an
+ * agent's `model:` pin. `warnings` is omitted when the spawn had nothing to say.
+ */
+export interface SpawnOutcome {
+  id: string;
+  warnings?: string[];
+}
+
 /** Minimal AgentManager interface needed by the spawn/stop/consume/steer RPCs. */
 export interface SpawnCapable {
-  spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): string | Promise<string>;
+  spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): SpawnOutcome | Promise<SpawnOutcome>;
   abort(id: string): boolean;
   /** Why the last delivery to a record was refused, when it was. */
   refusalOf(id: string): string | undefined;
@@ -123,7 +134,10 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
       // string pi refuses — or whose provider has no API key — is an error
       // reply instead of a silently different model. The call's thinkingLevel,
       // then the string's `:suffix`, are the explicit level and beat the agent's
-      // `thinking:` downstream, exactly as `--thinking` beats the suffix.
+      // `thinking:` downstream, exactly as `--thinking` beats the suffix. pi resolves
+      // an unknown id as a custom model id with a warning, and a caller over the bus has
+      // no UI for it: the warning rides the reply instead.
+      const warnings: string[] = [];
       let normalizedOptions = options ?? {};
       if (typeof normalizedOptions.model === "string") {
         const registry = (ctx as { modelRegistry?: ModelRegistry }).modelRegistry;
@@ -134,10 +148,18 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
         }
         const resolved = await resolveSpawnModel(registry, normalizedOptions.model, normalizedOptions.thinkingLevel);
         if ("error" in resolved) throw new Error(resolved.error);
+        if (resolved.warning) warnings.push(resolved.warning);
         normalizedOptions = { ...normalizedOptions, model: resolved.model, thinkingLevel: resolved.thinkingLevel };
       }
 
-      return { id: await manager.spawn(pi, ctx, type, prompt, normalizedOptions) };
+      const spawned = await manager.spawn(pi, ctx, type, prompt, normalizedOptions);
+      // The spawner's own warnings (an agent's `model:` pin) join the model string's. Sanitized once at
+      // the reply boundary — the resolvers already return `toSingleLine` text, and a spawn path that adds
+      // a warning later cannot put a newline or a control byte into the field. Empty is "no warnings".
+      const replyWarnings = [...warnings, ...(spawned.warnings ?? [])]
+        .map(toSingleLine)
+        .filter((warning) => warning.length > 0);
+      return replyWarnings.length > 0 ? { id: spawned.id, warnings: replyWarnings } : { id: spawned.id };
     },
   );
 

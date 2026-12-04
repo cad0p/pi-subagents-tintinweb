@@ -224,7 +224,7 @@ describe("RPC stop", () => {
     const events = createEventBus();
     const abort = vi.fn(() => true);
     const manager: SpawnCapable = {
-      spawn: () => "",
+      spawn: () => ({ id: "" }),
       resolveRecord: (idOrPrefix) => resolveAgentRecord(records, idOrPrefix),
       abort,
       consumeResult: () => true,
