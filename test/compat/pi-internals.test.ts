@@ -21,6 +21,12 @@ import { describe, expect, it } from "vitest";
 const FIELD = "programStatusSupported";
 const REACH = "src/index.ts:897 (tui.terminal) and src/program-status.ts:216";
 
+/** Every `this.<name>` a method's own source touches, comments stripped and sorted. */
+function thisFields(method: unknown): string[] {
+	const source = String(method).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+	return [...new Set([...source.matchAll(/this\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]))].sort();
+}
+
 describe("pi internals", () => {
 	it(`${FIELD} is an own property of a real ProcessTerminal`, () => {
 		const terminal = new ProcessTerminal();
@@ -87,6 +93,34 @@ describe("pi internals", () => {
 		expect(/toggleThinkingBlockVisibility\(\)/.test(source), "toggleThinkingBlockVisibility must stay a method of InteractiveMode (interactive-mode.js)").toBe(true);
 		expect(/this\.settingsManager\.setHideThinkingBlock\(/.test(source), "toggleThinkingBlockVisibility must keep writing the global hideThinkingBlock setting (interactive-mode.js)").toBe(true);
 		expect(/this\.updateThinkingBlockVisibility\(\)/.test(source), "toggleThinkingBlockVisibility must keep applying the flag to this.chatContainer (interactive-mode.js)").toBe(true);
+	});
+
+	it("findExactModelMatch is reachable on the real InteractiveMode and reads only the child stand-in", () => {
+		// The child view's /model <term> calls this private method through the exported class
+		// (src/ui/native-view.ts findExactModelMatch) with a stand-in carrying the child's
+		// session.scopedModels and session.modelRuntime plus the two notices. A rename turns the
+		// reach into an error on screen; a new `this.<field>` read is a field that stand-in does
+		// not supply, and pi's own method would throw on the first /model with an argument.
+		const method: unknown = Reflect.get(InteractiveMode.prototype, "findExactModelMatch");
+		expect(typeof method, "findExactModelMatch must stay a method of InteractiveMode (interactive-mode.js); reached from src/ui/native-view.ts findExactModelMatch").toBe("function");
+		expect(thisFields(method), "findExactModelMatch must read only the child stand-in's session, showStatus and showWarning; reached from src/ui/native-view.ts findExactModelMatch").toEqual(["session", "showStatus", "showWarning"]);
+		const source = String(method);
+		expect(source, "findExactModelMatch must keep reading this.session.scopedModels (interactive-mode.js)").toContain("this.session.scopedModels");
+		expect(source, "findExactModelMatch must keep reading this.session.modelRuntime (interactive-mode.js)").toContain("this.session.modelRuntime");
+	});
+
+	it("maybeWarnAboutAnthropicSubscriptionAuth is reachable on the real InteractiveMode and reads only the child stand-in", () => {
+		// The view calls it through the exported class (src/ui/native-view.ts
+		// warnAboutAnthropicSubscription) with settingsManager, its warn-once flag mapped onto the
+		// open view's state, the child's model and runtime, and showWarning. A rename costs only
+		// the warning, so this row is the red signal; the read set is what the stand-in supplies.
+		const method: unknown = Reflect.get(InteractiveMode.prototype, "maybeWarnAboutAnthropicSubscriptionAuth");
+		expect(typeof method, "maybeWarnAboutAnthropicSubscriptionAuth must stay a method of InteractiveMode (interactive-mode.js); reached from src/ui/native-view.ts warnAboutAnthropicSubscription").toBe("function");
+		expect(thisFields(method), "maybeWarnAboutAnthropicSubscriptionAuth must read only settingsManager, anthropicSubscriptionWarningShown, session and showWarning; reached from src/ui/native-view.ts warnAboutAnthropicSubscription").toEqual(["anthropicSubscriptionWarningShown", "session", "settingsManager", "showWarning"]);
+		const source = String(method);
+		expect(source, "maybeWarnAboutAnthropicSubscriptionAuth must keep gating on this.settingsManager.getWarnings() (interactive-mode.js)").toContain("this.settingsManager.getWarnings()");
+		expect(source, "maybeWarnAboutAnthropicSubscriptionAuth must keep asking this.session.modelRuntime for auth (interactive-mode.js)").toContain("this.session.modelRuntime");
+		expect(source, "maybeWarnAboutAnthropicSubscriptionAuth must keep printing through this.showWarning (interactive-mode.js)").toContain("this.showWarning(");
 	});
 
 	it("updateThinkingBlockVisibility only walks this.chatContainer", () => {

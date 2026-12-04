@@ -6,6 +6,7 @@ import {
   BranchSummaryMessageComponent,
   copyToClipboard,
   getMarkdownTheme,
+  InteractiveMode,
   initTheme,
   ModelSelectorComponent,
   ThinkingSelectorComponent,
@@ -2189,6 +2190,80 @@ describe("child view model and thinking (#249 part 2)", () => {
     expect(scoped.im.showSelector).toHaveBeenCalledTimes(1);
   });
 
+  // The reach itself: /model <term> runs pi's own matcher through the exported class, on a
+  // stand-in built from the child's surface. A matcher copied into this view would never show up
+  // here, and a stand-in missing a field pi reads would throw inside pi's method.
+  it("T7b /model <term> runs pi's findExactModelMatch on the child's surface", async () => {
+    const child = liveChild();
+    const target = fakeModel("openai", "other-model");
+    const runtime = modelRuntimeDouble([child.model, target]);
+    child.modelRuntime = runtime;
+    const h = harness({ child, record: { childSettings: settledSettings() } });
+    h.openChild();
+    const proto = InteractiveMode.prototype as unknown as {
+      findExactModelMatch(this: unknown, term: string): Promise<unknown>;
+    };
+    const original = proto.findExactModelMatch;
+    const calls: { self: any; term: string }[] = [];
+    proto.findExactModelMatch = function (this: unknown, term: string) {
+      calls.push({ self: this, term });
+      return original.call(this, term);
+    };
+    try {
+      h.im.editor.onSubmit?.("/model openai/other-model");
+      await tick();
+      h.im.editor.onSubmit?.("/model other-model");
+      await tick();
+    } finally {
+      proto.findExactModelMatch = original;
+    }
+    // Two terms, two calls through pi's method: no copy runs beside it.
+    expect(calls.map((call) => call.term)).toEqual(["openai/other-model", "other-model"]);
+    // The stand-in is the child's surface: its scope array and runtime, nothing of the host's.
+    expect(calls[0].self.session.scopedModels).toBe(child.scopedModels);
+    expect(calls[0].self.session.modelRuntime).toBe(runtime);
+    expect(child.setModel).toHaveBeenNthCalledWith(1, target, { persist: false });
+    expect(child.setModel).toHaveBeenNthCalledWith(2, target, { persist: false });
+    expect(h.im.showSelector).not.toHaveBeenCalled();
+    // An exact cached match never refreshes; the refresh belongs to pi's unmatched path.
+    expect(runtime.refresh).not.toHaveBeenCalled();
+
+    // pi's notices reach the host im while the view can paint, with pi's own text.
+    const failing = modelRuntimeDouble([child.model]);
+    failing.refresh.mockImplementation(async () => ({ aborted: false, errors: new Map([["openai", new Error("boom")]]) }));
+    const child2 = liveChild({ modelRuntime: failing });
+    const h2 = harness({ child: child2, record: { childSettings: settledSettings() } });
+    const showWarning = h2.im.showWarning as ReturnType<typeof vi.fn>;
+    h2.openChild();
+    h2.im.editor.onSubmit?.("/model nope");
+    await tick();
+    expect(showWarning).toHaveBeenCalledWith("Could not refresh openai; searching cached models.");
+    expect(h2.im.showSelector).toHaveBeenCalledTimes(1);
+  });
+
+  // A pi release that renames the private method leaves the reach undefined: the view must say so
+  // and hand the term to the selector, never throw from a keypress.
+  it("T7c a pi release without the exact matcher says so and opens the selector", async () => {
+    const child = liveChild();
+    child.modelRuntime = modelRuntimeDouble([child.model]);
+    const h = harness({ child, record: { childSettings: settledSettings() } });
+    const showError = h.im.showError as ReturnType<typeof vi.fn>;
+    h.openChild();
+    const proto = InteractiveMode.prototype as { findExactModelMatch?: unknown };
+    const original = proto.findExactModelMatch;
+    delete proto.findExactModelMatch;
+    try {
+      h.im.editor.onSubmit?.("/model nosuch");
+      await tick();
+    } finally {
+      proto.findExactModelMatch = original;
+    }
+    expect(showError).toHaveBeenCalledWith("pi's exact model match is missing in this pi release; pick a model from the list");
+    expect(h.im.showSelector).toHaveBeenCalledTimes(1);
+    expect((h.im.selector as any).searchInput.getValue()).toBe("nosuch");
+    expect(render(h)).toContain("Error: pi's exact model match is missing");
+  });
+
   it("T8 the persist arm writes the default and both halves of pi's scope rule", async () => {
     const child = liveChild();
     const scoped = fakeModel("anthropic", "child-model");
@@ -2790,6 +2865,34 @@ describe("child view model and thinking (#249 part 2)", () => {
     await tick();
     expect(showWarning).not.toHaveBeenCalled();
     expect(render(h)).not.toContain("Anthropic subscription auth");
+  });
+
+  // pi warns once per InteractiveMode; the view's flag is per open. The call runs pi's own
+  // check through a stand-in whose flag accessors are the open's state, so both halves must show:
+  // a second switch stays quiet, a reopen may warn again.
+  it("T26c pi's warn-once flag maps onto the open: one warning per open", async () => {
+    const first = fakeModel("anthropic", "first-model");
+    const second = fakeModel("anthropic", "second-model");
+    const runtime = modelRuntimeDouble([first, second]);
+    runtime.checkAuth.mockImplementation(async () => ({ type: "oauth" }));
+    const h = harness({ child: liveChild({ modelRuntime: runtime }), record: { childSettings: settledSettings() } });
+    const showWarning = h.im.showWarning as ReturnType<typeof vi.fn>;
+    h.openChild();
+    const pick = async (model: any): Promise<void> => {
+      h.im.editor.onSubmit?.("/model");
+      await tick();
+      (h.im.selector as any).onSelectCallback(model);
+      await tick();
+    };
+    await pick(first);
+    expect(showWarning).toHaveBeenCalledTimes(1);
+    expect(showWarning.mock.calls[0]?.[0]).toContain("Anthropic subscription auth is active");
+    await pick(second);
+    expect(showWarning).toHaveBeenCalledTimes(1);
+    h.view.close("restore");
+    h.openChild();
+    await pick(first);
+    expect(showWarning).toHaveBeenCalledTimes(2);
   });
 
   // The error surface is pi's showError, never the notice band alone: reverting any arm to

@@ -24,6 +24,7 @@ import {
   ExtensionInputComponent,
   ExtensionSelectorComponent,
   FooterComponent,
+  InteractiveMode,
   type KeybindingsManager,
   type ModelCycleResult,
   ModelSelectorComponent,
@@ -114,9 +115,6 @@ const NO_CHILD_MODEL = "This child has no model; resume it to set a thinking lev
  * the switch it applied through the record would race the session that owns the write now.
  */
 const CHILD_BUSY_REFUSAL = "this child is busy; nothing applied";
-/** pi's anthropic subscription warning text (IM:161), unexported there. */
-const ANTHROPIC_SUBSCRIPTION_AUTH_WARNING = "Anthropic subscription auth is active. Third-party harness usage draws from extra usage and is billed per token, not your Claude plan limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in /settings.";
-
 /**
  * A child's model and thinking surface (§1): the live session when the record has one, the
  * record's own resolved settings when it does not. Every read and every level goes through it, so
@@ -132,44 +130,34 @@ interface ChildModelSurface {
   getAvailableThinkingLevels(): EffectiveThinkingLevel[];
 }
 
-/** pi's `splitProviderPrefix` (`core/model-resolver.js:60-76`), unexported. */
-function splitProviderPrefix(text: string, models: readonly Model<any>[]): { provider: string; modelText: string } | undefined {
-  const lowerText = text.toLowerCase();
-  let best: { provider: string; modelText: string } | undefined;
-  for (const { provider } of models) {
-    const prefix = provider.trim().toLowerCase();
-    if (!prefix || (best && best.provider.length >= provider.length)) continue;
-    const slashIndex = lowerText.indexOf("/", prefix.length);
-    if (slashIndex === -1 || lowerText.substring(0, slashIndex).trim() !== prefix) continue;
-    const modelText = text.substring(slashIndex + 1).trim();
-    if (modelText) best = { provider, modelText };
-  }
-  return best;
+/**
+ * The slice of pi's `InteractiveMode` its private `findExactModelMatch` reads
+ * (interactive-mode.js): the child's scope and runtime, and the two notices it prints. The stand-in
+ * below provides nothing else, and a compat row pins that read set.
+ */
+interface ExactModelMatchHost {
+  session: Pick<AgentSession, "scopedModels" | "modelRuntime">;
+  showStatus(message: string): void;
+  showWarning(message: string): void;
 }
 
+/** pi's private matcher (interactive-mode.js), as called through the exported class. */
+type ExactModelMatch = (this: ExactModelMatchHost, searchTerm: string) => Promise<Model<any> | undefined>;
+
 /**
- * pi's `findExactModelReferenceMatch` (`core/model-resolver.js:108-111`, over `selectReference`
- * :154-181) in the one shape a /model argument uses: exact `provider/id` or a bare id, no fuzzy
- * fallback and every candidate usable. Ambiguous across providers without a named match resolves
- * to nothing, which is what sends the term to the selector — as on main.
+ * The slice of pi's `InteractiveMode` its private `maybeWarnAboutAnthropicSubscriptionAuth` reads
+ * (interactive-mode.js): the settings gate, its warn-once flag, the child's model and runtime.
  */
-function findExactModelEntry(text: string, pool: readonly Model<any>[]): Model<any> | undefined {
-  const lowerText = text.toLowerCase();
-  const raw = pool.filter((model) => model.id.toLowerCase() === lowerText);
-  const split = splitProviderPrefix(text, pool);
-  let named: Model<any> | undefined;
-  if (split) {
-    const providerModels = pool.filter((model) => model.provider === split.provider);
-    const modelText = split.modelText.toLowerCase();
-    named = providerModels.find((model) => model.id.toLowerCase() === modelText) ?? raw.find((model) => model.provider === split.provider);
-  }
-  const others = raw.filter((model) => model !== named);
-  const candidates = named ? [named, ...others] : others;
-  if (candidates.length === 0) return undefined;
-  if (new Set(candidates.map((model) => model.provider)).size === 1) return candidates[0];
-  if (named) return named;
-  return others.length === 1 ? others[0] : undefined;
+interface AnthropicWarningHost {
+  settingsManager: SettingsManager;
+  /** pi's per-InteractiveMode field; the view maps it onto the open view's own state. */
+  anthropicSubscriptionWarningShown: boolean;
+  session: Pick<AgentSession, "model" | "modelRuntime">;
+  showWarning(message: string): void;
 }
+
+/** pi's private warn-once check (interactive-mode.js), as called through the exported class. */
+type AnthropicWarning = (this: AnthropicWarningHost, model: Model<any>) => Promise<void>;
 
 export interface EditorLike {
   getText(): string;
@@ -1527,39 +1515,33 @@ export class NativeTranscriptView {
   }
 
   /**
-   * IM:4409-4434 — the exact match behind /model <ref>, with pi's scope gate: a child with a scope
-   * never refreshes (an unmatched term goes straight to the selector); without one, the catalogs
-   * are refreshed under a 15 s deadline and the term is matched once more on the new snapshot.
+   * IM:4409-4434 — pi's `findExactModelMatch` (interactive-mode.js), called on the exported class
+   * with a stand-in for `this`: pi does not export the method, and in production the package root
+   * is pi's bundle, so no deep import of `core/model-resolver.js` names it. The stand-in carries
+   * the child's scope and runtime; both notices reach the host im only while this view can paint.
+   *
+   * The cached match, the scope gate, the 15 s catalog refresh and its warnings are pi's own, so a
+   * release that changes `/model <term>` changes this view with it. A release that renames the
+   * method leaves the reach undefined: say so and fall through to the selector, never throw.
    */
   private async findExactModelMatch(im: InteractiveModeView, state: ViewState, surface: ChildModelSurface, term: string): Promise<Model<any> | undefined> {
-    const scoped = surface.scopedModels;
-    const cached = scoped.length > 0 ? scoped.map((entry) => entry.model) : [...surface.modelRuntime.getAvailableSnapshot()];
-    const cachedMatch = findExactModelEntry(term, cached);
-    if (cachedMatch || scoped.length > 0) return cachedMatch;
-    if (this.canPaint(im, state)) im.showStatus("Refreshing model catalogs…");
-    const controller = new AbortController();
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 15_000);
-    try {
-      const result = await surface.modelRuntime.refresh({ signal: controller.signal });
-      if (result.aborted && timedOut) {
-        if (this.canPaint(im, state)) im.showWarning("Model refresh timed out; searching cached models.");
-      } else if (result.errors.size > 0) {
-        if (this.canPaint(im, state)) im.showWarning(`Could not refresh ${[...result.errors.keys()].join(", ")}; searching cached models.`);
-      }
-    } catch (error) {
-      if (this.canPaint(im, state)) {
-        im.showWarning(timedOut
-          ? "Model refresh timed out; searching cached models."
-          : `Could not refresh model catalogs: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    } finally {
-      clearTimeout(timeout);
+    const method: unknown = Reflect.get(InteractiveMode.prototype, "findExactModelMatch");
+    if (typeof method !== "function") {
+      if (this.canPaint(im, state)) im.showError("pi's exact model match is missing in this pi release; pick a model from the list");
+      return undefined;
     }
-    return findExactModelEntry(term, [...surface.modelRuntime.getAvailableSnapshot()]);
+    const host: ExactModelMatchHost = {
+      session: { scopedModels: surface.scopedModels, modelRuntime: surface.modelRuntime },
+      showStatus: (message: string) => { if (this.canPaint(im, state)) im.showStatus(message); },
+      showWarning: (message: string) => { if (this.canPaint(im, state)) im.showWarning(message); },
+    };
+    try {
+      return await (method as ExactModelMatch).call(host, term);
+    } catch (error) {
+      // A throw out of pi's method must not escape into pi's input handler: say so, let the selector take the term.
+      if (this.canPaint(im, state)) im.showError(`pi's exact model match failed: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
   }
 
   /** IM:4522-4546 — pi's model selector on the child's model, runtime and scope, through showSelector. */
@@ -1895,8 +1877,11 @@ export class NativeTranscriptView {
   }
 
   /**
-   * IM:4450-4475 — pi's warn-once anthropic subscription check, on the child's runtime. The flag
-   * lives on this open's state, where pi's is per InteractiveMode: a reopen may warn once more.
+   * IM:4450-4475 — pi's `maybeWarnAboutAnthropicSubscriptionAuth` (interactive-mode.js), called on
+   * the exported class with a stand-in for `this`: the settings gate, the oauth/api-key check and
+   * the warning text are pi's. pi's warn-once flag is an instance field, mapped here onto this
+   * open's state (pi warns once per InteractiveMode, the view once per open); the warning reaches
+   * the host im only while this view can paint, since the auth lookup can outlive it.
    */
   private async warnAboutAnthropicSubscription(
     im: InteractiveModeView,
@@ -1904,22 +1889,18 @@ export class NativeTranscriptView {
     model: Model<any>,
     modelRuntime: AgentSession["modelRuntime"],
   ): Promise<void> {
-    try {
-      if (im.settingsManager.getWarnings().anthropicExtraUsage === false) return;
-      if (!this.canPaint(im, state) || state.anthropicWarningShown || model.provider !== "anthropic") return;
-      if ((await modelRuntime.checkAuth("anthropic"))?.type === "oauth") {
-        state.anthropicWarningShown = true;
-        // The auth lookup can outlive the view; a warning for it would land on main's transcript.
-        if (this.canPaint(im, state)) im.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-        return;
-      }
-      const apiKey = (await modelRuntime.getAuth(model.provider))?.auth.apiKey;
-      if (typeof apiKey !== "string" || !apiKey.startsWith("sk-ant-oat")) return;
-      state.anthropicWarningShown = true;
-      if (this.canPaint(im, state)) im.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-    } catch {
-      // Auth lookups are warning-only: a failure here must never break a model switch.
-    }
+    const method: unknown = Reflect.get(InteractiveMode.prototype, "maybeWarnAboutAnthropicSubscriptionAuth");
+    // Warning-only: a renamed method costs this notice, and the compat row is what reddens.
+    if (typeof method !== "function") return;
+    const host: AnthropicWarningHost = {
+      settingsManager: im.settingsManager,
+      get anthropicSubscriptionWarningShown() { return state.anthropicWarningShown; },
+      set anthropicSubscriptionWarningShown(shown: boolean) { state.anthropicWarningShown = shown; },
+      // pi's default argument is `this.session.model`; the view always names the model it switched to.
+      session: { model, modelRuntime },
+      showWarning: (message: string) => { if (this.canPaint(im, state)) im.showWarning(message); },
+    };
+    await (method as AnthropicWarning).call(host, model);
   }
 
   /**
