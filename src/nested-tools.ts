@@ -215,7 +215,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // stop" shape. pi's ctx getters throw once that happens, so a read from onSessionCreated below
       // would kill a nested run that had already started.
       const cwd = ctx.cwd;
-      const scopeWarning = modelScopeWarning({
+      const scopeWarning = await modelScopeWarning({
         model,
         cwd: context.configCwd,
         modelRegistry: ctx.modelRegistry,

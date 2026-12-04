@@ -77,8 +77,9 @@ export interface SubagentsSettings {
    * authoritative. An unpinned agent needs no parallel warning path — its scope
    * pivot is already built from `enabledModels` itself.
    *
-   * No-op when pi's `enabledModels` is empty or absent — nothing to validate
-   * against. Defaults to false: pinned models run without the out-of-scope warning.
+   * No-op when pi's `enabledModels` is empty or absent, or no entry resolves
+   * to an available model — nothing to validate against. Defaults to false:
+   * pinned models run without the out-of-scope warning.
    */
   scopeModels?: boolean;
   /** Max chars for failure preview before truncation. Defaults to 65536 (64 KiB). */

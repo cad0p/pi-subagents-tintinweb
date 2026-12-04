@@ -986,6 +986,64 @@ describe("Agent result rendering", () => {
     }
   });
 
+  it("warns before it emits subagents:created, so the scope check cannot go floating", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-scope-order-"));
+    const previousCwd = process.cwd();
+    try {
+      writeFileSync(join(hermeticHome, "subagents.json"), JSON.stringify({ scopeModels: true }), "utf-8");
+      writeFileSync(join(hermeticHome, "settings.json"), JSON.stringify({ enabledModels: ["allowed/only-model"] }), "utf-8");
+      mkdirSync(join(dir, ".pi", "agents"), { recursive: true });
+      writeFileSync(
+        join(dir, ".pi", "agents", "pinned.md"),
+        '---\ndescription: pinned agent\nmodel: "scope/pinned-model"\n---\n\nbody\n',
+        "utf-8",
+      );
+      process.chdir(dir);
+
+      vi.mocked(runAgent).mockResolvedValue({
+        responseText: "ok",
+        session: { dispose: vi.fn(), agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as any,
+        aborted: false,
+        steered: false,
+      });
+      const { pi, tools } = makePi();
+      delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
+      subagentsExtension(pi);
+      const c = {
+        ...ctx(),
+        cwd: dir,
+        model: { provider: "parent", id: "parent-model", name: "Parent" },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
+      };
+
+      // Order is the assertion: the scope check is async, and the spawn path
+      // waits for it before emitting `subagents:created`. A floating warning
+      // would queue behind the emit and land after it.
+      const order: string[] = [];
+      c.ui.notify.mockImplementation((message: string, level?: string) => {
+        if (level === "warning" && message.includes("out-of-scope model")) order.push("warning");
+      });
+      pi.events.emit.mockImplementation((event: string) => {
+        if (event === "subagents:created") order.push("created");
+      });
+
+      const spawn = await tools.get("Agent").execute(
+        "tc-spawn",
+        { prompt: "go", description: "d", subagent_type: "pinned" },
+        undefined, undefined, c,
+      );
+
+      expect(textOf(spawn)).toContain("Agent ID:");
+      expect(order).toEqual(["warning", "created"]);
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("the error line collapses newlines so a record field cannot add a display line", () => {
     const { pi, tools } = makePi();
     subagentsExtension(pi);

@@ -19,7 +19,6 @@ import {
   type ExtensionAPI,
   getAgentDir,
   type InlineExtension,
-  type ModelRuntime,
   type PackageManager,
   resolveModelScopeWithDiagnostics,
   SessionManager,
@@ -32,7 +31,7 @@ import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
 import { routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
-import { type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
+import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import { buildAgentPrompt, type PromptExtras, retargetToolsSection } from "./prompts.js";
@@ -348,22 +347,14 @@ export async function resolveScopedModels(
       : configured;
   if (!patterns || patterns.length === 0) return [];
 
-  // pi's resolver reads only `getAvailable`, so it gets the registry's list
-  // rather than the live ModelRuntime: there, `getAvailable(undefined)` queues a
-  // per-provider auth refresh on every spawn and rethrows a credential error.
-  // Only the availability list: `getAll()` would admit uncredentialed models.
-  // The stand-in is cast because ModelRuntime is a class with private fields, so
-  // a pi release that reads another member, or a failing registry, throws here —
-  // caught below rather than failing the spawn. Read per call, so it is current.
+  // `availableModelsRuntime` hands pi's resolver the registry's availability
+  // list, so a pi release that reads another runtime member, or a failing
+  // registry, throws here — caught below rather than failing the spawn.
   try {
-    const runtime = {
-      getAvailable: async () => {
-        const available = registry.getAvailable?.();
-        if (!available) throw new Error("the model registry exposes no availability list");
-        return available;
-      },
-    } as unknown as ModelRuntime;
-    const { scopedModels, diagnostics } = await resolveModelScopeWithDiagnostics([...patterns], runtime);
+    const { scopedModels, diagnostics } = await resolveModelScopeWithDiagnostics(
+      [...patterns],
+      availableModelsRuntime(registry),
+    );
     // Embeds the user's pattern: a multi-line YAML scalar would put a newline
     // into an activity name.
     for (const diagnostic of diagnostics) warn(`scoped_models: ${toSingleLine(diagnostic.message)}`);
