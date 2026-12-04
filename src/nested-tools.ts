@@ -209,6 +209,12 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // must not escape the allowlist. A child session has no UI surface to
       // toast to, so the warning rides back in the tool result where the parent
       // model can act on it.
+      // Snapshot the one ctx value the spawn needs after it returns. A nested spawn is a background
+      // start: the child's session is built after this call, and the parent's run can end (and its
+      // session be torn down, invalidating this ctx) in that window — the "start the lenses and
+      // stop" shape. pi's ctx getters throw once that happens, so a read from onSessionCreated below
+      // would kill a nested run that had already started.
+      const cwd = ctx.cwd;
       const scopeWarning = modelScopeWarning({
         model,
         cwd: context.configCwd,
@@ -258,7 +264,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         onSessionCreated: (session) => {
           const rec = childId === undefined ? undefined : context.manager.getRecord(childId);
           if (rec?.outputFile && childId !== undefined) {
-            rec.outputCleanup = streamToOutputFile(session, rec.outputFile, childId, ctx.cwd);
+            rec.outputCleanup = streamToOutputFile(session, rec.outputFile, childId, cwd);
           }
         },
       };
@@ -285,7 +291,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         const rec = context.manager.getRecord(id);
         if (rec) {
           rec.outputFile = createOutputFilePath(context.configCwd, id, transcriptSessionId);
-          writeInitialEntry(rec.outputFile, id, params.prompt, ctx.cwd);
+          writeInitialEntry(rec.outputFile, id, params.prompt, cwd);
         }
       }
 
