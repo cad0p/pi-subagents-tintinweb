@@ -90,6 +90,10 @@ All notable changes to this project will be documented in this file.
 - *(checklist)* A Visual proof may pass on the opencode-go fallback (closes #243) ([#244](https://github.com/cad0p/pi-subagents-tintinweb/pull/244))
 - *(checklist)* The fallback proof model is deepseek-v4-1-flash-1017 on the mistral accounts (closes #269) ([#270](https://github.com/cad0p/pi-subagents-tintinweb/pull/270))
 
+### 🧪 Testing
+
+- *(ci)* Gate subagent child startup with pi-memory-budget freeze (closes #284) ([#285](https://github.com/cad0p/pi-subagents-tintinweb/pull/285))
+
 
 ## [Unreleased]
 
