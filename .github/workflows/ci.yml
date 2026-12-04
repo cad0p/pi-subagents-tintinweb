@@ -65,7 +65,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install the freeze checker
-        run: pnpm add -D @cad0p/pi-memory-budget@next
+        # Resolve the tag with npm first: pnpm's cached packument has handed
+        # this job a two-week-old `next` (0.1.0-20261121.0) whose CLI has no
+        # freeze command at all.
+        run: |
+          version="$(npm view @cad0p/pi-memory-budget@next version)"
+          echo "freeze checker $version"
+          pnpm add -D "@cad0p/pi-memory-budget@$version"
       - name: 'Freeze gate: subagent child startup'
         run: |
           pnpm exec pi-memory-budget freeze \
