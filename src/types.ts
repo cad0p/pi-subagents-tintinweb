@@ -143,7 +143,9 @@ export interface AgentRecord {
   sessionSnapshot?: SessionLike;
   /** Entries of an in-memory child (no session file), captured at settle so a resume can reopen it. */
   memoryEntries?: FileEntry[];
-  /** Resolved inputs the child was built from; `resume` rebuilds its session from them. */
+  /** Resolved inputs the child was built from; `resume` rebuilds its session from them. Its
+   *  model and thinking level are the request for a session with no messages; a session with
+   *  messages restores its own (#264). */
   childSettings?: ChildSessionSettings;
   /** Resolved `persist_session` for this run, captured at spawn so the removal
    *  path never re-resolves the agent registry. A resume reuses the record and
@@ -281,8 +283,9 @@ export interface AgentRecord {
    *  context. The pi-background-work provider reports the record under this key. Never recomputed. */
   spawnerSessionId?: string;
   /** Resolved spawn params for UI display, kept current: a model or thinking switch inside a
-   *  child's view rewrites it (`adoptSessionModel`, and the view's own write-back), so the
-   *  FleetView row and the record footer name the model the session last reported. */
+   *  child's view rewrites it (`adoptSessionModel`, and the view's own write-back), and the settle
+   *  tail adopts the live session's last selection, so the FleetView row and the record footer name
+   *  the model the session last reported — which is what the next resume restores (#264). */
   invocation?: AgentInvocation;
   /** Nesting depth: a top-level subagent is 1, its children 2, and so on. */
   depth?: number;
@@ -344,8 +347,7 @@ export interface AgentInvocation {
    * The level the spawn requested, or — after a switch made in the child's view —
    * the level the session ended at: view writes store pi's outcome, never a separate
    * request, so a `thinking`/`requestedThinking` pair only diverges when pi clamped a
-   * spawn request. Compared against `thinking` for the "(asked X)" tag, and read by a
-   * reload-recovered resume as its level.
+   * spawn request. Compared against `thinking` for the "(asked X)" tag.
    */
   requestedThinking?: EffectiveThinkingLevel;
   maxTurns?: number;
@@ -355,7 +357,8 @@ export interface AgentInvocation {
    * The agent profile the child view last applied (`/agent`, ctrl+space, #265); undefined means the
    * spawn type. A /reload hand-over carries both this and `childSettings`, which holds the scope the
    * apply wrote, so a re-pointed settled child resumes on its new profile. The crash ledger records
-   * neither: a recovered run resumes on its spawn type's scope.
+   * neither: a recovered run keeps its spawn type's scope — its model and level come from its own
+   * session file (#264).
    */
   profile?: string;
 }

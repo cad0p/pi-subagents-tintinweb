@@ -60,6 +60,8 @@ function makeManager(): NestedAgentManager {
     },
     deliver: vi.fn(async () => "delivered" as const),
     refusalOf: () => undefined,
+    // pi's restore warning for a reopen (#264): no test here observes one.
+    modelFallbackOf: () => undefined,
     resultReachedParent: () => false,
     getRecord: (id: string) => records.get(id),
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord([...records.values()], idOrPrefix),

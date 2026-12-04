@@ -109,6 +109,11 @@ function mainSessionNotice(what: string, plural: boolean, backLabel: string): st
 
 /** The settled refusal when the record's model no longer resolves: `writeChildModel` writes nothing. */
 const NO_CHILD_MODEL = "This child has no model; resume it to set a thinking level";
+/**
+ * The refusal of a settled caller whose record went live (or is winding down) while it waited:
+ * the switch it applied through the record would race the session that owns the write now.
+ */
+const CHILD_BUSY_REFUSAL = "this child is busy; nothing applied";
 /** pi's anthropic subscription warning text (IM:161), unexported there. */
 const ANTHROPIC_SUBSCRIPTION_AUTH_WARNING = "Anthropic subscription auth is active. Third-party harness usage draws from extra usage and is billed per token, not your Claude plan limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in /settings.";
 
@@ -422,7 +427,7 @@ export interface ChildProfiles {
 }
 
 export interface NativeViewOptions {
-  manager: Pick<AgentManager, "getRecord" | "settledSessionManager" | "steer" | "abort">;
+  manager: Pick<AgentManager, "getRecord" | "recordSettledSelection" | "settledSessionManager" | "steer" | "abort">;
   /** The root session's latest context; `ctx.ui` is the footer/editor/theme surface. */
   getContext: () => NativeViewContext | undefined;
   /** The captured `InteractiveMode`, or undefined when the probe never fired. */
@@ -1261,7 +1266,8 @@ export class NativeTranscriptView {
 
   /**
    * The shown child's model and thinking surface (§1). Live: the session itself. Settled: the
-   * record — `childSettings` is the next resume's request, `invocation` the last reported truth.
+   * record — `invocation` is what it last ran on (a session that switched without this view is
+   * adopted into it), `childSettings` the fallback for a record that never reported one.
    * The settled current is the level it RAN at (`invocation.thinking`), falling back to pi's
    * switch chain and clamped: a raw `max` request on a `high` model must not seed a cycle at `off`.
    */
@@ -1282,15 +1288,18 @@ export class NativeTranscriptView {
         getAvailableThinkingLevels: () => levels(session.model),
       };
     }
+    // What the record last ran on wins: a switch that bypassed this view (a fallback rotation, a
+    // child extension's setModel) is adopted into `invocation` at settle, while `childSettings.model`
+    // still names the spawn request. The settings are the fallback for a record that never reported.
     const modelId = record.invocation?.modelId;
     const slash = modelId?.indexOf("/") ?? -1;
-    const model = childSettings?.model
-      ?? (modelId && slash > 0 ? modelRuntime.getModel(modelId.slice(0, slash), modelId.slice(slash + 1)) : undefined);
+    const reported = modelId && slash > 0 ? modelRuntime.getModel(modelId.slice(0, slash), modelId.slice(slash + 1)) : undefined;
+    const model = reported ?? childSettings?.model;
     const current = !model
       ? "off"
       : clampThinkingLevel(model, record.invocation?.thinking
-        // A record rebuilt from the ledger by a crash carries no effective level and no settings:
-        // its only level is the request `recoveredSettings` will resume at.
+        // A crash-seeded record always carries `thinking` from its session file; the request and
+        // the settings chain cover one that somehow does not.
         ?? record.invocation?.requestedThinking
         ?? childSettings?.thinkingLevel
         ?? settingsManager.getModelThinkingLevel(model.provider, model.id)
@@ -1324,11 +1333,33 @@ export class NativeTranscriptView {
    * session ended at for a live call (`session.thinkingLevel` after pi's own clamp), or the pick a
    * settled resume will run — the record stores pi's outcome, as on main, and keeps no separate
    * requested value for a view write (owner ruling 2026-11-19). `requestedThinking` takes the same
-   * level because a reload-recovered record re-derives its resume level from it alone (index.ts
-   * `recoveredSettings`); an equal pair prints no "(asked X)" tag (agent-display.ts:221).
+   * level so an equal pair prints no "(asked X)" tag (agent-display.ts:221).
+   *
+   * The session file is the record of the switch (#264): a settled caller appends pi's own
+   * `model_change` / `thinking_level_change` through the manager, so the next reopen restores it.
+   * `viaSession` is the liveness the caller observed when it branched — a settled caller whose
+   * record went live while it awaited is refused, because the session owns the write now; a live
+   * caller is never refused, since pi already applied and persisted its switch.
+   * Returns false when nothing was written.
    */
-  private writeChildModel(record: AgentRecord, model: Model<any> | undefined, level: EffectiveThinkingLevel): void {
-    if (!model) return;
+  private writeChildModel(
+    record: AgentRecord,
+    model: Model<any> | undefined,
+    level: EffectiveThinkingLevel,
+    { viaSession, modelSwitched }: { viaSession: boolean; modelSwitched: boolean },
+  ): boolean {
+    if (!model) return false;
+    const selection = { model: modelSwitched ? model : undefined, thinkingLevel: level };
+    if (viaSession) {
+      // pi appended the switch to the file before the caller's await returned
+      // (`core/agent-session.js:2156`). Only a record that left its session meanwhile needs the
+      // append too: it rescues the in-memory case, where the live switch landed after the settle's
+      // capture copied the entries. A duplicate model_change is harmless, as pi's own setModel
+      // appends unconditionally.
+      if (!record.session) this.options.manager.recordSettledSelection(record.id, selection);
+    } else if (!this.options.manager.recordSettledSelection(record.id, selection)) {
+      return false;
+    }
     if (record.childSettings) {
       record.childSettings.model = model;
       record.childSettings.thinkingLevel = level;
@@ -1339,6 +1370,7 @@ export class NativeTranscriptView {
       thinking: level,
       requestedThinking: level,
     };
+    return true;
   }
 
   /** The shift+tab handler: pi's `cycleThinkingLevel` live, the same walk over the record when settled. */
@@ -1352,7 +1384,7 @@ export class NativeTranscriptView {
         this.notice(im, state, "Current model does not support thinking");
         return;
       }
-      this.writeChildModel(record, session.model, level);
+      this.writeChildModel(record, session.model, level, { viaSession: true, modelSwitched: false });
       state.footer?.invalidate();
       this.notice(im, state, `Thinking level: ${level}`);
       return;
@@ -1374,7 +1406,10 @@ export class NativeTranscriptView {
     const levels = surface.getAvailableThinkingLevels();
     const index = levels.indexOf(surface.thinkingLevel);
     const next = levels[(index + 1) % levels.length] ?? "off";
-    this.writeChildModel(record, surface.model, next);
+    if (!this.writeChildModel(record, surface.model, next, { viaSession: false, modelSwitched: false })) {
+      this.notice(im, state, CHILD_BUSY_REFUSAL);
+      return;
+    }
     this.notice(im, state, `Thinking level: ${next} (applies on resume)`);
   }
 
@@ -1432,17 +1467,20 @@ export class NativeTranscriptView {
         return;
       }
       // The record stores what pi's session ended at, not the requested arg — pi clamps.
-      this.writeChildModel(record, session.model, session.thinkingLevel);
+      this.writeChildModel(record, session.model, session.thinkingLevel, { viaSession: true, modelSwitched: false });
       state.footer?.invalidate();
     } else {
-      // `writeChildModel` returns on no model, so a level applied here would be reported and
+      // `writeChildModel` refuses on no model, so a level applied here would be reported and
       // never written: refuse once, before the write and before "(applies on resume)".
       const surface = this.childSurface(im, record);
       if (!surface.model) {
         this.notice(im, state, NO_CHILD_MODEL);
         return;
       }
-      this.writeChildModel(record, surface.model, level);
+      if (!this.writeChildModel(record, surface.model, level, { viaSession: false, modelSwitched: false })) {
+        this.notice(im, state, CHILD_BUSY_REFUSAL);
+        return;
+      }
     }
     // pi's persist arm writes the REQUESTED level to the global default on the HOST manager: the
     // child's own SettingsManager writes the file but leaves the host's in-memory merge stale.
@@ -1583,7 +1621,12 @@ export class NativeTranscriptView {
       level = this.levelForModelSwitch(surface, model);
     }
     const current = this.options.manager.getRecord(state.id) ?? record;
-    this.writeChildModel(current, model, level);
+    // The liveness this caller observed, not the record's now: a settled caller whose record went
+    // live while `checkAuth` ran is refused rather than racing the session that owns the write.
+    if (!this.writeChildModel(current, model, level, { viaSession: childSession !== undefined, modelSwitched: true })) {
+      if (this.canPaint(im, state)) this.notice(im, state, CHILD_BUSY_REFUSAL);
+      return;
+    }
     if (persist) this.persistModelChoice(im, current, childSession, model);
     if (current.session === childSession) state.footer?.invalidate();
     if (!this.canPaint(im, state)) return;
@@ -1687,9 +1730,10 @@ export class NativeTranscriptView {
    * Apply a profile to the shown child, whole or not at all. Live: the session writes `/model` and
    * `/thinking` make (persist: false) plus the scope, mirrored into `childSettings` because the
    * record write-back carries model and thinking only and a resume reads the scope from there.
-   * Settled: `childSettings` only, the next resume's request, as `/model` does — and a record
-   * without one (ledger-recovered, never resumed here) refuses, since writing a partial request
-   * would fabricate a resolution the runner owns.
+   * Settled: the model and level land in the child's session file as pi's own entries (as `/model`
+   * does, #264) and the scope in `childSettings`, the next resume's request — and a record without
+   * one (ledger-recovered, never resumed here) refuses, since writing a partial request would
+   * fabricate a resolution the runner owns.
    */
   private async applyChildProfile(im: InteractiveModeView, state: ViewState, type: string, profiles: ChildProfiles): Promise<void> {
     const registry = profiles.registry();
@@ -1716,7 +1760,7 @@ export class NativeTranscriptView {
       }
       if (spec.thinking) session.setThinkingLevel(spec.thinking, { persist: false });
       if (spec.scope) session.setScopedModels(spec.scope);
-      this.writeChildProfile(record, type, session.model, session.thinkingLevel, spec.scope);
+      this.writeChildProfile(record, type, session.model, session.thinkingLevel, spec.scope, { viaSession: true, modelSwitched: spec.model !== undefined });
       state.footer?.invalidate();
     } else {
       if (!record.childSettings) return refuse("this child has no resume settings yet; resume it first");
@@ -1729,7 +1773,10 @@ export class NativeTranscriptView {
       const level = spec.thinking
         ? clampThinkingLevel(model, spec.thinking)
         : spec.model ? this.levelForModelSwitch(surface, model) : surface.thinkingLevel;
-      this.writeChildProfile(this.options.manager.getRecord(state.id) ?? record, type, model, level, spec.scope);
+      if (!this.writeChildProfile(this.options.manager.getRecord(state.id) ?? record, type, model, level, spec.scope, { viaSession: false, modelSwitched: spec.model !== undefined })) {
+        if (this.canPaint(im, state)) this.notice(im, state, CHILD_BUSY_REFUSAL);
+        return;
+      }
     }
     if (!this.canPaint(im, state)) return;
     const current = this.options.manager.getRecord(state.id) ?? record;
@@ -1738,11 +1785,23 @@ export class NativeTranscriptView {
     this.notice(im, state, [`${summary}${session ? "" : " (applies on resume)"}`, ...warnings].join("\n"));
   }
 
-  /** The record half of a profile apply: model and thinking through the one write site, the scope into the resume request, then the name. */
-  private writeChildProfile(record: AgentRecord, type: string, model: Model<any> | undefined, level: EffectiveThinkingLevel, scope: ScopedModel[] | undefined): void {
-    this.writeChildModel(record, model, level);
+  /**
+   * The record half of a profile apply: model and thinking through the one write site, the scope
+   * into the resume request, then the name. The scope and the name land only when the model write
+   * did, so a refused apply leaves no scope the next resume would pair with the old model.
+   */
+  private writeChildProfile(
+    record: AgentRecord,
+    type: string,
+    model: Model<any> | undefined,
+    level: EffectiveThinkingLevel,
+    scope: ScopedModel[] | undefined,
+    liveness: { viaSession: boolean; modelSwitched: boolean },
+  ): boolean {
+    if (!this.writeChildModel(record, model, level, liveness)) return false;
     if (scope && record.childSettings) record.childSettings.scopedModels = scope;
     record.invocation = { ...record.invocation, profile: type };
+    return true;
   }
 
   /**
@@ -1789,7 +1848,7 @@ export class NativeTranscriptView {
         return;
       }
       const current = this.options.manager.getRecord(state.id) ?? record;
-      this.writeChildModel(current, result.model, result.thinkingLevel);
+      this.writeChildModel(current, result.model, result.thinkingLevel, { viaSession: true, modelSwitched: true });
       if (current.session === childSession) state.footer?.invalidate();
       if (!this.canPaint(im, state)) return;
       const thinking = result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
@@ -1823,7 +1882,10 @@ export class NativeTranscriptView {
       next = snapshot[direction === "forward" ? (index + 1) % snapshot.length : (index - 1 + snapshot.length) % snapshot.length];
     }
     const level = this.levelForModelSwitch(surface, next, explicit);
-    this.writeChildModel(record, next, level);
+    if (!this.writeChildModel(record, next, level, { viaSession: false, modelSwitched: true })) {
+      this.notice(im, state, CHILD_BUSY_REFUSAL);
+      return;
+    }
     const thinking = next.reasoning && level !== "off" ? ` (thinking: ${level})` : "";
     this.notice(im, state, `Switched to ${next.name || next.id}${thinking} (applies on resume)`);
     void this.warnAboutAnthropicSubscription(im, state, next, surface.modelRuntime);

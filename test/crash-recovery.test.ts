@@ -646,16 +646,39 @@ describe("crash recovery — startup report", () => {
   });
 });
 
+/** A message line of a child session file, as pi writes one. */
+function messageEntry(id: string, role: "user" | "assistant", extra: Record<string, unknown> = {}) {
+  return {
+    type: "message",
+    id,
+    parentId: null,
+    timestamp: new Date().toISOString(),
+    message: { role, content: [{ type: "text", text: id }], timestamp: Date.now(), ...extra },
+  };
+}
+
 describe("crash recovery — resume", () => {
-  it("resumes an interrupted run with the crash note and the recorded model, and writes subagent-resumed", async () => {
+  // #264: the resume and the recovered record's display follow the CHILD'S SESSION, not the spawn
+  // model the ledger recorded — a view pick made while the run was live lives in the file.
+  it("resumes an interrupted run with the crash note and its session's last model", async () => {
     const file = join(tmpDir, "parent.jsonl");
     writeSession(file, [spawned("res", DEAD_PID, { model: "faux/model" })]);
-    writeSession(join(tmpDir, "res.jsonl"));
+    // The transcript: the ledger names the spawn model, the file names the switch the run made.
+    writeSession(join(tmpDir, "res.jsonl"), [
+      messageEntry("m1", "user"),
+      messageEntry("m2", "assistant", { provider: "faux", model: "model" }),
+      { type: "model_change", id: "mc1", parentId: "m2", timestamp: new Date().toISOString(), provider: "faux", modelId: "other" },
+    ]);
     const made = boot(file);
-    const findModel = vi.fn(() => undefined);
+    // A model object for both pairs, so the assertion names the lookup and is not satisfied by undefined.
+    const findModel = vi.fn((provider: string, id: string) => ({ provider, id, name: id }));
     await startup(made, file, { find: findModel, getAvailable: vi.fn(() => []) });
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
     vi.mocked(resumeAgent).mockResolvedValue({ text: "done" });
+
+    // The recovered display is seeded from the file before any resume (the discriminating check: on
+    // main this reads the ledger's "faux/model").
+    expect(handle().getRecord("res")?.invocation?.modelId).toBe("faux/other");
 
     const sent = await made.tools.get("SendMessage").execute("tc-resume", { to: "res", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
 
@@ -667,30 +690,125 @@ describe("crash recovery — resume", () => {
     const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as string;
     expect(prompt).toMatch(/^You were interrupted by a crash\. /);
     expect(prompt).toContain("continue");
-    expect(findModel).toHaveBeenCalledWith("faux", "model");
+    // D8: the ledger's spawn pair is never resolved any more — the file's pair is (for the display).
+    expect(findModel).not.toHaveBeenCalledWith("faux", "model");
+    expect(findModel).toHaveBeenCalledWith("faux", "other");
+    // The resume requests no selection: pi restores the session's own.
+    const settings = vi.mocked(createChildSession).mock.calls.at(-1)?.[0] as ChildSessionSettings;
+    expect(settings.model).toBeUndefined();
+    expect(settings.thinkingLevel).toBeUndefined();
     expect(entriesOf(file).some((e) => e.customType === "subagent-resumed" && e.data?.id === "res")).toBe(true);
   });
 
-  // The view stores the REQUESTED level, and pi's spawn option cannot carry "off": recoveredSettings
-  // post-assigns it, so a crash between a view-set "off" and the resume brings the run back at "off"
-  // instead of the global default (the #249 part 2 must-fix).
-  it("resumes a recovered run at the thinking level a view wrote, off included", async () => {
+  // The level a view wrote is a thinking_level_change entry in the child's file, and the recovered
+  // record's display follows it ("off" included) — the resume itself is pi's restore.
+  it("seeds a recovered run's level from its session file, off included", async () => {
     const file = join(tmpDir, "parent.jsonl");
-    writeSession(file, [spawned("off1", DEAD_PID, { thinking: "off" })]);
-    writeChildFiles("off1");
+    writeSession(file, [spawned("off1", DEAD_PID, { thinking: "max" })]);
+    writeSession(join(tmpDir, "off1.jsonl"), [
+      messageEntry("m1", "user"),
+      { type: "thinking_level_change", id: "tl1", parentId: "m1", timestamp: new Date().toISOString(), thinkingLevel: "off" },
+    ]);
     const made = boot(file);
     await startup(made, file);
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
     vi.mocked(resumeAgent).mockResolvedValue({ text: "done" });
     vi.mocked(createChildSession).mockClear();
 
+    // The display follows the file, not the ledger's spawn level.
+    expect(handle().getRecord("off1")?.invocation?.thinking).toBe("off");
+
     await made.tools.get("SendMessage").execute("tc-off", { to: "off1", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
 
     await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
     const settings = vi.mocked(createChildSession).mock.calls.at(-1)?.[0] as ChildSessionSettings;
-    expect(settings.thinkingLevel).toBe("off");
+    // No level is requested: the session's own "off" is what pi restores.
+    expect(settings.thinkingLevel).toBeUndefined();
   });
 
+  // Negative control for the seeding above: an unreadable child file keeps the ledger's invocation.
+  it("keeps the ledger's invocation when the child's session file cannot be read", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("gone", DEAD_PID, { model: "faux/model", thinking: "low" })]);
+    const made = boot(file);
+    await startup(made, file);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+
+    expect(handle().getRecord("gone")?.invocation).toMatchObject({ modelId: "faux/model", requestedThinking: "low" });
+    expect(handle().getRecord("gone")?.invocation?.thinking).toBeUndefined();
+  });
+
+  // §7: pi's restore warning reaches the parent model through the tool text of the resume that
+  // caused it — the one place it can learn its child woke on another model.
+  it("reports pi's restore warning in the SendMessage result", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("warn", DEAD_PID)]);
+    writeSession(join(tmpDir, "warn.jsonl"));
+    const made = boot(file);
+    await startup(made, file);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "done" });
+    vi.mocked(createChildSession).mockImplementationOnce(async (_settings, sessionManager, opts) => {
+      opts?.onModelFallback?.("Could not restore model faux/model. Using faux/other");
+      return childSession(sessionManager);
+    });
+
+    const sent = await made.tools.get("SendMessage").execute("tc-warn", { to: "warn", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
+
+    expect(sent.content[0].text).toContain("Warning: Could not restore model faux/model. Using faux/other");
+  });
+
+  // r2 F4: a warning a delivery recorded but no tool read (the viewer's path) must not leak into a
+  // later SendMessage.
+  it("never carries an unread restore warning into a later delivery", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("leak", DEAD_PID)]);
+    writeSession(join(tmpDir, "leak.jsonl"));
+    const made = boot(file);
+    await startup(made, file);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "done" });
+    vi.mocked(createChildSession).mockImplementationOnce(async (_settings, sessionManager, opts) => {
+      opts?.onModelFallback?.("Could not restore model faux/model. Using faux/other");
+      return childSession(sessionManager);
+    });
+
+    // The viewer's delivery: `steer` is `deliver` plus its steered report (agent-manager.ts), and
+    // no tool text carries what the reopen said.
+    const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];
+    expect(await impl.root().manager.deliver("leak", "continue")).toBe("resumedAfterCrash");
+
+    // The child is running: SendMessage steers it, and the unread warning is gone.
+    vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
+    const steered = await made.tools.get("SendMessage").execute("tc-leak", { to: "leak", message: "more" }, undefined, undefined, spawnCtx(tmpDir));
+    expect(steered.details).toEqual({ sendOutcome: "delivered" });
+    expect(steered.content[0].text).not.toContain("Warning:");
+  });
+
+  // Negative control for the "once" rule: a clean reopen of the same record warns about nothing.
+  it("does not repeat a delivered restore warning on the next resume", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("repeat", DEAD_PID)]);
+    writeSession(join(tmpDir, "repeat.jsonl"));
+    const made = boot(file);
+    await startup(made, file);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "done" });
+    vi.mocked(createChildSession).mockImplementationOnce(async (_settings, sessionManager, opts) => {
+      opts?.onModelFallback?.("Could not restore model faux/model. Using faux/other");
+      return childSession(sessionManager);
+    });
+
+    const first = await made.tools.get("SendMessage").execute("tc-first", { to: "repeat", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
+    expect(first.content[0].text).toContain("Warning: Could not restore model");
+    // Let the resumed turn settle so the record is resumable again.
+    await handle().getRecord("repeat")!.promise;
+
+    const second = await made.tools.get("SendMessage").execute("tc-second", { to: "repeat", message: "again" }, undefined, undefined, spawnCtx(tmpDir));
+    // A clean reopen: nothing new to warn about, and nothing carried over.
+    expect(second.details).toEqual({ sendOutcome: "resumed" });
+    expect(second.content[0].text).not.toContain("Warning:");
+  });
   it("reports a nested interrupted run at its parent's resume, not at startup", async () => {
     const parentFile = join(tmpDir, "p.jsonl");
     const nestedFile = join(tmpDir, "nested-p.jsonl");

@@ -2592,6 +2592,214 @@ describe("AgentManager — session file retention", () => {
   });
 });
 
+// #264 — a pick made on a settled child from its view is appended to the child's own session
+// as pi's own `model_change` / `thinking_level_change` entry (`core/agent-session.js:2149-2166`,
+// `2249-2262`), and a reopened session restores it (`core/sdk.js:91-101`, `121-127`).
+describe("AgentManager — settled selection (#264)", () => {
+  let manager: AgentManager;
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "pi-subagents-settled-selection-"));
+    manager = new AgentManager();
+  });
+
+  afterEach(() => {
+    manager?.dispose();
+    rmSync(root, { recursive: true, force: true });
+    vi.mocked(runAgent).mockReset();
+  });
+
+  /** A settled record whose child wrote a real session file, with one user message in it. */
+  async function settledChild(): Promise<{ id: string; file: string; entries: () => SessionEntry[] }> {
+    const sessionManager = SessionManager.create(root, join(root, "sessions"));
+    sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.now() });
+    const session = { ...mockSession(), sessionManager };
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      hostChild(opts, session);
+      return { responseText: "done", session, aborted: false, steered: false } as any;
+    });
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "p", { description: "d" });
+    await manager.getRecord(id)!.promise;
+    return {
+      id,
+      file: sessionManager.getSessionFile()!,
+      entries: () => SessionManager.open(sessionManager.getSessionFile()!).getEntries(),
+    };
+  }
+
+  const modelA = { provider: "acme", id: "m1", name: "m1" } as any;
+  const modelB = { provider: "acme", id: "m2", name: "m2" } as any;
+
+  it("appends model_change and thinking_level_change to the child's session file", async () => {
+    const { id, file } = await settledChild();
+
+    expect(manager.recordSettledSelection(id, { model: modelB, thinkingLevel: "high" })).toBe(true);
+
+    // What a reopen reads: the selection a session reports, as after /model on an idle main session.
+    const context = SessionManager.open(file).buildSessionContext();
+    expect(context.model).toEqual({ provider: "acme", modelId: "m2" });
+    expect(context.thinkingLevel).toBe("high");
+  });
+
+  // F3: pi restores through getBranchSelection, where a virtual model_change outranks a later
+  // physical response — so a model equal to the last assistant's still gets its own entry.
+  it("appends model_change even when it names the model of the last assistant message", async () => {
+    const { id, file } = await settledChild();
+    const before = SessionManager.open(file).getEntries().filter((entry) => entry.type === "model_change").length;
+
+    expect(manager.recordSettledSelection(id, { model: modelA })).toBe(true);
+
+    const after = SessionManager.open(file).getEntries().filter((entry) => entry.type === "model_change");
+    expect(after).toHaveLength(before + 1);
+    expect(after.at(-1)).toMatchObject({ provider: "acme", modelId: "m1" });
+  });
+
+  // Negative control for the level gate: pi appends only when the level changes
+  // (core/agent-session.js:2249-2262), so an equal last entry writes nothing.
+  it("appends no thinking_level_change for the level the branch already holds", async () => {
+    const { id, file } = await settledChild();
+    SessionManager.open(file).appendThinkingLevelChange("high");
+    const before = SessionManager.open(file).getEntries().length;
+
+    expect(manager.recordSettledSelection(id, { thinkingLevel: "high" })).toBe(true);
+
+    expect(SessionManager.open(file).getEntries()).toHaveLength(before);
+  });
+
+  it("appends a level of off when the branch holds no thinking_level_change", async () => {
+    const { id, file } = await settledChild();
+
+    expect(manager.recordSettledSelection(id, { thinkingLevel: "off" })).toBe(true);
+
+    expect(SessionManager.open(file).buildSessionContext().thinkingLevel).toBe("off");
+  });
+
+  it("appends into an in-memory child's captured entries", async () => {
+    const sessionManager = SessionManager.inMemory(root);
+    sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.now() });
+    const session = { ...mockSession(), sessionManager };
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      hostChild(opts, session);
+      return { responseText: "done", session, aborted: false, steered: false } as any;
+    });
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "p", { description: "d" });
+    await manager.getRecord(id)!.promise;
+    const record = manager.getRecord(id)!;
+    expect(record.memoryEntries).toBeDefined();
+
+    expect(manager.recordSettledSelection(id, { model: modelB, thinkingLevel: "low" })).toBe(true);
+
+    // The passed array is the manager's storage: the append lands in record.memoryEntries itself.
+    expect(record.memoryEntries?.at(-2)).toMatchObject({ type: "model_change", modelId: "m2" });
+    expect(record.memoryEntries?.at(-1)).toMatchObject({ type: "thinking_level_change", thinkingLevel: "low" });
+  });
+
+  // Negative controls: each arm refuses, and the file is left byte-identical.
+  it("refuses while the record holds a live session", async () => {
+    const { id, file } = await settledChild();
+    const record = manager.getRecord(id)!;
+    record.session = mockSession();
+    const before = SessionManager.open(file).getEntries().length;
+
+    expect(manager.recordSettledSelection(id, { model: modelB, thinkingLevel: "high" })).toBe(false);
+    expect(SessionManager.open(file).getEntries()).toHaveLength(before);
+  });
+
+  it("refuses while the record tears its session down", async () => {
+    const { id, file } = await settledChild();
+    manager.getRecord(id)!.transition = "teardown";
+    const before = SessionManager.open(file).getEntries().length;
+
+    expect(manager.recordSettledSelection(id, { model: modelB })).toBe(false);
+    expect(SessionManager.open(file).getEntries()).toHaveLength(before);
+  });
+
+  it("refuses while a reopen of the record is in flight", async () => {
+    const { id, file } = await settledChild();
+    let finish!: (session: unknown) => void;
+    vi.mocked(createChildSession).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }) as Promise<AgentSession>);
+    const reopening = manager.restoreSession(id);
+    const before = SessionManager.open(file).getEntries().length;
+
+    expect(manager.recordSettledSelection(id, { model: modelB })).toBe(false);
+    expect(SessionManager.open(file).getEntries()).toHaveLength(before);
+
+    finish(mockSession());
+    await reopening;
+  });
+
+  it("returns true with nothing written when the child's file is gone", async () => {
+    const { id, file } = await settledChild();
+    rmSync(file, { force: true });
+
+    expect(manager.recordSettledSelection(id, { model: modelB, thinkingLevel: "high" })).toBe(true);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("settles naming the model the child switched to without its view", async () => {
+    const session = { ...mockSession(), model: modelB, thinkingLevel: "high" };
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      hostChild(opts, session);
+      return { responseText: "done", session, aborted: false, steered: false } as any;
+    });
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "p", {
+      description: "d",
+      invocation: { modelId: "acme/m1", requestedThinking: "low" },
+    });
+    await manager.getRecord(id)!.promise;
+
+    // The settle tail adopts the session's last selection: no child view saw the rotation.
+    expect(manager.getRecord(id)!.invocation).toMatchObject({ modelId: "acme/m2", thinking: "high", requestedThinking: "low" });
+  });
+
+  // Negative control: an unchanged session keeps the spawn request's level untouched.
+  it("settles an unchanged session with the request it was spawned with", async () => {
+    const session = { ...mockSession(), model: modelA, thinkingLevel: "low" };
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      hostChild(opts, session);
+      return { responseText: "done", session, aborted: false, steered: false } as any;
+    });
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "p", {
+      description: "d",
+      invocation: { modelId: "acme/m1", requestedThinking: "low" },
+    });
+    await manager.getRecord(id)!.promise;
+
+    expect(manager.getRecord(id)!.invocation).toMatchObject({ modelId: "acme/m1", thinking: "low", requestedThinking: "low" });
+  });
+
+  it("hands pi's restore warning to its owner and to the delivery that read it", async () => {
+    const { id } = await settledChild();
+    const onModelFallback = vi.fn();
+    manager.onModelFallback = onModelFallback;
+    vi.mocked(createChildSession).mockImplementationOnce(async (_settings, _sessionManager, opts) => {
+      opts?.onModelFallback?.("Could not restore model acme/m1. Using acme/m2");
+      return mockSession();
+    });
+
+    await manager.restoreSession(id);
+
+    expect(onModelFallback).toHaveBeenCalledWith(manager.getRecord(id), "Could not restore model acme/m1. Using acme/m2");
+    // Reading it consumes it: the SendMessage that triggered the reopen reports it once.
+    expect(manager.modelFallbackOf(id)).toBe("Could not restore model acme/m1. Using acme/m2");
+    expect(manager.modelFallbackOf(id)).toBeUndefined();
+  });
+
+  // Negative control: a reopen that restored its model records nothing.
+  it("records no fallback for a clean reopen", async () => {
+    const { id } = await settledChild();
+    const onModelFallback = vi.fn();
+    manager.onModelFallback = onModelFallback;
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    await manager.restoreSession(id);
+
+    expect(onModelFallback).not.toHaveBeenCalled();
+    expect(manager.modelFallbackOf(id)).toBeUndefined();
+  });
+});
+
 // Nested delegation lifecycle: a nested child is reachable only through the
 // agent that spawned it (its owning parent's scoped tools), so one that outlives
 // its parent burns tokens nobody can see or stop. And it must not take a

@@ -73,6 +73,8 @@ export interface NestedAgentManager {
   deliver(id: string, text: string, callbacks?: ResumeCallbacks): Promise<DeliverOutcome>;
   /** Why the last delivery to a record was refused, when it was. */
   refusalOf(id: string): string | undefined;
+  /** pi's "Could not restore model …" from the record's last reopen, once (#264). */
+  modelFallbackOf(id: string): string | undefined;
   getRecord(id: string): AgentRecord | undefined;
   /** Resolve a caller-supplied id or prefix; ownership is applied by the tool, after resolution. */
   resolveRecord(idOrPrefix: string): AgentResolution<AgentRecord> | undefined;
@@ -336,7 +338,12 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         return textResult(`Nested agent not found or not owned by this parent: "${params.to}".`, true);
       }
       const outcome = await context.manager.deliver(record.id, params.message);
-      return textResult(deliveryText(record.id, outcome, context.manager.refusalOf(record.id)), outcome === false);
+      // pi's restore warning for the reopen this delivery made, read once (#264).
+      const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash"
+        ? context.manager.modelFallbackOf(record.id)
+        : undefined;
+      const text = deliveryText(record.id, outcome, context.manager.refusalOf(record.id));
+      return textResult(modelFallback ? `${text}\nWarning: ${modelFallback}` : text, outcome === false);
     },
   });
 

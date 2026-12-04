@@ -479,6 +479,11 @@ export interface RunOptions {
   onSessionCreated?: (session: AgentSession, lifecycle: SessionLifecycle) => void;
   /** Called with the resolved child settings before its session is built, so a failed reload can rebuild it. */
   onChildSettings?: (settings: ChildSessionSettings) => void;
+  /**
+   * Called with pi's `modelFallbackMessage` when a reopened session could not restore its model
+   * and pi fell back to another one (#264). Never on a spawn: a spawn passes an explicit model.
+   */
+  onModelFallback?: (message: string) => void;
   /** Called at the end of each agentic turn with the cumulative count. */
   onTurnEnd?: (turnCount: number) => void;
   /**
@@ -867,8 +872,9 @@ export interface ChildSessionSettings {
   toolNames: string[];
   parentActiveTools: Set<string>;
   nestedTools: ToolDefinition[];
+  /** The request for a session that has no messages yet; a session with messages restores its own (#264). */
   model: AgentSessionOptions["model"];
-  /** What the next resume runs at — the requested level, `"off"` included; undefined resolves at resume. */
+  /** The requested level for a session with no messages yet (`"off"` included); a session with messages restores its own (#264). */
   thinkingLevel: EffectiveThinkingLevel | undefined;
   scopedModels: ScopedModel[];
   parentModelRuntime: AgentSessionOptions["modelRuntime"];
@@ -883,7 +889,7 @@ export async function createChildSession(
   sessionManager: SessionManager,
   options: Pick<
     RunOptions,
-    "agentId" | "onToolActivity" | "parentAgentId" | "onChildDialog" | "uiTheme" | "dialogsAnswerable"
+    "agentId" | "onToolActivity" | "parentAgentId" | "onChildDialog" | "uiTheme" | "dialogsAnswerable" | "onModelFallback"
   >,
 ): Promise<AgentSession> {
   const {
@@ -1207,13 +1213,18 @@ export async function createChildSession(
       !disallowed?.(name) &&
       (toolNames.includes(name) || nestedToolNames.has(name) || scopedExtensionTools(loader.getExtensions()).has(name)));
 
+  // pi restores an existing session's own selection — its branch's model and thinking level — but
+  // only when the request passes neither (core/sdk.js:84-101, 121-127). #264: a session with
+  // messages continues where it stopped, as `pi --session <file>` does; a session with none keeps
+  // the spawn request. pi's own predicate is messages, not entries (core/sdk.js:84-85).
+  const restores = sessionManager.buildSessionContext().messages.length > 0;
   const sessionOpts: AgentSessionOptions = {
     cwd: effectiveCwd,
     agentDir,
     sessionManager,
     settingsManager: sessionSettingsManager,
     ...(parentModelRuntime !== undefined && { modelRuntime: parentModelRuntime }),
-    model,
+    ...(restores ? {} : { model }),
     scopedModels,
     tools: allowedTools,
     // The denylist has to reach pi as well as the allowlist math: MCP tools are
@@ -1226,11 +1237,12 @@ export async function createChildSession(
     ...(nestedTools.length > 0 && { customTools: nestedTools }),
     resourceLoader: loader,
   };
-  if (thinkingLevel) {
+  if (thinkingLevel && !restores) {
     sessionOpts.thinkingLevel = thinkingLevel;
   }
 
-  const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
+  const { session, modelFallbackMessage } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
+  if (modelFallbackMessage) options.onModelFallback?.(modelFallbackMessage);
 
   // pi activates every tool its allowlist names, `codemode`/`deferred` exposure
   // included. Those must stay undeclared, as in the main session, so take back the
@@ -1400,8 +1412,9 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
     : [];
   // pi's settings, merged exactly as the child session's own manager merges
   // them — but deliberately a throwaway reader. It is not stored in the frozen
-  // ChildSessionSettings: a resume must build fresh managers for compaction,
-  // retry and every other setting rather than reusing spawn-time state forever.
+  // ChildSessionSettings, which freeze the scope and the tools, not the selection: a resume
+  // restores its own model and level (#264) and builds fresh managers for compaction, retry and
+  // every other setting rather than reusing spawn-time state forever.
   const resolutionSettings = SettingsManager.create(configCwd, getAgentDir(), { projectTrusted });
 
   // Child-session model scope: agent frontmatter override, else pi's settings
@@ -1425,7 +1438,7 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
   // when it is in scope, else the first scoped entry). pi keeps this in its CLI
   // rather than exporting it; the fallback chain stays delegated because an
   // empty scope passes no model at all. Fresh spawns only — a resume reopens an
-  // existing session file, where pi restores the file's own model.
+  // existing session file, where pi restores the file's own model (#264).
   if (model === undefined && options.forResume !== true && scopedModels.length > 0) {
     const savedProvider = resolutionSettings.getDefaultProvider();
     const savedModelId = resolutionSettings.getDefaultModel();
