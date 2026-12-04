@@ -21,10 +21,19 @@ import { describe, expect, it } from "vitest";
 const FIELD = "programStatusSupported";
 const REACH = "src/index.ts:897 (tui.terminal) and src/program-status.ts:216";
 
-/** Every `this.<name>` a method's own source touches, comments stripped and sorted. */
+/** A method's own source with comments stripped: what the source-regex rows read. */
+function codeOf(method: unknown): string {
+	return String(method).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+}
+
+/** Every `this.<name>` the code touches, deduped and sorted. */
 function thisFields(method: unknown): string[] {
-	const source = String(method).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-	return [...new Set([...source.matchAll(/this\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]))].sort();
+	return [...new Set([...codeOf(method).matchAll(/this\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]))].sort();
+}
+
+/** Every `this.session.<name>` the code touches, deduped and sorted: a stand-in narrower than this throws. */
+function sessionFields(method: unknown): string[] {
+	return [...new Set([...codeOf(method).matchAll(/this\.session\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]))].sort();
 }
 
 describe("pi internals", () => {
@@ -104,9 +113,7 @@ describe("pi internals", () => {
 		const method: unknown = Reflect.get(InteractiveMode.prototype, "findExactModelMatch");
 		expect(typeof method, "findExactModelMatch must stay a method of InteractiveMode (interactive-mode.js); reached from src/ui/native-view.ts findExactModelMatch").toBe("function");
 		expect(thisFields(method), "findExactModelMatch must read only the child stand-in's session, showStatus and showWarning; reached from src/ui/native-view.ts findExactModelMatch").toEqual(["session", "showStatus", "showWarning"]);
-		const source = String(method);
-		expect(source, "findExactModelMatch must keep reading this.session.scopedModels (interactive-mode.js)").toContain("this.session.scopedModels");
-		expect(source, "findExactModelMatch must keep reading this.session.modelRuntime (interactive-mode.js)").toContain("this.session.modelRuntime");
+		expect(sessionFields(method), "findExactModelMatch must read only this.session.scopedModels and this.session.modelRuntime; a new this.session.<field> read is not on the child stand-in; reached from src/ui/native-view.ts findExactModelMatch").toEqual(["modelRuntime", "scopedModels"]);
 	});
 
 	it("maybeWarnAboutAnthropicSubscriptionAuth is reachable on the real InteractiveMode and reads only the child stand-in", () => {
@@ -117,9 +124,9 @@ describe("pi internals", () => {
 		const method: unknown = Reflect.get(InteractiveMode.prototype, "maybeWarnAboutAnthropicSubscriptionAuth");
 		expect(typeof method, "maybeWarnAboutAnthropicSubscriptionAuth must stay a method of InteractiveMode (interactive-mode.js); reached from src/ui/native-view.ts warnAboutAnthropicSubscription").toBe("function");
 		expect(thisFields(method), "maybeWarnAboutAnthropicSubscriptionAuth must read only settingsManager, anthropicSubscriptionWarningShown, session and showWarning; reached from src/ui/native-view.ts warnAboutAnthropicSubscription").toEqual(["anthropicSubscriptionWarningShown", "session", "settingsManager", "showWarning"]);
-		const source = String(method);
+		expect(sessionFields(method), "maybeWarnAboutAnthropicSubscriptionAuth must read only this.session.model and this.session.modelRuntime; a new this.session.<field> read is not on the child stand-in; reached from src/ui/native-view.ts warnAboutAnthropicSubscription").toEqual(["model", "modelRuntime"]);
+		const source = codeOf(method);
 		expect(source, "maybeWarnAboutAnthropicSubscriptionAuth must keep gating on this.settingsManager.getWarnings() (interactive-mode.js)").toContain("this.settingsManager.getWarnings()");
-		expect(source, "maybeWarnAboutAnthropicSubscriptionAuth must keep asking this.session.modelRuntime for auth (interactive-mode.js)").toContain("this.session.modelRuntime");
 		expect(source, "maybeWarnAboutAnthropicSubscriptionAuth must keep printing through this.showWarning (interactive-mode.js)").toContain("this.showWarning(");
 	});
 

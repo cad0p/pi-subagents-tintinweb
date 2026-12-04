@@ -1881,7 +1881,8 @@ export class NativeTranscriptView {
    * the exported class with a stand-in for `this`: the settings gate, the oauth/api-key check and
    * the warning text are pi's. pi's warn-once flag is an instance field, mapped here onto this
    * open's state (pi warns once per InteractiveMode, the view once per open); the warning reaches
-   * the host im only while this view can paint, since the auth lookup can outlive it.
+   * the host im only while this view can paint, since the auth lookup can outlive it. A throw out
+   * of pi's method, before or after its own guard, costs only the warning.
    */
   private async warnAboutAnthropicSubscription(
     im: InteractiveModeView,
@@ -1900,7 +1901,12 @@ export class NativeTranscriptView {
       session: { model, modelRuntime },
       showWarning: (message: string) => { if (this.canPaint(im, state)) im.showWarning(message); },
     };
-    await (method as AnthropicWarning).call(host, model);
+    try {
+      await (method as AnthropicWarning).call(host, model);
+    } catch {
+      // pi's own try starts after its settings read, and every call site voids this promise: a throw
+      // outside pi's guard costs only the warning, never an unhandled rejection on a model switch.
+    }
   }
 
   /**

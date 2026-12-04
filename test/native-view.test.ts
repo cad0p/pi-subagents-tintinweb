@@ -2264,6 +2264,32 @@ describe("child view model and thinking (#249 part 2)", () => {
     expect(render(h)).toContain("Error: pi's exact model match is missing");
   });
 
+  // A pi release can keep the method and still make it throw (a changed internal, a surface field
+  // it no longer gets): the view says so and hands the term to the selector, never an unhandled
+  // rejection from a keypress.
+  it("T7d a throwing exact matcher says so and opens the selector", async () => {
+    const child = liveChild();
+    child.modelRuntime = modelRuntimeDouble([child.model]);
+    const h = harness({ child, record: { childSettings: settledSettings() } });
+    const showError = h.im.showError as ReturnType<typeof vi.fn>;
+    h.openChild();
+    const proto = InteractiveMode.prototype as unknown as {
+      findExactModelMatch(this: unknown, term: string): Promise<unknown>;
+    };
+    const original = proto.findExactModelMatch;
+    proto.findExactModelMatch = () => Promise.reject(new Error("boom"));
+    try {
+      h.im.editor.onSubmit?.("/model nosuch");
+      await tick();
+    } finally {
+      proto.findExactModelMatch = original;
+    }
+    expect(showError).toHaveBeenCalledWith("pi's exact model match failed: boom");
+    expect(h.im.showSelector).toHaveBeenCalledTimes(1);
+    expect((h.im.selector as any).searchInput.getValue()).toBe("nosuch");
+    expect(render(h)).toContain("Error: pi's exact model match failed: boom");
+  });
+
   it("T8 the persist arm writes the default and both halves of pi's scope rule", async () => {
     const child = liveChild();
     const scoped = fakeModel("anthropic", "child-model");
@@ -2893,6 +2919,28 @@ describe("child view model and thinking (#249 part 2)", () => {
     h.openChild();
     await pick(first);
     expect(showWarning).toHaveBeenCalledTimes(2);
+  });
+
+  // The deleted copy guarded the whole check; pi's own try starts after its settings read and the
+  // call sites void the promise. A throw there must still cost only the warning.
+  it("T26d a throwing warning check never fails the model switch", async () => {
+    const target = fakeModel("anthropic", "other-model");
+    const child = liveChild({ modelRuntime: modelRuntimeDouble([fakeModel("anthropic", "child-model"), target]) });
+    const h = harness({ child, record: { childSettings: settledSettings() } });
+    const showError = h.im.showError as ReturnType<typeof vi.fn>;
+    const showWarning = h.im.showWarning as ReturnType<typeof vi.fn>;
+    h.hostSession.settingsManager.getWarnings = () => {
+      throw new Error("settings boom");
+    };
+    h.openChild();
+    h.im.editor.onSubmit?.("/model");
+    await tick();
+    (h.im.selector as any).onSelectCallback(target);
+    await tick();
+    expect(child.setModel).toHaveBeenCalledWith(target, { persist: false });
+    expect(render(h)).toContain("Model: other-model");
+    expect(showError).not.toHaveBeenCalled();
+    expect(showWarning).not.toHaveBeenCalled();
   });
 
   // The error surface is pi's showError, never the notice band alone: reverting any arm to
