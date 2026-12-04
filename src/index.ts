@@ -903,7 +903,9 @@ export default function (pi: ExtensionAPI) {
   // pi's "Could not restore model …" from a reopen, shown on the child as pi shows it on main:
   // a warning in the TUI whether or not the child's view is open (#264).
   manager.onModelFallback = (record, message) => {
-    currentCtx?.ui?.notify(`Agent ${record.id}: ${message}`, "warning");
+    // The display copy is one line: the message embeds provider/model ids read from the session
+    // file. The SendMessage result stays raw, as the model-facing copy.
+    currentCtx?.ui?.notify(`Agent ${record.id}: ${toSingleLine(message)}`, "warning");
   };
   // A resumed child is rebuilt outside any spawn's context: read the live root theme instead of
   // letting its extensions see the fallback one.

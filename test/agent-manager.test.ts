@@ -2695,6 +2695,28 @@ describe("AgentManager — settled selection (#264)", () => {
     expect(record.memoryEntries?.at(-1)).toMatchObject({ type: "thinking_level_change", thinkingLevel: "low" });
   });
 
+  // F1: an in-memory child's entries were captured before its teardown, so a live caller's
+  // selection that lands during the teardown still reaches the entries the next resume restores.
+  // The file-backed arm stays refused (the next test): pi already appended the switch to its file.
+  it("appends into an in-memory child's captured entries while it tears down", async () => {
+    const sessionManager = SessionManager.inMemory(root);
+    sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.now() });
+    const session = { ...mockSession(), sessionManager };
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      hostChild(opts, session);
+      return { responseText: "done", session, aborted: false, steered: false } as any;
+    });
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "p", { description: "d" });
+    await manager.getRecord(id)!.promise;
+    const record = manager.getRecord(id)!;
+    expect(record.memoryEntries).toBeDefined();
+    record.transition = "teardown";
+
+    expect(manager.recordSettledSelection(id, { model: modelB })).toBe(true);
+
+    expect(record.memoryEntries?.at(-1)).toMatchObject({ type: "model_change", provider: "acme", modelId: "m2" });
+  });
+
   // Negative controls: each arm refuses, and the file is left byte-identical.
   it("refuses while the record holds a live session", async () => {
     const { id, file } = await settledChild();
@@ -2784,6 +2806,23 @@ describe("AgentManager — settled selection (#264)", () => {
     // Reading it consumes it: the SendMessage that triggered the reopen reports it once.
     expect(manager.modelFallbackOf(id)).toBe("Could not restore model acme/m1. Using acme/m2");
     expect(manager.modelFallbackOf(id)).toBeUndefined();
+  });
+
+  // F4: two deliveries share one reopen. The second re-enters `deliver` after the first
+  // resumed; a clear at deliver entry would wipe the warning before the first caller reads it.
+  it("keeps the warning of a shared reopen when a second delivery re-enters", async () => {
+    const { id } = await settledChild();
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "done" } as never);
+    const session = { ...mockSession(), prompt: vi.fn(async () => {}) };
+    vi.mocked(createChildSession).mockImplementationOnce(async (_settings, _sessionManager, opts) => {
+      opts?.onModelFallback?.("Could not restore model acme/m1. Using acme/m2");
+      return session;
+    });
+
+    const outcomes = await Promise.all([manager.deliver(id, "one"), manager.deliver(id, "two")]);
+
+    expect(outcomes).toEqual(["resumed", "delivered"]);
+    expect(manager.modelFallbackOf(id)).toBe("Could not restore model acme/m1. Using acme/m2");
   });
 
   // Negative control: a reopen that restored its model records nothing.

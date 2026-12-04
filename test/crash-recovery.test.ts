@@ -758,8 +758,37 @@ describe("crash recovery — resume", () => {
     expect(sent.content[0].text).toContain("Warning: Could not restore model faux/model. Using faux/other");
   });
 
-  // r2 F4: a warning a delivery recorded but no tool read (the viewer's path) must not leak into a
-  // later SendMessage.
+  // F2: the notification's display copy is single-line sanitized; the tool text stays raw, as the
+  // model-facing copy. The provider/model ids come from the session file, so a control sequence
+  // must not reach the terminal.
+  it("sanitizes the restore warning it notifies and leaves the tool text raw", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("esc", DEAD_PID)]);
+    writeSession(join(tmpDir, "esc.jsonl"));
+    const made = boot(file);
+    const ui = { notify: vi.fn(), setWidget: vi.fn(), setStatus: vi.fn(), onTerminalInput: vi.fn(() => () => {}) };
+    await made.lifecycle.get("session_start")({ reason: "startup" }, {
+      ...spawnCtx(tmpDir), sessionManager: SessionManager.open(file, undefined, tmpDir), hasUI: true, ui,
+    });
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "done" });
+    const warning = "Could not restore model acme/\u001b[31mevil\u001b[0m\nusing acme/other";
+    vi.mocked(createChildSession).mockImplementationOnce(async (_settings, sessionManager, opts) => {
+      opts?.onModelFallback?.(warning);
+      return childSession(sessionManager);
+    });
+
+    const sent = await made.tools.get("SendMessage").execute("tc-esc", { to: "esc", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
+
+    const notice = ui.notify.mock.calls.map((call) => String(call[0])).find((text) => text.includes("Could not restore model"));
+    expect(notice).toBe("Agent esc: Could not restore model acme/evil using acme/other");
+    // The model-facing copy is not a terminal line: it keeps the raw text.
+    expect(sent.content[0].text).toContain(`Warning: ${warning}`);
+  });
+
+  // r2 F4 / review r1 F3: a warning a delivery recorded but no tool read (the viewer's path) must
+  // not leak into a later SendMessage. The record resettles first, so the later delivery takes a
+  // fresh reopen — the only outcome that reads the stored warning.
   it("never carries an unread restore warning into a later delivery", async () => {
     const file = join(tmpDir, "parent.jsonl");
     writeSession(file, [spawned("leak", DEAD_PID)]);
@@ -778,11 +807,12 @@ describe("crash recovery — resume", () => {
     const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];
     expect(await impl.root().manager.deliver("leak", "continue")).toBe("resumedAfterCrash");
 
-    // The child is running: SendMessage steers it, and the unread warning is gone.
-    vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
-    const steered = await made.tools.get("SendMessage").execute("tc-leak", { to: "leak", message: "more" }, undefined, undefined, spawnCtx(tmpDir));
-    expect(steered.details).toEqual({ sendOutcome: "delivered" });
-    expect(steered.content[0].text).not.toContain("Warning:");
+    // Let the resumed turn settle, so the next delivery reopens instead of steering.
+    await handle().getRecord("leak")!.promise;
+
+    const sent = await made.tools.get("SendMessage").execute("tc-leak", { to: "leak", message: "more" }, undefined, undefined, spawnCtx(tmpDir));
+    expect(sent.details).toEqual({ sendOutcome: "resumed" });
+    expect(sent.content[0].text).not.toContain("Warning:");
   });
 
   // Negative control for the "once" rule: a clean reopen of the same record warns about nothing.

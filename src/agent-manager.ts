@@ -2048,6 +2048,10 @@ export class AgentManager {
     if (!sessionFile && !memoryEntries) return undefined;
     let reopen = this.reopening.get(id);
     if (!reopen) {
+      // A warning belongs to the reopen that recorded it. Clearing here, not at deliver entry,
+      // keeps it readable until its caller does: a second delivery that shares this reopen and
+      // re-enters `deliver` must not wipe it before the first one reads it.
+      this.modelFallbacks.delete(id);
       const refusal = this.ensureResumeWorktree(record);
       if (refusal) throw new Error(`Cannot resume ${id}: ${refusal}`);
       // Settings are resolved inside the shared promise, so concurrent callers share one resolution and one reopen.
@@ -2179,8 +2183,10 @@ export class AgentManager {
     selection: { model?: Model<any>; thinkingLevel?: EffectiveThinkingLevel },
   ): boolean {
     const record = this.agents.get(id);
-    // A live, tearing-down or reopening record has a session that owns its own writes.
-    if (!record || record.session || record.transition || this.reopening.has(id)) return false;
+    // A live or reopening record has a session that owns its own writes. A file-backed record in
+    // teardown too: pi already appended the switch to its file. An in-memory record's entries were
+    // captured before the teardown began, so the rescue append still lands in `memoryEntries`.
+    if (!record || record.session || this.reopening.has(id) || (record.transition && record.sessionFile)) return false;
     // The same open `settledSessionManager` does. A file-backed child whose file is gone has no
     // history to correct: the `childSettings` write is then the whole request.
     const sessionManager = record.sessionFile
@@ -2232,10 +2238,9 @@ export class AgentManager {
    * (see `DeliverOutcome`). `callbacks` observe the run a finished record is resumed into.
    */
   async deliver(id: string, text: string, callbacks?: ResumeCallbacks): Promise<DeliverOutcome> {
-    // A refusal answers one delivery: the next one reports its own outcome. A model fallback a
-    // resume recorded is the same: only the tool that triggered that reopen reports it.
+    // A refusal answers one delivery: the next one reports its own outcome. A model fallback clears
+    // where its reopen starts instead, so a re-entry cannot consume it before its caller reads it.
     this.refusals.delete(id);
-    this.modelFallbacks.delete(id);
     const parked = this.adopting.get(id);
     if (parked) {
       parked.push(text);
