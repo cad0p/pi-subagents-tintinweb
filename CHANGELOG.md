@@ -76,6 +76,7 @@ All notable changes to this project will be documented in this file.
 - *(notification)* Separate the report metadata from the body with a --- rule (closes #262)
 - *(resume)* A resumed subagent continues on its session's last model (closes #264) ([#281](https://github.com/cad0p/pi-subagents-tintinweb/pull/281))
 - *(nested)* A nested spawn takes its cwd before the parent's ctx can go stale (closes #286)
+- *(scope)* ScopeModels resolves enabledModels like pi (closes #289) ([#291](https://github.com/cad0p/pi-subagents-tintinweb/pull/291))
 
 ### 🚜 Refactor
 
