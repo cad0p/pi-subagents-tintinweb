@@ -11,6 +11,7 @@ const {
   getAgentDir,
   sessionManagerInMemory,
   sessionManagerCreate,
+  sessionManagerContext,
   settingsManagerCreate,
   settingsManagerGetSessionDir,
   settingsManagerGetEnabledModels,
@@ -27,8 +28,18 @@ const {
     },
   },
   getAgentDir: vi.fn(() => "/mock/agent-dir"),
-  sessionManagerInMemory: vi.fn(() => ({ kind: "memory-session-manager" })),
-  sessionManagerCreate: vi.fn(() => ({ kind: "persistent-session-manager" })),
+  // What the child's manager reports for `buildSessionContext()`: pi's restore predicate is
+  // messages, not entries (`core/sdk.js:84-85`), so a test sets this to simulate a reopened
+  // session and leaves it empty for a fresh spawn (#264).
+  sessionManagerContext: { messages: [] as unknown[] },
+  sessionManagerInMemory: vi.fn(() => ({
+    kind: "memory-session-manager",
+    buildSessionContext: () => ({ messages: sessionManagerContext.messages }),
+  })),
+  sessionManagerCreate: vi.fn(() => ({
+    kind: "persistent-session-manager",
+    buildSessionContext: () => ({ messages: sessionManagerContext.messages }),
+  })),
   settingsManagerGetSessionDir: vi.fn(() => undefined as string | undefined),
   settingsManagerGetEnabledModels: vi.fn(() => undefined as string[] | undefined),
   settingsManagerGetDefaultProvider: vi.fn(() => undefined as string | undefined),
@@ -170,6 +181,8 @@ vi.mock("../src/skill-loader.js", () => ({
 
 import {
   attachSessionLifecycle,
+  type ChildSessionSettings,
+  createChildSession,
   EXCLUDED_TOOL_NAMES,
   extensionCanonicalName,
   extensionCanonicalNames,
@@ -239,6 +252,7 @@ beforeEach(() => {
   getAgentDir.mockClear();
   sessionManagerInMemory.mockClear();
   sessionManagerCreate.mockClear();
+  sessionManagerContext.messages = [];
   ctx.sessionManager.getSessionFile.mockReset();
   // A normal host session has a file; the ephemeral case opts out per test.
   ctx.sessionManager.getSessionFile.mockReturnValue("/sessions/parent.jsonl");
@@ -857,7 +871,7 @@ describe("agent-runner session persistence", () => {
     expect(sessionManagerInMemory).not.toHaveBeenCalled();
     expect(sessionManagerCreate).toHaveBeenCalledWith("/tmp", "/sessions", { parentSession: "/sessions/parent.jsonl" });
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      sessionManager: { kind: "persistent-session-manager" },
+      sessionManager: expect.objectContaining({ kind: "persistent-session-manager" }),
     }));
   });
 
@@ -883,7 +897,7 @@ describe("agent-runner session persistence", () => {
     expect(sessionManagerCreate).not.toHaveBeenCalled();
     expect(ctx.sessionManager.getSessionDir).not.toHaveBeenCalled();
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      sessionManager: { kind: "memory-session-manager" },
+      sessionManager: expect.objectContaining({ kind: "memory-session-manager" }),
     }));
   });
 
@@ -958,6 +972,127 @@ describe("agent-runner session persistence", () => {
       "/repo/.seams/pi-sessions/seam-plan-reviewer",
       { parentSession: "/sessions/parent.jsonl" },
     );
+  });
+});
+
+// #264 — a resumed child continues on its session's own selection, as `pi --session <file>` does.
+// pi restores only when `createAgentSession` gets neither a model nor a thinkingLevel
+// (`core/sdk.js:84-101`, `121-127`), so a manager reporting messages must see neither.
+describe("agent-runner resumed child selection (#264)", () => {
+  const m1 = { provider: "acme", id: "m1", name: "m1" };
+  const m2 = { provider: "acme", id: "m2", name: "m2" };
+  const models = [m1, m2];
+
+  function contextWith(models: Array<{ provider: string; id: string; name?: string }>) {
+    return {
+      ...ctx,
+      modelRegistry: {
+        find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+        getAll: () => models,
+        getAvailable: () => models,
+      },
+    };
+  }
+
+  /** A hand-built child request, for the settings a view can leave behind ("off" included). */
+  function settings(over: Partial<ChildSessionSettings> = {}): ChildSessionSettings {
+    return {
+      type: "Explore",
+      agentConfig: undefined,
+      effectiveCwd: "/tmp",
+      configCwd: "/tmp",
+      projectTrusted: true,
+      extensions: false,
+      excludeExtensions: undefined,
+      extSelectors: [],
+      noSkills: true,
+      systemPrompt: "a prompt",
+      toolNames: ["read"],
+      parentActiveTools: new Set(),
+      nestedTools: [],
+      model: m2,
+      thinkingLevel: "low",
+      scopedModels: [],
+      parentModelRuntime: undefined,
+      ...over,
+    };
+  }
+
+  it("omits the model and the level for a session with messages, and still passes the scope", async () => {
+    const { session } = createSession("RESUMED");
+    createAgentSession.mockResolvedValue({ session });
+    settingsManagerGetEnabledModels.mockReturnValue(["acme/m1:high", "acme/m2"]);
+    sessionManagerContext.messages = [
+      { role: "user", content: "go" },
+      { role: "assistant", content: [], provider: "acme", model: "m1" },
+    ];
+
+    await runAgent(contextWith(models), "Explore", "continue", { pi, model: m2 as any, thinkingLevel: "low" });
+
+    const opts = createAgentSession.mock.calls[0][0];
+    expect(opts).not.toHaveProperty("model");
+    expect(opts).not.toHaveProperty("thinkingLevel");
+    // D4: scope is not in pi session files, so it keeps coming from the record.
+    expect((opts.scopedModels as ScopedModel[]).map((entry) => `${entry.model.provider}/${entry.model.id}`)).toEqual(["acme/m1", "acme/m2"]);
+  });
+
+  // Negative control for the test above: with no messages the request must flow as it always has.
+  it("passes the model and the level for a session with no messages", async () => {
+    const { session } = createSession("FRESH");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, model: m2 as any, thinkingLevel: "low" });
+
+    expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ model: m2, thinkingLevel: "low" }));
+  });
+
+  it("reads pi's predicate as messages: entries alone do not stop the request", async () => {
+    const { session } = createSession("ENTRIES-ONLY");
+    createAgentSession.mockResolvedValue({ session });
+    // A branch with model and level entries but no message: pi does not restore it
+    // (`core/sdk.js:84-85`), so the request must still be passed.
+    sessionManagerCreate.mockReturnValueOnce({
+      kind: "persistent-session-manager",
+      buildSessionContext: () => ({ messages: [] }),
+      getEntries: () => [
+        { type: "model_change", provider: "acme", modelId: "m1" },
+        { type: "thinking_level_change", thinkingLevel: "low" },
+      ],
+    });
+
+    await runAgent(ctx, "Explore", "go", { pi, model: m2 as any, thinkingLevel: "low" });
+
+    expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ model: m2, thinkingLevel: "low" }));
+  });
+
+  it("passes a stored level of off for a session with no messages", async () => {
+    const { session } = createSession("OFF");
+    createAgentSession.mockResolvedValue({ session });
+
+    await createChildSession(settings({ thinkingLevel: "off" }), sessionManagerInMemory() as any, {});
+
+    expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ model: m2, thinkingLevel: "off" }));
+  });
+
+  it("reports pi's restore warning to onModelFallback", async () => {
+    const { session } = createSession("FALLBACK");
+    createAgentSession.mockResolvedValue({ session, modelFallbackMessage: "Could not restore model acme/m1. Using acme/m2" });
+    const onModelFallback = vi.fn();
+
+    await runAgent(ctx, "Explore", "go", { pi, onModelFallback });
+
+    expect(onModelFallback).toHaveBeenCalledWith("Could not restore model acme/m1. Using acme/m2");
+  });
+
+  // Negative control: a clean session has no warning to surface.
+  it("does not call onModelFallback when pi restored the session's model", async () => {
+    const { session } = createSession("CLEAN");
+    createAgentSession.mockResolvedValue({ session });
+    const onModelFallback = vi.fn();
+
+    await runAgent(ctx, "Explore", "go", { pi, onModelFallback });
+
+    expect(onModelFallback).not.toHaveBeenCalled();
   });
 });
 

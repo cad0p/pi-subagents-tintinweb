@@ -33,7 +33,7 @@ import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-k
 import { publishImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
-import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, ownEntries, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, shutdownStops, spawnsOf } from "./ledger.js";
+import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, ownEntries, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
@@ -886,8 +886,8 @@ export default function (pi: ExtensionAPI) {
       ...(invocation?.modelId !== undefined ? { model: invocation.modelId } : {}),
       ...(invocation?.thinking !== undefined ? { thinking: invocation.thinking } : {}),
       // The level the spawn asked for, or what a view switch ended at — a ledger
-      // shows `low (asked minimal)` only when pi clamped a spawn request, and a
-      // reload-recovered resume re-derives its level from it.
+      // shows `low (asked minimal)` only when pi clamped a spawn request. The
+      // resume itself restores the session's own level (#264).
       ...(invocation?.requestedThinking !== undefined ? { requestedThinking: invocation.requestedThinking } : {}),
       depth: record.depth ?? 1,
       ...(record.parentAgentId !== undefined ? { parentAgentId: record.parentAgentId } : {}),
@@ -900,6 +900,13 @@ export default function (pi: ExtensionAPI) {
   });
 
   manager.resolveSettings = recoveredSettings;
+  // pi's "Could not restore model …" from a reopen, shown on the child as pi shows it on main:
+  // a warning in the TUI whether or not the child's view is open (#264).
+  manager.onModelFallback = (record, message) => {
+    // The display copy is one line: the message embeds provider/model ids read from the session
+    // file. The SendMessage result stays raw, as the model-facing copy.
+    currentCtx?.ui?.notify(`Agent ${record.id}: ${toSingleLine(message)}`, "warning");
+  };
   // A resumed child is rebuilt outside any spawn's context: read the live root theme instead of
   // letting its extensions see the fallback one.
   manager.uiTheme = () => currentCtx?.ui?.theme;
@@ -1517,6 +1524,10 @@ export default function (pi: ExtensionAPI) {
    * recreated before these settings are built, so `runCwd` exists and the copy's scoping survives: a worktree
    * agent never falls back to the parent's cwd. A missing agent type, or a worktree that cannot be recreated,
    * cannot resume.
+   *
+   * The selection is not re-derived (#264): the ledger keeps the spawn's model and level, while the
+   * session file is what a resume restores, so these settings request neither and the scope is all
+   * this resolution contributes beyond the agent itself.
    */
   async function recoveredSettings(record: AgentRecord): Promise<ChildSessionSettings> {
     const ctx = currentCtx;
@@ -1524,10 +1535,6 @@ export default function (pi: ExtensionAPI) {
     if (!getAgentConfig(record.type)) {
       throw new Error(`Agent type "${record.type}" is no longer defined; the interrupted run cannot resume.`);
     }
-    const modelId = record.invocation?.modelId ?? "";
-    const slash = modelId.indexOf("/");
-    const model = slash > 0 ? ctx.modelRegistry.find(modelId.slice(0, slash), modelId.slice(slash + 1)) : undefined;
-    const requested = record.invocation?.requestedThinking;
     const parentCwd = record.cwd ?? ctx.cwd;
     const cwd = record.runCwd && existsSync(record.runCwd) ? record.runCwd : parentCwd;
     // A recovered parent gets its nested tools back, exactly as the live path hands them down. A top-level record
@@ -1545,17 +1552,11 @@ export default function (pi: ExtensionAPI) {
         maxSubagentDepth: record.maxSubagentDepth,
         rootCwd: record.rootCwd,
       },
-      model,
-      // The spawn option can only carry a ThinkingLevel: "off" is a level a session reports and a
-      // child view can request, so it is added to the resolved settings below instead of passing
-      // through the narrow option.
-      thinkingLevel: requested === "off" ? undefined : requested,
       cwd,
       configCwd: record.configCwd && existsSync(record.configCwd) ? record.configCwd : cwd,
       worktree: record.worktree && existsSync(record.worktree.path) ? { path: record.worktree.path, parentCwd } : undefined,
       forResume: true,
     });
-    if (requested === "off") settings.thinkingLevel = "off";
     return settings;
   }
 
@@ -1583,6 +1584,7 @@ export default function (pi: ExtensionAPI) {
     // The quit interrupted it once, as it did a run it stopped mid-flight: the same first-interruption decision.
     if (stops.length > 0) openNudgeBatch().unstarted = { stops, decision: crashRecoveryDecision(1, policy) };
     for (const record of adopted) {
+      seedRecoveredSelection(record, ctx);
       scheduleNudge(record, crashRecoveryDecision(record.crashCount ?? 1, policy));
       listCrashedChildren(record, options);
     }
@@ -1605,7 +1607,27 @@ export default function (pi: ExtensionAPI) {
     const children = replayLedger(childSessions.getEntries(), options);
     const spawnerSessionId = sessionKey(childSessions);
     for (const child of children) child.spawnerSessionId = spawnerSessionId;
-    for (const child of manager.adoptInterrupted(children)) listCrashedChildren(child, options);
+    for (const child of manager.adoptInterrupted(children)) {
+      if (currentCtx) seedRecoveredSelection(child, currentCtx);
+      listCrashedChildren(child, options);
+    }
+  }
+
+  /**
+   * Seeds a replayed record's display from its own session file, so its row and the resume's surfaces name
+   * what it last ran on rather than the model the ledger recorded at spawn (#264). An unreadable file keeps
+   * the ledger's values.
+   */
+  function seedRecoveredSelection(record: AgentRecord, ctx: ExtensionContext): void {
+    if (!record.sessionFile) return;
+    const selection = sessionSelection(record.sessionFile);
+    if (!selection) return;
+    const model = selection.model ? ctx.modelRegistry.find(selection.model.provider, selection.model.modelId) : undefined;
+    record.invocation = {
+      ...record.invocation,
+      ...(model ? describeModel(model) : {}),
+      ...(selection.thinkingLevel ? { thinking: selection.thinkingLevel } : {}),
+    };
   }
 
   /** Stops the runs of handovers no activation adopted: their session has been replaced, so nothing will take them over. */
@@ -2502,7 +2524,11 @@ Terse command-style prompts produce shallow, generic work.
         sendState.session = current.session;
         agentActivity.set(targetId, sendState);
       }
-      if (!current) return sendResult(deliveryText(targetId, outcome), outcome);
+      // pi's restore warning for the reopen this delivery made, read once: the parent model has to
+      // know its child woke on another model than the one its session asked for (#264).
+      const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash" ? manager.modelFallbackOf(targetId) : undefined;
+      const withFallback = (text: string): string => (modelFallback ? `${text}\nWarning: ${modelFallback}` : text);
+      if (!current) return sendResult(withFallback(deliveryText(targetId, outcome)), outcome);
       const stateParts: string[] = [];
       const tokens = formatLifetimeTokens(current);
       if (tokens) stateParts.push(tokens);
@@ -2510,7 +2536,7 @@ Terse command-style prompts produce shallow, generic work.
       const contextPercent = current.session ? getSessionContextPercent(current.session) : null;
       if (contextPercent !== null) stateParts.push(`context ${Math.round(contextPercent)}% full`);
       if (current.compactionCount) stateParts.push(`${current.compactionCount} compaction${current.compactionCount === 1 ? "" : "s"}`);
-      return sendResult(`${deliveryText(current.id, outcome)}\nCurrent state: ${stateParts.join(" · ")}`, outcome);
+      return sendResult(withFallback(`${deliveryText(current.id, outcome)}\nCurrent state: ${stateParts.join(" · ")}`), outcome);
     },
   }));
 

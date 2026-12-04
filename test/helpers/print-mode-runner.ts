@@ -137,6 +137,12 @@ export interface RunPrintModeOptions {
    */
   fauxParentModel?: string;
   /**
+   * Faux mode: further model ids to register beside the parent's. A child fixture that switches its own
+   * session (`pi.setModel`) needs its target in the runtime catalog, or the switch and the resume that
+   * restores it cannot resolve it. Default: none.
+   */
+  fauxModels?: string[];
+  /**
    * Honor the subagent hold condition — block the parent agent loop until
    * background subagents finish (the pi-chonky-step monkey-patch). Default true.
    */
@@ -476,6 +482,9 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     const parentModelId = options.fauxParentModel ?? "faux-1";
     const fauxModels = [{ id: "faux-1", contextWindow: 200_000 }];
     if (parentModelId !== "faux-1") fauxModels.push({ id: parentModelId, contextWindow: 200_000 });
+    for (const id of options.fauxModels ?? []) {
+      if (!fauxModels.some((model) => model.id === id)) fauxModels.push({ id, contextWindow: 200_000 });
+    }
     faux = registerFauxProvider({ provider: "faux", models: fauxModels });
     if (options.awaitPayload) {
       releasePayloadWrap = awaitPayloadOnFaux(faux.api);
