@@ -623,7 +623,7 @@ export class AgentManager {
       base,
       // Only a queued spawn needs the parent's values as data: its start is unbounded in time. An immediate one
       // reads them from the live ctx at the start, which is where they were read before this change.
-      origin: queued ? { handles: captureParentHandles(ctx, options) } : { ctx },
+      origin: queued ? { handles: captureParentHandles(ctx, { ...options, pi }) } : { ctx },
     };
 
     if (queued) {

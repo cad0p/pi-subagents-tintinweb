@@ -412,6 +412,12 @@ export interface ParentHandles {
   modelRegistry: ModelRegistry;
   /** The parent's branch formatted for `inherit_context`, or "" when the spawn does not inherit. */
   inheritedContext: string;
+  /**
+   * The tools the parent session declares, which gate its `defaultActive: false` tools in the child. Snapshotted
+   * because `pi` is activation-scoped too: reading it through a retired child session's `pi` throws the same
+   * stale-context error as a ctx getter. Undefined when the host has no `getActiveTools`.
+   */
+  activeTools?: string[];
   /** The parent session's file and directory, which the child's own session nests under (none for an in-memory parent). */
   session: { file?: string; dir?: string };
 }
@@ -420,7 +426,7 @@ export interface ParentHandles {
  * Snapshot the parent's contributions to a run. Call it while the caller's context is live — in the tool
  * call, never from a callback that runs after it returns.
  */
-export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOptions, "inheritContext">): ParentHandles {
+export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOptions, "inheritContext" | "pi">): ParentHandles {
   const sessionManager = ctx.sessionManager;
   // The branch is read only for `inherit_context`, exactly where `buildParentContext` read it before this
   // moved to spawn time; the session file and its directory are what the child's own session nests under.
@@ -432,6 +438,7 @@ export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOpt
     projectTrusted: ctx.isProjectTrusted(),
     modelRegistry: ctx.modelRegistry,
     inheritedContext: options.inheritContext ? buildParentContext(ctx) : "",
+    activeTools: options.pi.getActiveTools?.(),
     session: { file, dir: file === undefined ? undefined : sessionManager.getSessionDir() },
   };
 }
@@ -1359,7 +1366,7 @@ export async function resolveChildSettings(
   // session" has to mean the main session's actual tool set, not every tool that
   // happens to be loaded. Read per run: the parent's set changes with `--tools` and
   // with whatever `tool_search` activated.
-  const parentActiveTools = new Set(options.pi.getActiveTools?.() ?? []);
+  const parentActiveTools = new Set(parent.activeTools ?? options.pi.getActiveTools?.() ?? []);
   const parentModelRegistry = parent.modelRegistry;
 
   const env = await detectEnv(options.pi, effectiveCwd);
