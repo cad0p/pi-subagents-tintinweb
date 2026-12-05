@@ -861,6 +861,45 @@ describe("crash recovery — resume", () => {
     expect(made.pi.sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it("names a nested child whose parent is gone as unreachable, never as a resume target", async () => {
+    // A nested Agent call leads its spawn entry through the ROOT pi, so a nested child is recovered at startup —
+    // while only its parent can reach it. Here the parent finished and was evicted before the crash.
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("orphan-c", DEAD_PID, { parentId: "gone-parent", sessionFile: join(tmpDir, "oc.jsonl") })]);
+    writeChildFiles("oc");
+    const made = boot(file);
+
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const content = made.pi.sendMessage.mock.calls[0][0].content as string;
+    // The refused call this notice used to hand the model.
+    expect(content).not.toContain('SendMessage({ to: "orphan-c"');
+    expect(content).toContain("1 nested child was interrupted too, but it cannot be resumed from here: orphan-c.");
+    expect(content).toContain("A nested child answers only its parent's SendMessage, and its parent has finished.");
+    expect(content).toContain("Start a new Agent for that work if it is still needed.");
+  });
+
+  it("resumes a nested child through its parent when the parent is in the same batch", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [
+      spawned("nest-p", DEAD_PID, { sessionFile: join(tmpDir, "np.jsonl") }),
+      // The child's entry is in the root file, as a nested Agent call writes it.
+      spawned("nest-c", DEAD_PID, { parentId: "nest-p", sessionFile: join(tmpDir, "nc.jsonl") }),
+    ]);
+    writeChildFiles("np", "nc");
+    const made = boot(file);
+
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const content = made.pi.sendMessage.mock.calls[0][0].content as string;
+    // The parent is the route from the main session, and it is named once, not twice.
+    expect(content).toContain('Resume nest-p now: SendMessage({ to: "nest-p", message: "continue" })');
+    expect(content).not.toContain("SendMessage({ to: \"nest-c\"");
+    expect(content).not.toContain("cannot be resumed from here");
+  });
+
   it("reports a nested run the quit stopped at its parent's resume, as stopped at shutdown, whatever its owner", async () => {
     const parentFile = join(tmpDir, "p.jsonl");
     const nestedFile = join(tmpDir, "nested-p.jsonl");

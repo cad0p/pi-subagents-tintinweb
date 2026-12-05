@@ -576,8 +576,13 @@ export default function (pi: ExtensionAPI) {
    * One notice for the recovered records of a batch: their ids by cause (a crash, or a quit that stopped them), the
    * resume each one allows, then each note the policy gave. A first interruption is resumed by the main agent at once;
    * a crash loop waits for the user, and its note says so.
+   *
+   * `audience` decides which resume a named record can actually take: "main" is the root batch, where a nested child
+   * is reachable only through its parent — a nested Agent call leads its spawn entry through the root pi, so such a
+   * child is recovered here. "parent" is the single record delivered to its own parent, the one session that can
+   * reach it.
    */
-  function formatInterruptedNotice(records: AgentRecord[], crash: Map<string, CrashRecoveryDecision>): string {
+  function formatInterruptedNotice(records: AgentRecord[], crash: Map<string, CrashRecoveryDecision>, audience: "main" | "parent" = "main"): string {
     const headline = (group: AgentRecord[], cause: string) => {
       if (group.length === 0) return [];
       const names = group.map((record) => `${record.id} (${sanitizeHeaderText(record.description)})`).join(", ");
@@ -587,10 +592,25 @@ export default function (pi: ExtensionAPI) {
       ...headline(records.filter((record) => !record.stoppedAtShutdown), "interrupted by a crash"),
       ...headline(records.filter((record) => record.stoppedAtShutdown), "stopped when pi shut down"),
     ];
-    const resumable = records.filter((record) => crash.get(record.id)?.triggerTurn).map((record) => record.id);
-    if (resumable.length > 0) {
-      const calls = resumable.map((id) => `SendMessage({ to: "${id}", message: "continue" })`).join(", ");
-      lines.push(`Resume ${resumable.join(", ")} now: ${calls} without asking the user; each resumes from its transcript with a note on what interrupted it. Do not start a new Agent for them.`);
+    // A nested child answers only its parent's SendMessage. From the main session it is resumable through that
+    // parent, or not at all once the parent is gone — offering the child's own id handed the model a call that is
+    // refused ("is a nested child: only its parent's SendMessage reaches it").
+    const resumable: string[] = [];
+    const unreachable: string[] = [];
+    for (const record of records) {
+      if (!crash.get(record.id)?.triggerTurn) continue;
+      if (audience === "parent" || record.parentAgentId === undefined) resumable.push(record.id);
+      else if (manager.getRecord(record.parentAgentId)) resumable.push(record.parentAgentId);
+      else unreachable.push(record.id);
+    }
+    const targets = [...new Set(resumable)];
+    if (targets.length > 0) {
+      const calls = targets.map((id) => `SendMessage({ to: "${id}", message: "continue" })`).join(", ");
+      lines.push(`Resume ${targets.join(", ")} now: ${calls} without asking the user; each resumes from its transcript with a note on what interrupted it. Do not start a new Agent for them.`);
+    }
+    if (unreachable.length > 0) {
+      const one = unreachable.length === 1;
+      lines.push(`${unreachable.length} nested ${one ? "child was" : "children were"} interrupted too, but ${one ? "it cannot" : "they cannot"} be resumed from here: ${unreachable.join(", ")}. A nested child answers only its parent's SendMessage, and ${one ? "its parent has" : "their parents have"} finished. Start a new Agent for that work if it is still needed.`);
     }
     lines.push("SendMessage to any of them with a real instruction resumes it from its transcript first, and its answer says so.");
     for (const record of records) {
@@ -784,7 +804,7 @@ export default function (pi: ExtensionAPI) {
     // main session's lifecycle, transcript, notification, and UI channels stay untouched.
     if (record.parentAgentId) {
       const text = record.status === "interrupted"
-        ? formatInterruptedNotice([record], new Map([[record.id, crashRecoveryDecision(record.crashCount ?? 1, readPolicy(record.cwd ?? process.cwd()))]]))
+        ? formatInterruptedNotice([record], new Map([[record.id, crashRecoveryDecision(record.crashCount ?? 1, readPolicy(record.cwd ?? process.cwd()))]]), "parent")
         : settledNotification(record);
       manager.deliverNested(record, text);
       return;
