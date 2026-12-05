@@ -1278,10 +1278,14 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(message.content).toContain("Resume pp now:");
     // gc is never offered: SendMessage refuses a nested child from the main session.
     expect(message.content).not.toContain('to: "gc"');
+    // Still named, or the report would be lost while nothing looks wrong.
+    expect(message.content).toContain("gc (task gc)");
     // Not lost: its parent is a record, and that parent is the session told when it next resumes.
     expect(message.content).not.toContain("unreachable");
     expect(recordOf("mid")).toMatchObject({ status: "interrupted" });
     expect(recordOf("gc")?.resultDelivered).toBeFalsy();
+    // Its ledger entry stays open for the parent's reopen: a settle would mark the report delivered.
+    await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["pp"]));
 
     vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
     const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];
