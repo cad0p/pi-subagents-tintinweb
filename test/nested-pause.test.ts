@@ -237,6 +237,28 @@ describe("nested pause — continuing a paused child", () => {
   });
 });
 
+  it("a pause writes its cause into the child's spawn entry and no settle entry (#298)", async () => {
+    // The ledger entries are written from the completion surface, so this manager needs one.
+    manager = new AgentManager(() => {});
+    const appendEntry = vi.fn();
+    const pi = { appendEntry } as unknown as Parameters<AgentManager["spawn"]>[0];
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    resolvedRun(parentSession.session);
+    const parent = manager.spawn(pi, ctx, "general-purpose", "p", { description: "p" });
+    hangingRun(childSession.session);
+    const child = manager.spawn(pi, ctx, "general-purpose", "c", { description: "child", parentAgentId: parent, depth: 2 });
+    await manager.getRecord(parent)!.promise;
+    await manager.getRecord(child)!.promise?.catch(() => {});
+
+    expect(manager.getRecord(child)!.endedBy).toBe("pause");
+    // No settle entry: the open spawn entry is what keeps the child resumable.
+    expect(appendEntry).not.toHaveBeenCalledWith("subagents:record", expect.objectContaining({ id: child }));
+    // Rewritten with the cause, so a crash recovery reports a pause rather than a crash victim.
+    const writes = appendEntry.mock.calls.filter(([type, data]) => type === "subagent-spawned" && (data as { id: string }).id === child);
+    expect(writes.map(([, data]) => (data as { endedBy?: string }).endedBy)).toEqual([undefined, "pause"]);
+  });
+
 describe("nested pause — eviction", () => {
   it("eviction takes the paused child only with its parent, and never before", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });

@@ -1075,3 +1075,161 @@ describe("crash recovery — unreadable session file", () => {
     warn.mockRestore();
   });
 });
+
+/**
+ * #298: the incident left ten nested lenses paused when their parent's run cap wrapped it, and the next start
+ * reported them as crash victims — ten ids the main session cannot resume, next to a finished parent it could wake.
+ */
+describe("crash recovery — a paused nested child (#298)", () => {
+  /** The parent's settle entry: the fallback that says the parent's run ended before the crash. */
+  const settledParent = (id: string, completedAt: number) => custom("subagents:record", {
+    id, type: "general-purpose", description: `task ${id}`, status: "completed", completedAt,
+  });
+  // The registry handle hides nested records from the main session (that is the reachability the notice reports),
+  // so a child is read from the unfiltered list, as the fleet does.
+  const recordOf = (id: string) => handle().listAgents().find((record) => record.id === id);
+
+  it("case 1: resumes the parent, whose own resume names the paused child", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [
+      spawned("p1", DEAD_PID),
+      // This release writes the cause into the child's spawn entry when the parent's settle pauses it.
+      spawned("c1", DEAD_PID, { parentId: "p1", endedBy: "pause" }),
+    ]);
+    writeChildFiles("p1", "c1");
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(message.content).toContain('Resume p1 now: SendMessage({ to: "p1", message: "continue" })');
+    // Never the child's own id: only its parent's SendMessage reaches it.
+    expect(message.content).not.toContain('to: "c1"');
+    expect(message.content).not.toContain("c1 (task c1)");
+    expect(recordOf("c1")).toMatchObject({ status: "interrupted", endedBy: "pause" });
+
+    // The parent's resume prompt carries the paused-children note, which names the child and how to continue it.
+    vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
+    await made.tools.get("SendMessage").execute("tc-p1", { to: "p1", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
+    const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as unknown as string;
+    expect(prompt).toContain('Your nested child was paused when your run ended: c1 "task c1"');
+    expect(prompt).toContain('SendMessage({ to: "c1", message: "continue" })');
+  });
+
+  it("case 2: reports a pause whose parent had already finished, with no turn and no resume", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [
+      // The incident's ledger: the orchestrator finished for good, and the lenses its wraps paused stay open.
+      spawned("abaed65a", DEAD_PID),
+      spawned("lens-1", DEAD_PID, { parentId: "abaed65a" }),
+      spawned("lens-2", DEAD_PID, { parentId: "abaed65a" }),
+      settledParent("abaed65a", Date.parse("2026-12-05T10:12:44.000Z")),
+    ]);
+    writeChildFiles("lens-1", "lens-2");
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    // No wake, no resume: the parent's work is over, and reviving it posts stale verdicts.
+    expect(options).toEqual({ triggerTurn: false });
+    expect(message.content).toContain("2 nested children were paused when abaed65a (task abaed65a) ended, which finished at 2026-12-05T10:12:44.000Z: lens-1 (task lens-1), lens-2 (task lens-2).");
+    expect(message.content).toContain("Resume abaed65a only if their work is still needed.");
+    expect(message.content).not.toContain("crash");
+    expect(message.content).not.toContain("SendMessage(");
+    expect(message.content).not.toContain("Start a new Agent");
+    expect(recordOf("lens-1")).toMatchObject({
+      status: "interrupted",
+      endedBy: "pause",
+      pausedBy: { parentId: "abaed65a", endedAt: Date.parse("2026-12-05T10:12:44.000Z") },
+    });
+  });
+
+  it("case 3: says the work is lost when the parent left no record of its end", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    // The pause cause is in the ledger; the parent's own record, settle entry included, is gone.
+    writeSession(file, [spawned("orphan", DEAD_PID, { parentId: "gone-parent", endedBy: "pause" })]);
+    writeChildFiles("orphan");
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ triggerTurn: false });
+    expect(message.content).toContain("1 nested child is unreachable: orphan (task orphan).");
+    expect(message.content).toContain("that work is lost");
+    expect(message.content).not.toContain("crash");
+    expect(message.content).not.toContain("SendMessage(");
+    expect(message.content).not.toContain("Start a new Agent");
+  });
+
+  it("still routes a crashed (not paused) nested child through its parent", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [
+      spawned("pc", DEAD_PID),
+      // No pause cause: both were running when the crash came.
+      spawned("cc", DEAD_PID, { parentId: "pc" }),
+    ]);
+    writeChildFiles("pc", "cc");
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message] = made.pi.sendMessage.mock.calls[0];
+    expect(message.content).toContain('Resume pc now: SendMessage({ to: "pc", message: "continue" })');
+    expect(message.content).not.toContain('to: "cc"');
+    expect(recordOf("cc")).toMatchObject({ status: "interrupted" });
+    expect(recordOf("cc")?.endedBy).toBeUndefined();
+
+    vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
+    await made.tools.get("SendMessage").execute("tc-pc", { to: "pc", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
+    const parentSession = vi.mocked(resumeAgent).mock.calls[0][0] as unknown as { sendCustomMessage: ReturnType<typeof vi.fn> };
+    await vi.waitFor(() => expect(parentSession.sendCustomMessage).toHaveBeenCalled());
+    // The parent is the session told, not the main one, and its report names the child.
+    const content = parentSession.sendCustomMessage.mock.calls.map((call) => call[0].content as string).join("\n\n");
+    expect(content).toContain("cc");
+  });
+
+  it("a child that ran again after its parent's end is a crash victim, not a pause", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [
+      spawned("p2", DEAD_PID),
+      spawned("c2", DEAD_PID, { parentId: "p2" }),
+      settledParent("p2", Date.parse("2026-12-05T09:00:00.000Z")),
+      // The parent continued it after that end; the run the crash killed is this one.
+      custom("subagent-resumed", { v: 1, id: "c2", ownerPid: DEAD_PID }),
+    ]);
+    writeChildFiles("c2");
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(message.content).toContain("1 subagent was interrupted by a crash: c2 (task c2)");
+    expect(message.content).not.toContain("paused");
+    expect(options).toEqual({ triggerTurn: false });
+    expect(recordOf("c2")).toMatchObject({ status: "interrupted" });
+    expect(recordOf("c2")?.endedBy).toBeUndefined();
+    expect(recordOf("c2")?.pausedBy).toBeUndefined();
+  });
+
+  it("a resumed paused child is told it was paused, not interrupted by a crash", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("pp", DEAD_PID), spawned("cp", DEAD_PID, { parentId: "pp", endedBy: "pause" })]);
+    writeChildFiles("pp", "cp");
+    const made = boot(file);
+    await startup(made, file);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "continued" });
+    // The viewer's delivery: the only path into a nested record from here is its parent's (SendMessage refuses it).
+    const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];
+    expect(await impl.root().manager.deliver("cp", "continue")).toBe("resumedAfterCrash");
+    const prompt = vi.mocked(resumeAgent).mock.calls.at(-1)?.[1] as unknown as string;
+    expect(prompt).toContain("You were paused when your parent's run ended.");
+    expect(prompt).not.toContain("interrupted by a crash");
+  });
+});

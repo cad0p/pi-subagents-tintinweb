@@ -216,6 +216,13 @@ export interface AgentRecord {
   /** How this run ended when it was not its own finish: `stop` = a deliberate stop (user, RPC, parent cascade,
    *  quit), `pause` = its parent's settle paused it. Cleared by `resume`. */
   endedBy?: "stop" | "pause";
+  /**
+   * Set on a nested run recovered as paused (#298): the parent whose end paused it, when that parent's run ended and
+   * the description it settled with, read from the same ledger. A pause writes no settle entry of its own, so recovery
+   * reads the cause from the rewritten spawn entry, or — on a ledger from an older release — from that parent settle
+   * while the child's spawn entry is still open. With no endedAt there is no parent record of the end in this ledger.
+   */
+  pausedBy?: { parentId: string; endedAt?: number; description?: string };
   /** Worktree info if the agent is running in an isolated worktree. */
   worktree?: WorktreeRecord;
   /** Worktree cleanup result after agent completion. */

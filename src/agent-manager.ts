@@ -379,7 +379,9 @@ export type ResumeCallbacks = Pick<
  * never falls back to the parent's cwd.
  */
 function interruptionNote(record: AgentRecord, text: string, recreated: boolean): string {
-  const event = record.stoppedAtShutdown ? "stop" : "crash";
+  // A run its parent's settle paused is not a run the crash cut short: say which of the two it was (#298).
+  const paused = record.endedBy === "pause";
+  const event = paused ? "pause" : record.stoppedAtShutdown ? "stop" : "crash";
   const when =
     record.crashedAt === undefined
       ? `The ${event} time is unknown; it was detected at ${new Date(record.interruptedAt ?? record.startedAt).toISOString()}.`
@@ -388,7 +390,7 @@ function interruptionNote(record: AgentRecord, text: string, recreated: boolean)
   const gone = recreated && record.worktree
     ? ` Its worktree was recreated at ${record.worktree.path} from ${source}; uncommitted changes made before the interruption are not in it.`
     : "";
-  const cause = record.stoppedAtShutdown ? "stopped when pi shut down" : "interrupted by a crash";
+  const cause = paused ? "paused when your parent's run ended" : record.stoppedAtShutdown ? "stopped when pi shut down" : "interrupted by a crash";
   return `You were ${cause}. ${when} A command may have been killed midway; check state before continuing.${gone}\n\n${text}`;
 }
 
@@ -1613,8 +1615,12 @@ export class AgentManager {
     if (this.handover && !record.parentAgentId) return;
     record.notified = true;
     // A shutdown stop already wrote its settle entry (abortAll); every other settle writes it here. A paused
-    // child writes none: its spawn entry stays open, so a crash rebuilds it as `interrupted`, the resumable status.
-    if (!this.stopLedgered.delete(record.id) && record.endedBy !== "pause") this.ledgerSettle(record, shutdown);
+    // child writes none: its spawn entry stays open, so a crash rebuilds it as `interrupted`, the resumable status
+    // — with the pause cause on that entry, so recovery does not report it as a crash victim (#298).
+    if (!this.stopLedgered.delete(record.id)) {
+      if (record.endedBy === "pause") this.ledgerPause(record);
+      else this.ledgerSettle(record, shutdown);
+    }
     try { this.onComplete(record); } catch { /* ignore completion side-effect errors */ }
   }
 
@@ -1627,7 +1633,9 @@ export class AgentManager {
     for (const child of this.agents.values()) {
       if (child.parentAgentId !== parentId) continue;
       this.ledgerWriters.set(child.id, writer);
-      if (child.status === "interrupted" && !child.notified) this.notifyCompleted(child);
+      // A paused child is not a crash to report: the parent's resume names it in the paused-children note, and a
+      // nested delivery is dropped for it anyway (#298).
+      if (child.status === "interrupted" && child.endedBy !== "pause" && !child.notified) this.notifyCompleted(child);
     }
   }
 
@@ -1693,6 +1701,16 @@ export class AgentManager {
       addUsage(ancestor.foldedUsage, delta);
       ancestorId = ancestor.parentAgentId;
     }
+  }
+
+  /**
+   * The ledger trace a pause leaves: no settle entry, and the spawn entry rewritten with `endedBy: "pause"` (#298).
+   * The entry stays open, which is what keeps the child resumable; the cause is what keeps recovery from reporting it
+   * as a crash victim. An older ledger has no such field, and recovery reads the parent's settle entry instead.
+   */
+  private ledgerPause(record: AgentRecord): void {
+    if (!record.sessionFile) return;
+    this.writeLedger(record.id, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
   }
 
   /** The settle entry: the record's final status, written into the spawner's session. A shutdown stop is marked. */
