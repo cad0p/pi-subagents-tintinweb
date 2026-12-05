@@ -44,6 +44,12 @@ export interface SpawnedLedgerEntry {
   ownerPid: number;
   bootId?: string;
   ownerStartTime?: string;
+  /**
+   * The one end that leaves this entry open, written by rewriting it: a parent's settle paused the run, and a pause
+   * writes no settle entry, so this is the cause a recovery reads instead of assuming the crash killed it (#298).
+   * Absent on an entry from an older release; the parent's own settle entry is then the fallback (see `replayLedger`).
+   */
+  endedBy?: "pause";
 }
 
 /**
@@ -104,6 +110,9 @@ export function spawnedEntry(record: AgentRecord, sessionFile: string, owner: Ow
     ownerPid: owner.pid,
     bootId: owner.bootId,
     ownerStartTime: owner.startTime,
+    // A pause is the only end that writes no settle entry: the manager rewrites this entry with the cause, and a
+    // ledger without it still recovers the pause from the parent's settle (`replayLedger`).
+    ...(record.endedBy === "pause" ? { endedBy: "pause" as const } : {}),
   };
 }
 
@@ -165,6 +174,8 @@ interface SettleLedgerEntry {
   status: string;
   type?: string;
   description?: string;
+  /** When the run ended. A paused child's recovery reads it as the time its parent ended (#298). */
+  completedAt?: number;
   /** A settle `abortAll` wrote at shutdown: the run was cut short by the quit, and is recovered like a crashed one. */
   shutdown?: boolean;
   /** The run's worktree at its settle. Absent on a worktree record settled by a release that wrote no state. */
@@ -356,23 +367,34 @@ export function shutdownStops(entries: readonly SessionEntry[]): ShutdownStop[] 
  */
 export function replayLedger(entries: readonly SessionEntry[], options: ReplayOptions): AgentRecord[] {
   const spawns = spawnsOf(entries);
-  const open = new Map<string, { spawned: SpawnedLedgerEntry; owner: OwnerStamp; shutdown?: boolean }>();
+  /** An open run: the entry that started it, its owner, where that start sits, and the parent end that paused it. */
+  const open = new Map<string, { spawned: SpawnedLedgerEntry; owner: OwnerStamp; shutdown?: boolean; since: number; pauseEnd?: AgentRecord["pausedBy"] }>();
   /** Each id's latest settle worktree state; kept across `open.delete` so a later resume entry does not drop it. */
   const worktrees = new Map<string, SettledWorktree | "unknown">();
   const streak = new Map<string, number>();
   /** Runs whose last settle is a shutdown stop: the interrupted settle that delivers their recovery is not a crash. */
   const stopped = new Set<string>();
-  for (const entry of entries) {
+  for (const [at, entry] of entries.entries()) {
     if (entry.type !== "custom") continue;
     if (entry.customType === "subagent-spawned") {
       const spawned = readEntry<SpawnedLedgerEntry>(entry.data);
       if (!spawned) continue;
-      open.set(spawned.id, { spawned, owner: ownerOf(spawned) });
+      const prior = open.get(spawned.id);
+      // A pause rewrites the spawn entry it left open: the cause changes, the run does not start again, and the end
+      // the parent's settle already stamped stays. Any other spawn entry starts a new run here.
+      open.set(spawned.id, {
+        spawned,
+        owner: ownerOf(spawned),
+        ...(prior?.shutdown ? { shutdown: true } : {}),
+        since: prior !== undefined && spawned.endedBy === "pause" ? prior.since : at,
+        ...(prior?.pauseEnd ? { pauseEnd: prior.pauseEnd } : {}),
+      });
     } else if (entry.customType === "subagent-resumed") {
       const resumed = readEntry<ResumedLedgerEntry>(entry.data);
       const spawned = resumed && spawns.get(resumed.id);
       if (resumed && spawned) {
-        open.set(resumed.id, { spawned, owner: ownerOf(resumed) });
+        // A resume clears the pause cause: this run started after the pause, so its end is its own (#298).
+        open.set(resumed.id, { spawned: { ...spawned, endedBy: undefined }, owner: ownerOf(resumed), since: at });
         stopped.delete(resumed.id);
       }
     } else if (entry.customType === "subagents:record") {
@@ -381,6 +403,21 @@ export function replayLedger(entries: readonly SessionEntry[], options: ReplayOp
       const run = open.get(settle.id);
       open.delete(settle.id);
       worktrees.set(settle.id, settle.worktree ?? "unknown");
+      // A settle that only reports a recovery (`interrupted`) is bookkeeping, not an end: it cannot have paused a
+      // child, and it must not overwrite the end that did. Every other end stamps the children still open under this
+      // run, which is the fallback a ledger without the pause cause reads (#298): a child's spawn entry stays open
+      // only while it runs, and only a pause leaves a child open across its parent's end. The first end after the
+      // child started is the one that paused it, so a later wrap of the parent does not move that time.
+      if (settle.status !== "interrupted") {
+        for (const child of open.values()) {
+          if (child.spawned.parentId !== settle.id || child.since >= at || child.pauseEnd) continue;
+          child.pauseEnd = {
+            parentId: settle.id,
+            ...(typeof settle.completedAt === "number" ? { endedAt: settle.completedAt } : {}),
+            ...(settle.description ? { description: settle.description } : {}),
+          };
+        }
+      }
       const recoveredStop = stopped.delete(settle.id) && settle.status === "interrupted";
       // A run with no spawn entry has no transcript: `shutdownStops` names it instead.
       if (settle.shutdown === true && run) {
@@ -398,7 +435,14 @@ export function replayLedger(entries: readonly SessionEntry[], options: ReplayOp
   const crashed: AgentRecord[] = [];
   for (const [id, run] of open) {
     if (!run.shutdown && ownerLive(run.owner, id, options)) continue;
-    crashed.push(interruptedRecord(run.spawned, (streak.get(id) ?? 0) + 1, options.now, options.lastActivity(run.spawned.sessionFile), run.shutdown === true, worktrees.get(id)));
+    const record = interruptedRecord(run.spawned, (streak.get(id) ?? 0) + 1, options.now, options.lastActivity(run.spawned.sessionFile), run.shutdown === true, worktrees.get(id));
+    // A pause is recovered as one, not as a crash victim (#298): its cause is the spawn entry this release rewrote,
+    // or the parent end the replay stamped while the child was still open. A resume clears both.
+    if (run.spawned.endedBy === "pause" || run.pauseEnd !== undefined) {
+      record.endedBy = "pause";
+      if (run.pauseEnd) record.pausedBy = run.pauseEnd;
+    }
+    crashed.push(record);
   }
   return crashed;
 }

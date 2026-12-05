@@ -220,6 +220,79 @@ describe("shutdown stops", () => {
   });
 });
 
+// A parent's settle entry: the fallback a ledger without the pause cause reads (#298).
+const parentSettle = (status: string, completedAt?: number) => custom("subagents:record", {
+  id: "parent-1",
+  type: "general-purpose",
+  description: "orchestrate",
+  status,
+  ...(completedAt === undefined ? {} : { completedAt }),
+});
+
+describe("the pause cause (#298)", () => {
+  const pausedEntry = spawnedEntry({ ...record, endedBy: "pause" } as unknown as AgentRecord, "/s/child.jsonl", { pid: 42 });
+
+  it("round-trips through the spawn entry and the replay", () => {
+    expect(pausedEntry.endedBy).toBe("pause");
+    // No parent settle entry here: the cause alone says the child was paused, not killed by the crash, and nothing
+    // says when or whether its parent finished.
+    expect(replay([custom("subagent-spawned", pausedEntry)])[0]).toMatchObject({ id: "child-1", endedBy: "pause" });
+    expect(replay([custom("subagent-spawned", pausedEntry)])[0]?.pausedBy).toBeUndefined();
+    // A spawn entry without the field carries none: an older release's ledger gains no cause it never wrote.
+    expect(spawn().data).not.toHaveProperty("endedBy");
+    const [plain] = replay([spawn()]);
+    expect(plain?.endedBy).toBeUndefined();
+    expect(plain?.pausedBy).toBeUndefined();
+  });
+
+  it("an older ledger's fallback: an open spawn entry and the parent's settle say the child was paused", () => {
+    const [recovered] = replay([spawn(), parentSettle("completed", 900)]);
+    expect(recovered).toMatchObject({
+      endedBy: "pause",
+      pausedBy: { parentId: "parent-1", endedAt: 900, description: "orchestrate" },
+    });
+  });
+
+  // afterRun pauses the children, then the parent's settle is written; the child's rewrite lands after it.
+  it("the write order of a real pause: the parent's settle first, the rewrite after", () => {
+    const rewrite = custom("subagent-spawned", { ...pausedEntry });
+    const [recovered] = replay([spawn(), parentSettle("completed", 900), rewrite]);
+    expect(recovered).toMatchObject({
+      endedBy: "pause",
+      pausedBy: { parentId: "parent-1", endedAt: 900, description: "orchestrate" },
+    });
+  });
+
+  // A parent that wraps several times ends several times; the child was paused at the first end that caught it running.
+  it("a later end of the parent does not move the pause time", () => {
+    const [recovered] = replay([spawn(), parentSettle("completed", 900), parentSettle("completed", 1200)]);
+    expect(recovered?.pausedBy?.endedAt).toBe(900);
+  });
+
+  it("a resume after the parent's end clears the cause: that run died in the crash", () => {
+    const [recovered] = replay([spawn(), parentSettle("completed", 900), resume()]);
+    expect(recovered?.endedBy).toBeUndefined();
+    expect(recovered?.pausedBy).toBeUndefined();
+  });
+
+  it("a parent settle before the child's run started is not its pause", () => {
+    const [recovered] = replay([parentSettle("completed", 900), spawn()]);
+    expect(recovered?.endedBy).toBeUndefined();
+    expect(recovered?.pausedBy).toBeUndefined();
+  });
+
+  // A recover-and-report settle ("interrupted") is bookkeeping, not an end that could have paused a running child.
+  it("an interrupted settle of the parent is not an end that paused anything", () => {
+    const [recovered] = replay([spawn(), parentSettle("interrupted", 900)]);
+    expect(recovered?.endedBy).toBeUndefined();
+    expect(recovered?.pausedBy).toBeUndefined();
+  });
+
+  it("a parent settle with no recorded time still recovers the child as paused", () => {
+    expect(replay([spawn(), parentSettle("completed")])[0]).toMatchObject({ endedBy: "pause", pausedBy: { parentId: "parent-1" } });
+  });
+});
+
 describe("child session files", () => {
   it("a missing, empty or unparseable file opens as undefined and is left unmodified", () => {
     const dir = mkdtempSync(join(tmpdir(), "ledger-"));

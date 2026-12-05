@@ -573,30 +573,85 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Completion notification ----
   /**
-   * One notice for the recovered records of a batch: their ids by cause (a crash, or a quit that stopped them), the
-   * resume each one allows, then each note the policy gave. A first interruption is resumed by the main agent at once;
-   * a crash loop waits for the user, and its note says so.
+   * One notice for the recovered records of a batch: their ids by cause (a crash, a quit that stopped them, a pause,
+   * or work whose parent is gone), the resume each one allows, then each note the policy gave. A first interruption is
+   * resumed by the main agent at once; a crash loop waits for the user, and its note says so.
+   *
+   * `audience` decides which resume a named record can actually take: "main" is the root batch, where a nested child
+   * is reachable only through its parent — a nested Agent call leads its spawn entry through the root pi, so such a
+   * child is recovered here. "parent" is the single record delivered to its own parent, the one session that can
+   * reach it.
+   *
+   * A paused child is not a crash victim (#298): its parent's end paused it, and a pause writes no settle entry, so
+   * the ledger carries the cause. When the parent is recovered in the same batch its own resume names the children;
+   * otherwise this notice names them and offers no resume — a parent whose work is over is never woken for them.
    */
-  function formatInterruptedNotice(records: AgentRecord[], crash: Map<string, CrashRecoveryDecision>): string {
-    const headline = (group: AgentRecord[], cause: string) => {
-      if (group.length === 0) return [];
-      const names = group.map((record) => `${record.id} (${sanitizeHeaderText(record.description)})`).join(", ");
-      return [`${group.length} ${group.length === 1 ? "subagent was" : "subagents were"} ${cause}: ${names}`];
-    };
+  function formatInterruptedNotice(records: AgentRecord[], crash: Map<string, CrashRecoveryDecision>, audience: "main" | "parent" = "main"): string {
+    const named = (group: AgentRecord[]) => group.map((record) => `${record.id} (${sanitizeHeaderText(record.description)})`).join(", ");
+    const headline = (group: AgentRecord[], cause: string) => (group.length === 0 ? [] : [`${group.length} ${group.length === 1 ? "subagent was" : "subagents were"} ${cause}: ${named(group)}`]);
+    const paused = records.filter((record) => record.endedBy === "pause");
+    const interrupted = records.filter((record) => record.endedBy !== "pause");
     const lines = [
-      ...headline(records.filter((record) => !record.stoppedAtShutdown), "interrupted by a crash"),
-      ...headline(records.filter((record) => record.stoppedAtShutdown), "stopped when pi shut down"),
+      ...headline(interrupted.filter((record) => !record.stoppedAtShutdown), "interrupted by a crash"),
+      ...headline(interrupted.filter((record) => record.stoppedAtShutdown), "stopped when pi shut down"),
     ];
-    const resumable = records.filter((record) => crash.get(record.id)?.triggerTurn).map((record) => record.id);
+    /** The records this notice resumes: only a record whose resume can actually be taken. */
+    const resumable: string[] = [];
+    /** Nested records this notice can only report: nothing here can reach them, and the user decides. */
+    const lost: AgentRecord[] = [];
+    // A nested child whose parent is a live record is reached by that parent's resume, never by a SendMessage of its
+    // own, which the tool refuses. The parent need not be in this batch: a recovered parent lists it when it resumes.
+    const reachable = (record: AgentRecord) => record.parentAgentId !== undefined && manager.getRecord(record.parentAgentId) !== undefined;
+    for (const record of interrupted) {
+      if (!crash.get(record.id)?.triggerTurn) continue;
+      if (audience === "parent" || record.parentAgentId === undefined) resumable.push(record.id);
+      else if (!reachable(record)) lost.push(record);
+    }
+    // The children one parent's end paused, by parent: the end is one event, so it is named once (#298 case 2).
+    const pausedByParent = new Map<string, { endedAt?: number; description?: string; records: AgentRecord[] }>();
+    for (const record of paused) {
+      if (audience === "parent") {
+        resumable.push(record.id);
+        continue;
+      }
+      const parentId = record.parentAgentId;
+      // Case 1: the parent is a live record, and its resume carries the paused-children note.
+      if (reachable(record)) continue;
+      const end = record.pausedBy;
+      if (parentId !== undefined && end) {
+        const group = pausedByParent.get(parentId) ?? { endedAt: end.endedAt, description: end.description, records: [] };
+        group.records.push(record);
+        pausedByParent.set(parentId, group);
+        continue;
+      }
+      // Case 3: paused, but its parent left no record of its end, or no parent at all.
+      lost.push(record);
+    }
+    for (const [parentId, group] of pausedByParent) {
+      const one = group.records.length === 1;
+      const parent = `${parentId}${group.description ? ` (${sanitizeHeaderText(group.description)})` : ""}`;
+      const finished = group.endedAt === undefined ? "" : `, which finished at ${new Date(group.endedAt).toISOString()}`;
+      lines.push(`${group.records.length} nested ${one ? "child was" : "children were"} paused when ${parent} ended${finished}: ${named(group.records)}.`);
+      // Its work is over: resuming it is the user's call, never this notice's.
+      lines.push(`Resume ${parentId} only if ${one ? "its" : "their"} work is still needed.`);
+    }
+    if (lost.length > 0) {
+      const one = lost.length === 1;
+      lines.push(`${lost.length} nested ${one ? "child is" : "children are"} unreachable: ${named(lost)}. A nested child answers only its parent's SendMessage, and ${one ? "its parent is" : "their parents are"} gone, so that work is lost; whether to redo it is the user's call.`);
+    }
     if (resumable.length > 0) {
       const calls = resumable.map((id) => `SendMessage({ to: "${id}", message: "continue" })`).join(", ");
       lines.push(`Resume ${resumable.join(", ")} now: ${calls} without asking the user; each resumes from its transcript with a note on what interrupted it. Do not start a new Agent for them.`);
     }
-    lines.push("SendMessage to any of them with a real instruction resumes it from its transcript first, and its answer says so.");
+    // Only a resume this session can take is offered: a nested child from the main batch is refused by SendMessage.
+    if (records.some((record) => audience === "parent" || record.parentAgentId === undefined)) {
+      lines.push("SendMessage to any of them with a real instruction resumes it from its transcript first, and its answer says so.");
+    }
     for (const record of records) {
       const note = crash.get(record.id)?.note;
-      // The policy's note counts crashes; a shutdown stop is held by a policy that resumes nothing, and says only that.
-      if (note) lines.push(`${record.id}: ${record.stoppedAtShutdown ? "ask the user before resuming" : note}`);
+      // The policy's note counts crashes; a pause is not one, and a shutdown stop is held by a policy that resumes nothing.
+      if (!note || record.endedBy === "pause") continue;
+      lines.push(`${record.id}: ${record.stoppedAtShutdown ? "ask the user before resuming" : note}`);
     }
     return lines.join("\n");
   }
@@ -683,7 +738,13 @@ export default function (pi: ExtensionAPI) {
     // if it carries a normal completion, or if every recovered record and the runs with no transcript allow one.
     const interrupted = records.filter((record) => batch.crash.has(record.id));
     const completed = records.filter((record) => !batch.crash.has(record.id));
-    const triggerTurn = completed.length > 0 || (interrupted.every((record) => batch.crash.get(record.id)?.triggerTurn) && (unstarted?.decision.triggerTurn ?? true));
+    // Only a record this notice can actually resume votes on the batch's turn: a top-level run, or a nested child
+    // whose parent this notice names (that parent's resume reports it). A pause, or a child whose parent is not here,
+    // is reported without a turn of its own, and must not switch the turn off for a run that can be resumed (#298).
+    const actionable = (record: AgentRecord) => record.endedBy !== "pause" && (record.parentAgentId === undefined || records.some((named) => named.id === record.parentAgentId));
+    const voting = interrupted.filter(actionable);
+    const resumes = voting.length > 0 ? voting.every((record) => batch.crash.get(record.id)?.triggerTurn) : interrupted.length === 0;
+    const triggerTurn = completed.length > 0 || (resumes && (unstarted?.decision.triggerTurn ?? true));
     const sections = [
       ...(interrupted.length > 0 ? [formatInterruptedNotice(interrupted, batch.crash)] : []),
       ...(unstarted ? [formatUnstartedNotice(unstarted)] : []),
@@ -705,8 +766,16 @@ export default function (pi: ExtensionAPI) {
       console.warn(`[pi-subagents] failed to send completion notification for ${records.map((record) => record.id).join(", ")}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       // Delivered even when the send threw: a retry could duplicate the notification, and the
-      // pi-subagents background-work provider must not list the records forever.
-      for (const record of records) record.resultDelivered = true;
+      // pi-subagents background-work provider must not list the records forever. A nested child whose parent is a
+      // live record is the exception: only that parent can take its report, and it is handed over when the parent's
+      // session reopens (#298). Marking it delivered here would hide the pending report from the background-work
+      // listing and let an eviction take the record before its parent reads it. The settle entry is written for every
+      // record, as before: it is the delivery marker this session's own ledger is replayed by.
+      const deferred = (record: AgentRecord) => record.parentAgentId !== undefined && manager.getRecord(record.parentAgentId) !== undefined;
+      for (const record of records) {
+        if (deferred(record)) continue;
+        record.resultDelivered = true;
+      }
       for (const record of interrupted) manager.ledgerSettle(record);
       // The exactly-once record for the runs with no transcript: `shutdownStops` skips the ids it names. `visible` tells the
       // entry renderer this message already drew the notice; an idle pi appended it during the send, before this entry.
@@ -784,7 +853,7 @@ export default function (pi: ExtensionAPI) {
     // main session's lifecycle, transcript, notification, and UI channels stay untouched.
     if (record.parentAgentId) {
       const text = record.status === "interrupted"
-        ? formatInterruptedNotice([record], new Map([[record.id, crashRecoveryDecision(record.crashCount ?? 1, readPolicy(record.cwd ?? process.cwd()))]]))
+        ? formatInterruptedNotice([record], new Map([[record.id, crashRecoveryDecision(record.crashCount ?? 1, readPolicy(record.cwd ?? process.cwd()))]]), "parent")
         : settledNotification(record);
       manager.deliverNested(record, text);
       return;

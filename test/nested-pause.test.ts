@@ -1,11 +1,12 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AgentSession, type ExtensionContext, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, type ExtensionContext, type SessionEntry, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
 import { consumeResult } from "../src/agent-result-tool.js";
 import { listSubagentWork } from "../src/background-work.js";
+import { replayLedger } from "../src/ledger.js";
 import { createNestedSubagentTools } from "../src/nested-tools.js";
 import { getStatusNote } from "../src/status-note.js";
 import { finishedStatus } from "../src/ui/agent-display.js";
@@ -236,6 +237,40 @@ describe("nested pause — continuing a paused child", () => {
     expect(moved.find((dto) => dto.id === child)?.endedBy).toBe("pause");
   });
 });
+
+  it("a pause writes its cause into the child's spawn entry and no settle entry (#298)", async () => {
+    // The ledger entries are written from the completion surface, so this manager needs one.
+    manager = new AgentManager(() => {});
+    const appendEntry = vi.fn();
+    const pi = { appendEntry } as unknown as Parameters<AgentManager["spawn"]>[0];
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    resolvedRun(parentSession.session);
+    const parent = manager.spawn(pi, ctx, "general-purpose", "p", { description: "p" });
+    hangingRun(childSession.session);
+    const child = manager.spawn(pi, ctx, "general-purpose", "c", { description: "child", parentAgentId: parent, depth: 2 });
+    await manager.getRecord(parent)!.promise;
+    await manager.getRecord(child)!.promise?.catch(() => {});
+
+    expect(manager.getRecord(child)!.endedBy).toBe("pause");
+    // No settle entry: the open spawn entry is what keeps the child resumable.
+    expect(appendEntry).not.toHaveBeenCalledWith("subagents:record", expect.objectContaining({ id: child }));
+    // Rewritten with the cause, so a crash recovery reports a pause rather than a crash victim.
+    const writes = appendEntry.mock.calls.filter(([type, data]) => type === "subagent-spawned" && (data as { id: string }).id === child);
+    expect(writes.map(([, data]) => (data as { endedBy?: string }).endedBy)).toEqual([undefined, "pause"]);
+
+    // The real write order, replayed: the parent's settle is written before the child's rewrite, and the recovery
+    // still names the end that paused it (#298 review F2).
+    const entries = appendEntry.mock.calls.map(([customType, data]) => ({ type: "custom", customType, data }) as unknown as SessionEntry);
+    const [paused] = replayLedger(entries, {
+      host: { bootId: undefined, startTime: () => undefined, pidAlive: () => false },
+      isLiveHere: () => false,
+      lastActivity: () => undefined,
+      now: Date.now(),
+    });
+    expect(paused).toMatchObject({ id: child, endedBy: "pause", pausedBy: { parentId: parent } });
+    expect(paused?.pausedBy?.endedAt).toBe(manager.getRecord(parent)!.completedAt);
+  });
 
 describe("nested pause — eviction", () => {
   it("eviction takes the paused child only with its parent, and never before", async () => {
