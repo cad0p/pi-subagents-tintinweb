@@ -78,6 +78,7 @@ All notable changes to this project will be documented in this file.
 - *(nested)* A nested spawn takes its cwd before the parent's ctx can go stale (closes #286)
 - *(scope)* ScopeModels resolves enabledModels like pi (closes #289) ([#291](https://github.com/cad0p/pi-subagents-tintinweb/pull/291))
 - *(spawn)* A queued spawn and inherit_context take the parent's values at spawn (closes #287)
+- *(recovery)* A paused nested child is not a crash victim (closes #298)
 
 ### 🚜 Refactor
 
