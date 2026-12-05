@@ -26,11 +26,13 @@ import {
 import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
 import {
   attachSessionLifecycle,
+  captureParentHandles,
   type ChildSessionSettings,
   createChildSession,
   getDefaultMaxTurns,
   isDiagnosticActivity,
   normalizeMaxTurns,
+  type ParentHandles,
   type RunObserver,
   type RunOutcome,
   resumeAgent,
@@ -197,7 +199,12 @@ function occupiesPoolSlot(_record: Pick<AgentRecord, "parentAgentId">): boolean 
 
 interface SpawnArgs {
   pi: ExtensionAPI;
-  ctx: ExtensionContext;
+  /**
+   * The parent session's values, taken in `spawn()` while the call was live. Never the parent's ctx: a queued
+   * spawn starts when a slot frees, which can be minutes after the parent's run ended and its session was
+   * retired — and every getter of that ctx throws by then (#287).
+   */
+  parent: ParentHandles;
   type: SubagentType;
   prompt: string;
   options: SpawnOptions;
@@ -544,10 +551,21 @@ export class AgentManager {
 
     const id = options.id ?? randomUUID().slice(0, 17);
     const abortController = new AbortController();
+    // Snapshot everything this spawn will need from the parent's session while the call is still live (#287).
+    // A queued spawn starts when a slot frees, and a nested spawn can be re-started by a reload drain; by then
+    // the parent's run may have ended, its session been retired, and every one of its ctx getters throw. The
+    // manager therefore never stores or reads the parent's ctx: it starts runs from these values.
+    //
+    // The behavioural choice #287 names, made here instead of falling out of a throw: the cwd a spawn runs in
+    // is the parent session's cwd AT SPAWN — the same value `startAgent` records as `record.cwd`, and the
+    // value a nested child reports as its parent's cwd. It stays that value for the whole wait, even if the
+    // parent's session is reopened by a resume meanwhile; the spawn is the one its caller asked for, and a
+    // reconsidered cwd would be a re-read of a session this spawn no longer holds.
+    const parent = captureParentHandles(ctx, options);
     // The branch's cwd before any worktree exists — the same value `startAgent`
     // calls `baseCwd`. Computed here (not there) because it is branch metadata a
     // nested spawn reads off its parent's record, before that parent may start.
-    const ownBase = options.cwd ?? ctx.cwd;
+    const ownBase = options.cwd ?? parent.cwd;
     const record: AgentRecord = {
       id,
       type,
@@ -591,7 +609,7 @@ export class AgentManager {
     this.agents.set(id, record);
     this.ledgerWriters.set(id, pi);
 
-    const args: SpawnArgs = { pi, ctx, type, prompt, options };
+    const args: SpawnArgs = { pi, parent, type, prompt, options };
 
     if (occupiesPoolSlot(record) && !options.bypassQueue && (this.slotFifo.length > 0 || this.poolFull())) {
       // Queue it — will be started when a slot frees, in arrival order
@@ -615,7 +633,7 @@ export class AgentManager {
   }
 
   /** Actually start an agent (called immediately or from queue drain). */
-  private startAgent(id: string, record: AgentRecord, { pi, ctx, type, prompt, options }: SpawnArgs) {
+  private startAgent(id: string, record: AgentRecord, { pi, parent, type, prompt, options }: SpawnArgs) {
     // An already-aborted parent signal never fires "abort" again — wiring it
     // alone would start a run under a signal its owner considers dead. Settle
     // through the stopped tail before anything is created: no cwd/worktree
@@ -631,7 +649,7 @@ export class AgentManager {
     // Single resolution point for the caller-supplied cwd — the worktree base
     // repo and both cleanup calls below MUST agree on this value forever.
     const customCwd = options.cwd ?? undefined; // null (RPC "unset") → undefined
-    const baseCwd = customCwd ?? ctx.cwd;
+    const baseCwd = customCwd ?? parent.cwd;
     record.cwd = baseCwd;
 
     // Worktree isolation: try to create a temporary git worktree. Strict —
@@ -741,8 +759,11 @@ export class AgentManager {
       return run.text;
     });
     this.armCap(record, life);
-    runAgent(ctx, type, prompt, {
+    // No ctx: the run is built from the snapshot taken in `spawn()`. A queued spawn's parent may have ended
+    // since that call returned, so nothing here (or in the runner it calls) may touch its session (#287).
+    runAgent(undefined, type, prompt, {
       pi,
+      parent,
       agentId: id,
       parentAgentId: record.parentAgentId,
       model: options.model,
@@ -759,14 +780,14 @@ export class AgentManager {
       // (incl. relative extension paths and memory) inside the worktree copy.
       cwd: worktreeCwd ?? customCwd,
       worktree: worktreePromptInfo,
-      configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
+      configCwd: options.configCwd ?? (customCwd !== undefined ? parent.cwd : undefined),
       signal: record.abortController!.signal,
       turnBudget: record.turnBudget,
       observer: this.observerFor(record, life),
       onChildDialog: (dialog) => {
         record.dialog = dialog;
       },
-      uiTheme: ctx.ui?.theme,
+      uiTheme: parent.uiTheme,
       dialogsAnswerable: this.dialogsAnswerable,
       onToolActivity: (activity) => {
         if (activity.type === "end" && !isDiagnosticActivity(activity.toolName)) record.toolUses++;
