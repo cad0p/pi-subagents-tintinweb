@@ -1284,8 +1284,8 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(message.content).not.toContain("unreachable");
     expect(recordOf("mid")).toMatchObject({ status: "interrupted" });
     expect(recordOf("gc")?.resultDelivered).toBeFalsy();
-    // Its ledger entry stays open for the parent's reopen: a settle would mark the report delivered.
-    await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["pp"]));
+    // The report is handed over in memory at the parent's reopen; the settle entry closes the run, as on main.
+    await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["gc", "pp"]));
 
     vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
     const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];

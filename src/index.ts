@@ -768,17 +768,15 @@ export default function (pi: ExtensionAPI) {
       // Delivered even when the send threw: a retry could duplicate the notification, and the
       // pi-subagents background-work provider must not list the records forever. A nested child whose parent is a
       // live record is the exception: only that parent can take its report, and it is handed over when the parent's
-      // session reopens (#298). Marking it delivered, or settling it in the ledger, would close a report that has
-      // not reached its consumer yet - a second crash would then lose it with no notice.
+      // session reopens (#298). Marking it delivered here would hide the pending report from the background-work
+      // listing and let an eviction take the record before its parent reads it. The settle entry is written for every
+      // record, as before: it is the delivery marker this session's own ledger is replayed by.
       const deferred = (record: AgentRecord) => record.parentAgentId !== undefined && manager.getRecord(record.parentAgentId) !== undefined;
       for (const record of records) {
         if (deferred(record)) continue;
         record.resultDelivered = true;
       }
-      for (const record of interrupted) {
-        if (deferred(record)) continue;
-        manager.ledgerSettle(record);
-      }
+      for (const record of interrupted) manager.ledgerSettle(record);
       // The exactly-once record for the runs with no transcript: `shutdownStops` skips the ids it names. `visible` tells the
       // entry renderer this message already drew the notice; an idle pi appended it during the send, before this entry.
       if (unstarted) pi.appendEntry(SHUTDOWN_NOTICE_ENTRY, { v: LEDGER_VERSION, ids: unstarted.stops.map((stop) => stop.id), visible: true });
