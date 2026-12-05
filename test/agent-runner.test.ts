@@ -1842,6 +1842,74 @@ describe("agent-runner extension allowlist", () => {
   });
 });
 
+
+// #287 — inherit_context formats the parent's branch for the child's prompt. Done after the child session
+// exists (the old place), that read lands in the window where the parent's run may have ended and its
+// session been retired: pi's ctx getters throw and a spawn the manager accepted dies instead of running.
+// The preamble is a value, so it is taken with the rest of the parent's handles, at spawn.
+describe("agent-runner inherit_context preamble (#287)", () => {
+  /** A parent ctx that goes stale the moment the child session is being built, as a settled parent's does. */
+  const parentGoingStale = () => {
+    let stale = false;
+    const live = <T>(value: T): T => {
+      if (stale) throw new Error("This extension ctx is stale after session replacement or reload.");
+      return value;
+    };
+    const branch = [
+      {
+        type: "message", id: "e1", parentId: null, timestamp: new Date(0).toISOString(),
+        message: { role: "user", content: "investigate the queue drain" },
+      },
+    ];
+    return {
+      ctx: {
+        get cwd() { return live("/tmp"); },
+        get model() { return undefined; },
+        get scopedModels() { return live([]); },
+        get modelRegistry() { return live({ find: vi.fn(), getAvailable: vi.fn(() => []) }); },
+        getSystemPrompt: () => live("parent prompt"),
+        isProjectTrusted: () => live(true),
+        sessionManager: {
+          getBranch: vi.fn(() => live(branch)),
+          getSessionFile: () => live(undefined as string | undefined),
+          getSessionDir: () => live("/sessions"),
+        },
+      } as any,
+      goStale: () => { stale = true; },
+    };
+  };
+
+  it("builds the inherited conversation at spawn, so a parent that ends while the child loads still runs", async () => {
+    const { ctx: parent, goStale } = parentGoingStale();
+    const { session } = createSession("INHERITED");
+    // The parent's run ends inside the window: the flip happens while the child session is being created,
+    // which is exactly where the old code read ctx.sessionManager.getBranch().
+    createAgentSession.mockImplementation(async () => {
+      goStale();
+      return { session };
+    });
+
+    const result = await runAgent(parent, "Explore", "do the work", { pi, inheritContext: true });
+
+    expect(result.responseText).toBe("INHERITED");
+    const prompt = session.prompt.mock.calls[0][0] as string;
+    expect(prompt).toContain("# Parent Conversation Context");
+    expect(prompt).toContain("[User]: investigate the queue drain");
+    expect(prompt.endsWith("do the work")).toBe(true);
+  });
+
+  it("a spawn that does not inherit never reads the branch", async () => {
+    const { ctx: parent } = parentGoingStale();
+    const { session } = createSession("PLAIN");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(parent, "Explore", "plain", { pi });
+
+    expect(session.prompt.mock.calls[0][0]).toBe("plain");
+    expect(parent.sessionManager.getBranch).not.toHaveBeenCalled();
+  });
+});
+
 // ─── exclude_extensions: denylist (#94) ──────────────────────────────────
 describe("agent-runner exclude_extensions", () => {
   function setupAgent(overrides: Record<string, unknown>) {

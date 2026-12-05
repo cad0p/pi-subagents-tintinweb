@@ -42,7 +42,20 @@ import { isWorktreeIsolationEnabled, pruneWorktrees } from "../src/worktree.js";
 setQuietMs(20);
 
 const mockPi = {} as any;
-const mockCtx = { cwd: "/tmp", sessionManager: { getSessionId: () => "parent-session" } } as any;
+/** A live parent context: the manager snapshots these values in spawn(), so every spawn path needs them. */
+const mockCtx = {
+  cwd: "/tmp",
+  sessionManager: {
+    getSessionId: () => "parent-session",
+    getSessionFile: () => undefined,
+    getSessionDir: () => "/sessions",
+    getBranch: () => [],
+  },
+  getSystemPrompt: () => "parent prompt",
+  isProjectTrusted: () => true,
+  modelRegistry: { find: () => undefined, getAvailable: () => [] },
+  ui: { theme: undefined },
+} as any;
 
 /** A session's cumulative totals, as the manager reads them. Move the fields to simulate spend. */
 type MockStats = { input: number; output: number; cacheWrite: number; cacheRead: number; cost: number };
@@ -946,6 +959,8 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     });
     await manager.getRecord(id)!.promise;
 
+    // An immediate spawn still runs on the caller's live ctx, exactly as before; only a QUEUED spawn carries
+    // the snapshot instead (#287).
     expect(runAgent).toHaveBeenCalledWith(
       mockCtx, "general-purpose", "test",
       expect.objectContaining({ cwd: "/", configCwd: "/tmp" }),
@@ -1076,6 +1091,116 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
       cwd: 123 as any,
     })).toThrow(/must be an absolute path/);
     expect(manager.listAgents()).toEqual([]);
+  });
+});
+
+
+// #287 — the manager queues a spawn as { pi, ctx, ... } while the pool is full and starts it when a slot
+// frees. That start could be minutes later, after the parent's run ended and its session was retired: pi's
+// ctx getters throw by then, so the accepted spawn died at 0.0 s. A spawn the manager accepted must start,
+// so every parent value the start needs is taken in spawn(), while the call is live.
+describe("AgentManager — a queued spawn starts on the values taken at spawn (#287)", () => {
+  let manager: AgentManager;
+  afterEach(() => manager?.dispose());
+
+  /** A live parent context whose getters all throw pi's stale-ctx message once `invalidate()` runs. */
+  const parentCtx = (cwd: string, theme?: Theme) => {
+    let stale = false;
+    const live = <T>(value: T): T => {
+      if (stale) throw new Error("This extension ctx is stale after session replacement or reload.");
+      return value;
+    };
+    const ctx = {
+      get cwd() { return live(cwd); },
+      get sessionManager() {
+        return live({
+          getSessionId: () => "parent-session",
+          getSessionFile: () => undefined,
+          getSessionDir: () => "/sessions",
+          getBranch: vi.fn(() => []),
+        });
+      },
+      getSystemPrompt: () => live("parent prompt"),
+      isProjectTrusted: () => live(true),
+      get modelRegistry() { return live({ find: vi.fn(), getAvailable: vi.fn(() => []) }); },
+      get ui() { return live({ theme }); },
+    };
+    return { ctx: ctx as unknown as ExtensionContext, invalidate: () => { stale = true; } };
+  };
+
+  it("starts both queued spawns after their parents' ctxs went stale, at the snapshotted cwd", async () => {
+    const theme = { fg: () => "" } as unknown as Theme;
+    const started: { prompt: string; ctx: unknown; opts: RunOptions }[] = [];
+    // Holds the only slot until the test aborts it, like a live child.
+    vi.mocked(runAgent).mockImplementation((ctx: any, _type, prompt, opts) =>
+      new Promise((_resolve, reject) => {
+        started.push({ prompt, ctx, opts });
+        opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }) as never,
+    );
+    manager = new AgentManager(undefined, 1);
+
+    const blocker = manager.spawn(mockPi, parentCtx("/blocker").ctx, "general-purpose", "blocker", { description: "blocker" });
+    expect(manager.getRecord(blocker)!.status).toBe("running");
+
+    const first = parentCtx("/queued-one", theme);
+    const second = parentCtx("/queued-two");
+    const queuedOne = manager.spawn(mockPi, first.ctx, "general-purpose", "one", { description: "one" });
+    const queuedTwo = manager.spawn(mockPi, second.ctx, "general-purpose", "two", { description: "two" });
+    expect(manager.getRecord(queuedOne)!.status).toBe("queued");
+    expect(manager.getRecord(queuedTwo)!.status).toBe("queued");
+
+    // The parents' runs end while their spawns wait: pi invalidates each ctx, and every getter throws.
+    first.invalidate();
+    second.invalidate();
+    expect(() => first.ctx.cwd).toThrow(/stale after session replacement/);
+
+    manager.abort(blocker);
+    await vi.waitFor(() => expect(manager.getRecord(queuedOne)!.status).toBe("running"));
+    expect(manager.getRecord(queuedOne)!.error).toBeUndefined();
+    expect(manager.getRecord(queuedOne)!.cwd).toBe("/queued-one");
+
+    manager.abort(queuedOne);
+    await vi.waitFor(() => expect(manager.getRecord(queuedTwo)!.status).toBe("running"));
+    expect(manager.getRecord(queuedTwo)!.error).toBeUndefined();
+
+    const done = started.filter((run) => run.prompt !== "blocker");
+    const [one, two] = done;
+    expect(done).toHaveLength(2);
+    expect(one.prompt).toBe("one");
+    // No ctx reaches the run: the start reads the snapshot, never the parent's session.
+    expect(one.ctx).toBeUndefined();
+    expect(one.opts.cwd).toBeUndefined();
+    expect(one.opts.parent?.cwd).toBe("/queued-one");
+    // The parent's theme still reaches the child's UI proxy.
+    expect(one.opts.uiTheme).toBe(theme);
+    expect(two.opts.parent?.cwd).toBe("/queued-two");
+  });
+
+  it("keeps the parent's cwd as configCwd for a queued spawn pointed elsewhere", async () => {
+    const started: RunOptions[] = [];
+    vi.mocked(runAgent).mockImplementation((_ctx: any, _type, _prompt, opts) =>
+      new Promise((_resolve, reject) => {
+        started.push(opts);
+        opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }) as never,
+    );
+    manager = new AgentManager(undefined, 1);
+
+    const blocker = manager.spawn(mockPi, parentCtx("/blocker").ctx, "general-purpose", "blocker", { description: "blocker" });
+    const parent = parentCtx("/parent-project");
+    const queued = manager.spawn(mockPi, parent.ctx, "general-purpose", "redirected", {
+      description: "redirected",
+      cwd: "/", // absolute and always exists
+    });
+    parent.invalidate();
+
+    manager.abort(blocker);
+    await vi.waitFor(() => expect(manager.getRecord(queued)!.status).toBe("running"));
+
+    expect(started[1].cwd).toBe("/");
+    // The agent works in "/", but carries the parent project's config, taken before the ctx went stale.
+    expect(started[1].configCwd).toBe("/parent-project");
   });
 });
 
@@ -3052,8 +3177,20 @@ describe("AgentManager — root cwd of a branch (#87)", () => {
 
   /** The nested runtime the spawn being asserted on was handed. */
   const nestedRuntimeOfLastRun = () => vi.mocked(runAgent).mock.lastCall![3].nestedRuntime!;
-  /** A nested spawn's context: the child session's OWN cwd, forwarded unmodified. */
-  const childCtx = (cwd: string) => ({ cwd, sessionManager: { getSessionId: () => "child-session" } }) as unknown as ExtensionContext;
+  /** A nested spawn's context: the child session's OWN cwd, read at spawn for the snapshot. */
+  const childCtx = (cwd: string) => ({
+    cwd,
+    sessionManager: {
+      getSessionId: () => "child-session",
+      getSessionFile: () => undefined,
+      getSessionDir: () => "/sessions",
+      getBranch: () => [],
+    },
+    getSystemPrompt: () => "child prompt",
+    isProjectTrusted: () => true,
+    modelRegistry: { find: () => undefined, getAvailable: () => [] },
+    ui: { theme: undefined },
+  }) as unknown as ExtensionContext;
 
   it("seeds a top-level spawn from its own cwd, not from the spawning session's", async () => {
     const { createWorktree } = await import("../src/worktree.js");

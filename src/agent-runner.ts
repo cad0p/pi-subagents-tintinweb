@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
-import type { ExtensionContext, LoadExtensionsResult, ScopedModel, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, LoadExtensionsResult, ModelRegistry, ScopedModel, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   type AgentSession,
   type AgentSessionEvent,
@@ -389,9 +389,75 @@ export interface ToolActivity {
   toolName: string;
 }
 
+/**
+ * What a run takes from its parent session, read once while the caller's context is live.
+ *
+ * pi's `ExtensionContext` getters assert liveness against the session's `ExtensionRunner`, and a session
+ * that ends is retired (`session.dispose()` → `runner.invalidate()`), after which every getter throws
+ * `This extension ctx is stale after session replacement or reload.` A spawn the manager accepted must
+ * start anyway: it may sit in the queue for minutes, and the parent that queued it is exactly the one
+ * likely to end its turn next (#287). So everything the start needs from the parent is snapshotted here,
+ * at spawn time, and the start reads these values instead of the parent's ctx.
+ */
+export interface ParentHandles {
+  /** The parent session's own working directory: the branch's base cwd, and the config root a redirected spawn keeps. */
+  cwd: string;
+  /** The parent's theme, so a child's `ctx.ui.theme` reads real colors. */
+  uiTheme?: Theme;
+  /** The parent's effective system prompt, which `promptMode: "append"` agents extend. */
+  systemPrompt: string;
+  /** The parent's project-trust decision, which the child inherits. */
+  projectTrusted: boolean;
+  /** The parent's registry, for model pins and the child's scope. A reference, not a copy: it outlives the session. */
+  modelRegistry: ModelRegistry;
+  /** The parent's branch formatted for `inherit_context`, or "" when the spawn does not inherit. */
+  inheritedContext: string;
+  /**
+   * The tools the parent session declares, which gate its `defaultActive: false` tools in the child. Snapshotted
+   * because `pi` is activation-scoped too: reading it through a retired child session's `pi` throws the same
+   * stale-context error as a ctx getter. Undefined when the host has no `getActiveTools`.
+   */
+  activeTools?: string[];
+  /** The parent session's file and directory, which the child's own session nests under (none for an in-memory parent). */
+  session: { file?: string; dir?: string };
+}
+
+/**
+ * Snapshot the parent's contributions to a run. Call it while the caller's context is live — in the tool
+ * call, never from a callback that runs after it returns.
+ */
+export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOptions, "inheritContext" | "pi">): ParentHandles {
+  const sessionManager = ctx.sessionManager;
+  // The branch is read only for `inherit_context`, exactly where `buildParentContext` read it before this
+  // moved to spawn time; the session file and its directory are what the child's own session nests under.
+  const file = sessionManager.getSessionFile();
+  return {
+    cwd: ctx.cwd,
+    uiTheme: ctx.ui?.theme,
+    systemPrompt: ctx.getSystemPrompt(),
+    projectTrusted: ctx.isProjectTrusted(),
+    modelRegistry: ctx.modelRegistry,
+    inheritedContext: options.inheritContext ? buildParentContext(ctx) : "",
+    activeTools: options.pi.getActiveTools?.(),
+    session: { file, dir: file === undefined ? undefined : sessionManager.getSessionDir() },
+  };
+}
+
+/** The parent handles of a run: the caller's snapshot, else the live context a direct caller holds. */
+function parentHandlesOf(ctx: ExtensionContext | undefined, options: RunOptions): ParentHandles {
+  if (options.parent) return options.parent;
+  if (ctx) return captureParentHandles(ctx, options);
+  throw new Error("A run needs the parent's ExtensionContext or a snapshot of it (RunOptions.parent).");
+}
+
 export interface RunOptions {
   /** ExtensionAPI instance — used for pi.exec() instead of execSync. */
   pi: ExtensionAPI;
+  /**
+   * The parent session's values, snapshotted at spawn (`captureParentHandles`). The manager always sets
+   * it, and then `ctx` is never read: the parent's run may have ended before this one starts (#287).
+   */
+  parent?: ParentHandles;
   /** Manager-assigned id; routes this run's child dialogs, extension errors, and slot gate. */
   agentId?: string;
   /** Id of the agent that spawned this one; undefined for a top-level agent. A nested child holds a pool slot like any other run. */
@@ -1252,7 +1318,12 @@ export async function createChildSession(
  * Resolves what a child session is built from (agent config, cwd, model, tools, prompt) without creating
  * the session. A recovered run rebuilds the same settings in a new process through this.
  */
-export async function resolveChildSettings(ctx: ExtensionContext, type: SubagentType, options: RunOptions): Promise<ChildSessionSettings> {
+export async function resolveChildSettings(
+  ctx: ExtensionContext | undefined,
+  type: SubagentType,
+  options: RunOptions,
+  parent: ParentHandles = parentHandlesOf(ctx, options),
+): Promise<ChildSessionSettings> {
   const resolvedConfig = options.agentConfig;
   const agentConfig = resolvedConfig ?? getAgentConfig(type);
   // Every derived field comes from the same config: a nested spawn resolves the
@@ -1272,21 +1343,21 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
     : getConfig(type);
 
   // Resolve working directory: worktree override > parent cwd
-  const effectiveCwd = options.cwd ?? ctx.cwd;
+  const effectiveCwd = options.cwd ?? parent.cwd;
   // Filesystem work happens in effectiveCwd; config discovery in configCwd.
   // They differ only for SpawnOptions.cwd spawns (config stays with the parent).
   const configCwd = options.configCwd ?? effectiveCwd;
 
-  // Snapshot every live parent handle before the first await. A /reload that
-  // lands during the prelude leaves the old ctx and pi stale, and a read after
-  // that throws (plan M1), so the rest of runAgent uses these locals only.
+  // Every parent value comes from the handles taken at spawn, never from a live read here: a /reload
+  // that lands during the prelude leaves the old ctx and pi stale (plan M1), and a queued spawn's
+  // parent may have ended long before this ran (#287). The rest of runAgent uses locals only.
   // Get parent system prompt for append-mode agents
-  const parentSystemPrompt = ctx.getSystemPrompt();
+  const parentSystemPrompt = parent.systemPrompt;
   // The child inherits the parent's project-trust decision. pi's SettingsManager
   // defaults to trusted, so without this a subagent in a project the user declined to
   // trust would load its `.pi` extensions and settings, and pi's built-in MCP would
   // start the stdio servers in its `.pi/mcp.json`.
-  const projectTrusted = ctx.isProjectTrusted();
+  const projectTrusted = parent.projectTrusted;
   // Tools the parent session currently declares. A `defaultActive: false` tool —
   // pi's `codemode` and `tool_search`, and anything an extension registers dormant —
   // is activated in the child only when the parent has it active or this agent names
@@ -1295,8 +1366,8 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
   // session" has to mean the main session's actual tool set, not every tool that
   // happens to be loaded. Read per run: the parent's set changes with `--tools` and
   // with whatever `tool_search` activated.
-  const parentActiveTools = new Set(options.pi.getActiveTools?.() ?? []);
-  const parentModelRegistry = ctx.modelRegistry;
+  const parentActiveTools = new Set(parent.activeTools ?? options.pi.getActiveTools?.() ?? []);
+  const parentModelRegistry = parent.modelRegistry;
 
   const env = await detectEnv(options.pi, effectiveCwd);
 
@@ -1469,14 +1540,18 @@ export async function resolveChildSettings(ctx: ExtensionContext, type: Subagent
 }
 
 export async function runAgent(
-  ctx: ExtensionContext,
+  ctx: ExtensionContext | undefined,
   type: SubagentType,
   prompt: string,
   options: RunOptions,
 ): Promise<RunResult> {
-  const parentSession = ctx.sessionManager.getSessionFile();
-  const parentSessionDir = parentSession === undefined ? undefined : ctx.sessionManager.getSessionDir();
-  const settings = await resolveChildSettings(ctx, type, options);
+  // Read the parent before the first await, and only from the snapshot the manager took at spawn: a
+  // queued spawn starts after its parent's run may have ended, and that parent's ctx throws by then.
+  // A direct caller (no snapshot) passes its own live ctx instead.
+  const parent = parentHandlesOf(ctx, options);
+  const parentSession = parent.session.file;
+  const parentSessionDir = parent.session.dir;
+  const settings = await resolveChildSettings(ctx, type, options, parent);
   const { effectiveCwd, agentConfig } = settings;
   // A relative `session_dir` resolves from the branch's cwd before any worktree
   // isolation, never from a worktree that cleanup deletes. `nestedRuntime.rootCwd`
@@ -1520,13 +1595,12 @@ export async function runAgent(
   const lifecycle = attachSessionLifecycle(session);
   options.onSessionCreated?.(session, lifecycle);
 
-  // Build the effective prompt: optionally prepend parent context
+  // Build the effective prompt: optionally prepend the parent conversation, which was formatted at spawn
+  // for the same reason the handles were — reading the branch here would need a ctx the parent may not own
+  // any more.
   let effectivePrompt = prompt;
-  if (options.inheritContext) {
-    const parentContext = buildParentContext(ctx);
-    if (parentContext) {
-      effectivePrompt = parentContext + prompt;
-    }
+  if (options.inheritContext && parent.inheritedContext) {
+    effectivePrompt = parent.inheritedContext + prompt;
   }
 
   const maxTurns = normalizeMaxTurns(options.maxTurns ?? agentConfig?.maxTurns ?? defaultMaxTurns);

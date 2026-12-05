@@ -127,7 +127,15 @@ export function withStubProjection<
 export function spawnCtx(cwd: string) {
   return {
     cwd,
-    sessionManager: { getSessionId: vi.fn(() => "parent-session"), getHeader: vi.fn(() => null), getEntries: vi.fn(() => []) },
+    // The values a QUEUED spawn snapshots at spawn (#287); an immediate one reads them from this live ctx.
+    sessionManager: {
+      getSessionId: vi.fn(() => "parent-session"),
+      getSessionFile: vi.fn(() => undefined as string | undefined),
+      getSessionDir: vi.fn(() => cwd),
+      getBranch: vi.fn(() => []),
+      getHeader: vi.fn(() => null),
+      getEntries: vi.fn(() => []),
+    },
     isProjectTrusted: vi.fn(() => true),
     getSystemPrompt: vi.fn(() => "parent"),
     model: undefined,

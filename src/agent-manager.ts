@@ -27,10 +27,12 @@ import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
 import {
   attachSessionLifecycle,
   type ChildSessionSettings,
+  captureParentHandles,
   createChildSession,
   getDefaultMaxTurns,
   isDiagnosticActivity,
   normalizeMaxTurns,
+  type ParentHandles,
   type RunObserver,
   type RunOutcome,
   resumeAgent,
@@ -197,10 +199,20 @@ function occupiesPoolSlot(_record: Pick<AgentRecord, "parentAgentId">): boolean 
 
 interface SpawnArgs {
   pi: ExtensionAPI;
-  ctx: ExtensionContext;
   type: SubagentType;
   prompt: string;
   options: SpawnOptions;
+  /**
+   * The two values the manager itself needs at start, read in `spawn()` where the call is live: a start can
+   * come after the parent's run ended and its session was retired (#287).
+   */
+  base: { cwd: string; uiTheme?: Theme };
+  /**
+   * Where the run's parent handles come from. A spawn that starts immediately runs on the caller's live ctx,
+   * exactly where it read them before. A QUEUED spawn carries the snapshot taken in `spawn()`: its start can
+   * be minutes later, after the parent's run ended and every getter of that ctx throws.
+   */
+  origin: { ctx: ExtensionContext } | { handles: ParentHandles };
 }
 
 /** A run waiting at the provider gate for a pool slot. `resolve` ends the wait; `detach` removes its abort listener. */
@@ -544,10 +556,21 @@ export class AgentManager {
 
     const id = options.id ?? randomUUID().slice(0, 17);
     const abortController = new AbortController();
+    // Snapshot everything this spawn will need from the parent's session while the call is still live (#287).
+    // A queued spawn starts when a slot frees, and a nested spawn can be re-started by a reload drain; by then
+    // the parent's run may have ended, its session been retired, and every one of its ctx getters throw. The
+    // manager therefore never stores or reads the parent's ctx: it starts runs from these values.
+    //
+    // The behavioural choice #287 names, made here instead of falling out of a throw: the cwd a queued spawn
+    // runs in is the parent session's cwd AT SPAWN — the same value `startAgent` records as `record.cwd`, and
+    // the value a nested child reports as its parent's cwd. It stays that value for the whole wait, even if the
+    // parent's session is reopened by a resume meanwhile; the spawn is the one its caller asked for, and a
+    // reconsidered cwd would be a re-read of a session this spawn no longer holds.
+    const base = { cwd: ctx.cwd, uiTheme: ctx.ui?.theme };
     // The branch's cwd before any worktree exists — the same value `startAgent`
     // calls `baseCwd`. Computed here (not there) because it is branch metadata a
     // nested spawn reads off its parent's record, before that parent may start.
-    const ownBase = options.cwd ?? ctx.cwd;
+    const ownBase = options.cwd ?? base.cwd;
     const record: AgentRecord = {
       id,
       type,
@@ -591,9 +614,19 @@ export class AgentManager {
     this.agents.set(id, record);
     this.ledgerWriters.set(id, pi);
 
-    const args: SpawnArgs = { pi, ctx, type, prompt, options };
+    const queued = occupiesPoolSlot(record) && !options.bypassQueue && (this.slotFifo.length > 0 || this.poolFull());
+    const args: SpawnArgs = {
+      pi,
+      type,
+      prompt,
+      options,
+      base,
+      // Only a queued spawn needs the parent's values as data: its start is unbounded in time. An immediate one
+      // reads them from the live ctx at the start, which is where they were read before this change.
+      origin: queued ? { handles: captureParentHandles(ctx, { ...options, pi }) } : { ctx },
+    };
 
-    if (occupiesPoolSlot(record) && !options.bypassQueue && (this.slotFifo.length > 0 || this.poolFull())) {
+    if (queued) {
       // Queue it — will be started when a slot frees, in arrival order
       this.slotFifo.push({ kind: "spawn", id, args });
       return id;
@@ -615,7 +648,7 @@ export class AgentManager {
   }
 
   /** Actually start an agent (called immediately or from queue drain). */
-  private startAgent(id: string, record: AgentRecord, { pi, ctx, type, prompt, options }: SpawnArgs) {
+  private startAgent(id: string, record: AgentRecord, { pi, base, origin, type, prompt, options }: SpawnArgs) {
     // An already-aborted parent signal never fires "abort" again — wiring it
     // alone would start a run under a signal its owner considers dead. Settle
     // through the stopped tail before anything is created: no cwd/worktree
@@ -631,7 +664,7 @@ export class AgentManager {
     // Single resolution point for the caller-supplied cwd — the worktree base
     // repo and both cleanup calls below MUST agree on this value forever.
     const customCwd = options.cwd ?? undefined; // null (RPC "unset") → undefined
-    const baseCwd = customCwd ?? ctx.cwd;
+    const baseCwd = customCwd ?? base.cwd;
     record.cwd = baseCwd;
 
     // Worktree isolation: try to create a temporary git worktree. Strict —
@@ -741,8 +774,11 @@ export class AgentManager {
       return run.text;
     });
     this.armCap(record, life);
-    runAgent(ctx, type, prompt, {
+    // A queued spawn runs on the snapshot taken in `spawn()` and gets no ctx: its parent may have ended since
+    // that call returned, so nothing here (or in the runner it calls) may touch that session (#287).
+    runAgent("handles" in origin ? undefined : origin.ctx, type, prompt, {
       pi,
+      parent: "handles" in origin ? origin.handles : undefined,
       agentId: id,
       parentAgentId: record.parentAgentId,
       model: options.model,
@@ -759,14 +795,14 @@ export class AgentManager {
       // (incl. relative extension paths and memory) inside the worktree copy.
       cwd: worktreeCwd ?? customCwd,
       worktree: worktreePromptInfo,
-      configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
+      configCwd: options.configCwd ?? (customCwd !== undefined ? base.cwd : undefined),
       signal: record.abortController!.signal,
       turnBudget: record.turnBudget,
       observer: this.observerFor(record, life),
       onChildDialog: (dialog) => {
         record.dialog = dialog;
       },
-      uiTheme: ctx.ui?.theme,
+      uiTheme: base.uiTheme,
       dialogsAnswerable: this.dialogsAnswerable,
       onToolActivity: (activity) => {
         if (activity.type === "end" && !isDiagnosticActivity(activity.toolName)) record.toolUses++;

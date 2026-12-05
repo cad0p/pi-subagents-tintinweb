@@ -39,7 +39,15 @@ import { agentIdOf, MANAGER_KEY, makePi, spawnCtx, textOf, withStubProjection } 
 setQuietMs(20);
 
 const mockPi = {} as any;
-const mockCtx = { cwd: "/tmp", sessionManager: { getSessionId: () => "parent-session" } } as any;
+// A QUEUED spawn snapshots the parent's values at spawn (#287); an immediate one reads them from this ctx.
+const mockCtx = {
+  cwd: "/tmp",
+  sessionManager: { getSessionId: () => "parent-session", getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] },
+  getSystemPrompt: () => "parent prompt",
+  isProjectTrusted: () => true,
+  modelRegistry: { find: () => undefined, getAvailable: () => [] },
+  ui: { theme: undefined },
+} as any;
 const mockSession = (messages: Array<{ role: string; content: unknown }> = []) => withStubProjection({
   // What the manager reads for a record's spend: a fresh child starts at zero, and
   // a test moves the totals to simulate what pi appended.
@@ -1037,7 +1045,7 @@ describe("background lifecycle — model-visible surfaces", () => {
     const { pi, lifecycle, busHandlers } = registerExtension({ maxConcurrent: 1 });
     // A sessionId-less ctx short-circuits the scheduler (no filesystem touch)
     // while still binding the RPC handlers.
-    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined } };
+    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
     await lifecycle.get("session_start")({}, bindCtx);
 
     const replyFor = (requestId: string) =>
@@ -1081,7 +1089,7 @@ describe("background lifecycle — model-visible surfaces", () => {
     const bindCtx = {
       ...spawnCtx(tmpDir),
       modelRegistry: fakeModelRegistry([{ provider: "openai-codex", id: "gpt-5.5" }], { authed: ["openai-codex"] }),
-      sessionManager: { getSessionId: () => undefined },
+      sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] },
     };
     await lifecycle.get("session_start")({}, bindCtx);
 
@@ -1107,7 +1115,7 @@ describe("background lifecycle — model-visible surfaces", () => {
 
     const { pi, tools, lifecycle, busHandlers } = registerExtension({ maxConcurrent: 1 });
     const ui = { setStatus: vi.fn(), setWidget: vi.fn(), onTerminalInput: vi.fn(() => vi.fn()) };
-    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined }, ui };
+    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] }, ui };
     await lifecycle.get("session_start")({}, bindCtx);
 
     await tools.get("Agent").execute(
@@ -1167,7 +1175,7 @@ describe("background lifecycle — model-visible surfaces", () => {
     vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
 
     const { pi, tools, lifecycle, busHandlers } = registerExtension({ maxConcurrent: 1 });
-    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined } };
+    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
     await lifecycle.get("session_start")({}, bindCtx);
 
     // An external extension reacts to the started event by stopping that
@@ -1234,7 +1242,7 @@ describe("background lifecycle — model-visible surfaces", () => {
     vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
 
     const { pi, tools, lifecycle } = registerExtension({ maxConcurrent: 1 });
-    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined } };
+    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
     await lifecycle.get("session_start")({}, bindCtx);
 
     await tools.get("Agent").execute(
@@ -1278,7 +1286,7 @@ describe("background lifecycle — model-visible surfaces", () => {
   it("refuses a SendMessage to a queued-then-stopped record that has no session to reopen", async () => {
     vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
     const { tools, lifecycle, busHandlers } = registerExtension({ maxConcurrent: 1 });
-    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined } };
+    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
     await lifecycle.get("session_start")({}, bindCtx);
 
     await tools.get("Agent").execute(
@@ -1554,7 +1562,7 @@ describe("background lifecycle — model-visible surfaces", () => {
     let resolveRun!: (v: any) => void;
     vi.mocked(runAgent).mockImplementation(() => new Promise((r) => { resolveRun = r; }));
     const { tools, lifecycle, busHandlers } = registerExtension();
-    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined } };
+    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
     await lifecycle.get("session_start")({}, bindCtx);
 
     const spawn = await tools.get("Agent").execute(

@@ -161,8 +161,17 @@ describe("nested resume — the transcript keeps streaming (#237)", () => {
       cwd,
       model: undefined,
       modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []), getAll: vi.fn(() => []) },
-      sessionManager: { getSessionId: vi.fn(() => "parent-session"), getHeader: vi.fn(() => null), getEntries: vi.fn(() => []) },
+      sessionManager: {
+        getSessionId: vi.fn(() => "parent-session"),
+        // Read at spawn for a queued nested child (#287).
+        getSessionFile: vi.fn(() => undefined),
+        getSessionDir: vi.fn(() => "/sessions"),
+        getBranch: vi.fn(() => []),
+        getHeader: vi.fn(() => null),
+        getEntries: vi.fn(() => []),
+      },
       getSystemPrompt: vi.fn(() => "parent"),
+      isProjectTrusted: vi.fn(() => true),
     } as unknown as ExtensionContext;
   }
 
