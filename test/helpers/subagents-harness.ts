@@ -127,16 +127,7 @@ export function withStubProjection<
 export function spawnCtx(cwd: string) {
   return {
     cwd,
-    // Every value the manager snapshots at spawn (#287): a queued or deferred start reads them, never the ctx.
-    sessionManager: {
-      getSessionId: vi.fn(() => "parent-session"),
-      getSessionFile: vi.fn(() => undefined as string | undefined),
-      getSessionDir: vi.fn(() => cwd),
-      getBranch: vi.fn(() => []),
-      getHeader: vi.fn(() => null),
-      getEntries: vi.fn(() => []),
-    },
-    // No `ui`: a tool-call ctx in this harness, as before (#287 needs only the session values above).
+    sessionManager: { getSessionId: vi.fn(() => "parent-session"), getHeader: vi.fn(() => null), getEntries: vi.fn(() => []) },
     isProjectTrusted: vi.fn(() => true),
     getSystemPrompt: vi.fn(() => "parent"),
     model: undefined,
