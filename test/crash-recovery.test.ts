@@ -1169,6 +1169,26 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(recordOf("lens")?.pausedBy).toEqual({ parentId: "cap", endedAt: finished, description: "task cap" });
   });
 
+  it("a paused child does not veto the turn of a resumable run in the same batch", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [
+      spawned("top", DEAD_PID),
+      // This paused child already carries two interruptions: the policy would hold it, and it must not hold the batch.
+      spawned("held", DEAD_PID, { parentId: "gone-parent" }),
+      custom("subagents:record", { id: "held", status: "interrupted" }),
+      spawned("held", DEAD_PID, { parentId: "gone-parent", endedBy: "pause" }),
+    ]);
+    writeChildFiles("top", "held");
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(message.content).toContain("Resume top now:");
+    expect(message.content).not.toContain("Resume held");
+  });
+
   it("case 3: says the work is lost when the parent left no record of its end", async () => {
     const file = join(tmpDir, "parent.jsonl");
     // The pause cause is in the ledger; the parent's own record, settle entry included, is gone.
@@ -1255,6 +1275,9 @@ describe("crash recovery — a paused nested child (#298)", () => {
     const [message, options] = made.pi.sendMessage.mock.calls[0];
     // The batch still resumes the run it can (pp), even though gc's own resume waits on its parent (#298 review F1).
     expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(message.content).toContain("Resume pp now:");
+    // gc is never offered: SendMessage refuses a nested child from the main session.
+    expect(message.content).not.toContain('to: "gc"');
     // Not lost: its parent is a record, and that parent is the session told when it next resumes.
     expect(message.content).not.toContain("unreachable");
     expect(recordOf("mid")).toMatchObject({ status: "interrupted" });

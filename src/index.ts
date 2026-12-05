@@ -738,11 +738,12 @@ export default function (pi: ExtensionAPI) {
     // if it carries a normal completion, or if every recovered record and the runs with no transcript allow one.
     const interrupted = records.filter((record) => batch.crash.has(record.id));
     const completed = records.filter((record) => !batch.crash.has(record.id));
-    // A recovered record takes the batch's turn only when this notice can resume it: a top-level run, or a nested child
-    // whose parent is recovered in the same batch (that parent's resume reports it). Reporting a pause, or a child whose
-    // parent is not here, must not switch the turn off for a run that can be resumed (#298).
-    const actionable = (record: AgentRecord) => record.endedBy !== "pause" && (record.parentAgentId === undefined || batch.records.has(record.parentAgentId));
-    const resumes = interrupted.every((record) => batch.crash.get(record.id)?.triggerTurn) && (interrupted.length === 0 || interrupted.some(actionable));
+    // Only a record this notice can actually resume votes on the batch's turn: a top-level run, or a nested child
+    // whose parent this notice names (that parent's resume reports it). A pause, or a child whose parent is not here,
+    // is reported without a turn of its own, and must not switch the turn off for a run that can be resumed (#298).
+    const actionable = (record: AgentRecord) => record.endedBy !== "pause" && (record.parentAgentId === undefined || records.some((named) => named.id === record.parentAgentId));
+    const voting = interrupted.filter(actionable);
+    const resumes = voting.length > 0 ? voting.every((record) => batch.crash.get(record.id)?.triggerTurn) : interrupted.length === 0;
     const triggerTurn = completed.length > 0 || (resumes && (unstarted?.decision.triggerTurn ?? true));
     const sections = [
       ...(interrupted.length > 0 ? [formatInterruptedNotice(interrupted, batch.crash)] : []),
