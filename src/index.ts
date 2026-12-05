@@ -12,7 +12,7 @@
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { type BackgroundWorkPolicy, type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
+import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Model } from "@earendil-works/pi-ai";
 import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getMarkdownTheme, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, Markdown, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
@@ -738,7 +738,12 @@ export default function (pi: ExtensionAPI) {
     // if it carries a normal completion, or if every recovered record and the runs with no transcript allow one.
     const interrupted = records.filter((record) => batch.crash.has(record.id));
     const completed = records.filter((record) => !batch.crash.has(record.id));
-    const triggerTurn = completed.length > 0 || (interrupted.every((record) => batch.crash.get(record.id)?.triggerTurn) && (unstarted?.decision.triggerTurn ?? true));
+    // A recovered record takes the batch's turn only when this notice can resume it: a top-level run, or a nested child
+    // whose parent is recovered in the same batch (that parent's resume reports it). Reporting a pause, or a child whose
+    // parent is not here, must not switch the turn off for a run that can be resumed (#298).
+    const actionable = (record: AgentRecord) => record.endedBy !== "pause" && (record.parentAgentId === undefined || batch.records.has(record.parentAgentId));
+    const resumes = interrupted.every((record) => batch.crash.get(record.id)?.triggerTurn) && (interrupted.length === 0 || interrupted.some(actionable));
+    const triggerTurn = completed.length > 0 || (resumes && (unstarted?.decision.triggerTurn ?? true));
     const sections = [
       ...(interrupted.length > 0 ? [formatInterruptedNotice(interrupted, batch.crash)] : []),
       ...(unstarted ? [formatUnstartedNotice(unstarted)] : []),
@@ -1652,12 +1657,9 @@ export default function (pi: ExtensionAPI) {
     const policy = readPolicy(ctx.cwd);
     // The quit interrupted it once, as it did a run it stopped mid-flight: the same first-interruption decision.
     if (stops.length > 0) openNudgeBatch().unstarted = { stops, decision: crashRecoveryDecision(1, policy) };
-    // The records this one notice resumes: a nested child's route is its parent, so only a parent in this set can
-    // take the child's resume (#298).
-    const batch = new Set(adopted.map((record) => record.id));
     for (const record of adopted) {
       seedRecoveredSelection(record, ctx);
-      scheduleNudge(record, recoveryDecision(record, policy, batch));
+      scheduleNudge(record, crashRecoveryDecision(record.crashCount ?? 1, policy));
       listCrashedChildren(record, options);
     }
     // No tool has run yet in a reopened session, so the surfaces have no UI context: give it here, so the
@@ -1666,16 +1668,6 @@ export default function (pi: ExtensionAPI) {
       fleet.setUICtx(ctx.ui as FleetUICtx);
     }
     fleet.update();
-  }
-
-  /**
-   * The recovery decision for one record. A nested child is resumed only through its parent, so when the parent is not
-   * recovered in the same batch the notice has no resume to offer and must not take a turn: the record is reported for
-   * the user, not woken for (#298). A top-level record keeps the policy's decision, as it always had.
-   */
-  function recoveryDecision(record: AgentRecord, policy: BackgroundWorkPolicy, batch: Set<string>): CrashRecoveryDecision {
-    const decision = crashRecoveryDecision(record.crashCount ?? 1, policy);
-    return record.parentAgentId === undefined || batch.has(record.parentAgentId) ? decision : { ...decision, triggerTurn: false };
   }
 
   /** Lists the nested runs a crashed parent left in its own session file. They are reported when the parent resumes. */

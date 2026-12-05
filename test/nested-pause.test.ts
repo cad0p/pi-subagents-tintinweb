@@ -1,11 +1,12 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AgentSession, type ExtensionContext, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, type ExtensionContext, type SessionEntry, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
 import { consumeResult } from "../src/agent-result-tool.js";
 import { listSubagentWork } from "../src/background-work.js";
+import { replayLedger } from "../src/ledger.js";
 import { createNestedSubagentTools } from "../src/nested-tools.js";
 import { getStatusNote } from "../src/status-note.js";
 import { finishedStatus } from "../src/ui/agent-display.js";
@@ -257,6 +258,18 @@ describe("nested pause — continuing a paused child", () => {
     // Rewritten with the cause, so a crash recovery reports a pause rather than a crash victim.
     const writes = appendEntry.mock.calls.filter(([type, data]) => type === "subagent-spawned" && (data as { id: string }).id === child);
     expect(writes.map(([, data]) => (data as { endedBy?: string }).endedBy)).toEqual([undefined, "pause"]);
+
+    // The real write order, replayed: the parent's settle is written before the child's rewrite, and the recovery
+    // still names the end that paused it (#298 review F2).
+    const entries = appendEntry.mock.calls.map(([customType, data]) => ({ type: "custom", customType, data }) as unknown as SessionEntry);
+    const [paused] = replayLedger(entries, {
+      host: { bootId: undefined, startTime: () => undefined, pidAlive: () => false },
+      isLiveHere: () => false,
+      lastActivity: () => undefined,
+      now: Date.now(),
+    });
+    expect(paused).toMatchObject({ id: child, endedBy: "pause", pausedBy: { parentId: parent } });
+    expect(paused?.pausedBy?.endedAt).toBe(manager.getRecord(parent)!.completedAt);
   });
 
 describe("nested pause — eviction", () => {

@@ -253,6 +253,22 @@ describe("the pause cause (#298)", () => {
     });
   });
 
+  // afterRun pauses the children, then the parent's settle is written; the child's rewrite lands after it.
+  it("the write order of a real pause: the parent's settle first, the rewrite after", () => {
+    const rewrite = custom("subagent-spawned", { ...pausedEntry });
+    const [recovered] = replay([spawn(), parentSettle("completed", 900), rewrite]);
+    expect(recovered).toMatchObject({
+      endedBy: "pause",
+      pausedBy: { parentId: "parent-1", endedAt: 900, description: "orchestrate" },
+    });
+  });
+
+  // A parent that wraps several times ends several times; the child was paused at the first end that caught it running.
+  it("a later end of the parent does not move the pause time", () => {
+    const [recovered] = replay([spawn(), parentSettle("completed", 900), parentSettle("completed", 1200)]);
+    expect(recovered?.pausedBy?.endedAt).toBe(900);
+  });
+
   it("a resume after the parent's end clears the cause: that run died in the crash", () => {
     const [recovered] = replay([spawn(), parentSettle("completed", 900), resume()]);
     expect(recovered?.endedBy).toBeUndefined();
