@@ -599,13 +599,13 @@ export default function (pi: ExtensionAPI) {
     const resumable: string[] = [];
     /** Nested records this notice can only report: nothing here can reach them, and the user decides. */
     const lost: AgentRecord[] = [];
-    // The records recovered by this notice: a nested child whose parent is among them is reached by that parent's
-    // resume, never by a SendMessage of its own, which the tool refuses.
-    const batch = new Set(records.map((record) => record.id));
+    // A nested child whose parent is a live record is reached by that parent's resume, never by a SendMessage of its
+    // own, which the tool refuses. The parent need not be in this batch: a recovered parent lists it when it resumes.
+    const reachable = (record: AgentRecord) => record.parentAgentId !== undefined && manager.getRecord(record.parentAgentId) !== undefined;
     for (const record of interrupted) {
       if (!crash.get(record.id)?.triggerTurn) continue;
       if (audience === "parent" || record.parentAgentId === undefined) resumable.push(record.id);
-      else if (!batch.has(record.parentAgentId)) lost.push(record);
+      else if (!reachable(record)) lost.push(record);
     }
     // The children one parent's end paused, by parent: the end is one event, so it is named once (#298 case 2).
     const pausedByParent = new Map<string, { endedAt?: number; description?: string; records: AgentRecord[] }>();
@@ -615,8 +615,8 @@ export default function (pi: ExtensionAPI) {
         continue;
       }
       const parentId = record.parentAgentId;
-      // Case 1: the parent is recovered here, and its resume carries the paused-children note.
-      if (parentId !== undefined && batch.has(parentId)) continue;
+      // Case 1: the parent is a live record, and its resume carries the paused-children note.
+      if (reachable(record)) continue;
       const end = record.pausedBy;
       if (parentId !== undefined && end) {
         const group = pausedByParent.get(parentId) ?? { endedAt: end.endedAt, description: end.description, records: [] };
@@ -760,11 +760,11 @@ export default function (pi: ExtensionAPI) {
       console.warn(`[pi-subagents] failed to send completion notification for ${records.map((record) => record.id).join(", ")}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       // Delivered even when the send threw: a retry could duplicate the notification, and the
-      // pi-subagents background-work provider must not list the records forever. A nested child whose parent this
-      // same notice resumes is the exception: only that parent can take its report, and it is handed over when the
-      // parent's session reopens (#298). Marking it delivered here would drop the report.
+      // pi-subagents background-work provider must not list the records forever. A nested child whose parent is a
+      // live record is the exception: only that parent can take its report, and it is handed over when the parent's
+      // session reopens (#298). Marking it delivered here would drop the report.
       for (const record of records) {
-        if (record.parentAgentId !== undefined && batch.records.has(record.parentAgentId)) continue;
+        if (record.parentAgentId !== undefined && manager.getRecord(record.parentAgentId)) continue;
         record.resultDelivered = true;
       }
       for (const record of interrupted) manager.ledgerSettle(record);
