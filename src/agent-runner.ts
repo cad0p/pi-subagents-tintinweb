@@ -422,6 +422,8 @@ export interface ParentHandles {
  */
 export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOptions, "inheritContext">): ParentHandles {
   const sessionManager = ctx.sessionManager;
+  // The branch is read only for `inherit_context`, exactly where `buildParentContext` read it before this
+  // moved to spawn time; the session file and its directory are what the child's own session nests under.
   const file = sessionManager.getSessionFile();
   return {
     cwd: ctx.cwd,

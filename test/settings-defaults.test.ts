@@ -95,6 +95,9 @@ describe("resolveChildSettings — pi settings defaults", () => {
       scopedModels: [{ model: testModel("parent", "scoped") }],
       getSystemPrompt: () => "parent prompt",
       isProjectTrusted: () => true,
+      // resolveChildSettings takes the parent's handles here (there is no manager in these tests), so the
+      // session members it reads must exist: an in-memory parent has no file (#287).
+      sessionManager: { getSessionId: () => "parent-session", getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] },
     } as unknown as ExtensionContext;
   }
 

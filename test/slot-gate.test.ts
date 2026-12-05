@@ -20,7 +20,15 @@ setQuietMs(20);
 
 const slot = globalThis as unknown as Record<symbol, unknown>;
 const mockPi = {} as unknown as ExtensionAPI;
-const mockCtx = { cwd: "/tmp", sessionManager: { getSessionId: () => "parent-session" } } as unknown as ExtensionContext;
+// A queued spawn snapshots the parent's values at spawn (#287), so a live ctx here carries them.
+const mockCtx = {
+  cwd: "/tmp",
+  sessionManager: { getSessionId: () => "parent-session", getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] },
+  getSystemPrompt: () => "parent prompt",
+  isProjectTrusted: () => true,
+  modelRegistry: { find: () => undefined, getAvailable: () => [] },
+  ui: { theme: undefined },
+} as unknown as ExtensionContext;
 
 const managers: AgentManager[] = [];
 

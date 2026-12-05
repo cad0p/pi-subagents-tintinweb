@@ -48,7 +48,15 @@ setQuietMs(20);
 type RunResult = Awaited<ReturnType<typeof runAgent>>;
 
 const mockPi = {} as unknown as ExtensionAPI;
-const mockCtx = { cwd: "/tmp", sessionManager: { getSessionId: () => "parent-session" } } as unknown as ExtensionContext;
+// A queued spawn snapshots the parent's values at spawn (#287), so a live ctx here carries them.
+const mockCtx = {
+  cwd: "/tmp",
+  sessionManager: { getSessionId: () => "parent-session", getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] },
+  getSystemPrompt: () => "parent prompt",
+  isProjectTrusted: () => true,
+  modelRegistry: { find: () => undefined, getAvailable: () => [] },
+  ui: { theme: undefined },
+} as unknown as ExtensionContext;
 
 /** A session's cumulative totals, as `getSessionStats()` reports them; tests move them to simulate spend. */
 type FakeStats = { input: number; output: number; cacheWrite: number; cacheRead: number; cost: number };

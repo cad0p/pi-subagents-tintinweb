@@ -959,10 +959,10 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     });
     await manager.getRecord(id)!.promise;
 
-    // No ctx reaches the run: it is built from the snapshot spawn() took, so a queued start cannot read a
-    // parent session that may since have been retired (#287).
+    // An immediate spawn still runs on the caller's live ctx, exactly as before; only a QUEUED spawn carries
+    // the snapshot instead (#287).
     expect(runAgent).toHaveBeenCalledWith(
-      undefined, "general-purpose", "test",
+      mockCtx, "general-purpose", "test",
       expect.objectContaining({ cwd: "/", configCwd: "/tmp" }),
     );
   });
@@ -1017,7 +1017,7 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     // Worktree wins for the working dir — at workPath, so subdirectory scoping
     // survives isolation. Config still anchored to the parent.
     expect(runAgent).toHaveBeenCalledWith(
-      undefined, "general-purpose", "test",
+      mockCtx, "general-purpose", "test",
       expect.objectContaining({ cwd: "/wt/copy/packages/api", configCwd: "/tmp" }),
     );
     // parentCwd is the base a relative `session_dir` resolves from in the

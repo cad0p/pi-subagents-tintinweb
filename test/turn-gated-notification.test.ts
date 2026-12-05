@@ -69,8 +69,14 @@ function ctx() {
     cwd: "/tmp",
     model: undefined,
     modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
-    sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
+    sessionManager: {
+      getSessionId: vi.fn(() => "s1"),
+      getSessionFile: vi.fn(() => undefined),
+      getSessionDir: vi.fn(() => "/sessions"),
+      getBranch: vi.fn(() => []),
+    },
     getSystemPrompt: vi.fn(() => "parent"),
+    isProjectTrusted: vi.fn(() => true),
   } as any;
 }
 
@@ -1176,8 +1182,9 @@ describe("agents command terminal surfaces", () => {
       cwd: "/tmp",
       model: undefined,
       modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
-      sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
+      sessionManager: { getSessionId: vi.fn(() => "s1"), getSessionFile: vi.fn(() => undefined), getSessionDir: vi.fn(() => "/sessions"), getBranch: vi.fn(() => []) },
       getSystemPrompt: vi.fn(() => "parent"),
+      isProjectTrusted: vi.fn(() => true),
     } as any;
     return { c, notifications, selects };
   }
