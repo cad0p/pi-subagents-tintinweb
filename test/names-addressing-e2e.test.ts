@@ -5,9 +5,7 @@
  * reaches the child's pi session file and the roster, and a second spawn under
  * the same name is refused with the holder named.
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { type Context, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentCall, assistantText, type PrintModeRun, runPrintMode } from "./helpers/print-mode-runner.js";
@@ -20,11 +18,9 @@ const toolResults = (ctx: Context, name: string) =>
 
 describe("names and addressing (faux provider, real sessions)", () => {
   let run: PrintModeRun | undefined;
-  const dirs: string[] = [];
   afterEach(async () => {
     await run?.dispose();
     run = undefined;
-    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
   it("names the child's session, lists it in the roster and refuses a second holder", async () => {
