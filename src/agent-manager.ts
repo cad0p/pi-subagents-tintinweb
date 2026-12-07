@@ -495,7 +495,7 @@ export class AgentManager {
   private lives = new Map<string, Life>();
   /**
    * Records with a wake in flight: sent, and no run has started yet. `decide` treats them as busy. The value is the
-   * user input the wake carries, named in the result if the record finishes before the wake is observed.
+   * raw text a held batch carries, named in the result if the record finishes before that batch is observed.
    */
   private waking = new Map<string, string | undefined>();
   /** Nested results queued per parent. `flushNested` sends a parent's batch when its window closes or its decide runs. */
@@ -1097,8 +1097,8 @@ export class AgentManager {
   }
 
   /**
-   * The heads-up wake. Skipped once the lifecycle is over, hard-stopped, already forced, or while an input wake is in
-   * flight (the hard stop backstops that case). The wake counts as pending until observed; its observation forces the
+   * The heads-up wake. Skipped once the lifecycle is over, hard-stopped, already forced, or while a held-input wake is
+   * in flight (the hard stop backstops that case). The wake counts as pending until observed; its observation forces the
    * settle at the next finish (`capForced`).
    */
   private headsUp(record: AgentRecord, life: Life): void {
@@ -1311,10 +1311,10 @@ export class AgentManager {
   /**
    * Starts a run, or steers the running one, with a custom message the fork owns. The record counts as busy from the
    * send until the message's `message_start` is observed on the session, or until the send throws. `delivered` runs at
-   * the observation; `failed` runs when the send throws. An `input` wake carries user input, so a finish that drops it
-   * names it. The batch id is random, not a counter: a reloaded activation shares the session with the previous activation's
-   * subscriptions, and a counter restarted at 1 would let a stale listener match the new wake, splice itself out during the
-   * session's emit, and skip the new listener.
+   * the observation; `failed` runs when the send throws. The waking slot the send takes names no text of its own: a
+   * finish names only what a held batch recorded there. The batch id is random, not a counter: a reloaded activation
+   * shares the session with the previous activation's subscriptions, and a counter restarted at 1 would let a stale
+   * listener match the new wake, splice itself out during the session's emit, and skip the new listener.
    */
   private wake(
     record: AgentRecord,
@@ -1323,8 +1323,6 @@ export class AgentManager {
     {
       delivered,
       failed,
-      input = false,
-      label,
       from,
       track = true,
       customType = WAKE_TYPE,
@@ -1333,9 +1331,6 @@ export class AgentManager {
     }: {
       delivered?: () => void;
       failed?: () => void;
-      input?: boolean;
-      /** The raw text of an input wake, for the loss report: content may be a frame the sender should not read back. */
-      label?: string;
       /** The sender of a framed held input: its details name it, and the custom type is the agent message's. */
       from?: string;
       /**
@@ -1348,7 +1343,7 @@ export class AgentManager {
       batch?: string;
     } = {},
   ): void {
-    if (track) this.waking.set(record.id, input ? (label ?? content) : undefined);
+    if (track) this.waking.set(record.id, undefined);
     let observed = false;
     const off = session.subscribe((event) => {
       if (observed || event.type !== "message_start" || event.message.role !== "custom") return;
