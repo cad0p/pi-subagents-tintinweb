@@ -38,6 +38,7 @@ All notable changes to this project will be documented in this file.
 - *(spawn)* Unpinned agent fields resolve pi settings defaults (closes #268) ([#271](https://github.com/cad0p/pi-subagents-tintinweb/pull/271))
 - *(model)* Resolve model pins like pi --model (closes #277, closes #279) ([#282](https://github.com/cad0p/pi-subagents-tintinweb/pull/282))
 - *(rpc)* Spawn replies carry warnings (closes #294) ([#295](https://github.com/cad0p/pi-subagents-tintinweb/pull/295))
+- *(sendmessage)* A message from another agent arrives framed with its sender (closes #301) ([#307](https://github.com/cad0p/pi-subagents-tintinweb/pull/307))
 
 ### 🐛 Bug Fixes
 
