@@ -196,12 +196,22 @@ describe("toolDescriptionMode", () => {
     expect(tool.description).toBe(
       "Send a message to a subagent by its ID. A running agent takes it as a steer: it is injected into the " +
       "conversation after the current tool execution. A finished agent is resumed with it and keeps its full context. " +
+      "The message is attributed to the sender, not to the user. " +
       "An id may be given as any unique prefix of at least 4 characters, case-insensitive.",
     );
     expect(tool.promptSnippet).toBe("Send a message to a subagent (resumes it if it has finished)");
     expect(tool.parameters.properties.to.description).toBe(
       "The agent ID to message (running, queued, or finished), or any unique prefix of at least 4 characters, case-insensitive.",
     );
+  });
+
+  it("the SendMessage message contract no longer claims a user turn, in either description mode", () => {
+    for (const mode of [undefined, "compact"] as const) {
+      const tools = setup(mode === undefined ? undefined : { toolDescriptionMode: mode });
+      const message = tools.get("SendMessage").parameters.properties.message.description;
+      expect(message).toBe("The message to send. The agent receives it framed as a message from you (main), not as the user's.");
+      expect(message).not.toContain("appears as a user message");
+    }
   });
 
   it("SendMessage replaces steer_subagent and the Agent tool has no resume parameter", () => {

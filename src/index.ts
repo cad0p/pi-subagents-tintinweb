@@ -17,7 +17,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getMarkdownTheme, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, Markdown, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
-import { ambiguousAgentIdText } from "./agent-id.js";
+import { ambiguousAgentIdText, shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { agentAmbiguousResponse, agentNotFoundResponse, agentReportResponse, consumeResult, ownedResolution } from "./agent-result-tool.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
@@ -34,6 +34,7 @@ import { publishImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, ownEntries, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
+import { MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
@@ -1341,7 +1342,7 @@ export default function (pi: ExtensionAPI) {
             if (!manager.pausedChildrenNotice(record.id)) cancelNudge(record.id);
             return true;
           },
-          steer: (id, message) => manager.steer(id, message),
+          steer: (id, message, options) => manager.steer(id, message, options),
         },
       });
       // Broadcast readiness so extensions loaded alongside us can discover us.
@@ -2494,6 +2495,7 @@ Terse command-style prompts produce shallow, generic work.
     description:
       "Send a message to a subagent by its ID. A running agent takes it as a steer: it is injected into the " +
       "conversation after the current tool execution. A finished agent is resumed with it and keeps its full context. " +
+      "The message is attributed to the sender, not to the user. " +
       "An id may be given as any unique prefix of at least 4 characters, case-insensitive.",
     promptSnippet: "Send a message to a subagent (resumes it if it has finished)",
     parameters: Type.Object({
@@ -2501,7 +2503,7 @@ Terse command-style prompts produce shallow, generic work.
         description: "The agent ID to message (running, queued, or finished), or any unique prefix of at least 4 characters, case-insensitive.",
       }),
       message: Type.String({
-        description: "The message to send. It appears as a user message in the agent's conversation.",
+        description: "The message to send. The agent receives it framed as a message from you (main), not as the user's.",
       }),
     }),
 
@@ -2589,14 +2591,14 @@ Terse command-style prompts produce shallow, generic work.
       }
       if (adopting.length > 1) {
         return sendResult(
-          `Agent id "${params.to}" matches ${adopting.length} agents handing over after a reload: ${adopting.map((id) => id.slice(0, 8)).join(", ")}. Use more characters.`,
+          `Agent id "${params.to}" matches ${adopting.length} agents handing over after a reload: ${adopting.map(shortAgentId).join(", ")}. Use more characters.`,
           "not-found",
         );
       }
       // An adopting id has no record to name yet; the resolved adopting id is the key its parked input answers to.
       const targetId = record?.id ?? adopting[0] ?? params.to;
       const { state: sendState, callbacks: sendCallbacks } = createActivityTracker(() => targetId, record?.effectiveMaxTurns);
-      const outcome = await manager.steer(targetId, params.message, sendCallbacks);
+      const outcome = await manager.steer(targetId, params.message, { from: MAIN_SENDER, callbacks: sendCallbacks });
       if (outcome === false) return sendResult(deliveryText(targetId, false, manager.refusalOf(targetId)), "failed");
       const current = manager.getRecord(targetId);
       // A resumed run already has its session: seed the row's activity, as the Agent resume path did.

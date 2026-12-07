@@ -182,7 +182,10 @@ describe("nested pause — a parent's end pauses its children", () => {
 describe("nested pause — continuing a paused child", () => {
   it("the nested SendMessage tool continues a paused child, then steers the resumed run", async () => {
     const { child } = await parentAndChild();
-    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    const resumed = mockSession();
+    const sendCustomMessage = vi.fn(() => Promise.resolve());
+    Object.assign(resumed, { sendCustomMessage });
+    vi.mocked(createChildSession).mockResolvedValueOnce(resumed);
     // The resumed run stays live, so the second call is a steer of a running run.
     vi.mocked(resumeAgent).mockImplementation(() => new Promise(() => {}) as never);
     const tools = createNestedSubagentTools({
@@ -201,9 +204,20 @@ describe("nested pause — continuing a paused child", () => {
     expect(manager.getRecord(child)!.status).toBe("running");
     expect(manager.getRecord(child)!.endedBy).toBeUndefined();
 
+    const ownerId = manager.getRecord(child)!.parentAgentId!.slice(0, 8);
     const second = await send.execute("call-2", { to: child, message: "more" });
     expect(second.content[0].text).toContain("Message sent");
-    expect(manager.getRecord(child)!.session!.prompt).toHaveBeenCalledWith("more", expect.anything());
+    // The nested twin's own owner is the sender, and the message is a custom frame, never the owner's turn.
+    expect(sendCustomMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customType: "pi-subagents-message",
+        content: `<cross-session-message from="${ownerId}">\nmore\n</cross-session-message>`,
+        display: true,
+        details: { from: ownerId, batch: expect.any(String) },
+      }),
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+    expect(manager.getRecord(child)!.session!.prompt).not.toHaveBeenCalled();
   });
 
   it("pulling a paused child's result marks it consumed but not delivered", async () => {

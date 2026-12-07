@@ -21,8 +21,8 @@
 import type { Model } from "@earendil-works/pi-ai";
 import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { type AgentResolution, ambiguousAgentIdText } from "./agent-id.js";
-import { type ResumeCallbacks } from "./agent-manager.js";
+import { type AgentResolution, ambiguousAgentIdText, shortAgentId } from "./agent-id.js";
+import type { DeliverOptions } from "./agent-manager.js";
 import { agentAmbiguousResponse, agentNotFoundResponse, agentReportResponse, alreadyDeliveredResponse, consumeResult, ownedResolution } from "./agent-result-tool.js";
 import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn, isValidTypeIn, resolveTypeIn } from "./agent-types.js";
 import { saveCheckpoint } from "./checkpoint.js";
@@ -70,7 +70,7 @@ export interface NestedSpawnOptions {
 /** The manager surface nested tools need. Structural so tests can fake it. */
 export interface NestedAgentManager {
   spawn(pi: ExtensionAPI, ctx: ExtensionContext, type: string, prompt: string, options: NestedSpawnOptions): string;
-  deliver(id: string, text: string, callbacks?: ResumeCallbacks): Promise<DeliverOutcome>;
+  deliver(id: string, text: string, options?: DeliverOptions): Promise<DeliverOutcome>;
   /** Why the last delivery to a record was refused, when it was. */
   refusalOf(id: string): string | undefined;
   /** pi's "Could not restore model …" from the record's last reopen, once (#264). */
@@ -336,12 +336,12 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     label: "Send Message",
     description:
       "Send a message to a nested agent owned by this parent. A running agent takes it as a steer; " +
-      "a finished agent is resumed with it. Use the agent's ID as `to`; " +
-      "an id may be given as any unique prefix of at least 4 characters, case-insensitive.",
+      "a finished agent is resumed with it. The message is attributed to you, the sending agent, not to the user. " +
+      "Use the agent's ID as `to`; an id may be given as any unique prefix of at least 4 characters, case-insensitive.",
     promptSnippet: "Send a message to a nested subagent (resumes it if it has finished)",
     parameters: Type.Object({
       to: Type.String({ description: "The nested agent ID to message, or any unique prefix of at least 4 characters, case-insensitive." }),
-      message: Type.String({ description: "The message to send." }),
+      message: Type.String({ description: "The message to send. The agent receives it framed as a message from you (this agent's id), not as the user's." }),
     }),
     execute: async (_toolCallId, params) => {
       const resolved = ownedResolution(context.manager.resolveRecord(params.to), context.parentAgentId);
@@ -352,7 +352,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       if (!record) {
         return textResult(`Nested agent not found or not owned by this parent: "${params.to}".`, true);
       }
-      const outcome = await context.manager.deliver(record.id, params.message);
+      const outcome = await context.manager.deliver(record.id, params.message, { from: shortAgentId(context.parentAgentId) });
       // pi's restore warning for the reopen this delivery made, read once (#264).
       const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash"
         ? context.manager.modelFallbackOf(record.id)

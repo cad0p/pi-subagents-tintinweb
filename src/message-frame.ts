@@ -1,0 +1,43 @@
+/**
+ * message-frame.ts — the one shape an agent-to-agent message carries.
+ *
+ * A message another agent sends is not the owner's text: it reaches the
+ * recipient as a custom message whose content is a <cross-session-message>
+ * frame naming the sender, Claude Code's shape. The frame is the content
+ * itself, not only metadata: pi renders a custom message to the model as a
+ * user-role block of that content, and the session file keeps the frame as
+ * written. The module imports nothing from the manager so a cross-process
+ * delivery (#306) can reuse it verbatim.
+ */
+
+import { safeTruncate, toSingleLine } from "./text-safety.js";
+
+/** Custom message type of a framed message between agents. */
+export const AGENT_MESSAGE_TYPE = "pi-subagents-message";
+
+/** The sender value of the main session: the one session whose id no tool prints. */
+export const MAIN_SENDER = "main";
+
+/** Longest sender value the frame attribute carries. */
+const MAX_FROM = 64;
+
+/** Every character a sender value may not keep. */
+const DISALLOWED_FROM_CHARS = /[^A-Za-z0-9_-]/gu;
+
+/** An opening or closing frame tag in a body, which must not form a tag of its own. */
+const FRAME_TAG = /<\/?cross-session-message/gi;
+
+/**
+ * Render one agent message: the sender in an attribute, the body untouched
+ * between one newline on each side. The sender is reduced to
+ * `[A-Za-z0-9_-]{1,64}` so a quote, a newline or a control byte can neither
+ * close the attribute nor forge a second one; a value that reduces to nothing
+ * reads `unknown` rather than an empty attribute. A body that contains the
+ * frame's own tag has its `<` escaped, so it cannot open or close a frame.
+ */
+export function crossSessionFrame(from: string, text: string): string {
+  const normalised = safeTruncate(toSingleLine(from).replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
+  const value = normalised.length > 0 ? normalised : "unknown";
+  const body = text.replace(FRAME_TAG, (tag) => `&lt;${tag.slice(1)}`);
+  return `<cross-session-message from="${value}">\n${body}\n</cross-session-message>`;
+}

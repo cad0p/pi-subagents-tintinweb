@@ -215,7 +215,7 @@ describe("nested SendMessage", () => {
 
     expect(result.isError).toBe(false);
     // No usage callback: the manager reads its own records' sessions and folds each delta itself.
-    expect(manager.deliver).toHaveBeenCalledWith(A_ID, "go on");
+    expect(manager.deliver).toHaveBeenCalledWith(A_ID, "go on", { from: "parent-1" });
   });
 });
 
@@ -336,7 +336,7 @@ describe("main tools", () => {
     );
 
     expect((sent as { isError?: boolean }).isError).toBe(false);
-    expect(manager.getRecord(id)?.pendingSteers).toEqual(["go on"]);
+    expect(manager.getRecord(id)?.pendingSteers).toEqual([{ text: "go on", from: "main" }]);
   });
 
   /** The live root's manager, the way a nested child reaches it. */

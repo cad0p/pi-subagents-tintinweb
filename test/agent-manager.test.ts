@@ -1322,6 +1322,7 @@ const liveSession = () => {
     prompt: vi.fn(() => Promise.resolve()),
     steer: vi.fn(() => Promise.resolve()),
     sendCustomMessage: vi.fn(() => Promise.resolve()),
+    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, steer: vi.fn() },
   };
 };
 
@@ -1352,25 +1353,57 @@ describe("AgentManager — deliver()", () => {
   let manager: AgentManager;
   afterEach(() => manager?.dispose());
 
+  /** A nested child the parent's end paused: the resume's paused-children note points at it by id. */
+  const addPausedChild = (parentId: string): AgentRecord => {
+    const child = {
+      id: "paused-1",
+      type: "X",
+      description: "lens",
+      status: "stopped",
+      endedBy: "pause",
+      parentAgentId: parentId,
+      toolUses: 0,
+      startedAt: 1,
+      lifetimeUsage: { input: 0, output: 0, cacheWrite: 0 },
+      compactionCount: 0,
+    } as AgentRecord;
+    internals(manager).agents.set(child.id, child);
+    return child;
+  };
+
   it("returns false for an unknown id", async () => {
     manager = new AgentManager();
     expect(await manager.deliver("nope", "hi")).toBe(false);
   });
 
-  it("delivers to a live session as a steer, without awaiting the prompt", async () => {
+  it("delivers an agent's message as a framed custom steer, without awaiting it", async () => {
     manager = new AgentManager();
-    const prompt = vi.fn(() => Promise.resolve());
-    let captured: ((s: any) => void) | undefined;
-    vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) => {
-      captured = (opts as any)?.onSessionCreated;
-      return new Promise(() => {});
-    });
-    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "r" });
-    // Simulate the session becoming ready.
-    captured?.({ prompt, dispose: vi.fn(), sessionManager: { getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } });
+    const session = liveSession();
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
+
+    expect(await manager.deliver(id, "go left", { from: "main" })).toBe("delivered");
+    expect(session.prompt).not.toHaveBeenCalled();
+    expect(session.sendCustomMessage).toHaveBeenCalledWith(
+      {
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="main">\ngo left\n</cross-session-message>',
+        display: true,
+        details: { from: "main", batch: expect.any(String) },
+      },
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+  });
+
+  it("keeps the owner's own text a plain prompt, with no custom message", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
 
     expect(await manager.deliver(id, "go left")).toBe("delivered");
-    expect(prompt).toHaveBeenCalledWith("go left", expect.objectContaining({ streamingBehavior: "steer" }));
+    expect(session.prompt).toHaveBeenCalledWith("go left", expect.objectContaining({ streamingBehavior: "steer" }));
+    expect(session.sendCustomMessage).not.toHaveBeenCalled();
   });
 
   it("queues onto pendingSteers when the session isn't ready yet", async () => {
@@ -1382,7 +1415,7 @@ describe("AgentManager — deliver()", () => {
 
     expect(await manager.deliver(id, "first")).toBe("queued");
     expect(await manager.deliver(id, "second")).toBe("queued");
-    expect(record.pendingSteers).toEqual(["first", "second"]);
+    expect(record.pendingSteers).toEqual([{ text: "first" }, { text: "second" }]);
   });
 
   it("keeps a record busy until pi reports a steer's disposition, even when the prompt resolves first", async () => {
@@ -1403,6 +1436,36 @@ describe("AgentManager — deliver()", () => {
     report?.();
     await manager.getRecord(id)?.promise;
     expect(manager.getRecord(id)?.preflight).toBe(0);
+  });
+
+  it("keeps a record busy until the custom steer's message_start is observed", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    session.sendCustomMessage = vi.fn(() => new Promise<void>(() => {}));
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
+    expect(await manager.deliver(id, "go", { from: "main" })).toBe("delivered");
+    const record = manager.getRecord(id)!;
+    expect(record.preflight).toBe(1);
+    settleRun(manager, id);
+    await new Promise((done) => setTimeout(done, 60));
+    expect(internals(manager).lives.has(id)).toBe(true);
+    observeLastCustom(session);
+    await record.promise;
+    expect(record.preflight).toBe(0);
+  });
+
+  it("releases a custom steer's preflight at the send's own resolution on a streaming session", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    session.isStreaming = true;
+    session.agent.state.isStreaming = true;
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
+    expect(await manager.deliver(id, "go", { from: "main" })).toBe("delivered");
+    await vi.waitFor(() => expect(manager.getRecord(id)?.preflight).toBe(0));
+    // The send's resolution is the release; no message_start was emitted.
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
   });
 
   it("stops counting a steer whose preflight never reports, after a bound, and lets the record settle", async () => {
@@ -1439,7 +1502,18 @@ describe("AgentManager — deliver()", () => {
     const id = spawnHosted(manager, session);
     await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
     expect(await manager.deliver(id, "again")).toBe("delivered");
-    await vi.waitFor(() => expect(manager.getRecord(id)?.held).toEqual(["again"]));
+    await vi.waitFor(() => expect(manager.getRecord(id)?.held).toEqual([{ text: "again", from: undefined }]));
+    expect(manager.getRecord(id)?.preflight).toBe(0);
+  });
+
+  it("parks a rejected custom steer in held with its sender", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    session.sendCustomMessage = vi.fn(() => Promise.reject(new Error("Agent is already processing")));
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
+    expect(await manager.deliver(id, "again", { from: "main" })).toBe("delivered");
+    await vi.waitFor(() => expect(manager.getRecord(id)?.held).toEqual([{ text: "again", from: "main" }]));
     expect(manager.getRecord(id)?.preflight).toBe(0);
   });
 
@@ -1468,23 +1542,69 @@ describe("AgentManager — deliver()", () => {
     expect(record.result).toBe("again done");
   });
 
-  it("parks input during a teardown and resumes the parked text as one resume when it ends", async () => {
+  it("a resumed agent reads the frame first, then the paused note, then the interruption notice", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    const record = manager.getRecord(id)!;
+    await record.promise;
+    addPausedChild(id);
+    record.status = "interrupted";
+    vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "again" });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    expect(await manager.deliver(id, "more", { from: "main" })).toBe("resumedAfterCrash");
+    const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as string;
+    expect(prompt.startsWith('<cross-session-message from="main">\nmore\n</cross-session-message>')).toBe(true);
+    const pausedAt = prompt.indexOf("Your nested child was paused when your run ended");
+    const noticeAt = prompt.indexOf("You were interrupted by a crash.");
+    expect(pausedAt).toBeGreaterThan(0);
+    expect(noticeAt).toBeGreaterThan(pausedAt);
+    expect(prompt.endsWith("check state before continuing.")).toBe(true);
+  });
+
+  it("an owner's resume keeps the paused note first and the text inside the interruption note", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    const record = manager.getRecord(id)!;
+    await record.promise;
+    addPausedChild(id);
+    record.status = "interrupted";
+    vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "again" });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    expect(await manager.deliver(id, "more")).toBe("resumedAfterCrash");
+    const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as string;
+    expect(prompt.startsWith("Your nested child was paused when your run ended")).toBe(true);
+    expect(prompt.indexOf("You were interrupted by a crash.")).toBeGreaterThan(0);
+    expect(prompt.endsWith("\n\nmore")).toBe(true);
+    expect(prompt).not.toContain("cross-session-message");
+  });
+
+  it("delivers input parked during a teardown one item at a time, each with its sender", async () => {
     manager = new AgentManager();
     resolvedRun();
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
     const record = manager.getRecord(id)!;
     await record.promise;
     vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "after teardown" });
-    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    const child = { ...mockSession(), prompt: vi.fn(() => Promise.resolve()) };
+    vi.mocked(createChildSession).mockResolvedValueOnce(child);
     record.transition = "teardown";
 
-    expect(await manager.deliver(id, "first")).toBe("held");
+    expect(await manager.deliver(id, "first", { from: "main" })).toBe("held");
     expect(await manager.deliver(id, "second")).toBe("held");
-    expect(record.pendingInput).toEqual(["first", "second"]);
+    expect(record.pendingInput).toEqual([{ text: "first", from: "main" }, { text: "second" }]);
     expect(resumeAgent).not.toHaveBeenCalled();
 
     (manager as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
-    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledWith(expect.anything(), "first\n\nsecond", expect.anything()));
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(resumeAgent).mock.calls[0][1]).toMatch(
+      /^<cross-session-message from="main">\nfirst\n<\/cross-session-message>$/,
+    );
+    // The owner's item never lands in a user turn wrapped in the agent's frame.
+    await vi.waitFor(() => expect(child.prompt).toHaveBeenCalledWith("second", expect.objectContaining({ streamingBehavior: "steer" })));
   });
 
   it("refuses input for a child its owner aborted", async () => {
@@ -1597,7 +1717,7 @@ describe("AgentManager — deliver()", () => {
     const refused = manager.deliver(id, "first");
     await vi.waitFor(() => expect(record.transition).toBe("teardown"));
     expect(await manager.deliver(id, "late")).toBe("held");
-    expect(record.pendingInput).toEqual(["late"]);
+    expect(record.pendingInput).toEqual([{ text: "late" }]);
     expect(await refused).toBe(false);
     expect(resumeAgent).not.toHaveBeenCalled();
 
@@ -1683,19 +1803,26 @@ describe("AgentManager — deliver()", () => {
     expect(a).toBe(b);
   });
 
-  it("two concurrent messages to a finished agent: one resumes it, the other steers the resumed run", async () => {
+  it("two concurrent messages to a finished agent: one resumes it framed, the other steers the resumed run framed", async () => {
     manager = new AgentManager();
     resolvedRun();
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
     await manager.getRecord(id)!.promise;
-    const child = { ...mockSession(), prompt: vi.fn(() => Promise.resolve()) };
+    const child = { ...mockSession(), prompt: vi.fn(() => Promise.resolve()), sendCustomMessage: vi.fn(() => Promise.resolve()) };
     vi.mocked(createChildSession).mockClear().mockResolvedValue(child);
     vi.mocked(resumeAgent).mockClear().mockImplementation(() => new Promise(() => {}));
-    const outcomes = await Promise.all([manager.deliver(id, "one"), manager.deliver(id, "two")]);
+    const outcomes = await Promise.all([
+      manager.deliver(id, "one", { from: "main" }),
+      manager.deliver(id, "two", { from: "main" }),
+    ]);
     expect([...outcomes].sort()).toEqual(["delivered", "resumed"]);
     expect(createChildSession).toHaveBeenCalledTimes(1);
     expect(resumeAgent).toHaveBeenCalledTimes(1);
-    expect(child.prompt).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ streamingBehavior: "steer" }));
+    expect(child.prompt).not.toHaveBeenCalled();
+    const resumedPrompt = vi.mocked(resumeAgent).mock.calls[0][1] as string;
+    const steered = child.sendCustomMessage.mock.calls[0][0] as { content: string };
+    const framed = (text: string) => `<cross-session-message from="main">\n${text}\n</cross-session-message>`;
+    expect(new Set([resumedPrompt, steered.content])).toEqual(new Set([framed("one"), framed("two")]));
   });
 
   it("logs parked input whose flush is refused", async () => {
@@ -1747,19 +1874,28 @@ describe("AgentManager — deliver()", () => {
     const record = { id: "old-1", status: "running" } as unknown as AgentRecord;
     manager.setDrainingPools([{ runningCount: () => 1, abortAll: () => 0, dispose: () => {}, ownAgents: () => [record], deliver }]);
 
-    expect(await manager.deliver("old-1", "note")).toBe("delivered");
-    expect(deliver).toHaveBeenCalledWith("old-1", "note");
+    expect(await manager.deliver("old-1", "note", { from: "main" })).toBe("delivered");
+    expect(deliver).toHaveBeenCalledWith("old-1", "note", { from: "main" });
   });
 
-  it("a B1-shaped pool without deliver takes a steer only into a running session", async () => {
+  it("a B1-shaped pool without deliver takes a framed custom message into a running session", async () => {
     manager = new AgentManager();
     const steer = vi.fn(() => Promise.resolve());
-    const running = { id: "old-1", status: "running", session: { steer } } as unknown as AgentRecord;
+    const agentSteer = vi.fn();
+    const running = { id: "old-1", status: "running", session: { steer, agent: { steer: agentSteer } } } as unknown as AgentRecord;
     const finished = { id: "old-2", status: "completed" } as unknown as AgentRecord;
     manager.setDrainingPools([{ runningCount: () => 1, abortAll: () => 0, dispose: () => {}, ownAgents: () => [running, finished] }]);
 
     expect(await manager.deliver("old-1", "note")).toBe("delivered");
     expect(steer).toHaveBeenCalledWith("note");
+    expect(await manager.deliver("old-1", "framed", { from: "main" })).toBe("delivered");
+    expect(agentSteer).toHaveBeenCalledWith(expect.objectContaining({
+      role: "custom",
+      customType: "pi-subagents-message",
+      content: '<cross-session-message from="main">\nframed\n</cross-session-message>',
+      display: true,
+      details: { from: "main", batch: expect.any(String) },
+    }));
     expect(await manager.deliver("old-2", "late")).toBe(false);
   });
 });
@@ -1781,9 +1917,17 @@ describe("AgentManager — finish waits for idle and pending work", () => {
       return new Promise(() => {});
     });
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "r" });
-    expect(await manager.deliver(id, "first")).toBe("queued");
+    expect(await manager.deliver(id, "first", { from: "main" })).toBe("queued");
+    expect(await manager.deliver(id, "second")).toBe("queued");
+    expect(manager.getRecord(id)?.pendingSteers).toEqual([{ text: "first", from: "main" }, { text: "second" }]);
     host?.();
-    expect(session.steer).toHaveBeenCalledWith("first");
+    // An agent's queued message stays a custom message through the bind; the owner's stays a plain steer.
+    expect(session.agent.steer).toHaveBeenCalledWith(expect.objectContaining({
+      role: "custom",
+      content: '<cross-session-message from="main">\nfirst\n</cross-session-message>',
+      details: { from: "main", batch: expect.any(String) },
+    }));
+    expect(session.steer).toHaveBeenCalledWith("second");
   });
 
   it("wakes a settled session that holds parked input instead of finishing it", async () => {
@@ -1792,12 +1936,12 @@ describe("AgentManager — finish waits for idle and pending work", () => {
     const id = spawnHosted(manager, session);
     await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
     const record = manager.getRecord(id) as AgentRecord;
-    record.held = ["late note"];
+    record.held = [{ text: "late note", from: "main" }];
     settleRun(manager, id);
-    expect(session.sendCustomMessage).toHaveBeenCalledWith(expect.objectContaining({ content: "late note" }), {
-      triggerTurn: true,
-      deliverAs: "steer",
-    });
+    expect(session.sendCustomMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ content: '<cross-session-message from="main">\nlate note\n</cross-session-message>' }),
+      { triggerTurn: true, deliverAs: "steer" },
+    );
     expect(record.held).toBeUndefined();
     expect(internals(manager).lives.has(id)).toBe(true);
   });
@@ -1822,11 +1966,13 @@ describe("AgentManager — finish waits for idle and pending work", () => {
     const id = spawnHosted(manager, session);
     await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
     const record = manager.getRecord(id) as AgentRecord;
-    record.held = ["parked"];
+    record.held = [{ text: "parked", from: "main" }];
     record.status = "stopped";
     settleRun(manager, id);
     const text = await record.promise;
+    // The loss report names the text the sender wrote, never the frame the child would have read.
     expect(text).toContain('Input not delivered because the agent finished first: "parked", "queued steer", "queued follow-up".');
+    expect(text).not.toContain("cross-session-message");
     expect(record.result).toBe(text);
     expect(session.clearQueue).toHaveBeenCalledTimes(1);
   });
@@ -1968,7 +2114,7 @@ describe("AgentManager — finish after a wake steer the aborted run never drain
 
   it("names held input whose wake the aborted loop never drained", async () => {
     const { id, record, endLoop } = await streamingRun();
-    record.held = ["also run the linter"];
+    record.held = [{ text: "also run the linter" }];
     endLoop();
     await vi.waitFor(() => expect(internals(manager).waking.has(id)).toBe(true));
     manager.abort(id);

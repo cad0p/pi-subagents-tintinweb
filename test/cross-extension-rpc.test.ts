@@ -288,7 +288,7 @@ describe("cross-extension RPC", () => {
       events.emit("subagents:rpc:steer", { requestId: "req-sg1", agentId: "agent-42", message: "go on" });
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
-      expect(manager.steer).toHaveBeenCalledWith("agent-42", "go on");
+      expect(manager.steer).toHaveBeenCalledWith("agent-42", "go on", { from: "main" });
       expect(reply).toHaveBeenCalledWith({ success: true });
     });
 
@@ -303,7 +303,7 @@ describe("cross-extension RPC", () => {
       events.emit("subagents:rpc:steer", { requestId: "req-sg3", agentId: "agent-4", message: "go on" });
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
-      expect(manager.steer).toHaveBeenCalledWith("agent-42-full", "go on");
+      expect(manager.steer).toHaveBeenCalledWith("agent-42-full", "go on", { from: "main" });
       expect(reply).toHaveBeenCalledWith({ success: true });
     });
 

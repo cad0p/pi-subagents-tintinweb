@@ -403,7 +403,7 @@ describe("crash recovery — startup report", () => {
     expect(sent.content[0].text).not.toContain("crash");
     await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
     const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as string;
-    expect(prompt).toMatch(/^You were stopped when pi shut down\. /);
+    expect(prompt).toMatch(/^<cross-session-message from="main">\ncontinue\n<\/cross-session-message>\n\nYou were stopped when pi shut down\. /);
     expect(prompt).not.toContain("crash");
     expect(prompt).toContain("continue");
     const resumed = vi.mocked(resumeAgent).mock.calls[0][0] as AgentSession;
@@ -688,7 +688,7 @@ describe("crash recovery — resume", () => {
     expect(sent.content[0].text).not.toContain("had finished");
     await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
     const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as string;
-    expect(prompt).toMatch(/^You were interrupted by a crash\. /);
+    expect(prompt).toMatch(/^<cross-session-message from="main">\ncontinue\n<\/cross-session-message>\n\nYou were interrupted by a crash\. /);
     expect(prompt).toContain("continue");
     // D8: the ledger's spawn pair is never resolved any more — the file's pair is (for the display).
     expect(findModel).not.toHaveBeenCalledWith("faux", "model");

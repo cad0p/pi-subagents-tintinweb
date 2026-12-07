@@ -158,6 +158,13 @@ describe("instruction rendering", () => {
   // -------------------------------------------------------------------------
 
   describe("SendMessage renderCall", () => {
+    it("the model-facing message contract no longer calls the message a user turn", () => {
+      const { tools } = registerTools();
+      const message = tools.get("SendMessage").parameters.properties.message.description;
+      expect(message).not.toContain("appears as a user message");
+      expect(message).toContain("framed as a message from you (main)");
+    });
+
     it("renders header, target, and a short single-line preview without ellipsis or hint", () => {
       const { tools } = registerTools();
       const theme = makeTheme();
@@ -622,20 +629,27 @@ describe("instruction rendering", () => {
       const queued = await steer.execute("tc", { to: id, message: "queue me" }, undefined, undefined, spawnCtx(cwd));
       expect(queued.details.sendOutcome).toBe("queued");
       expect((queued as { isError?: boolean }).isError).toBe(false);
-      expect(record.pendingSteers).toEqual(["queue me"]);
+      expect(record.pendingSteers).toEqual([{ text: "queue me", from: "main" }]);
     });
 
-    it("attaches delivered when a running session takes the prompt as a steer", async () => {
+    it("attaches delivered when a running session takes the message as a custom steer", async () => {
       const { tools } = registerTools();
       const steer = tools.get("SendMessage");
       const { id, record } = await spawnBackground(tools);
 
-      const prompt = vi.fn(async () => {});
-      record.session = { prompt, agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as any;
+      const sendCustomMessage = vi.fn(async () => {});
+      record.session = { isStreaming: false, sendCustomMessage, subscribe: () => () => {}, agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as any;
       const sent = await steer.execute("tc", { to: id, message: "go left" }, undefined, undefined, spawnCtx(cwd));
       expect(sent.details.sendOutcome).toBe("delivered");
       expect((sent as { isError?: boolean }).isError).toBe(false);
-      expect(prompt).toHaveBeenCalledWith("go left", expect.objectContaining({ streamingBehavior: "steer" }));
+      expect(sendCustomMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customType: "pi-subagents-message",
+          content: '<cross-session-message from="main">\ngo left\n</cross-session-message>',
+          display: true,
+        }),
+        { triggerTurn: true, deliverAs: "steer" },
+      );
     });
 
     it("attaches failed and colors it as an error when the record refuses input", async () => {
