@@ -20,7 +20,8 @@ import type { LifetimeUsage } from "./usage.js";
  * Permanent global key. A hand-over a reader takes carries three permanent groups; a later publisher may add
  * members, never drop one of these:
  * - the methods `take`, `takeNudged`, `idleItems`, `removeItem`, `keepItems`, `attach`, `detach` and `stop`;
- * - a `draining` object carrying `runningCount`, `abortAll`, `dispose` and `ownAgents` (its `deliver` is optional);
+ * - a `draining` object carrying `runningCount`, `abortAll`, `dispose` and `ownAgents` (its `deliver` is optional,
+ *   and so is the `deliverTakesSender` flag that says that `deliver` takes the sender);
  * - an `activity` `Map` of the draining runs' live activity.
  * A reader of any release takes a hand-over that carries them, whatever its version, and ignores members it does not
  * know; a hand-over that lacks them stays published for a reader that knows it. A field added after the first release
@@ -100,6 +101,11 @@ export interface DrainingPool {
   dispose(): void;
   /** This pool's own records only: older pools it was handed over from are listed by their own entries. */
   ownAgents(): AgentRecord[];
+  /**
+   * True on a pool whose `deliver` takes the sender. A pool published before that argument reads `from` as nothing, so a
+   * framed message handed to it would land as a plain user turn. Optional: absent means the older signature.
+   */
+  deliverTakesSender?: boolean;
   /** Input for a record this pool owns. Optional: a pool from an older activation has none and takes only a running session's steer. */
   deliver?(id: string, text: string, options?: DeliverOptions): Promise<DeliverOutcome>;
 }

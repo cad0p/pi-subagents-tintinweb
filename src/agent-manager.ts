@@ -429,6 +429,8 @@ function interruptionNote(record: AgentRecord, text: string, recreated: boolean)
 }
 
 export class AgentManager {
+  /** Read through a hand-over (`DrainingPool.deliverTakesSender`): this manager's `deliver` takes the sender. */
+  readonly deliverTakesSender = true;
   private agents = new Map<string, AgentRecord>();
   /** In-flight reopens by agent id, so concurrent restores share one session. */
   private reopening = new Map<string, Promise<AgentSession | undefined>>();
@@ -2562,22 +2564,20 @@ export class AgentManager {
   }
 
   /**
-   * Input for a record a draining pool owns. An agent's message goes on the pooled record's own session even when
-   * the pool has a `deliver`: a pool from an older activation takes `deliver(id, text)` and ignores the sender, which
-   * would land the message as a plain user turn. The owner's text keeps the pool's route; a pool with no `deliver`
-   * takes only a running session's steer.
+   * Input for a record a draining pool owns. A pool whose `deliver` takes the sender parks a framed message on the
+   * pooled record as it parks the owner's text — the teardown, ending and settled windows included — and frames it
+   * when it delivers. A pool from an older activation reads no sender there: only the record's running session can
+   * carry a frame, and a pool with no `deliver` at all takes just that session's steer.
    */
   private async deliverToDraining(id: string, text: string, options: DeliverOptions): Promise<DeliverOutcome> {
     const pool = this.drainingPools.find((p) => p.ownAgents().some((r) => r.id === id));
+    if (pool?.deliver && (!options.from || pool.deliverTakesSender)) return pool.deliver(id, text, options);
     const record = pool?.ownAgents().find((r) => r.id === id);
+    if (record?.status !== "running" || !record.session) return false;
     if (options.from) {
-      // Never hand a framed message to a pool whose `deliver` may predate the sender: it would land as a user turn.
-      if (record?.status !== "running" || !record.session) return false;
       this.sendAgentMessage(record, id, record.session, text, options.from);
       return "delivered";
     }
-    if (pool?.deliver) return pool.deliver(id, text, options);
-    if (record?.status !== "running" || !record.session) return false;
     record.session.steer(text).catch((err: unknown) => {
       console.warn(`[pi-subagents] steer ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
     });

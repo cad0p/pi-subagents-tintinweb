@@ -1924,6 +1924,86 @@ describe("AgentManager — deliver()", () => {
     expect(await manager.deliver("old-1", "owner")).toBe("delivered");
     expect(legacyDeliver).toHaveBeenCalledWith("old-1", "owner", {});
   });
+
+  it("parks a framed message on a draining record in a teardown, and the pool resumes it framed", async () => {
+    const old = new AgentManager();
+    try {
+      resolvedRun();
+      const id = old.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+      const record = old.getRecord(id) as AgentRecord;
+      await record.promise;
+      record.transition = "teardown";
+      vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+      vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "again" });
+
+      manager = new AgentManager();
+      manager.setDrainingPools([old]);
+
+      // The owning activation parks it with its sender, where main parked every message.
+      expect(await manager.deliver(id, "framed", { from: "main" })).toBe("held");
+      expect(record.pendingInput).toEqual([{ text: "framed", from: "main" }]);
+      expect(resumeAgent).not.toHaveBeenCalled();
+
+      (old as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
+      await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(resumeAgent).mock.calls[0][1]).toBe('<cross-session-message from="main">\nframed\n</cross-session-message>');
+    } finally {
+      await old.dispose();
+    }
+  });
+
+  it("parks a framed message on a draining record in its ending window, and the pool wakes it framed", async () => {
+    const old = new AgentManager();
+    try {
+      const session = liveSession();
+      const id = spawnHosted(old, session);
+      const record = old.getRecord(id) as AgentRecord;
+      await vi.waitFor(() => expect(record.session).toBe(session));
+      record.ending = true;
+
+      manager = new AgentManager();
+      manager.setDrainingPools([old]);
+
+      expect(await manager.deliver(id, "framed", { from: "main" })).toBe("held");
+      expect(record.held).toEqual([{ text: "framed", from: "main" }]);
+      expect(session.sendCustomMessage).not.toHaveBeenCalled();
+
+      settleRun(old, id);
+      expect(record.held).toBeUndefined();
+      expect(session.sendCustomMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customType: "pi-subagents-message",
+          content: '<cross-session-message from="main">\nframed\n</cross-session-message>',
+          display: true,
+          details: { from: "main", batch: expect.any(String) },
+        }),
+        { triggerTurn: true, deliverAs: "steer" },
+      );
+    } finally {
+      await old.dispose();
+    }
+  });
+
+  it("hands a framed message for a settled draining record to the pool, which resumes it framed", async () => {
+    const old = new AgentManager();
+    try {
+      resolvedRun();
+      const id = old.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+      const record = old.getRecord(id) as AgentRecord;
+      await record.promise;
+      expect(record.status).toBe("completed");
+      vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+      vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "again" });
+
+      manager = new AgentManager();
+      manager.setDrainingPools([old]);
+
+      expect(await manager.deliver(id, "framed", { from: "main" })).toBe("resumed");
+      expect(vi.mocked(resumeAgent).mock.calls[0][1]).toBe('<cross-session-message from="main">\nframed\n</cross-session-message>');
+    } finally {
+      await old.dispose();
+    }
+  });
 });
 
 // Regression for #44: the manager wires a caller-supplied parent AbortSignal's
