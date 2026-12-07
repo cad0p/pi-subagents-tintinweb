@@ -3,9 +3,8 @@
  * end-to-end through the real tool implementations: the parent spawns a
  * background agent via the real `Agent` tool, the child's `checkpoint` tool
  * writes record.lastCheckpoint and appends to .checkpoints.md (twice), the
- * parent's `get_subagent_result` reads the running shape mid-run and the
- * completed shape post-completion, and the on-disk .checkpoints.md file is
- * asserted.
+ * parent's `ListAgents` roster shows the running and the completed record's
+ * last report line, and the on-disk .checkpoints.md file is asserted.
  *
  * The tools are the real registered `execute` functions (reached through the
  * extension's pi.registerTool wiring, via the same `makePi` harness the
@@ -109,11 +108,9 @@ describe("checkpoint end-to-end (real tools, full flow)", () => {
     expect(textOf(res)).toMatch(/^Checkpoint saved/);
   }
 
-  /** Drive the real `get_subagent_result` tool (the parent's tool). */
-  async function getResult(tools: Map<string, any>, id: string): Promise<string> {
-    const res = await tools.get("get_subagent_result").execute(
-      "gsr-tc", { agent_id: id }, undefined, undefined, {} as any,
-    );
+  /** Read the parent's real `ListAgents` roster. */
+  async function roster(tools: Map<string, any>): Promise<string> {
+    const res = await tools.get("ListAgents").execute("roster-tc", {}, undefined, undefined, {} as any);
     return textOf(res);
   }
 
@@ -136,41 +133,30 @@ describe("checkpoint end-to-end (real tools, full flow)", () => {
       await checkpoint(child.tools, "Started reading agent-runner.ts. Looking for the turn-end hook.", 2);
       await checkpoint(child.tools, "Read agent-runner.ts L737. Found turn-limit hook. Writing checkpoint storage next.", 3);
 
-      // ---- Mid-run: the parent reads the result while the child is still running ----
-      const midRun = await getResult(root.tools, id);
-      const midRunLines = midRun.split("\n");
-      // The child has written 2 checkpoints; the latest (turn 3) is inline.
-      expect(midRunLines[0]).toMatch(/^Agent: .+ \(still running — turn 3\/10, \d+s elapsed\)$/);
-      expect(midRunLines[1]).toBe("Type: Agent | Description: checkpoint work");
-      expect(midRun).toContain("Latest checkpoint (turn 3):");
-      expect(midRun).toContain("  Read agent-runner.ts L737. Found turn-limit hook. Writing checkpoint storage next.");
-      expect(midRun).toContain("Checkpoint history:");
-      expect(midRun).toContain(`${outputFile}.checkpoints.md`);
-      expect(midRun).toContain(`Full transcript:   ${outputFile}`);
-      expect(midRun).toContain("  grep or read the checkpoints / transcript for more detail. Do not poll repeatedly.");
-      expect(midRun).not.toContain("No checkpoint yet");
-      // Reading a running agent must not mark the result consumed.
+      // ---- Mid-run: the parent's roster shows the child while it is still running ----
       const handle = (globalThis as Record<symbol, any>)[MANAGER_KEY];
+      const midRun = await roster(root.tools);
+      // The child has written 2 checkpoints; the latest (turn 3) is its last report line.
+      expect(midRun).toContain("Name: - |");
+      expect(midRun).toContain("| Status: running |");
+      expect(midRun).toContain("| Last: Read agent-runner.ts L737. Found turn-limit hook. Writing checkpoint storage next.");
+      expect(handle.getRecord(id).lastCheckpoint).toEqual({
+        turn: 3,
+        summary: "Read agent-runner.ts L737. Found turn-limit hook. Writing checkpoint storage next.",
+      });
+      // Reading a running agent must not mark the result consumed.
       expect(handle.getRecord(id).resultConsumed).toBeFalsy();
 
       // ---- The child finishes ----
       settleRecord(id, { status: "completed", result: "Done implementing the subsystem." });
 
-      // ---- Post-completion: the parent reads the completed shape ----
-      const postRun = await getResult(root.tools, id);
-      const postLines = postRun.split("\n");
-      expect(postLines[0]).toBe(`Agent: ${id}`);
-      expect(postLines[1]).toMatch(/^Type: Agent \| Status: completed \| Tool uses: 0 \| Duration: .+$/);
-      expect(postLines[2]).toBe("Description: checkpoint work");
-      expect(postRun).toContain("Done implementing the subsystem.");
-      expect(postRun).toContain("Latest checkpoint (turn 3):");
-      expect(postRun).toContain("  Read agent-runner.ts L737. Found turn-limit hook. Writing checkpoint storage next.");
-      expect(postRun).toContain("Checkpoint history:");
-      expect(postRun).toContain(`Full transcript:   ${outputFile}`);
-      expect(postRun).toContain("  grep or read the checkpoints / transcript for more detail.");
-      expect(postRun).not.toContain("Do not poll");
-      // Reading a completed agent marks the result consumed (suppresses the nudge).
-      expect(handle.getRecord(id).resultConsumed).toBe(true);
+      // ---- Post-completion: the roster shows the run's own last words ----
+      const postRun = await roster(root.tools);
+      expect(postRun).toContain("| Status: completed |");
+      expect(postRun).toContain("| Last: Done implementing the subsystem.");
+      expect(handle.getRecord(id).lastCheckpoint?.turn).toBe(3);
+      // Nothing read the record: a roster listing is not a result read.
+      expect(handle.getRecord(id).resultConsumed).toBeFalsy();
 
       // ---- The .checkpoints.md file holds both checkpoints in chronological order ----
       const checkpointsPath = `${outputFile}.checkpoints.md`;
@@ -187,28 +173,21 @@ describe("checkpoint end-to-end (real tools, full flow)", () => {
     }
   });
 
-  it("a subagent that never calls checkpoint renders the no-checkpoint shapes (running and completed)", async () => {
+  it("a subagent that never calls checkpoint has no checkpoint, so its description is its last report line", async () => {
     const outputDir = mkdtempSync(join(tmpdir(), "pi-ckpt-e2e-none-"));
     const outputFile = join(outputDir, "agent.output");
     try {
       const { root, id } = await setupAgent({ outputFile, turnCount: 1 });
+      const handle = (globalThis as Record<symbol, any>)[MANAGER_KEY];
 
-      // Mid-run, no checkpoint yet.
-      const midRun = await getResult(root.tools, id);
-      expect(midRun).toContain("No checkpoint yet — the subagent hasn't called the checkpoint tool.");
-      expect(midRun).toContain(`Full transcript:   ${outputFile}`);
-      expect(midRun).toContain("  grep or read the transcript for detail on what it's doing. Do not poll repeatedly.");
-      expect(midRun).not.toContain("Checkpoint history:");
-      expect(midRun).not.toContain("Latest checkpoint");
+      // Mid-run, no checkpoint yet: the roster falls back to the description.
+      expect(handle.getRecord(id).lastCheckpoint).toBeUndefined();
+      expect(await roster(root.tools)).toContain("| Last: checkpoint work");
 
-      // Post-completion, still no checkpoint.
+      // Post-completion, still no checkpoint: the result line wins.
       settleRecord(id, { status: "completed", result: "Done." });
-      const postRun = await getResult(root.tools, id);
-      expect(postRun).toContain(`Full transcript:   ${outputFile}`);
-      expect(postRun).toContain("  grep or read the transcript for more detail.");
-      expect(postRun).not.toContain("Checkpoint history:");
-      expect(postRun).not.toContain("Latest checkpoint");
-      expect(postRun).not.toContain("Do not poll");
+      expect(handle.getRecord(id).lastCheckpoint).toBeUndefined();
+      expect(await roster(root.tools)).toContain("| Last: Done.");
     } finally {
       rmSync(outputDir, { recursive: true, force: true });
     }

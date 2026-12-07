@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { type AgentSession, type ExtensionContext, type SessionEntry, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
-import { consumeResult } from "../src/agent-result-tool.js";
 import { listSubagentWork } from "../src/background-work.js";
 import { replayLedger } from "../src/ledger.js";
 import { createNestedSubagentTools } from "../src/nested-tools.js";
@@ -220,10 +219,12 @@ describe("nested pause — continuing a paused child", () => {
     expect(manager.getRecord(child)!.session!.prompt).not.toHaveBeenCalled();
   });
 
-  it("pulling a paused child's result marks it consumed but not delivered", async () => {
+  it("marking a paused child's result consumed does not deliver it", async () => {
     const { child } = await parentAndChild();
     const record = manager.getRecord(child)!;
-    expect(consumeResult(record)).toBe(true);
+    // The marks an RPC caller sets; a paused child's result is partial, so it must stay undelivered until
+    // its parent takes it (the parent's removal carries it, see `removeSubtree`).
+    record.resultConsumed = true;
     expect(record.resultConsumed).toBe(true);
     expect(record.resultDelivered).toBeFalsy();
   });
@@ -387,8 +388,8 @@ describe("nested pause — eviction", () => {
     const { parent, child } = await parentAndChild();
     const childFile = manager.getRecord(child)!.sessionFile;
 
-    // The parent pulled its paused child's partial result: consumed, but not delivered.
-    consumeResult(manager.getRecord(child)!);
+    // The parent marked its paused child's partial result consumed, but it stays undelivered.
+    manager.getRecord(child)!.resultConsumed = true;
     manager.clearCompleted(true);
     expect(manager.getRecord(child)).toBeDefined();
     expect(manager.getRecord(parent)).toBeDefined();

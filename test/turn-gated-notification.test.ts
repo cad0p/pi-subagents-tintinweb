@@ -26,7 +26,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AgentSession, initTheme } from "@earendil-works/pi-coding-agent";
-import { Markdown } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
 
@@ -78,6 +77,14 @@ function ctx() {
     getSystemPrompt: vi.fn(() => "parent"),
     isProjectTrusted: vi.fn(() => true),
   } as any;
+}
+
+/** Register the RPC channels on the first bound session_start, as a real session does.
+ *  The absent session id keeps the scheduler out of the hermetic cwd. */
+async function bindRpc(lifecycle: Map<string, any>): Promise<void> {
+  const c = ctx();
+  c.sessionManager.getSessionId = vi.fn(() => undefined);
+  await lifecycle.get("session_start")({}, c);
 }
 
 const mockTheme = {
@@ -198,9 +205,10 @@ describe("turn-gated completion notifications", () => {
     expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
   });
 
-  it("get_subagent_result during the turn cancels the parked notification", async () => {
-    const { pi, tools, lifecycle } = makePi();
+  it("an RPC consume during the turn cancels the parked notification", async () => {
+    const { pi, tools, lifecycle, busHandlers } = makePi();
     subagentsExtension(pi);
+    await bindRpc(lifecycle);
     vi.useFakeTimers();
 
     lifecycle.get("turn_start")({}, ctx());
@@ -208,8 +216,8 @@ describe("turn-gated completion notifications", () => {
     await vi.advanceTimersByTimeAsync(1000); // hold expires mid-turn → nudge parked
     expect(pi.sendMessage).not.toHaveBeenCalled();
 
-    const result = await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
-    expect(textOf(result)).toContain("THE-RESULT-PAYLOAD");
+    // A caller that already showed the model the result marks it read over the bus.
+    await busHandlers.get("subagents:rpc:consume")!({ requestId: "req-consume", agentId: id });
 
     // Boundary fires after consumption — the parked nudge was cancelled, so
     // nothing is released.
@@ -424,16 +432,16 @@ describe("turn-gated completion notifications", () => {
     expect(payload.content).toContain("**✓ Agent completed: second task**");
   });
 
-  it("a pull during the window drops that child from the batch; the rest still sends (#83)", async () => {
-    const { pi, tools } = makePi();
+  it("a consume inside the window drops that child from the batch; the rest still sends (#83)", async () => {
+    const { pi, tools, lifecycle, busHandlers } = makePi();
     subagentsExtension(pi);
+    await bindRpc(lifecycle);
     vi.useFakeTimers();
 
     const firstId = await spawnCompleting(tools, "first task");
     await spawnCompleting(tools, "second task");
     await vi.advanceTimersByTimeAsync(100); // both runs settle (decide runs on setImmediate), inside the window
-    const pulled = await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: firstId }, undefined, undefined, ctx());
-    expect(textOf(pulled)).toContain("THE-RESULT-PAYLOAD");
+    await busHandlers.get("subagents:rpc:consume")!({ requestId: "req-consume", agentId: firstId });
     await vi.advanceTimersByTimeAsync(300);
 
     expect(pi.sendMessage).toHaveBeenCalledTimes(1);
@@ -442,14 +450,15 @@ describe("turn-gated completion notifications", () => {
     expect(payload.content).toContain("**✓ Agent completed: second task**");
   });
 
-  it("a pull during the window of a lone completion sends nothing (#83)", async () => {
-    const { pi, tools } = makePi();
+  it("a consume inside the window of a lone completion sends nothing (#83)", async () => {
+    const { pi, tools, lifecycle, busHandlers } = makePi();
     subagentsExtension(pi);
+    await bindRpc(lifecycle);
     vi.useFakeTimers();
 
     const id = await spawnCompleting(tools);
     await vi.advanceTimersByTimeAsync(100); // settles (decide runs on setImmediate), inside the window
-    await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
+    await busHandlers.get("subagents:rpc:consume")!({ requestId: "req-consume", agentId: id });
     await vi.advanceTimersByTimeAsync(1000);
 
     expect(pi.sendMessage).not.toHaveBeenCalled();
@@ -1077,75 +1086,6 @@ describe("Agent result rendering", () => {
       expect(rendered.text).toContain("Aborted (max turns exceeded)");
       expect(rendered.text).not.toContain("42");
     }
-  });
-});
-
-describe("get_subagent_result terminal rendering", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-
-  it("terminal results render as markdown and carry no details", async () => {
-    const { pi, tools } = makePi();
-    subagentsExtension(pi);
-    vi.useFakeTimers();
-
-    const id = await spawnCompleting(tools);
-    await vi.advanceTimersByTimeAsync(100); // the finish check settles the record on its quiet ticks
-
-    const tool = tools.get("get_subagent_result");
-    const result = await tool.execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
-
-    expect(result.details).toBeUndefined();
-
-    const rendered = tool.renderResult(result, { expanded: true, isPartial: false }, mockTheme);
-    expect(rendered).toBeInstanceOf(Markdown);
-    expect(rendered.text).toContain("THE-RESULT-PAYLOAD");
-  });
-
-  it("collapses a newline in a terminal record status", async () => {
-    const { pi, tools } = makePi();
-    delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
-    subagentsExtension(pi);
-    vi.useFakeTimers();
-
-    const id = await spawnCompleting(tools);
-    await vi.advanceTimersByTimeAsync(100); // the finish check settles the record on its quiet ticks
-
-    // Unexpected terminal status value, as a corrupted or resumed record can
-    // carry. It still renders through the completed-header path.
-    const record = (globalThis as Record<symbol, any>)[MANAGER_KEY].getRecord(id);
-    expect(record.status).toBe("completed");
-    record.status = "completed\nforged: yes";
-
-    const result = await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
-    const text = textOf(result);
-    expect(text).toContain("Status: completed forged: yes");
-    expect(text).not.toContain("completed\n");
-  });
-
-  it("running results render as markdown too", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
-    const { pi, tools } = makePi();
-    subagentsExtension(pi);
-
-    const spawn = await tools.get("Agent").execute(
-      "tc-spawn",
-      { prompt: "go", description: "research thing", subagent_type: "general-purpose" },
-      undefined,
-      undefined,
-      ctx(),
-    );
-    const id = textOf(spawn).match(/Agent ID: (\S+)/)?.[1] as string;
-
-    const tool = tools.get("get_subagent_result");
-    const result = await tool.execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
-
-    expect(result.details).toBeUndefined();
-    const rendered = tool.renderResult(result, { expanded: false, isPartial: false }, mockTheme);
-    expect(rendered).toBeInstanceOf(Markdown);
-    expect(rendered.text).toContain("still running");
   });
 });
 

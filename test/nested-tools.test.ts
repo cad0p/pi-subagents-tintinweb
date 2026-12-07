@@ -48,6 +48,7 @@ function makeManager(): NestedAgentManager {
       records.set(id, {
         id,
         type,
+        name: options.name,
         description: options.description,
         status: "running",
         toolUses: 0,
@@ -64,7 +65,7 @@ function makeManager(): NestedAgentManager {
     refusalOf: () => undefined,
     // pi's restore warning for a reopen (#264): no test here observes one.
     modelFallbackOf: () => undefined,
-    resultReachedParent: () => false,
+    sendToMain: vi.fn(() => "Message handed to the main session."),
     getRecord: (id: string) => records.get(id),
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord([...records.values()], idOrPrefix),
     listAgents: () => [...records.values()],
@@ -414,19 +415,85 @@ describe("nested Agent tool", () => {
     expect(textOf(quiet)).not.toContain("out-of-scope model");
   });
 
-  it("delivers to an owned finished child as a resume and rejects a foreign one", async () => {
-    records.set("child-1", { id: "child-1", status: "completed", parentAgentId: "parent-1" } as AgentRecord);
+  it("reaches any agent in the process, and passes its own identity for the resume gate", async () => {
+    // #302 D8: whole-process resolution. Ownership is the manager's gate at delivery, so a
+    // settled sibling is *sent to* here and the manager's owner refusal comes back as the answer.
+    records.set("sibling", { id: "sibling", status: "completed", parentAgentId: "other" } as AgentRecord);
     vi.mocked(manager.deliver).mockResolvedValueOnce("resumed");
-    const resumed = await run(2, { to: "child-1", message: "more" });
+    const resumed = await run(2, { to: "sibling", message: "more" });
     expect(textOf(resumed)).toContain("had finished; resumed it");
     // No usage callback: the manager reads its own records' sessions and folds each delta into the
     // ancestors itself, so a nested tool has nothing to hand over.
-    expect(manager.deliver).toHaveBeenCalledWith("child-1", "more", { from: "parent-1" });
+    expect(manager.deliver).toHaveBeenCalledWith("sibling", "more", {
+      from: "parent-1",
+      sender: { agentId: "parent-1" },
+    });
+  });
 
-    records.set("foreign", { id: "foreign", status: "completed", parentAgentId: "other" } as AgentRecord);
-    const denied = await run(2, { to: "foreign", message: "more" });
-    expect(textOf(denied)).toContain("not owned by this parent");
-    expect(manager.deliver).toHaveBeenCalledTimes(1);
+  it("reports the manager's owner refusal for a settled agent this sender does not own", async () => {
+    records.set("audit", { id: "audit-1", type: "scout", name: "audit", status: "completed", parentAgentId: "recon" } as AgentRecord);
+    records.set("recon", { id: "recon", type: "scout", name: "recon", status: "running" } as AgentRecord);
+    vi.mocked(manager.deliver).mockResolvedValueOnce(false);
+    vi.spyOn(manager, "refusalOf").mockReturnValueOnce(
+      'Agent "audit (scout)" (id audit-1) has finished; only its owner, recon, can resume it. Send your instruction to "recon" instead.',
+    );
+    const result = await run(2, { to: "audit", message: "again" });
+    expect(textOf(result)).toContain("only its owner, recon, can resume it");
+    expect((result as { isError?: boolean }).isError).toBe(true);
+  });
+
+  it("hands a message addressed to main to the manager's main-session delivery", async () => {
+    const result = await run(2, { to: "main", message: "report" });
+    expect(textOf(result)).toBe("Message handed to the main session.");
+    expect(manager.sendToMain).toHaveBeenCalledWith(expect.anything(), "parent-1", "report");
+    expect(manager.deliver).not.toHaveBeenCalled();
+  });
+
+  it("addresses the agent that spawned this one with @parent", async () => {
+    // The set belongs to parent-1, so @parent is parent-1's own spawner.
+    records.set("parent-1", { id: "parent-1", type: "scout", name: "lead", status: "running", parentAgentId: "root-1" } as AgentRecord);
+    records.set("root-1", { id: "root-1", type: "scout", name: "root", status: "running" } as AgentRecord);
+    vi.mocked(manager.deliver).mockResolvedValueOnce("delivered");
+    const result = await run(2, { to: "@parent", message: "status" });
+    expect(textOf(result)).toContain("Message sent to agent root-1.");
+    expect(manager.deliver).toHaveBeenCalledWith("root-1", "status", {
+      from: "lead",
+      sender: { agentId: "parent-1" },
+    });
+  });
+
+  it("refuses a message to itself", async () => {
+    records.set("parent-1", { id: "parent-1", type: "scout", name: "lead", status: "running" } as AgentRecord);
+    const result = await run(2, { to: "lead", message: "hello" });
+    expect(textOf(result)).toBe('"lead" is you; a message to yourself is not delivered.');
+    expect((result as { isError?: boolean }).isError).toBe(true);
+    expect(manager.deliver).not.toHaveBeenCalled();
+  });
+
+  it("broadcasts a wildcard to running and queued agents only, never resuming one", async () => {
+    records.set("parent-1", { id: "parent-1", type: "scout", name: "lead", status: "running" } as AgentRecord);
+    records.set("run-1", { id: "run-1", type: "scout", name: "voice-a", status: "running" } as AgentRecord);
+    records.set("queued-1", { id: "queued-1", type: "scout", name: "voice-b", status: "queued" } as AgentRecord);
+    records.set("done-1", { id: "done-1", type: "scout", name: "voice-c", status: "completed" } as AgentRecord);
+    vi.mocked(manager.deliver).mockResolvedValueOnce("delivered").mockResolvedValueOnce("queued");
+
+    const result = await run(2, { to: "voice-*", message: "status" });
+
+    // Unregistered test types display as the generic "Agent", as getDisplayName does everywhere.
+    expect(textOf(result)).toBe("Sent to 2 agents:\n- voice-a (Agent): delivered\n- voice-b (Agent): queued");
+    expect(manager.deliver).toHaveBeenCalledTimes(2);
+    expect(manager.deliver).toHaveBeenLastCalledWith("queued-1", "status", {
+      from: "lead",
+      sender: { agentId: "parent-1" },
+      allowResume: false,
+    });
+  });
+
+  it("refuses a wildcard that reaches nothing, naming who could have matched", async () => {
+    records.set("done-1", { id: "done-1", type: "scout", name: "voice-c", status: "completed" } as AgentRecord);
+    const result = await run(2, { to: "voice-*", message: "status" });
+    expect(textOf(result)).toContain('No running or queued agent matches "voice-*". Nothing was delivered. None are running or queued.');
+    expect(manager.deliver).not.toHaveBeenCalled();
   });
 
   it("tells a nested parent that an interrupted child was resumed after a crash", async () => {
@@ -454,44 +521,29 @@ describe("nested Agent tool", () => {
   });
 });
 
-describe("nested result / steer / checkpoint tools", () => {
-  it("reports an owned child's full report and rejects a foreign one", async () => {
-    records.set("child-1", {
-      id: "child-1",
-      type: "scout",
-      description: "d",
-      status: "completed",
-      result: "done",
-      toolUses: 2,
-      startedAt: Date.now() - 1000,
-      completedAt: Date.now(),
-      parentAgentId: "parent-1",
-      lifetimeUsage: { input: 1, output: 2, cacheWrite: 0 },
-      compactionCount: 0,
-    } as AgentRecord);
-    records.set("foreign", { id: "foreign", status: "running", parentAgentId: "other", result: "secret" } as AgentRecord);
-
-    expect(textOf(await run(1, { agent_id: "child-1" }))).toContain("done");
-    const foreign = await run(1, { agent_id: "foreign" });
-    expect(textOf(foreign)).toBe(`Agent not found: "foreign". It may have been cleaned up.`);
-    expect((foreign as { isError?: boolean }).isError).toBe(true);
-  });
-
-  it("answers already delivered, without repeating the report, for a result the parent holds", async () => {
-    records.set("child-1", { id: "child-1", type: "scout", description: "d", status: "completed", result: "done", toolUses: 2, startedAt: Date.now() - 1000, completedAt: Date.now(), parentAgentId: "parent-1", lifetimeUsage: { input: 1, output: 2, cacheWrite: 0 }, compactionCount: 0 } as AgentRecord);
-    manager.resultReachedParent = () => true;
-    expect(textOf(await run(1, { agent_id: "child-1" }))).toContain("already delivered");
-    expect(records.get("child-1")!.resultConsumed).toBeUndefined();
-  });
-
+describe("nested roster / steer / checkpoint tools", () => {
   it("SendMessage hands the message to manager.deliver and reports the outcome", async () => {
     records.set("ready", { id: "ready", status: "running", parentAgentId: "parent-1" } as AgentRecord);
     records.set("pending", { id: "pending", status: "queued", parentAgentId: "parent-1" } as AgentRecord);
     vi.mocked(manager.deliver).mockResolvedValueOnce("delivered").mockResolvedValueOnce("queued");
 
     expect(textOf(await run(2, { to: "ready", message: "focus" }))).toContain("Message sent to agent ready.");
-    expect(manager.deliver).toHaveBeenLastCalledWith("ready", "focus", { from: "parent-1" });
+    expect(manager.deliver).toHaveBeenLastCalledWith("ready", "focus", {
+      from: "parent-1",
+      sender: { agentId: "parent-1" },
+    });
     expect(textOf(await run(2, { to: "pending", message: "focus" }))).toContain("queued");
+  });
+
+  it("resolves a target by name, in any case", async () => {
+    records.set("run-1", { id: "run-1", type: "scout", name: "Audit", status: "running" } as AgentRecord);
+    vi.mocked(manager.deliver).mockResolvedValueOnce("delivered");
+    const result = await run(2, { to: "AUDIT", message: "focus" });
+    expect(textOf(result)).toContain("Message sent to agent run-1.");
+    expect(manager.deliver).toHaveBeenLastCalledWith("run-1", "focus", {
+      from: "parent-1",
+      sender: { agentId: "parent-1" },
+    });
   });
 
   it("frames the message with this tool set's owner, not its long id", async () => {
@@ -507,7 +559,10 @@ describe("nested result / steer / checkpoint tools", () => {
       configCwd: cwd,
     });
     await scoped[2].execute("call-1", { to: "child-9", message: "focus" }, undefined, undefined, ctx() as never);
-    expect(manager.deliver).toHaveBeenLastCalledWith("child-9", "focus", { from: "parent-0" });
+    expect(manager.deliver).toHaveBeenLastCalledWith("child-9", "focus", {
+      from: "parent-0",
+      sender: { agentId: ownerId },
+    });
   });
 
   it("checkpoint writes the child's own record and history file", async () => {
@@ -548,7 +603,7 @@ describe("nested result / steer / checkpoint tools", () => {
 
 describe("nested tool set shape", () => {
   it("exposes exactly the four child-safe tools", () => {
-    expect(tools().map((t) => t.name)).toEqual(["Agent", "get_subagent_result", "SendMessage", "checkpoint"]);
+    expect(tools().map((t) => t.name)).toEqual(["Agent", "ListAgents", "SendMessage", "checkpoint"]);
   });
 
   it("SendMessage takes to and message, and steer_subagent is gone", () => {
@@ -558,16 +613,23 @@ describe("nested tool set shape", () => {
     expect(Object.keys(schema.properties).sort()).toEqual(["message", "to"]);
   });
 
-  it("get_subagent_result takes only agent_id, with no wait option", () => {
-    const schema = tools().find((tool) => tool.name === "get_subagent_result")?.parameters as unknown as { properties: Record<string, unknown> };
-    expect(Object.keys(schema.properties)).toEqual(["agent_id"]);
+  it("ListAgents takes no parameters", () => {
+    const schema = tools().find((tool) => tool.name === "ListAgents")?.parameters as unknown as { properties: Record<string, unknown> };
+    expect(Object.keys(schema.properties)).toEqual([]);
   });
 
   it("offers no model, thinking, or run_in_background parameter", () => {
     const schema = tools()[0].parameters as unknown as { properties: Record<string, unknown> };
     expect(Object.keys(schema.properties).sort()).toEqual(
-      ["description", "inherit_context", "isolation", "max_turns", "prompt", "subagent_type"],
+      ["description", "inherit_context", "isolation", "max_turns", "name", "prompt", "subagent_type"],
     );
+  });
+
+  it("passes a name to the spawn options and reports it", async () => {
+    const result = await run(0, { subagent_type: "scout", description: "d", prompt: "p", name: "audit" });
+    expect(textOf(result)).toContain("Agent ID: child-1");
+    expect(textOf(result)).toContain("Name: audit");
+    expect(spawns[0].options.name).toBe("audit");
   });
 
   it("carries prompt snippets so the child's <tools> block can advertise them", () => {

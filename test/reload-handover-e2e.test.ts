@@ -207,7 +207,7 @@ let releaseParentHold: () => void = () => {};
 /** Holds the parent's steer call until the test has the nested child running. */
 let steerGate: Promise<void> = Promise.resolve();
 let releaseSteer: () => void = () => {};
-/** Set when the parent's last get_subagent_result output carries the nested child's answer. */
+/** Set when the parent's last ListAgents output carries the nested child's answer. */
 let parentSawChild = false;
 /** Set once the parent has settled: its next run spawns the nested child. */
 let parentNests = false;
@@ -277,7 +277,7 @@ function respond(context: { messages: Array<{ role: string; content: unknown }> 
       return fauxAssistantMessage([fauxText("PARENT-WAITING")]);
     }
     if (results.length === 2) {
-      return fauxAssistantMessage([fauxToolCall("get_subagent_result", { agent_id: nestedId })]);
+      return fauxAssistantMessage([fauxToolCall("ListAgents", {})]);
     }
     parentSawChild = JSON.stringify(results[2]?.content ?? "").includes("CHILD-DONE");
     return fauxAssistantMessage([fauxText("PARENT-FINISHED")]);
@@ -1371,7 +1371,7 @@ describe("subagents across a real /reload (faux provider)", () => {
     expect(hasMessageText(drainingSession, "STEER-NOTE")).toBe(true);
   }, 20_000);
 
-  it("drives a nested spawn, get_subagent_result and steer from a draining parent", async () => {
+  it("drives a nested spawn, ListAgents and steer from a draining parent", async () => {
     const root = session;
     if (!root) throw new Error("no session");
     // Only a parent that lists general-purpose in allowed_subagents gets the Agent tool for its nested spawn.
@@ -1886,11 +1886,10 @@ describe("subagents across a real /reload (faux provider)", () => {
     expect(taken.mock.results[0]?.value).toEqual([]);
     const child = draining.getRecord(childId);
     if (!child) throw new Error("no child record");
-    // Until this activation's listener observes the queued wake, the old manager holds the child in flight: its parent's pull
-    // answers "already delivered", and the background-work provider still lists it.
+    // Until this activation's listener observes the queued wake, the old manager still holds the child in flight, and
+    // the background-work provider still lists it.
     const sid = child.spawnerSessionId ?? "";
     const listed = () => listSubagentWork(draining, { sessionId: sid, sessionIds: [sid], nowMs: Date.now() }).map((item) => item.id);
-    expect(draining.resultReachedParent(child)).toBe(true);
     expect(listed()).toContain(childId);
 
     releaseParentHold();
@@ -1898,7 +1897,6 @@ describe("subagents across a real /reload (faux provider)", () => {
     expect(starts.filter((m) => m.customType === "subagent-notification" && JSON.stringify(m.content).includes(childId))).toHaveLength(1);
     expect(child.resultDelivered).toBe(true);
     expect(listed()).not.toContain(childId);
-    expect(draining.resultReachedParent(child)).toBe(false);
     expect(liveRegistry().listAgents().find((r) => r.id === parentId)?.result ?? "").not.toContain("not delivered");
   }, 20_000);
 

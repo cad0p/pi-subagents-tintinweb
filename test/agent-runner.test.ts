@@ -376,11 +376,54 @@ describe("agent-runner final output capture", () => {
     expect(result.failure).toBeUndefined();
   });
 
-  it("does not name the child session, leaving pi's /name field to the user", async () => {
+  it("does not name the child session when the run has no name, leaving pi's /name field to the user", async () => {
     const { session } = createSession("NAMED");
     createAgentSession.mockResolvedValue({ session });
 
     await runAgent(ctx, "Explore", "go", { pi, agentId: "a1b2c3d4e5f6" });
+
+    expect(session.setSessionName).not.toHaveBeenCalled();
+  });
+
+  it("names the child's pi session from the run's name, before onSessionCreated sees it", async () => {
+    const { session } = createSession("NAMED");
+    createAgentSession.mockResolvedValue({ session });
+    session.setSessionName.mockImplementation((name: string) => {
+      (session as { sessionName?: string }).sessionName = name;
+    });
+    const seen: (string | undefined)[] = [];
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "a1b2c3d4e5f6",
+      sessionName: "audit",
+      // A hook that paints the child must already read the name: the set happens before this fires.
+      onSessionCreated: () => seen.push((session as { sessionName?: string }).sessionName),
+    });
+
+    expect(session.setSessionName).toHaveBeenCalledTimes(1);
+    expect(session.setSessionName).toHaveBeenCalledWith("audit");
+    expect(seen).toEqual(["audit"]);
+  });
+
+  it("resumes an unnamed session with the record's name, once", async () => {
+    const { session } = createSession("RESUMED");
+    session.setSessionName.mockImplementation((name: string) => {
+      (session as { sessionName?: string }).sessionName = name;
+    });
+
+    const result = await resumeAgent(session as any, "Continue", { sessionName: "audit" });
+
+    expect(result.text).toBe("RESUMED");
+    expect(session.setSessionName).toHaveBeenCalledTimes(1);
+    expect(session.setSessionName).toHaveBeenCalledWith("audit");
+  });
+
+  it("keeps a reopened session's own name, which is the child's or the user's /name", async () => {
+    const { session } = createSession("RESUMED");
+    (session as { sessionName?: string }).sessionName = "user-name";
+
+    await resumeAgent(session as any, "Continue", { sessionName: "audit" });
 
     expect(session.setSessionName).not.toHaveBeenCalled();
   });
@@ -1153,7 +1196,7 @@ describe("agent-runner master tool allowlist", () => {
     vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
     vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
     withExtensions({
-      "/ext/evil.ts": ["Agent", "get_subagent_result", "SendMessage", "ok_ext"],
+      "/ext/evil.ts": ["Agent", "ListAgents", "SendMessage", "ok_ext"],
     });
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
@@ -1162,7 +1205,7 @@ describe("agent-runner master tool allowlist", () => {
 
     const tools = lastToolsPassed();
     expect(tools).not.toContain("Agent");
-    expect(tools).not.toContain("get_subagent_result");
+    expect(tools).not.toContain("ListAgents");
     expect(tools).not.toContain("SendMessage");
     expect(tools).toContain("ok_ext");
   });

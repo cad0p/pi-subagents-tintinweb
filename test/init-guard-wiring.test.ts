@@ -156,7 +156,7 @@ describe("init-guard wiring", () => {
 
     expect(tools.has("Agent")).toBe(true);
     expect(tools.has("SendMessage")).toBe(true);
-    expect(tools.has("get_subagent_result")).toBe(true);
+    expect(tools.has("ListAgents")).toBe(true);
 
     const entryCalls = pi.appendEntry.mock.calls.filter((c: any[]) => c[0] === "subagents:init-error");
     expect(entryCalls).toHaveLength(1);
@@ -178,7 +178,7 @@ describe("init-guard wiring", () => {
 
     expect(tools.has("Agent")).toBe(true);
     expect(tools.has("SendMessage")).toBe(true);
-    expect(tools.has("get_subagent_result")).toBe(true);
+    expect(tools.has("ListAgents")).toBe(true);
     const entryCalls = pi.appendEntry.mock.calls.filter((c: any[]) => c[0] === "subagents:init-error");
     expect(entryCalls).toHaveLength(0);
   });
@@ -296,7 +296,7 @@ describe("init-guard wiring", () => {
     });
     expect(() => subagentsExtension(pi)).not.toThrow();
     expect(tools.has("Agent")).toBe(true);
-    expect(tools.has("get_subagent_result")).toBe(true);
+    expect(tools.has("ListAgents")).toBe(true);
 
     // The renderer is the one that failed, so the failure still has to reach the
     // transcript through the plain entry append.
@@ -331,7 +331,7 @@ describe("init-guard wiring", () => {
     expect(() => subagentsExtension(pi)).not.toThrow();
     expect(tools.has("Agent")).toBe(true);
     expect(tools.has("SendMessage")).toBe(true);
-    expect(tools.has("get_subagent_result")).toBe(true);
+    expect(tools.has("ListAgents")).toBe(true);
 
     const ui = makeUi();
     await lifecycle.get("session_start")({ reason: "startup" }, makeCtx(ui, cwd));

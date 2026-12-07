@@ -1030,7 +1030,7 @@ describe("background lifecycle — model-visible surfaces", () => {
       `Agent started in background.\nAgent ID: ${id}\nType: Explore\nDescription: d\n` +
         `Output file: ${record.outputFile}\n` +
         `\nYou will be notified on subagent completion/failure.\n` +
-        `Use get_subagent_result to retrieve full results, or SendMessage to message it.\n` +
+        `Use ListAgents to see what is still running, or SendMessage to message one.\n` +
         `Do not duplicate this agent's work.`,
     );
     expect(textOf(spawn)).not.toContain("when this agent completes");
@@ -1435,24 +1435,19 @@ describe("background lifecycle — model-visible surfaces", () => {
       undefined, undefined, spawnCtx(tmpDir),
     );
 
-    // A progress read while the resumed run is live reports the resumed run's
+    // A roster read while the resumed run is live reports the resumed run's
     // own (empty) checkpoint state, not the prior run's summary.
-    const running = textOf(await tools.get("get_subagent_result").execute(
-      "gsr-tc", { agent_id: id }, undefined, undefined, {} as any,
-    ));
-    expect(running).toContain("still running");
-    expect(running).toContain("No checkpoint yet");
+    expect(record.lastCheckpoint).toBeUndefined();
+    const running = textOf(await tools.get("ListAgents").execute("roster-tc", {}, undefined, undefined, {} as any));
+    expect(running).toContain("| Status: running |");
     expect(running).not.toContain("PRIOR-RUN-SUMMARY");
 
     resolveResume({ text: "second" });
     await record.promise;
 
-    // The completed report does not resurrect it either.
-    const done = textOf(await tools.get("get_subagent_result").execute(
-      "gsr-tc", { agent_id: id }, undefined, undefined, {} as any,
-    ));
-    expect(done).not.toContain("PRIOR-RUN-SUMMARY");
-    expect(done).not.toContain("Latest checkpoint");
+    // The completed notification does not resurrect it either.
+    expect(record.lastCheckpoint).toBeUndefined();
+    expect(textOf(await tools.get("ListAgents").execute("roster-tc", {}, undefined, undefined, {} as any))).not.toContain("PRIOR-RUN-SUMMARY");
   });
 
   it("writes only the resumed turn to the transcript when the session already has messages", async () => {

@@ -36,6 +36,7 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 });
 
 import { runAgent } from "../src/agent-runner.js";
+import { SEND_MESSAGE_TOOL } from "../src/agent-tools-text.js";
 import subagentsExtension, { formatInstructionHint } from "../src/index.js";
 import { agentIdOf, MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
 
@@ -162,7 +163,8 @@ describe("instruction rendering", () => {
       const { tools } = registerTools();
       const message = tools.get("SendMessage").parameters.properties.message.description;
       expect(message).not.toContain("appears as a user message");
-      expect(message).toContain("framed as a message from you (main)");
+      expect(message).toBe(SEND_MESSAGE_TOOL.message);
+      expect(message).toContain("framed as a message from you, not as the user's");
     });
 
     it("renders header, target, and a short single-line preview without ellipsis or hint", () => {
@@ -607,17 +609,16 @@ describe("instruction rendering", () => {
       expect((missing as { isError?: boolean }).isError).toBe(true);
     });
 
-    it("does not claim a nested child is gone: only its parent reaches it", async () => {
+    it("reaches a nested child from the main session: any agent may steer any agent (#302)", async () => {
       const { tools } = registerTools();
       const { id, record } = await spawnBackground(tools);
       record.parentAgentId = "parent-1";
 
-      const denied = await tools.get("SendMessage").execute("tc", { to: id, message: "x" }, undefined, undefined, spawnCtx(cwd));
-      expect(denied.details.sendOutcome).toBe("not-found");
-      expect(denied.content[0].text).toContain("is a nested child");
-      expect(denied.content[0].text).toContain("Nothing was delivered");
-      expect(denied.content[0].text).not.toContain("exists in this process");
-      expect((denied as { isError?: boolean }).isError).toBe(true);
+      const sent = await tools.get("SendMessage").execute("tc", { to: id, message: "x" }, undefined, undefined, spawnCtx(cwd));
+      expect(sent.details.sendOutcome).toBe("queued");
+      expect(sent.content[0].text).toContain(`Message queued for agent ${id}.`);
+      expect(sent.content[0].text).not.toContain("nested child");
+      expect((sent as { isError?: boolean }).isError).toBeFalsy();
     });
 
     it("attaches queued when the session is not ready yet", async () => {

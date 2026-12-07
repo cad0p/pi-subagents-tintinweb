@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AGENT_TOOL_GUIDELINES, LIST_AGENTS_TOOL, SEND_MESSAGE_TOOL } from "../src/agent-tools-text.js";
 import subagentsExtension from "../src/index.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 
@@ -143,7 +144,7 @@ describe("toolDescriptionMode", () => {
         "- description: 3-5 words (shown in UI). Prompts must be self-contained — the agent has not seen this conversation.",
         "- You will be notified on subagent completion/failure — never poll or sleep.",
         "- Verify an agent's claimed code changes before reporting work done.",
-        "- To continue a previously spawned agent, use SendMessage with the agent's ID as the `to` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs.",
+        "- To continue a previously spawned agent, use SendMessage with the agent's name or ID as the `to` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs.",
         '- isolation: "worktree" gives the agent its own git worktree (removed on completion); changes land on a branch named in the result.',
       ].join("\n"),
     );
@@ -158,7 +159,7 @@ describe("toolDescriptionMode", () => {
         "- Always include a short (3-5 word) description summarizing what the agent will do (shown in UI).",
         "- When an agent finishes or fails, you will be notified on subagent completion/failure — do NOT poll or sleep waiting for it.",
         "- Trust but verify: an agent's summary describes what it intended to do, not necessarily what it did. When an agent writes or edits code, check the actual changes before reporting work as done.",
-        "- To continue a previously spawned agent, use SendMessage with the agent's ID as the `to` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.",
+        "- To continue a previously spawned agent, use SendMessage with the agent's name or ID as the `to` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.",
         "- Use SendMessage to send mid-run messages to a running subagent.",
         "- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.",
         "- Use inherit_context if the agent needs the parent conversation history.",
@@ -179,37 +180,29 @@ describe("toolDescriptionMode", () => {
     expect(desc).not.toContain("sequentially");
   });
 
-  it("get_subagent_result carries the approved status/result contract and no run_in_background reference", () => {
+  it("ListAgents carries the roster contract, takes no parameters, and the pull tool is gone", () => {
     const tools = setup();
-    const tool = tools.get("get_subagent_result");
-    expect(tool.description).toBe(
-      "Check a subagent's status and retrieve its result. Use the agent ID returned by the Agent tool. " +
-      "An id may be given as any unique prefix of at least 4 characters, case-insensitive.",
-    );
-    expect(tool.promptSnippet).toBe("Check a subagent's status and retrieve its result");
+    const tool = tools.get("ListAgents");
+    expect(tool.description).toBe(LIST_AGENTS_TOOL.description);
+    expect(tool.promptSnippet).toBe(LIST_AGENTS_TOOL.snippet);
+    expect(Object.keys(tool.parameters.properties)).toEqual([]);
     expect(tool.description).not.toContain("run_in_background");
+    expect(tools.has("get_subagent_result")).toBe(false);
   });
 
-  it("SendMessage carries the approved description, snippet, and to contract", () => {
+  it("SendMessage carries the shared description, snippet, and to contract", () => {
     const tools = setup();
     const tool = tools.get("SendMessage");
-    expect(tool.description).toBe(
-      "Send a message to a subagent by its ID. A running agent takes it as a steer: it is injected into the " +
-      "conversation after the current tool execution. A finished agent is resumed with it and keeps its full context. " +
-      "The message is attributed to the sender, not to the user: text the user types into the agent stays a user turn. " +
-      "An id may be given as any unique prefix of at least 4 characters, case-insensitive.",
-    );
-    expect(tool.promptSnippet).toBe("Send a message to a subagent (resumes it if it has finished)");
-    expect(tool.parameters.properties.to.description).toBe(
-      "The agent ID to message (running, queued, or finished), or any unique prefix of at least 4 characters, case-insensitive.",
-    );
+    expect(tool.description).toBe(SEND_MESSAGE_TOOL.description);
+    expect(tool.promptSnippet).toBe(SEND_MESSAGE_TOOL.snippet);
+    expect(tool.parameters.properties.to.description).toBe(SEND_MESSAGE_TOOL.to);
   });
 
   it("the SendMessage message contract no longer claims a user turn, in either description mode", () => {
     for (const mode of [undefined, "compact"] as const) {
       const tools = setup(mode === undefined ? undefined : { toolDescriptionMode: mode });
       const message = tools.get("SendMessage").parameters.properties.message.description;
-      expect(message).toBe("The message to send. The agent receives it framed as a message from you (main), not as the user's.");
+      expect(message).toBe(SEND_MESSAGE_TOOL.message);
       expect(message).not.toContain("appears as a user message");
     }
   });
@@ -219,14 +212,14 @@ describe("toolDescriptionMode", () => {
     expect(tools.has("steer_subagent")).toBe(false);
     expect(Object.keys(tools.get("SendMessage").parameters.properties).sort()).toEqual(["message", "to"]);
     expect(tools.get("Agent").parameters.properties).not.toHaveProperty("resume");
-    expect(JSON.stringify(tools.get("Agent"))).toContain("use SendMessage with the agent's ID as the `to` field");
+    expect(JSON.stringify(tools.get("Agent"))).toContain("use SendMessage with the agent's name or ID as the `to` field");
   });
 
-  it("the Agent tool carries the approved completion notification guideline", () => {
+  it("the Agent tool carries the shared guidelines, reports and roster line included", () => {
     const tool = setup().get("Agent");
-    expect(tool.promptGuidelines[2]).toBe(
-      "You will be notified on subagent completion/failure — do not poll or sleep waiting for it. Continue with other work instead.",
-    );
+    expect(tool.promptGuidelines).toEqual(AGENT_TOOL_GUIDELINES);
+    expect(tool.promptGuidelines[2]).toContain("Use ListAgents to see what is still running");
+    expect(tool.promptGuidelines[2]).toContain("do not poll or sleep waiting for it");
   });
 
   it("the schedule parameter carries the approved description", () => {
