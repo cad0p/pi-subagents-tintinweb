@@ -320,7 +320,9 @@ export class ConversationViewer implements Component {
     for (const msg of messages) {
       if (msg.role === "custom") {
         // An extension's custom message is user-role content to the model: pi draws it in a box, and the viewer
-        // that replaces that transcript has to keep it visible. A framed agent message names its sender.
+        // that replaces that transcript has to keep it visible. A framed agent message names its sender. One pi
+        // hides (`display: false`, the fork's own wakes) stays hidden here too.
+        if (!msg.display) continue;
         const text = stripControlChars(typeof msg.content === "string"
           ? msg.content
           : extractText(msg.content));

@@ -330,7 +330,24 @@ describe("ConversationViewer", () => {
       expect(joined).toContain("hello");
     });
 
-    it("renders another custom type by its type name", () => {
+    it("renders another displayed custom type by its type name", () => {
+      const messages = [{
+        role: "custom",
+        customType: "other-extension-note",
+        content: "note text",
+        display: true,
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      const joined = (viewer as any).buildContentLines(W).join("\n");
+      expect(joined).toContain("[other-extension-note]");
+      expect(joined).toContain("note text");
+    });
+
+    it("skips a custom message pi hides (display: false), like the fork's wakes", () => {
       const messages = [{
         role: "custom",
         customType: "pi-subagents-wake",
@@ -343,8 +360,8 @@ describe("ConversationViewer", () => {
       );
 
       const joined = (viewer as any).buildContentLines(W).join("\n");
-      expect(joined).toContain("[pi-subagents-wake]");
-      expect(joined).toContain("wake text");
+      expect(joined).not.toContain("[pi-subagents-wake]");
+      expect(joined).not.toContain("wake text");
     });
   });
 
