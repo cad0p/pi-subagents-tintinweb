@@ -1041,10 +1041,9 @@ export class AgentManager {
       return;
     }
     if (session && record.held?.length) {
-      const held = record.held.map(renderInput).join("\n\n");
-      const label = record.held.map((input) => input.text).join("\n\n");
+      const held = record.held;
       record.held = undefined;
-      this.wake(record, session, held, { input: true, label });
+      this.flushHeld(record, session, held);
       life.quiet = undefined;
       return;
     }
@@ -1324,6 +1323,8 @@ export class AgentManager {
       failed,
       input = false,
       label,
+      from,
+      track = true,
       customType = WAKE_TYPE,
       display = false,
       batch = `${record.id}:${randomUUID()}`,
@@ -1333,12 +1334,16 @@ export class AgentManager {
       input?: boolean;
       /** The raw text of an input wake, for the loss report: content may be a frame the sender should not read back. */
       label?: string;
+      /** The sender of a framed held input: its details name it, and the custom type is the agent message's. */
+      from?: string;
+      /** False when a batch of sends tracks the record's waking slot itself; this send then neither sets nor clears it. */
+      track?: boolean;
       customType?: string;
       display?: boolean;
       batch?: string;
     } = {},
   ): void {
-    this.waking.set(record.id, input ? (label ?? content) : undefined);
+    if (track) this.waking.set(record.id, input ? (label ?? content) : undefined);
     let observed = false;
     const off = session.subscribe((event) => {
       if (observed || event.type !== "message_start" || event.message.role !== "custom") return;
@@ -1346,21 +1351,51 @@ export class AgentManager {
       observed = true;
       // pi's emit walks its live listener array: splicing this listener out mid-emit would skip the one after it.
       queueMicrotask(off);
-      this.waking.delete(record.id);
-      this.acceptedWakes.delete(record.id);
+      if (track) {
+        this.waking.delete(record.id);
+        this.acceptedWakes.delete(record.id);
+      }
       delivered?.();
     });
     session
-      .sendCustomMessage({ customType, content, display, details: { batch } }, { triggerTurn: true, deliverAs: "steer" })
+      .sendCustomMessage(
+        { customType, content, display, details: from === undefined ? { batch } : { from, batch } },
+        { triggerTurn: true, deliverAs: "steer" },
+      )
       .then(() => {
-        if (!observed) this.acceptedWakes.add(record.id);
+        if (!observed && track) this.acceptedWakes.add(record.id);
       })
       .catch((err: unknown) => {
         off();
-        this.waking.delete(record.id);
+        if (track) this.waking.delete(record.id);
         console.warn(`[pi-subagents] wake ${record.id} failed: ${err instanceof Error ? err.message : String(err)}`);
         failed?.();
       });
+  }
+
+  /**
+   * Wakes a session with the input parked in its ending window, one message per item and in order: a message an agent
+   * sent goes out as the agent-message custom type with its sender in `details`, the owner's text stays a wake. The
+   * batch owns the record's waking slot until every send is observed or fails, so the finish check cannot settle over
+   * a half-sent batch, and the loss report still names the raw texts rather than the frames.
+   */
+  private flushHeld(record: AgentRecord, session: AgentSession, held: QueuedInput[]): void {
+    let pending = held.length;
+    this.waking.set(record.id, held.map((input) => input.text).join("\n\n"));
+    const settled = () => {
+      pending--;
+      if (pending === 0) this.waking.delete(record.id);
+    };
+    for (const input of held) {
+      this.wake(record, session, renderInput(input), {
+        from: input.from,
+        track: false,
+        customType: input.from ? AGENT_MESSAGE_TYPE : WAKE_TYPE,
+        display: input.from !== undefined,
+        delivered: settled,
+        failed: settled,
+      });
+    }
   }
 
   /**
@@ -2526,16 +2561,23 @@ export class AgentManager {
       });
   }
 
-  /** Input for a record a draining pool owns. A pool from an older activation has no `deliver`: only a running session takes it. */
+  /**
+   * Input for a record a draining pool owns. An agent's message goes on the pooled record's own session even when
+   * the pool has a `deliver`: a pool from an older activation takes `deliver(id, text)` and ignores the sender, which
+   * would land the message as a plain user turn. The owner's text keeps the pool's route; a pool with no `deliver`
+   * takes only a running session's steer.
+   */
   private async deliverToDraining(id: string, text: string, options: DeliverOptions): Promise<DeliverOutcome> {
     const pool = this.drainingPools.find((p) => p.ownAgents().some((r) => r.id === id));
-    if (pool?.deliver) return pool.deliver(id, text, options);
     const record = pool?.ownAgents().find((r) => r.id === id);
-    if (record?.status !== "running" || !record.session) return false;
     if (options.from) {
-      queueCustom(record, record.session, text, options.from);
+      // Never hand a framed message to a pool whose `deliver` may predate the sender: it would land as a user turn.
+      if (record?.status !== "running" || !record.session) return false;
+      this.sendAgentMessage(record, id, record.session, text, options.from);
       return "delivered";
     }
+    if (pool?.deliver) return pool.deliver(id, text, options);
+    if (record?.status !== "running" || !record.session) return false;
     record.session.steer(text).catch((err: unknown) => {
       console.warn(`[pi-subagents] steer ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
     });

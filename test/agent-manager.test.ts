@@ -1868,35 +1868,61 @@ describe("AgentManager — deliver()", () => {
     warn.mockRestore();
   });
 
-  it("delivers to a draining record through the pool's deliver", async () => {
+  it("delivers the owner's input to a draining record through the pool's deliver", async () => {
     manager = new AgentManager();
     const deliver = vi.fn(() => Promise.resolve("delivered" as const));
     const record = { id: "old-1", status: "running" } as unknown as AgentRecord;
     manager.setDrainingPools([{ runningCount: () => 1, abortAll: () => 0, dispose: () => {}, ownAgents: () => [record], deliver }]);
 
-    expect(await manager.deliver("old-1", "note", { from: "main" })).toBe("delivered");
-    expect(deliver).toHaveBeenCalledWith("old-1", "note", { from: "main" });
+    expect(await manager.deliver("old-1", "note")).toBe("delivered");
+    expect(deliver).toHaveBeenCalledWith("old-1", "note", {});
   });
 
-  it("a B1-shaped pool without deliver takes a framed custom message into a running session", async () => {
+  it("a B1-shaped pool without deliver sends a framed custom message into a running session", async () => {
     manager = new AgentManager();
-    const steer = vi.fn(() => Promise.resolve());
-    const agentSteer = vi.fn();
-    const running = { id: "old-1", status: "running", session: { steer, agent: { steer: agentSteer } } } as unknown as AgentRecord;
+    const session = liveSession();
+    const running = { id: "old-1", status: "running", session } as unknown as AgentRecord;
     const finished = { id: "old-2", status: "completed" } as unknown as AgentRecord;
     manager.setDrainingPools([{ runningCount: () => 1, abortAll: () => 0, dispose: () => {}, ownAgents: () => [running, finished] }]);
 
     expect(await manager.deliver("old-1", "note")).toBe("delivered");
-    expect(steer).toHaveBeenCalledWith("note");
+    expect(session.steer).toHaveBeenCalledWith("note");
     expect(await manager.deliver("old-1", "framed", { from: "main" })).toBe("delivered");
-    expect(agentSteer).toHaveBeenCalledWith(expect.objectContaining({
-      role: "custom",
-      customType: "pi-subagents-message",
-      content: '<cross-session-message from="main">\nframed\n</cross-session-message>',
-      display: true,
-      details: { from: "main", batch: expect.any(String) },
-    }));
+    expect(session.sendCustomMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="main">\nframed\n</cross-session-message>',
+        display: true,
+        details: { from: "main", batch: expect.any(String) },
+      }),
+      { triggerTurn: true, deliverAs: "steer" },
+    );
     expect(await manager.deliver("old-2", "late")).toBe(false);
+  });
+
+  it("frames an agent message on a draining record even when the pool's deliver predates the options bag", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    const record = { id: "old-1", status: "running", session } as unknown as AgentRecord;
+    // A pool from an older activation: its deliver takes (id, text) only and would drop the sender.
+    const legacyDeliver = vi.fn((_id: string, _text: string) => Promise.resolve("delivered" as const));
+    manager.setDrainingPools([{ runningCount: () => 1, abortAll: () => 0, dispose: () => {}, ownAgents: () => [record], deliver: legacyDeliver }]);
+
+    expect(await manager.deliver("old-1", "framed", { from: "main" })).toBe("delivered");
+    expect(legacyDeliver).not.toHaveBeenCalled();
+    expect(session.sendCustomMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="main">\nframed\n</cross-session-message>',
+        display: true,
+        details: { from: "main", batch: expect.any(String) },
+      }),
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+
+    // The owner's text still goes through the pool's own route.
+    expect(await manager.deliver("old-1", "owner")).toBe("delivered");
+    expect(legacyDeliver).toHaveBeenCalledWith("old-1", "owner", {});
   });
 });
 
@@ -1938,12 +1964,50 @@ describe("AgentManager — finish waits for idle and pending work", () => {
     const record = manager.getRecord(id) as AgentRecord;
     record.held = [{ text: "late note", from: "main" }];
     settleRun(manager, id);
+    // A held agent message is the agent-message type, not the fork's wake: the viewer and the frame agree on the sender.
     expect(session.sendCustomMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ content: '<cross-session-message from="main">\nlate note\n</cross-session-message>' }),
+      expect.objectContaining({
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="main">\nlate note\n</cross-session-message>',
+        display: true,
+        details: { from: "main", batch: expect.any(String) },
+      }),
       { triggerTurn: true, deliverAs: "steer" },
     );
     expect(record.held).toBeUndefined();
     expect(internals(manager).lives.has(id)).toBe(true);
+  });
+
+  it("flushes an ending-window batch per item in order: agent messages framed, the owner's text a wake", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
+    const record = manager.getRecord(id) as AgentRecord;
+    record.ending = true;
+
+    expect(await manager.deliver(id, "from-main", { from: "main" })).toBe("held");
+    expect(await manager.deliver(id, "from-owner")).toBe("held");
+    expect(await manager.deliver(id, "from-agent", { from: "agent-x" })).toBe("held");
+    record.ending = false;
+    settleRun(manager, id);
+
+    await vi.waitFor(() => expect(session.sendCustomMessage).toHaveBeenCalledTimes(3));
+    const sent = session.sendCustomMessage.mock.calls.map(([message]) => message as {
+      customType: string; content: string; display: boolean; details: { from?: string };
+    });
+    expect(sent.map((message) => message.customType)).toEqual([
+      "pi-subagents-message",
+      "pi-subagents-wake",
+      "pi-subagents-message",
+    ]);
+    expect(sent[0].content).toBe('<cross-session-message from="main">\nfrom-main\n</cross-session-message>');
+    expect(sent[0].details).toEqual({ from: "main", batch: expect.any(String) });
+    expect(sent[1].content).toBe("from-owner");
+    expect(sent[1].display).toBe(false);
+    expect(sent[1].details.from).toBeUndefined();
+    expect(sent[2].content).toBe('<cross-session-message from="agent-x">\nfrom-agent\n</cross-session-message>');
+    expect(sent[2].details).toEqual({ from: "agent-x", batch: expect.any(String) });
   });
 
   it("wakes a settled session that still has queued messages", async () => {
