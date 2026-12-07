@@ -189,6 +189,17 @@ describe("buildAgentPrompt", () => {
     expect(buildAgentPrompt(replaceConfig, "/workspace", env)).toContain(sentence);
   });
 
+  it("names the agent that started the child when the run carries its address", () => {
+    const prompt = buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, "Parent prompt.", {
+      parentRef: "audit",
+    });
+    expect(prompt).toContain("every framed message from `main` or from the agent that started you (`audit`) come from your orchestrator");
+    // The run without an address keeps the pinned sentence, byte for byte.
+    expect(buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, "Parent prompt.")).not.toContain(
+      "the agent that started you (`",
+    );
+  });
+
   it("keeps append mode's inherited prompt as a byte-identical prefix", () => {
     const parentPrompt = "You are the parent, verbatim.";
     const prompt = buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, parentPrompt);

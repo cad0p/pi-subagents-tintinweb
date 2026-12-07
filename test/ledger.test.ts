@@ -86,6 +86,15 @@ describe("ledger replay", () => {
     expect(recovered[0].invocation).toEqual({ modelId: "faux/model", requestedThinking: "high" });
   });
 
+  it("carries a spawn entry's name into the replay, and an older entry restores none", () => {
+    const named = { ...record, name: "audit" } as unknown as AgentRecord;
+    const recovered = replay([custom("subagent-spawned", spawnedEntry(named, "/s/child.jsonl", { pid: 42 }))]);
+    expect(recovered[0].name).toBe("audit");
+
+    const legacy = replay([spawn()]);
+    expect(legacy[0].name).toBeUndefined();
+  });
+
   it("a run whose owner died is recovered as an interrupted record", () => {
     expect(replay([spawn()])).toEqual([
       expect.objectContaining({ id: "child-1", status: "interrupted", sessionFile: "/s/child.jsonl", parentAgentId: "parent-1", settled: true, interruptedAt: 5000, crashCount: 1 }),

@@ -23,6 +23,7 @@ vi.mock("../src/agent-runner.js", async (importOriginal) => ({
 }));
 
 import { setQuietMs } from "../src/agent-manager.js";
+import { assertAgentName } from "../src/agent-name.js";
 import { attachSessionLifecycle, type ChildSessionSettings, createChildSession, resumeAgent, runAgent } from "../src/agent-runner.js";
 import { runInChildSessionContext } from "../src/child-context.js";
 import subagentsExtension from "../src/index.js";
@@ -166,6 +167,20 @@ describe("crash recovery — startup report", () => {
     expect(message.content).toContain("a2");
     expect(message.content).not.toContain("live");
     await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["a1", "a2"]));
+  });
+
+  it("restores a recovered run's name, restores none for an older entry, and refuses another holder", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("n1", DEAD_PID, { name: "audit" }), spawned("n2", DEAD_PID)]);
+    writeChildFiles("n1", "n2");
+    const made = boot(file);
+
+    await startup(made, file);
+
+    const registry = (globalThis as Record<symbol, { getRecord?: (id: string) => AgentRecord | undefined; listAgents?: () => AgentRecord[] } | undefined>)[MANAGER_KEY];
+    expect(registry?.getRecord?.("n1")?.name).toBe("audit");
+    expect(registry?.getRecord?.("n2")?.name).toBeUndefined();
+    expect(() => assertAgentName("audit", registry?.listAgents?.() ?? [])).toThrow(/already used by agent audit/);
   });
 
   it("shows the interrupted rows at reopen, before any tool has run", async () => {
