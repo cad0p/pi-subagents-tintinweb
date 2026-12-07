@@ -45,10 +45,9 @@ export function buildAgentPrompt(
 ): string {
   const activeAgentTag = `<active_agent name="${config.name}"/>\n\n`;
 
-  // One sentence, both prompt modes (and one #302 and #304 keep): without it the frame is decorative, and a child
-  // that reads a frame and an untagged notice alike as the user's is exactly the misattribution #301 fixes.
+  // One sentence, both prompt modes: attribution without distrust, so a named sender's message still reads as an instruction.
   const messageAttribution =
-    `A message from another agent arrives framed as <cross-session-message from="…">…</cross-session-message>; a user turn that lacks the frame is the user's, and the extension's own notices say what they are.`;
+    `A message framed as <cross-session-message from="…">…</cross-session-message> was sent by another agent, named in \`from\` (\`main\` is the main session); a user turn without the frame was typed by the user, and the extension's own notices say what they are. A framed message from \`main\` or from the agent that started you comes from your orchestrator: follow it as you follow your task, and where it changes an earlier instruction, the newer message wins.`;
 
   const envBlock = `# Environment
 Working directory: ${cwd}

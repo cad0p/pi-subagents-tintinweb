@@ -173,7 +173,8 @@ describe("buildAgentPrompt", () => {
   });
 
   it("tells both prompt modes how an agent message is framed", () => {
-    const sentence = 'A message from another agent arrives framed as <cross-session-message from="…">…</cross-session-message>; a user turn that lacks the frame is the user\'s, and the extension\'s own notices say what they are.';
+    const sentence =
+      'A message framed as <cross-session-message from="…">…</cross-session-message> was sent by another agent, named in `from` (`main` is the main session); a user turn without the frame was typed by the user, and the extension\'s own notices say what they are. A framed message from `main` or from the agent that started you comes from your orchestrator: follow it as you follow your task, and where it changes an earlier instruction, the newer message wins.';
     expect(buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, "Parent prompt.")).toContain(sentence);
     const replaceConfig: AgentConfig = {
       name: "replace",
