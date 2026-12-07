@@ -23,6 +23,7 @@
 
 import { Editor, isKeyRelease, Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentManager } from "../agent-manager.js";
+import { agentLabel } from "../agent-name.js";
 import { deliveryText } from "../delivery-text.js";
 import { DEFAULT_FLEET_KEYS, type FleetDirection, type FleetKeys, fleetDirectionLabel, fleetDirectionOf, fleetPairLabel } from "../fleet-keys.js";
 import { toSingleLine } from "../text-safety.js";
@@ -38,7 +39,6 @@ import {
   formatCost,
   formatSessionTokens,
   formatTurns,
-  getDisplayName,
   getPromptModeLabel,
   isQueued,
   type Theme,
@@ -708,7 +708,8 @@ export class FleetList {
     const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
     const drainTag = this.manager.isDraining(record.id) ? ` ${theme.fg("dim", "(draining)")}` : "";
     const nestTag = entry.nested.length === 0 ? "" : ` ${theme.fg("dim", entry.expanded ? "▾" : `▸ ${entry.nested.length} nested (${countsText(entry.nested)})`)}`;
-    const prefix = `  ${this.bullet(rosterIndex, sel, theme)} ${nestIndent(entry.depth)}${icon}${theme.fg("muted", toSingleLine(getDisplayName(record.type)))}${modeTag}${drainTag}${nestTag}`;
+    // The name is part of the row's one label, not a second column: a named row reads `audit (Explore)`.
+    const prefix = `  ${this.bullet(rosterIndex, sel, theme)} ${nestIndent(entry.depth)}${icon}${theme.fg("muted", toSingleLine(agentLabel(record)))}${modeTag}${drainTag}${nestTag}`;
     const left = `${prefix}  ${toSingleLine(record.description)}`;
     return rightAlign(left, this.rowStats(record, kind, prefix, width, theme), width);
   }

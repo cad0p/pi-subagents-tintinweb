@@ -11,6 +11,7 @@
 
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { DeliverOptions, SpawnOptions } from "./agent-manager.js";
+import { freeName } from "./agent-name.js";
 import { teardownChildSession } from "./agent-runner.js";
 import type { AgentRecord, DeliverOutcome, SubagentType } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
@@ -253,15 +254,25 @@ export function legacyDelivered(
   return record.resultConsumed === true || (record.settled === true && record.notified === true && !pendingNudges.has(record.id));
 }
 
-/** Error record for a queued spec the new activation cannot start (e.g. its cwd is gone), so the failure is reported. */
-export function failedSpecDto(spec: QueuedSpec, err: unknown): AgentDto {
+/**
+ * Error record for a queued spec the new activation cannot start (e.g. its cwd is gone), so the failure is
+ * reported. The spec's name is kept only when it is still free: a name taken while the spec waited must not
+ * produce a second holder, so the record starts unnamed and its error says why.
+ */
+export function failedSpecDto(spec: QueuedSpec, err: unknown, records: readonly AgentRecord[]): AgentDto {
   const now = Date.now();
+  const name = spec.options.name;
+  const kept = name !== undefined && freeName(name, records, spec.id) ? name : undefined;
+  const message = err instanceof Error ? err.message : String(err);
   return {
     id: spec.id,
+    ...(kept !== undefined ? { name: kept } : {}),
     type: spec.type,
     description: spec.options.description,
     status: "error",
-    error: err instanceof Error ? err.message : String(err),
+    error: name === undefined || kept !== undefined
+      ? message
+      : `${message} (name "${name}" was taken by another agent; this run has no name)`,
     toolUses: 0,
     startedAt: now,
     completedAt: now,

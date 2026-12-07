@@ -4,7 +4,7 @@
  *
  * The extension factory runs during `loader.reload()`, so a child session that
  * loads pi-subagents re-activates it in this process. That activation must not
- * register the parent-facing tools (`Agent`, `get_subagent_result`,
+ * register the parent-facing tools (`Agent`, `ListAgents`,
  * `SendMessage`): its manager is empty, so an `Agent` there could only spawn
  * into a manager nobody reads — and an opted-in child receives the nested
  * `Agent` as an SDK custom tool, where a second definition of the same name

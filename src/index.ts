@@ -3,8 +3,8 @@
  *
  * Tools:
  *   Agent             — LLM-callable: spawn a sub-agent
- *   get_subagent_result  — LLM-callable: check background agent status/result
- *   SendMessage          — LLM-callable: message a subagent by ID (steers a running one, resumes a finished one)
+ *   ListAgents        — LLM-callable: the roster (name, id, owner, type, status, elapsed, tool, last report)
+ *   SendMessage       — LLM-callable: message an agent by name or id (steers a running one, resumes a finished one you own)
  *
  * Commands:
  *   /agents                 — Interactive agent management menu
@@ -14,13 +14,28 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Model } from "@earendil-works/pi-ai";
-import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getMarkdownTheme, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Container, type EditorTheme, Key, Markdown, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
+import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
-import { ambiguousAgentIdText, shortAgentId } from "./agent-id.js";
+import { type BroadcastResult, broadcastText, resolveTarget, wildcardNoMatchText } from "./agent-access.js";
+import { shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
-import { agentAmbiguousResponse, agentNotFoundResponse, agentReportResponse, consumeResult, ownedResolution } from "./agent-result-tool.js";
+import { freeName } from "./agent-name.js";
+import { createListAgentsTool } from "./agent-roster.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
+import {
+  AGENT_NAME_PARAM,
+  AGENT_TOOL_GUIDELINES,
+  buildAgentToolDescription,
+  buildCompactTypeListText,
+  buildTypeListText,
+  getToolDescriptionMode,
+  isolationCompactGuidelineText,
+  isolationGuidelineText,
+  SEND_MESSAGE_TOOL,
+  scheduleGuidelineText,
+  setToolDescriptionMode,
+} from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
 import { saveCheckpoint } from "./checkpoint.js";
@@ -43,14 +58,13 @@ import { localOwnerHost } from "./owner-identity.js";
 import { ApplyQueue, DEFAULT_PROFILE, latestProfileEntry, MainProfile, nextProfile, profileSummary, settingsDefaultModel } from "./profile.js";
 import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
-import { formatLifetimeTokens, setReportShowCost } from "./result-report.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
-import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatMs, formatTokens, formatTurns, getDisplayName, getPromptModeLabel, shortModelLabel, type Theme } from "./ui/agent-display.js";
+import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatLifetimeTokens, formatMs, formatTokens, formatTurns, getDisplayName, getPromptModeLabel, type Theme } from "./ui/agent-display.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
 import { isProfileEditorFactory, markProfileEditorFactory, ProfileEditor, profilePicker } from "./ui/profile-editor.js";
@@ -382,12 +396,6 @@ export default function (pi: ExtensionAPI) {
   function isShowCostEnabled(): boolean { return showCost; }
   function setShowCost(b: boolean): void {
     showCost = b;
-    // The report renderer keeps its own copy of this flag because both report
-    // callers must agree (see `setReportShowCost`). That copy is module state
-    // shared with every activation in this process, so a CHILD session's
-    // settings load must not clobber the root's decision — the nested
-    // `get_subagent_result` renders for the same user, in the same session.
-    if (isRoot) setReportShowCost(b);
     fleet.update();
   }
   /** Name the model and thinking level on FleetView's running rows. */
@@ -422,13 +430,12 @@ export default function (pi: ExtensionAPI) {
   let handoverQueue: Promise<void> = Promise.resolve();
 
   // ---- Cancellable pending notifications ----
-  // Holds notifications briefly so get_subagent_result can cancel them before
-  // they reach pi.sendMessage (fire-and-forget — once sent, a custom message
-  // cannot be retracted). The 200ms hold alone only covers synchronous races:
-  // a parent mid-turn (e.g. blocked in a long tool call) cannot call
-  // get_subagent_result within that window, so sends are additionally parked
-  // while the main session is mid-turn and released at the next main-session
-  // message boundary (message_end / tool_execution_end). Boundary delivery
+  // Coalesces notifications: settles that land together go out as one message,
+  // and a batch is parked while the main session is mid-turn (a long tool call
+  // cannot be interrupted to read one), then released at the next main-session
+  // message boundary (message_end / tool_execution_end). The hold also covers
+  // the synchronous window in which a run that resumes its own record drops the
+  // nudge its prior run left armed. Boundary delivery
   // uses the steering queue (deliverAs: "steer" in the send options), which
   // the agent loop drains right after such a boundary — before the parent's
   // next LLM call — so the notification lands at the next possible moment
@@ -638,13 +645,13 @@ export default function (pi: ExtensionAPI) {
     }
     if (lost.length > 0) {
       const one = lost.length === 1;
-      lines.push(`${lost.length} nested ${one ? "child is" : "children are"} unreachable: ${named(lost)}. A nested child answers only its parent's SendMessage, and ${one ? "its parent is" : "their parents are"} gone, so that work is lost; whether to redo it is the user's call.`);
+      lines.push(`${lost.length} nested ${one ? "child is" : "children are"} unreachable: ${named(lost)}. Only ${one ? "its owner" : "their owners"} can resume ${one ? "it" : "them"}, and ${one ? "its owner is" : "their owners are"} gone, so that work is lost; whether to redo it is the user's call.`);
     }
     if (resumable.length > 0) {
       const calls = resumable.map((id) => `SendMessage({ to: "${id}", message: "continue" })`).join(", ");
       lines.push(`Resume ${resumable.join(", ")} now: ${calls} without asking the user; each resumes from its transcript with a note on what interrupted it. Do not start a new Agent for them.`);
     }
-    // Only a resume this session can take is offered: a nested child from the main batch is refused by SendMessage.
+    // Only a resume this session can take is offered: a nested child's resume belongs to its owner.
     if (records.some((record) => audience === "parent" || record.parentAgentId === undefined)) {
       lines.push("SendMessage to any of them with a real instruction resumes it from its transcript first, and its answer says so.");
     }
@@ -659,7 +666,7 @@ export default function (pi: ExtensionAPI) {
 
   /**
    * A settled record's completion notification: the paused-children pointer first, then the report. It is the only
-   * channel for the pointer — `get_subagent_result` polls a running record and carries no end-notification section.
+   * channel for the pointer: `ListAgents` is a snapshot, and a snapshot carries no end-notification section.
    */
   function settledNotification(record: AgentRecord): string {
     return [
@@ -868,7 +875,7 @@ export default function (pi: ExtensionAPI) {
       pi.events.emit("subagents:completed", eventData);
     }
 
-    // Skip notification if result was already consumed via get_subagent_result
+    // Skip the notification when an RPC caller already showed the model this result.
     if (record.resultConsumed) {
       agentActivity.delete(record.id);
       fleet.onAgentFinished(record.id);
@@ -1323,22 +1330,22 @@ export default function (pi: ExtensionAPI) {
             const record = manager.getRecord(id);
             return !record?.parentAgentId && manager.abort(id);
           },
-          // What `get_subagent_result` does when it returns a settled result:
-          // mark it read and cancel the parked completion notification, so the
-          // caller that already showed the model this result does not pay for a
-          // second copy of it.
+          // A caller that already showed the model a settled agent's result —
+          // pi-tasks' TaskOutput is the one in practice — marks it read here, so
+          // the completion notification is not delivered on top of it and does not
+          // cost the parent a turn.
           consumeResult: (id) => {
             // Ownership is the RPC layer's job (assertOwned); settledness is not —
             // it never looks at status. Consuming a running agent would set
             // resultConsumed and suppress the completion notification it is still
-            // owed, so this stays the same gate the local get_subagent_result has.
+            // owed.
             const record = manager.getRecord(id);
             if (!record) return false;
             if (record.status === "running" || record.status === "queued") return false;
             record.resultConsumed = true;
             record.resultDelivered = true;
-            // Unlike the tool's `consumeResult`, this marks a paused child delivered: pause is nested-only, RPC ownership top-level.
-            // The tool's rule: a record that paused nested children keeps the nudge that carries their pointer.
+            // A record that paused nested children keeps the nudge that carries their pointer: pause is nested-only,
+            // and RPC ownership is top-level.
             if (!manager.pausedChildrenNotice(record.id)) cancelNudge(record.id);
             return true;
           },
@@ -1517,13 +1524,20 @@ export default function (pi: ExtensionAPI) {
         .filter((record) => record.spawnerSessionId === undefined && record.resultDelivered === undefined)
         .map((record) => record.id);
       for (const spec of taken.queued) {
+        const options = { ...spec.options, id: spec.id };
+        // A name taken while the spec waited costs the name, not the run: it starts unnamed and says so.
+        const name = options.name;
+        if (name !== undefined && !freeName(name, manager.listAgents(), spec.id)) {
+          options.name = undefined;
+          options.description = `${options.description} (started without the name "${name}"; it was taken)`;
+        }
         try {
           // A re-spawned spec takes spawnerSessionId from this session_start context. takeHandovers is keyed by
           // the same session id, so the record is listed under the key it was handed over under.
-          spawnTopLevel(pi, ctx, spec.type, spec.prompt, { ...spec.options, id: spec.id });
+          spawnTopLevel(pi, ctx, spec.type, spec.prompt, options);
         } catch (err) {
           // The spec cannot start here (e.g. its cwd is gone): report it as a failed run rather than dropping it.
-          manager.adopt({ dto: failedSpecDto(spec, err) }, true, pi);
+          manager.adopt({ dto: failedSpecDto(spec, err, manager.listAgents()) }, true, pi);
         }
       }
       for (const item of h.idleItems()) manager.beginAdoption(item.dto.id);
@@ -1807,11 +1821,15 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Agent tool description mode ----
   // "full" (default) keeps the rich Claude Code-style description; "compact"
-  // swaps in a ~75% smaller one for small/local models (#91). Read once at
-  // tool registration — flipping it applies on the next pi session.
-  let toolDescriptionMode: ToolDescriptionMode = "full";
-  function getToolDescriptionMode(): ToolDescriptionMode { return toolDescriptionMode; }
-  function setToolDescriptionMode(mode: ToolDescriptionMode): void { toolDescriptionMode = mode; }
+  // swaps in a ~75% smaller one for small/local models (#91). The state and the
+  // builder live in agent-tools-text.ts, so a child's Agent tool reads the same
+  // mode as the main session's. Read at registration — flipping it applies on
+  // the next pi session.
+  //
+  // Reset per instantiation, as the module's default was: the settings applier
+  // only writes the keys a file carries, so an activation whose file has no
+  // mode (or an invalid one) must not inherit another activation's.
+  setToolDescriptionMode("full");
 
   // Grab UI context from first tool execution. Root only: this fires in every child activation
   // too, and a child's `setUICtx` would register its terminal input handler on the process-global
@@ -1821,41 +1839,6 @@ export default function (pi: ExtensionAPI) {
     fleet.setUICtx(ctx.ui as FleetUICtx);
     fleet.update();
   });
-
-  /** Format an agent's tool scope: "*" when it has all built-ins, else a comma-separated list. */
-  const formatToolsSuffix = (cfg: AgentConfig | undefined): string => {
-    const tools = cfg?.builtinToolNames;
-    if (!tools || tools.length === 0) return "*";
-    const isFullSet =
-      tools.length === BUILTIN_TOOL_NAMES.length
-      && BUILTIN_TOOL_NAMES.every((t) => tools.includes(t));
-    return isFullSet ? "*" : tools.join(", ");
-  };
-
-  /** Build the full type list text dynamically from available agents only. */
-  const buildTypeListText = () => {
-    const available = getAvailableTypes();
-
-    return available.map((name) => {
-      const cfg = getAgentConfig(name);
-      const modelSuffix = cfg?.model ? ` (${shortModelLabel(cfg.model)})` : "";
-      const toolsSuffix = ` (Tools: ${formatToolsSuffix(cfg)})`;
-      return `- ${name}: ${cfg?.description ?? name}${modelSuffix}${toolsSuffix}`;
-    }).join("\n");
-  };
-
-  /** First sentence of an agent description — for the compact type list. */
-  const firstSentence = (text: string): string => {
-    const match = text.match(/^.*?[.!?](?=\s|$)/s);
-    return (match ? match[0] : text).replace(/\s+/g, " ").trim();
-  };
-
-  /** Compact type list: one line per agent, first sentence only. */
-  const buildCompactTypeListText = () =>
-    getAvailableTypes().map((name) => {
-      const cfg = getAgentConfig(name);
-      return `- ${name}: ${firstSentence(cfg?.description ?? name)} (Tools: ${formatToolsSuffix(cfg)})`;
-    }).join("\n");
 
 
   // Apply persisted settings on startup and emit `subagents:settings_loaded`.
@@ -1953,95 +1936,10 @@ export default function (pi: ExtensionAPI) {
   const scheduleParam: Partial<typeof scheduleParamShape> =
     isSchedulingEnabled() ? scheduleParamShape : {};
 
-  const scheduleGuideline = isSchedulingEnabled()
-    ? `\n- Use \`schedule\` only when the user explicitly asked for scheduled / recurring / delayed execution (e.g. "every Monday", "in an hour"). Don't auto-schedule from vague intent like "monitor X" — run once now or ask.`
-    : "";
-
-  // Same trade as scheduleParam/scheduleGuideline above: `isolationParam` drops
-  // the field from the schema when the project set `worktreeIsolation: false`,
-  // so the prose has to go with it. Left in, it would teach the model to pass a
-  // parameter that isn't declared — accepted (TypeBox sets no
-  // `additionalProperties: false`) and then silently dropped by the resolver.
-  // With no per-result note by design, the model would have every reason to go
-  // on reporting a `pi-agent-*` branch that was never created.
-  const isolationGuideline = isWorktreeIsolationEnabled()
-    ? `\n- Use isolation: "worktree" to give the agent its own git worktree (safe parallel file modifications); leave it unset, or pass "off", for none. The worktree is removed when the agent finishes; if it made changes, they are committed to a branch and the branch is named in the result.`
-    : "";
-
-  const isolationCompactGuideline = isWorktreeIsolationEnabled()
-    ? `\n- isolation: "worktree" gives the agent its own git worktree (removed on completion); changes land on a branch named in the result.`
-    : "";
-
-  // Compact Agent tool description (#91, `toolDescriptionMode: "compact"`) —
-  // the same load-bearing facts as the full version at ~75% fewer tokens, for
-  // small/local models. Per-option details live in the param descriptions.
-  const compactAgentToolDescription = `Launch an autonomous agent for complex, multi-step tasks. Agent types:
-${buildCompactTypeListText()}
-
-Custom agents: .pi/agents/<name>.md (project) or ${getAgentDir()}/agents/<name>.md (global).
-
-Notes:
-- description: 3-5 words (shown in UI). Prompts must be self-contained — the agent has not seen this conversation.
-- You will be notified on subagent completion/failure — never poll or sleep.
-- Verify an agent's claimed code changes before reporting work done.
-- To continue a previously spawned agent, use SendMessage with the agent's ID as the \`to\` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs.${isolationCompactGuideline}`;
-
-  const fullAgentToolDescription = `Launch a new agent to handle complex, multi-step tasks autonomously. Each agent type has specific capabilities and tools available to it.
-
-Available agent types and the tools they have access to:
-${buildTypeListText()}
-
-Custom agents can be defined in .pi/agents/<name>.md (project) or ${getAgentDir()}/agents/<name>.md (global) — they are picked up automatically. Project-level agents override global ones. Creating a .md file with the same name as a default agent overrides it.
-
-When using the Agent tool, specify a subagent_type parameter to select which agent type to use.
-
-## When not to use
-
-If the target is already known, use a direct tool — \`read\` for a known path, \`grep\`/\`find\` for a specific symbol or string. Reserve this tool for open-ended questions that span the codebase, or tasks that match an available agent type.
-
-## Usage notes
-
-- Always include a short (3-5 word) description summarizing what the agent will do (shown in UI).
-- When an agent finishes or fails, you will be notified on subagent completion/failure — do NOT poll or sleep waiting for it.
-- Trust but verify: an agent's summary describes what it intended to do, not necessarily what it did. When an agent writes or edits code, check the actual changes before reporting work as done.
-- To continue a previously spawned agent, use SendMessage with the agent's ID as the \`to\` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.
-- Use SendMessage to send mid-run messages to a running subagent.
-- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.
-- Use inherit_context if the agent needs the parent conversation history.${isolationGuideline}${scheduleGuideline}
-
-## Writing the prompt
-
-Provide clear, detailed prompts so the agent can work autonomously. Brief it like a smart colleague who just walked into the room — it hasn't seen this conversation, doesn't know what you've tried, doesn't understand why this task matters.
-- Explain what you're trying to accomplish and why.
-- Describe what you've already learned or ruled out.
-- Give enough context about the surrounding problem that the agent can make judgment calls rather than just following a narrow instruction.
-- If you need a short response, say so ("report in under 200 words").
-- Lookups: hand over the exact command. Investigations: hand over the question — prescribed steps become dead weight when the premise is wrong.
-
-Terse command-style prompts produce shallow, generic work.
-
-**Never delegate understanding.** Don't write "based on your findings, fix the bug" or "based on the research, implement it." Those phrases push synthesis onto the agent instead of doing it yourself. Write prompts that prove you understood: include file paths, line numbers, what specifically to change.`;
-
-  // `toolDescriptionMode: "custom"` — user-authored description with live
-  // dynamic parts. Project file wins over global; missing/empty falls back to
-  // "full" (a stale fallback beats a blank tool description). Only the prose
-  // is customizable — the parameter schema stays code-owned.
-  const renderToolDescriptionTemplate = (template: string): string => {
-    const vars: Record<string, () => string> = {
-      typeList: buildTypeListText,
-      compactTypeList: buildCompactTypeListText,
-      agentDir: getAgentDir,
-      isolationGuideline: () => isolationGuideline,
-      scheduleGuideline: () => scheduleGuideline,
-    };
-    // Replacement callback (not a string) — agent descriptions may contain `$&` etc.
-    return template.replace(/\{\{(\w+)\}\}/g, (raw, name: string) => {
-      if (vars[name]) return vars[name]();
-      console.warn(`[pi-subagents] agent-tool-description.md: unknown placeholder ${raw} left as-is`);
-      return raw;
-    });
-  };
-
+  // `toolDescriptionMode: "custom"`: the user's own description, rendered by the
+  // shared builder with this session's live parts. Project file wins over global;
+  // missing or empty falls back to "full" (a stale fallback beats a blank tool
+  // description). Only the prose is customizable — the schema stays code-owned.
   const loadCustomToolDescription = (): string | undefined => {
     for (const path of [
       join(process.cwd(), ".pi", "agent-tool-description.md"),
@@ -2050,7 +1948,7 @@ Terse command-style prompts produce shallow, generic work.
       try {
         if (!existsSync(path)) continue;
         const text = readFileSync(path, "utf-8").trim();
-        if (text) return renderToolDescriptionTemplate(text);
+        if (text) return text;
         console.warn(`[pi-subagents] ${path} is empty — ignoring`);
       } catch (err) {
         console.warn(`[pi-subagents] failed to read ${path}: ${err instanceof Error ? err.message : String(err)}`);
@@ -2059,28 +1957,28 @@ Terse command-style prompts produce shallow, generic work.
     return undefined;
   };
 
-  const agentToolDescription = (() => {
-    const mode = getToolDescriptionMode();
-    if (mode === "compact") return compactAgentToolDescription;
-    if (mode === "custom") {
-      const custom = loadCustomToolDescription();
-      if (custom) return custom;
-      console.warn('[pi-subagents] toolDescriptionMode is "custom" but no agent-tool-description.md found — using "full"');
-    }
-    return fullAgentToolDescription;
-  })();
+  // The Agent tool's description comes from the shared builder with this session's
+  // type list and the gates the schema reflects: the isolation param and its prose
+  // are dropped together, and so are the schedule param and its prose, so no model
+  // is taught a parameter that isn't declared. The nested twin calls the same
+  // builder with its branch's types.
+  const agentToolDescription = buildAgentToolDescription({
+    mode: getToolDescriptionMode(),
+    typeList: buildTypeListText(getAvailableTypes(), getAgentConfig),
+    compactTypeList: buildCompactTypeListText(getAvailableTypes(), getAgentConfig),
+    agentDir: getAgentDir(),
+    isolationGuideline: isolationGuidelineText(isWorktreeIsolationEnabled()),
+    isolationCompactGuideline: isolationCompactGuidelineText(isWorktreeIsolationEnabled()),
+    scheduleGuideline: scheduleGuidelineText(isSchedulingEnabled()),
+    customTemplate: loadCustomToolDescription(),
+  });
 
   registerParentTool(defineTool({
     name: SUBAGENT_TOOL_NAMES.AGENT,
     label: "Agent",
     description: agentToolDescription,
     promptSnippet: "Launch autonomous sub-agents for complex multi-step tasks",
-    promptGuidelines: [
-      "Use Agent with specialized agents when the task matches an agent type's description. Subagents are valuable for parallelizing independent queries or for protecting the main context window from excessive results, but should not be used excessively when not needed. Importantly, avoid duplicating work that subagents are already doing — if you delegate research to a subagent, do not also perform the same searches yourself.",
-      "For broad codebase exploration or research, spawn Agent with an appropriate subagent_type (e.g. Explore). Otherwise use direct tools (read, grep, find) when the target is already known.",
-      "You will be notified on subagent completion/failure — do not poll or sleep waiting for it. Continue with other work instead.",
-      "Trust but verify: an agent's summary describes intent, not outcome. When an agent writes or edits code, check the actual changes before reporting work as done.",
-    ],
+    promptGuidelines: AGENT_TOOL_GUIDELINES,
     parameters: Type.Object({
       prompt: Type.String({
         description: "The task for the agent to perform.",
@@ -2088,6 +1986,7 @@ Terse command-style prompts produce shallow, generic work.
       description: Type.String({
         description: "A short (3-5 word) description of the task (shown in UI).",
       }),
+      name: AGENT_NAME_PARAM,
       subagent_type: Type.String({
         description: `The type of specialized agent to use. Available types: ${getAvailableTypes().join(", ")}. Custom agents from .pi/agents/*.md (project) or ${getAgentDir()}/agents/*.md (global) are also available.`,
       }),
@@ -2371,6 +2270,7 @@ Terse command-style prompts produce shallow, generic work.
 
         try {
           id = manager.spawn(pi, ctx, subagentType, params.prompt, {
+            name: params.name,
             description: params.description,
             model,
             maxTurns: effectiveMaxTurns,
@@ -2423,7 +2323,7 @@ Terse command-style prompts produce shallow, generic work.
           (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
           (isQueued ? `Position: queued (max ${manager.getMaxConcurrent()} concurrent)\n` : "") +
           `\nYou will be notified on subagent completion/failure.\n` +
-          `Use get_subagent_result to retrieve full results, or SendMessage to message it.\n` +
+          `Use ListAgents to see what is still running, or SendMessage to message one.\n` +
           `Do not duplicate this agent's work.`,
           { ...detailBase, toolUses: 0, tokens: "", durationMs: 0, status: "background" as const, agentId: id },
         );
@@ -2432,58 +2332,18 @@ Terse command-style prompts produce shallow, generic work.
     },
   }));
 
-  // ---- get_subagent_result tool ----
+  // ---- ListAgents tool ----
 
-  registerParentTool(defineTool({
-    name: SUBAGENT_TOOL_NAMES.GET_RESULT,
-    label: "Get Agent Result",
-    description:
-      "Check a subagent's status and retrieve its result. Use the agent ID returned by the Agent tool. " +
-      "An id may be given as any unique prefix of at least 4 characters, case-insensitive.",
-    promptSnippet: "Check a subagent's status and retrieve its result",
-    parameters: Type.Object({
-      agent_id: Type.String({
-        description: "The agent ID to check, or any unique prefix of at least 4 characters, case-insensitive.",
-      }),
-    }),
-    execute: async (_toolCallId, params, _signal, _onUpdate, _ctx) => {
-      const resolved = ownedResolution(manager.resolveRecord(params.agent_id), undefined);
-      if (resolved && "ambiguous" in resolved) return agentAmbiguousResponse(params.agent_id, resolved.ambiguous);
-      const record = resolved?.record;
-      const adopting = record ? [] : manager.adoptingIdsFor(params.agent_id);
-      if (adopting.length > 0) {
-        // One id names it; more than one is a prefix that matches two hand-overs, which is
-        // still a hand-over and not a cleanup — say which, never "it was evicted".
-        const subject = adopting.length === 1 ? `Agent "${adopting[0]}" is` : `${adopting.length} agents are`;
-        return textResult(`${subject} handing over after a reload; retry in a moment.`);
-      }
-      if (!record) return agentNotFoundResponse(params.agent_id);
-
-      // Consuming suppresses the completion notification. Safe for every status:
-      // only a settled record has a nudge parked, so a running one has none to cancel. A record that paused nested
-      // children keeps its nudge: this report carries no pointer, and the batch is the only channel for it.
-      if (consumeResult(record) && !manager.pausedChildrenNotice(record.id)) cancelNudge(record.id);
-
-      return agentReportResponse(record);
-    },
-
-    renderResult(result, _options, theme) {
-      const report = result.content[0]?.type === "text" ? result.content[0].text : "";
-      // Display copy only: the tool text returned to the parent model keeps its
-      // raw result/error bodies; the builders collapse its single-line metadata.
-      const display = typeof report === "string" ? stripControlChars(report) : "";
-      return display
-        ? new Markdown(display, 0, 0, getMarkdownTheme(), { color: (t) => theme.fg("toolOutput", t) })
-        : new Text("", 0, 0);
-    },
-  }));
+  // The same factory a subagent's twin registers, so the two surfaces cannot drift. The roster is read per call:
+  // after a spawn, before a settle, and after an eviction alike.
+  registerParentTool(createListAgentsTool(() => manager.listAgents()));
 
   // ---- SendMessage tool ----
 
   type SendOutcome = Exclude<DeliverOutcome, false> | "not-found" | "failed";
   // A refusal is a failed tool result: inside codemode a non-error result resolves instead of rejecting, so a
   // not-found or refused SendMessage would end the script as a success and the model would never learn. `sendOutcome`
-  // stays for the renderer's colour. The nested twin and get_subagent_result already answer their refusals this way.
+  // stays for the renderer's colour. The nested twin answers its refusals this way too.
   const sendResult = (msg: string, sendOutcome: SendOutcome) => ({
     ...textResult(msg, { sendOutcome }),
     isError: sendOutcome === "not-found" || sendOutcome === "failed",
@@ -2492,19 +2352,11 @@ Terse command-style prompts produce shallow, generic work.
   registerParentTool(defineTool({
     name: SUBAGENT_TOOL_NAMES.SEND_MESSAGE,
     label: "SendMessage",
-    description:
-      "Send a message to a subagent by its ID. A running agent takes it as a steer: it is injected into the " +
-      "conversation after the current tool execution. A finished agent is resumed with it and keeps its full context. " +
-      "The message is attributed to the sender, not to the user: text the user types into the agent stays a user turn. " +
-      "An id may be given as any unique prefix of at least 4 characters, case-insensitive.",
-    promptSnippet: "Send a message to a subagent (resumes it if it has finished)",
+    description: SEND_MESSAGE_TOOL.description,
+    promptSnippet: SEND_MESSAGE_TOOL.snippet,
     parameters: Type.Object({
-      to: Type.String({
-        description: "The agent ID to message (running, queued, or finished), or any unique prefix of at least 4 characters, case-insensitive.",
-      }),
-      message: Type.String({
-        description: "The message to send. The agent receives it framed as a message from you (main), not as the user's.",
-      }),
+      to: Type.String({ description: SEND_MESSAGE_TOOL.to }),
+      message: Type.String({ description: SEND_MESSAGE_TOOL.message }),
     }),
 
     renderCall(args, theme, context) {
@@ -2567,38 +2419,46 @@ Terse command-style prompts produce shallow, generic work.
     },
 
     execute: async (_toolCallId, params) => {
-      const resolved = manager.resolveRecord(params.to);
-      // State the fact, not a hedge: the hop was not attempted, so nothing reached the run. A nested child exists
-      // but only its parent can steer it, which is a different fact from an id this process has no record of.
-      if (resolved && "record" in resolved && resolved.record.parentAgentId) {
-        return sendResult(
-          `Agent "${params.to}" is a nested child: only its parent's SendMessage reaches it. Nothing was delivered.`,
-          "not-found",
-        );
+      const target = resolveTarget(params.to, { records: manager.listAgents(), sender: "main" });
+      if (target.kind === "wildcard") {
+        if (target.targets.length === 0) {
+          return sendResult(wildcardNoMatchText(params.to, manager.listAgents()), "not-found");
+        }
+        // Sequential, in listAgents() order; every wildcard delivery refuses to resume, so a target that settled
+        // since the snapshot is reported, never reopened.
+        const results: BroadcastResult[] = [];
+        for (const record of target.targets) {
+          const outcome = await manager.steer(record.id, params.message, {
+            from: MAIN_SENDER,
+            sender: "main",
+            allowResume: false,
+          });
+          results.push({ record, outcome, reason: outcome === false ? manager.refusalOf(record.id) : undefined });
+        }
+        const broadcast = broadcastText(results);
+        return sendResult(broadcast.text, broadcast.isError ? "failed" : "delivered");
       }
-      const owned = ownedResolution(resolved, undefined);
-      if (owned && "ambiguous" in owned) {
-        return sendResult(ambiguousAgentIdText(params.to, owned.ambiguous), "not-found");
+      if (target.kind === "main") {
+        return sendResult('You are main; the message was not delivered. Address an agent by name or id, or use "*".', "not-found");
       }
-      const record = owned?.record;
       // An id in its adoption window has no record yet, but its input is parked, not lost.
-      const adopting = record ? [] : manager.adoptingIdsFor(params.to);
-      if (!record && adopting.length === 0) {
-        return sendResult(
-          `No agent "${params.to}" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.`,
-          "not-found",
-        );
-      }
+      const adopting = target.kind === "refused" ? manager.adoptingIdsFor(params.to) : [];
+      if (target.kind === "refused" && adopting.length === 0) return sendResult(target.reason, "not-found");
       if (adopting.length > 1) {
         return sendResult(
           `Agent id "${params.to}" matches ${adopting.length} agents handing over after a reload: ${adopting.map(shortAgentId).join(", ")}. Use more characters.`,
           "not-found",
         );
       }
+      const record = target.kind === "agent" ? target.record : undefined;
       // An adopting id has no record to name yet; the resolved adopting id is the key its parked input answers to.
       const targetId = record?.id ?? adopting[0] ?? params.to;
       const { state: sendState, callbacks: sendCallbacks } = createActivityTracker(() => targetId, record?.effectiveMaxTurns);
-      const outcome = await manager.steer(targetId, params.message, { from: MAIN_SENDER, callbacks: sendCallbacks });
+      const outcome = await manager.steer(targetId, params.message, {
+        from: MAIN_SENDER,
+        sender: "main",
+        callbacks: sendCallbacks,
+      });
       if (outcome === false) return sendResult(deliveryText(targetId, false, manager.refusalOf(targetId)), "failed");
       const current = manager.getRecord(targetId);
       // A resumed run already has its session: seed the row's activity, as the Agent resume path did.

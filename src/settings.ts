@@ -173,8 +173,8 @@ export interface SubagentsSettings {
   fallbackSubagent?: string;
   /**
    * Whether the subagent surfaces show an estimated dollar cost next to their
-   * token counts (FleetView, conversation viewer, `get_subagent_result`,
-   * completion notifications). Defaults to `true`. Applied live.
+   * token counts (FleetView, conversation viewer, completion notifications).
+   * Defaults to `true`. Applied live.
    *
    * Rendered as `~$0.0042` — the tilde marks it as pi's reported estimate rather
    * than a billed figure, and it is omitted entirely when the model has no
@@ -190,9 +190,8 @@ export interface SubagentsSettings {
    *
    * Off by default because the FleetView row already carries the description,
    * turns, tool uses, tokens and elapsed time, and every character it gains is
-   * one the description loses on a narrow terminal. The conversation viewer and
-   * the `get_subagent_result` header show the pair either way — they have a line
-   * to themselves.
+   * one the description loses on a narrow terminal. The conversation viewer shows
+   * the pair either way — it has a line to itself.
    */
   showModel?: boolean;
   /**
@@ -255,12 +254,7 @@ const GRACE_TURNS_CEILING = 1_000;
 const SUBAGENT_DEPTH_CEILING = 16;
 export const FAILURE_PREVIEW_MAX_CHARS_CEILING = 1_048_576;
 
-/**
- * Shipped default for `showCost`. Named because the report renderer keeps its
- * own copy of the flag (see `result-report.ts`): a file that omits the key
- * applies nothing, so both copies must start from the same value or FleetView
- * and the result report disagree about showing a cost.
- */
+/** Shipped default for `showCost`: a file that omits the key applies nothing. */
 export const DEFAULT_SHOW_COST = true;
 
 /**

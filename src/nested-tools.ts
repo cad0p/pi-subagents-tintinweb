@@ -7,23 +7,37 @@
  * and an agent at the depth cap gets nothing at all (which is what makes
  * `maxSubagentDepth` 0/1 mean "nesting off" rather than "nesting always fails").
  *
- * Every tool is ownership-scoped to the parent agent instance that created the
- * set, and nested spawns resolve agent types from a registry built for the
- * branch's own config root instead of the process-global one.
+ * The spawn tool resolves agent types from a registry built for the branch's own
+ * config root instead of the process-global one. Addressing is the process-wide
+ * one the main session uses: a nested `SendMessage` reaches any agent in the
+ * process, and `ListAgents` lists every one of them, so any-to-any steering is
+ * usable from a child as well.
  *
  * This fork launches background runs only, so — unlike upstream's foreground
  * path — the Agent tool always returns an id. Nothing blocks on a child: a
- * parent ends its turn and is woken with each child's result, or checks it with
- * `get_subagent_result` without waiting. The report keeps the fork's full format
- * (turn/max-turns header, latest checkpoint, artifact paths).
+ * parent ends its turn and is woken with each child's result, or asks
+ * `ListAgents` what is still running.
  */
 
 import type { Model } from "@earendil-works/pi-ai";
-import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { type AgentResolution, ambiguousAgentIdText, shortAgentId } from "./agent-id.js";
+import { broadcastText, resolveTarget, wildcardNoMatchText } from "./agent-access.js";
+import { type AgentResolution, shortAgentId } from "./agent-id.js";
 import type { DeliverOptions } from "./agent-manager.js";
-import { agentAmbiguousResponse, agentNotFoundResponse, agentReportResponse, alreadyDeliveredResponse, consumeResult, ownedResolution } from "./agent-result-tool.js";
+import { agentRef } from "./agent-name.js";
+import { createListAgentsTool } from "./agent-roster.js";
+import {
+  AGENT_NAME_PARAM,
+  AGENT_TOOL_GUIDELINES,
+  buildAgentToolDescription,
+  buildCompactTypeListText,
+  buildTypeListText,
+  getToolDescriptionMode,
+  isolationCompactGuidelineText,
+  isolationGuidelineText,
+  SEND_MESSAGE_TOOL,
+} from "./agent-tools-text.js";
 import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn, isValidTypeIn, resolveTypeIn } from "./agent-types.js";
 import { saveCheckpoint } from "./checkpoint.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents } from "./custom-agents.js";
@@ -49,6 +63,7 @@ export function setMaxSubagentDepth(n: number): void { maxSubagentDepth = Math.m
 /** Spawn options a nested tool hands the manager. A subset of the manager's
  *  SpawnOptions plus the branch metadata it must carry down. */
 export interface NestedSpawnOptions {
+  name?: string;
   description: string;
   model?: Model<any>;
   maxTurns?: number;
@@ -76,13 +91,13 @@ export interface NestedAgentManager {
   /** pi's "Could not restore model …" from the record's last reopen, once (#264). */
   modelFallbackOf(id: string): string | undefined;
   getRecord(id: string): AgentRecord | undefined;
-  /** Resolve a caller-supplied id or prefix; ownership is applied by the tool, after resolution. */
+  /** Resolve a caller-supplied name, id or prefix; addressing is process-wide, ownership is not applied. */
   resolveRecord(idOrPrefix: string): AgentResolution<AgentRecord> | undefined;
-  /** True when a settled child's result is already in its parent's context (sent batch or delivered). */
-  resultReachedParent(child: AgentRecord): boolean;
   /** True while a draining activation still holds the run; its children stay with it. */
   isDraining(id: string): boolean;
   listAgents(): AgentRecord[];
+  /** Hand a message to the main session: one trigger-wake per sender per cooldown. Returns the tool text. */
+  sendToMain(pi: ExtensionAPI, from: string, text: string): string;
 }
 
 export interface NestedToolContext {
@@ -129,24 +144,35 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     return getAvailableTypesIn(registry).filter(name => allowed === undefined || allowed.has(name));
   };
 
+  // The definition both surfaces share, with this branch's type list: the only
+  // argument that differs from the main session's Agent tool is which agents it
+  // may launch. Read at tool-build time, as a tool spec is registered once.
+  const buildRegistry = loadRegistry();
+  const buildTypes = availableIn(buildRegistry);
+  const configOf = (name: string) => getAgentConfigIn(buildRegistry, name);
+
   const agentTool = defineTool({
     name: "Agent",
     label: "Agent",
-    description:
-      "Launch a child-safe nested subagent for bounded delegated work. Runs in the background and returns an " +
-      "agent ID; check it with get_subagent_result. Only the agent types this parent is allowed to delegate to " +
-      "are accepted, and nesting is depth-limited.",
+    description: buildAgentToolDescription({
+      mode: getToolDescriptionMode(),
+      typeList: buildTypeListText(buildTypes, configOf),
+      compactTypeList: buildCompactTypeListText(buildTypes, configOf),
+      agentDir: getAgentDir(),
+      isolationGuideline: isolationGuidelineText(isWorktreeIsolationEnabled()),
+      isolationCompactGuideline: isolationCompactGuidelineText(isWorktreeIsolationEnabled()),
+      // A nested spawn has no schedule parameter: scheduling is a main-session power.
+      scheduleGuideline: "",
+    }),
     promptSnippet: "Launch a nested subagent for bounded delegated work",
-    promptGuidelines: [
-      "Nested subagents run in the background. End your turn after launching them: you are woken when each one settles. Use get_subagent_result to check one without waiting.",
-      "Never delegate understanding — hand over the exact task, files, and what you already know.",
-    ],
+    promptGuidelines: AGENT_TOOL_GUIDELINES,
     parameters: Type.Object({
       prompt: Type.String({ description: "Self-contained task for the nested agent." }),
       description: Type.String({ description: "Short 3-5 word task description." }),
       subagent_type: Type.String({
-        description: `Allowed nested agent type. Available: ${availableIn(loadRegistry()).join(", ") || "none"}.`,
+        description: `Allowed nested agent type. Available: ${buildTypes.join(", ") || "none"}.`,
       }),
+      name: AGENT_NAME_PARAM,
       max_turns: Type.Optional(
         Type.Number({ description: "Maximum number of agentic turns before stopping. Omit for the agent's own limit.", minimum: 1 }),
       ),
@@ -240,6 +266,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       let childId: string | undefined;
 
       const options: NestedSpawnOptions = {
+        name: params.name,
         description: params.description,
         model,
         maxTurns: invocation.maxTurns,
@@ -276,9 +303,9 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // wrong worktree base, the wrong conversation under inherit_context, and
       // the wrong config root.
       //
-      // spawn() throws on strict worktree-isolation failure and cwd validation —
-      // report it as a tool error, like the top-level Agent tool does, instead
-      // of letting it escape into the child's turn.
+      // spawn() throws on strict worktree-isolation failure, cwd validation and a
+      // refused or taken name — report it as a tool error, like the top-level
+      // Agent tool does, instead of letting it escape into the child's turn.
       let id: string;
       try {
         id = context.manager.spawn(context.pi, ctx, resolvedType, params.prompt, options);
@@ -299,61 +326,62 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       return textResult(
         `Nested agent ${record?.status === "queued" ? "queued" : "started"} in background.\n` +
         `Agent ID: ${id}\n` +
+        (record?.name ? `Name: ${record.name}\n` : "") +
         `Type: ${resolvedType}\n` +
         `Description: ${params.description}\n` +
         (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
         (scopeWarning ? `Warning: ${scopeWarning}\n` : "") +
         (pinWarning ? `Warning: ${pinWarning}\n` : "") +
-        `\nUse get_subagent_result to retrieve its result. Do not duplicate its work.`,
+        `\nUse ListAgents to see what is still running, or SendMessage to message one. Do not duplicate its work.`,
       );
     },
   });
 
-  const resultTool = defineTool({
-    name: "get_subagent_result",
-    label: "Get Nested Agent Result",
-    description:
-      "Report a nested agent owned by this parent as it stands now. It never waits: a running agent is " +
-      "reported as running, and the parent is woken when it settles. " +
-      "An id may be given as any unique prefix of at least 4 characters, case-insensitive.",
-    promptSnippet: "Check a nested subagent's result without waiting",
-    parameters: Type.Object({
-      agent_id: Type.String({ description: "The nested agent ID returned by the Agent tool, or any unique prefix of at least 4 characters, case-insensitive." }),
-    }),
-    execute: async (_toolCallId, params) => {
-      const resolved = ownedResolution(context.manager.resolveRecord(params.agent_id), context.parentAgentId);
-      if (resolved && "ambiguous" in resolved) return agentAmbiguousResponse(params.agent_id, resolved.ambiguous);
-      const record = resolved?.record;
-      if (!record) return agentNotFoundResponse(params.agent_id);
-      if (context.manager.resultReachedParent(record)) return alreadyDeliveredResponse(params.agent_id);
-      consumeResult(record);
-      return agentReportResponse(record);
-    },
-  });
+  const listAgentsTool = createListAgentsTool(() => context.manager.listAgents());
 
   const sendMessageTool = defineTool({
     name: "SendMessage",
     label: "Send Message",
-    description:
-      "Send a message to a nested agent owned by this parent. A running agent takes it as a steer; " +
-      "a finished agent is resumed with it. The message is attributed to you, the sending agent, not to the user: " +
-      "text the user types into the agent stays a user turn. " +
-      "Use the agent's ID as `to`; an id may be given as any unique prefix of at least 4 characters, case-insensitive.",
-    promptSnippet: "Send a message to a nested subagent (resumes it if it has finished)",
+    description: SEND_MESSAGE_TOOL.description,
+    promptSnippet: SEND_MESSAGE_TOOL.snippet,
     parameters: Type.Object({
-      to: Type.String({ description: "The nested agent ID to message, or any unique prefix of at least 4 characters, case-insensitive." }),
-      message: Type.String({ description: "The message to send. The agent receives it framed as a message from you (this agent's id), not as the user's." }),
+      to: Type.String({ description: SEND_MESSAGE_TOOL.to }),
+      message: Type.String({ description: SEND_MESSAGE_TOOL.message }),
     }),
     execute: async (_toolCallId, params) => {
-      const resolved = ownedResolution(context.manager.resolveRecord(params.to), context.parentAgentId);
-      if (resolved && "ambiguous" in resolved) {
-        return textResult(ambiguousAgentIdText(params.to, resolved.ambiguous), true);
+      const senderRecord = context.manager.getRecord(context.parentAgentId);
+      const from = senderRecord ? agentRef(senderRecord) : shortAgentId(context.parentAgentId);
+      const target = resolveTarget(params.to, {
+        records: context.manager.listAgents(),
+        sender: { agentId: context.parentAgentId },
+        senderRecord,
+      });
+      if (target.kind === "refused") return textResult(target.reason, true);
+      if (target.kind === "wildcard") {
+        if (target.targets.length === 0) {
+          return textResult(wildcardNoMatchText(params.to, context.manager.listAgents()), true);
+        }
+        // Sequential, in listAgents() order: one refused target does not stop the others, and never reopens one.
+        const results = [];
+        for (const record of target.targets) {
+          const outcome = await context.manager.deliver(record.id, params.message, {
+            from,
+            sender: { agentId: context.parentAgentId },
+            allowResume: false,
+          });
+          results.push({ record, outcome, reason: outcome === false ? context.manager.refusalOf(record.id) : undefined });
+        }
+        const broadcast = broadcastText(results);
+        return textResult(broadcast.text, broadcast.isError);
       }
-      const record = resolved?.record;
-      if (!record) {
-        return textResult(`Nested agent not found or not owned by this parent: "${params.to}".`, true);
+      if (target.kind === "main") {
+        return textResult(context.manager.sendToMain(context.pi, from, params.message));
       }
-      const outcome = await context.manager.deliver(record.id, params.message, { from: shortAgentId(context.parentAgentId) });
+      const record = target.record;
+      const outcome = await context.manager.deliver(record.id, params.message, {
+        from,
+        sender: { agentId: context.parentAgentId },
+      });
       // pi's restore warning for the reopen this delivery made, read once (#264).
       const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash"
         ? context.manager.modelFallbackOf(record.id)
@@ -385,5 +413,5 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     },
   });
 
-  return [agentTool, resultTool, sendMessageTool, checkpointTool];
+  return [agentTool, listAgentsTool, sendMessageTool, checkpointTool];
 }

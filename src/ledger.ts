@@ -17,6 +17,9 @@ export const LEDGER_VERSION = 1;
 export interface SpawnedLedgerEntry {
   v: number;
   id: string;
+  /** Readable address given at spawn. Additive and feature-detected by absence: an entry from an older
+   *  release restores an unnamed record. */
+  name?: string;
   type: string;
   description: string;
   sessionFile: string;
@@ -91,6 +94,7 @@ export function spawnedEntry(record: AgentRecord, sessionFile: string, owner: Ow
   return {
     v: LEDGER_VERSION,
     id: record.id,
+    name: record.name,
     type: record.type,
     description: record.description,
     sessionFile,
@@ -233,7 +237,7 @@ function ownerLive(owner: OwnerStamp, id: string, options: ReplayOptions): boole
  */
 function interruptedRecord(spawned: SpawnedLedgerEntry, crashCount: number, now: number, crashedAt: number | undefined, shutdown: boolean, worktree: SettledWorktree | "unknown" | undefined): AgentRecord {
   return {
-    id: spawned.id, type: spawned.type, description: spawned.description,
+    id: spawned.id, name: spawned.name, type: spawned.type, description: spawned.description,
     status: "interrupted", toolUses: 0, lifetimeUsage: { input: 0, output: 0, cacheWrite: 0 }, compactionCount: 0,
     startedAt: spawned.spawnedAt, completedAt: now, interruptedAt: now, crashedAt,
     sessionFile: spawned.sessionFile, persistSession: spawned.persistSession,

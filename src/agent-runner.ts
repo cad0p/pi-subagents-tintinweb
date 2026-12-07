@@ -24,6 +24,8 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { shortAgentId } from "./agent-id.js";
+import { agentRef } from "./agent-name.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getBuiltinToolSnippets, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
 import { buildParentContext, extractText } from "./context.js";
@@ -48,7 +50,7 @@ import { createChildUIProxy, onChildDialogFlag } from "./ui/child-ui.js";
  */
 export const SUBAGENT_TOOL_NAMES = {
   AGENT: "Agent",
-  GET_RESULT: "get_subagent_result",
+  LIST_AGENTS: "ListAgents",
   SEND_MESSAGE: "SendMessage",
 } as const;
 
@@ -460,6 +462,12 @@ export interface RunOptions {
   parent?: ParentHandles;
   /** Manager-assigned id; routes this run's child dialogs, extension errors, and slot gate. */
   agentId?: string;
+  /**
+   * The child's pi session name, applied once the session exists and before
+   * `onSessionCreated`. A resume applies it only when the reopened file has no
+   * name of its own, so a user's `/name` in the child always wins.
+   */
+  sessionName?: string;
   /** Id of the agent that spawned this one; undefined for a top-level agent. A nested child holds a pool slot like any other run. */
   parentAgentId?: string;
   model?: Model<any>;
@@ -1123,7 +1131,7 @@ export async function createChildSession(
       if (definition.promptSnippet) snippets[name] = definition.promptSnippet;
     }
     // Injected nested tools are not extension tools, so their snippets have to
-    // be added here — otherwise the child is handed Agent/get_subagent_result
+    // be added here — otherwise the child is handed Agent/ListAgents/SendMessage
     // and told nothing about them.
     for (const definition of nestedTools) {
       if (definition.promptSnippet) snippets[definition.name] = definition.promptSnippet;
@@ -1371,8 +1379,14 @@ export async function resolveChildSettings(
 
   const env = await detectEnv(options.pi, effectiveCwd);
 
-  // Build prompt extras (memory, skill preloading)
-  const extras: PromptExtras = { worktree: options.worktree };
+  // Build prompt extras (memory, skill preloading). A nested child is told the address of the agent that started
+  // it; a top-level child is not, so its attribution sentence stays byte-identical to every child's before this.
+  const nestedParent = options.nestedRuntime;
+  const parentRecord = nestedParent ? nestedParent.manager.getRecord(nestedParent.parentAgentId) : undefined;
+  const parentRef = nestedParent
+    ? parentRecord ? agentRef(parentRecord) : shortAgentId(nestedParent.parentAgentId)
+    : undefined;
+  const extras: PromptExtras = { worktree: options.worktree, ...(parentRef ? { parentRef } : {}) };
 
   const { extensions, excludeExtensions, skills } = config;
 
@@ -1591,6 +1605,9 @@ export async function runAgent(
       );
   options.onChildSettings?.(settings);
   const session = await createChildSession(settings, sessionManager, options);
+  // Before the lifecycle and onSessionCreated: a hook that paints the child already reads the name, and the
+  // name is in memory from here (it reaches the file with the child's first prompt).
+  if (options.sessionName) session.setSessionName(options.sessionName);
 
   const lifecycle = attachSessionLifecycle(session);
   options.onSessionCreated?.(session, lifecycle);
@@ -1637,8 +1654,11 @@ export async function resumeAgent(
     maxTurns?: number;
     turnBudget?: TurnBudget;
     observer?: RunObserver;
+    /** Applied only when the reopened session has no name: the child's own or a user's `/name` is never overwritten. */
+    sessionName?: string;
   } = {},
 ): Promise<{ text: string; failure?: string }> {
+  if (options.sessionName && session.sessionName === undefined) session.setSessionName(options.sessionName);
   const result = await attachSessionLifecycle(session).prompt(prompt, {
     signal: options.signal,
     maxTurns: options.maxTurns,

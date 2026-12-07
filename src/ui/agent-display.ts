@@ -6,7 +6,7 @@ import { getConfig } from "../agent-types.js";
 import { type ModelRegistry, resolveModelPin } from "../model-resolver.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
 import type { AgentInvocation, AgentRecord, SubagentType } from "../types.js";
-import { type LifetimeUsage, type SessionLike } from "../usage.js";
+import { getLifetimeTotal, type LifetimeUsage, type SessionLike } from "../usage.js";
 
 // ---- Constants ----
 
@@ -126,6 +126,12 @@ export function formatTokens(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M token`;
   if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k token`;
   return `${count} token`;
+}
+
+/** An agent's lifetime token total, or "" when it recorded none. */
+export function formatLifetimeTokens(o: { lifetimeUsage: LifetimeUsage }): string {
+  const total = getLifetimeTotal(o.lifetimeUsage);
+  return total > 0 ? formatTokens(total) : "";
 }
 
 /**

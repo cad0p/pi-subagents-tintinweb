@@ -23,7 +23,9 @@ import {
   SessionManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
+import { canResume, resumeOwnerText } from "./agent-access.js";
 import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
+import { assertAgentName } from "./agent-name.js";
 import {
   attachSessionLifecycle,
   type ChildSessionSettings,
@@ -44,7 +46,7 @@ import {
 import { getAgentConfig } from "./agent-types.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, type LedgerWriter, openChildSession, resumedEntry, spawnedEntry } from "./ledger.js";
-import { AGENT_MESSAGE_TYPE, crossSessionFrame } from "./message-frame.js";
+import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
 import { describeModel } from "./model-resolver.js";
 import { currentOwnerStamp } from "./owner-identity.js";
 import {
@@ -76,8 +78,11 @@ const WAKE_TYPE = "pi-subagents-wake";
 /** The custom message that carries a finished run's result to its parent or to the main session. */
 const NOTIFICATION_TYPE = "subagent-notification";
 
-/** Grace window between an agent settling and its completion notification being sent, so a parent that pulls the result first can still cancel the nudge. Nested results settling in it share one message. */
+/** Grace window between an agent settling and its completion notification being sent, so a batch that settles together goes out as one message. Nested results settling in it share one message. */
 export const NUDGE_HOLD_MS = 200;
+
+/** One trigger-wake of the main session per subagent sender inside this window; later messages are queued without one. */
+export const MAIN_WAKE_COOLDOWN_MS = 60_000;
 /** Failed sends of one parent's nested batch before its nested results stop being sent: they stay pullable and are named at its finish. */
 export const NESTED_SEND_ATTEMPTS = 3;
 
@@ -298,6 +303,8 @@ function captureMemoryEntries(session: AgentSession): FileEntry[] | undefined {
 export interface SpawnOptions {
   /** Fixed id: a queued spawn re-spawned after a reload keeps its id. */
   id?: string;
+  /** Readable address for the agent. Validated, trimmed and reserved by `spawn`. */
+  name?: string;
   description: string;
   model?: Model<any>;
   maxTurns?: number;
@@ -375,10 +382,17 @@ export type ResumeCallbacks = Pick<
   "onToolActivity" | "onTextDelta" | "onTurnEnd" | "onUsage" | "onCompaction"
 >;
 
-/** One delivery's inputs: who sent it, and the callbacks that observe a run a finished record is resumed into. */
+/** Who asked: `"main"`, a subagent, or the human at a UI surface (absent). */
+export type Sender = "main" | { agentId: string };
+
+/** One delivery's inputs: who sent it, who may resume it, and the callbacks that observe a resumed run. */
 export interface DeliverOptions {
-  /** The sender's frame value: `main`, or an agent's short id. Absent = the owner's own text, untagged. */
+  /** The sender's frame value: `main`, or an agent's name or short id. Absent = an untagged text. */
   from?: string;
+  /** Absent = the human at a UI surface, who may always resume. */
+  sender?: Sender;
+  /** False for a wildcard target: steer it if it is running or queued, never reopen it. */
+  allowResume?: boolean;
   callbacks?: ResumeCallbacks;
 }
 
@@ -388,10 +402,10 @@ function renderInput(input: QueuedInput): string {
 }
 
 /**
- * Queues an agent message on a session without starting a run. The bind window and a draining pool need
- * exactly that: the spawn's own prompt is issued next, and `sendCustomMessage` would either start a second
- * run or append the message before the task. The cost is that pi does not list the message in its queued-input
- * display; the loop still pulls it before the next request.
+ * Queues an agent message on a session without starting a run. `bindSession` is its only caller: the spawn's
+ * own prompt is issued next, and `sendCustomMessage` would either start a second run or append the message
+ * before the task. The cost is that pi does not list the message in its queued-input display; the loop still
+ * pulls it before the next request.
  */
 function queueCustom(record: AgentRecord, session: AgentSession, text: string, from: string): void {
   session.agent.steer({
@@ -524,6 +538,8 @@ export class AgentManager {
   private adopting = new Map<string, QueuedInput[]>();
   /** Background-work provider names already warned about this activation, so a broken provider warns once, not on every check. */
   private brokenProviders = new Set<string>();
+  /** When each subagent last woke the main session by name, for `sendToMain`'s one-wake-per-sender window. */
+  private mainWakeAt = new Map<string, number>();
   /** Set once this activation shuts down for a reload: its draining runs settle into it. */
   private handover?: ReloadHandover;
   /**
@@ -593,6 +609,9 @@ export class AgentManager {
     assertValidSpawnCwd(options.cwd);
 
     const id = options.id ?? randomUUID().slice(0, 17);
+    // The one place a name is validated and reserved: a queued spawn keeps the name from this moment, and a
+    // re-spawned queued spec skips its own fixed id so its hand-over is not its own holder.
+    const name = options.name === undefined ? undefined : assertAgentName(options.name, this.listAgents(), id);
     const abortController = new AbortController();
     // Snapshot everything this spawn will need from the parent's session while the call is still live (#287).
     // A queued spawn starts when a slot frees, and a nested spawn can be re-started by a reload drain; by then
@@ -611,6 +630,7 @@ export class AgentManager {
     const ownBase = options.cwd ?? base.cwd;
     const record: AgentRecord = {
       id,
+      name,
       type,
       description: options.description,
       // Captured once. A nested record is reported under its parent's child session (the parent's finish
@@ -819,6 +839,8 @@ export class AgentManager {
       parent: "handles" in origin ? origin.handles : undefined,
       agentId: id,
       parentAgentId: record.parentAgentId,
+      // The child's pi session name, set before onSessionCreated so a hook that paints the child sees it.
+      sessionName: record.name,
       model: options.model,
       maxTurns: options.maxTurns,
       inheritContext: options.inheritContext,
@@ -843,7 +865,13 @@ export class AgentManager {
       uiTheme: base.uiTheme,
       dialogsAnswerable: this.dialogsAnswerable,
       onToolActivity: (activity) => {
-        if (activity.type === "end" && !isDiagnosticActivity(activity.toolName)) record.toolUses++;
+        if (isDiagnosticActivity(activity.toolName)) {
+          options.onToolActivity?.(activity);
+          return;
+        }
+        if (activity.type === "start") record.currentTool = activity.toolName;
+        else if (record.currentTool === activity.toolName) record.currentTool = undefined;
+        if (activity.type === "end") record.toolUses++;
         options.onToolActivity?.(activity);
       },
       onTurnEnd: (turnCount) => {
@@ -1489,15 +1517,6 @@ export class AgentManager {
   }
 
   /**
-   * Whether a settled child's result is in a batch the parent has been sent but not yet observed. A pull answers
-   * "already delivered" then, so the parent never reads one result twice. Once observed, a pull returns the result.
-   */
-  resultReachedParent(child: AgentRecord): boolean {
-    if (child.status === "running" || child.status === "queued") return false;
-    return this.nestedInFlight.has(child);
-  }
-
-  /**
    * Reads a session's totals into its record: lifetime, the ancestors' display rows, and the
    * parent's pool. One read, one delta, updated baseline — so two reads in a tick cannot
    * double-report, and a read that arrives before pi's append is picked up by the next one.
@@ -1926,6 +1945,7 @@ export class AgentManager {
     // No turn ever executed — zero the run-local counter so the completion
     // report cannot claim the presumed first turn.
     record.turnCount = 0;
+    record.currentTool = undefined;
     // Reclaim a worktree created by the start prologue (a stop issued during
     // the `subagents:started` emit): the run never made changes, so this
     // removes the copy and its git registration outright.
@@ -2026,6 +2046,7 @@ export class AgentManager {
       // No turn ever executed — zero the run-local counter so the completion
       // report cannot claim the presumed first turn.
       record.turnCount = 0;
+      record.currentTool = undefined;
       // A throwing onStart can follow worktree creation: reclaim the copy
       // and its registration (best-effort, like the run handlers' cleanup).
       this.reclaimWorktree(record);
@@ -2077,6 +2098,7 @@ export class AgentManager {
     record.resultConsumed = undefined; // a prior pull must not swallow the resume report
     // Run-local, mirroring a fresh spawn's initial turn count.
     record.turnCount = 1;
+    record.currentTool = undefined;
     // Run-local too: the prior run's latest checkpoint must not surface as the
     // resumed run's state. The .checkpoints.md history stays cumulative.
     record.lastCheckpoint = undefined;
@@ -2147,8 +2169,16 @@ export class AgentManager {
     });
     this.armCap(record, life);
     resumeAgent(record.session, prompt, {
+      // Only a reopened file that has no name of its own gets the record's: a user's `/name` in the child wins.
+      sessionName: record.name,
       onToolActivity: (activity) => {
-        if (activity.type === "end" && !isDiagnosticActivity(activity.toolName)) record.toolUses++;
+        if (isDiagnosticActivity(activity.toolName)) {
+          callbacks?.onToolActivity?.(activity);
+          return;
+        }
+        if (activity.type === "start") record.currentTool = activity.toolName;
+        else if (record.currentTool === activity.toolName) record.currentTool = undefined;
+        if (activity.type === "end") record.toolUses++;
         callbacks?.onToolActivity?.(activity);
       },
       onTextDelta: callbacks?.onTextDelta,
@@ -2380,10 +2410,10 @@ export class AgentManager {
   }
 
   /**
-   * The one input path to a subagent: `SendMessage` and its nested twin call `deliver` directly; the UI and the
-   * cross-extension RPC go through `steer`, which adds the `onSteered` report. Returns how the text was taken
-   * (see `DeliverOutcome`). `options.from` names the sender; `options.callbacks` observe the run a finished
-   * record is resumed into.
+   * The one input path to a subagent: `SendMessage`, its nested twin and the cross-extension RPC go through
+   * `steer`, which adds the `onSteered` report; the nested twin and the UI's own paths call `deliver` directly.
+   * Returns how the text was taken (see `DeliverOutcome`). `options.from` names the sender in the frame;
+   * `options.sender` decides who may resume a settled record; `options.callbacks` observe a resumed run.
    */
   async deliver(id: string, text: string, options: DeliverOptions = {}): Promise<DeliverOutcome> {
     const { from, callbacks } = options;
@@ -2434,6 +2464,18 @@ export class AgentManager {
     }
     // Still settling: the settle tail has not dropped the session yet, so a send once it has will go through.
     if (record.settled === false) return false;
+    // A wildcard target that settled between the snapshot and this call is not reopened: the race has one answer,
+    // and it is also the answer for a single target that raced the same way.
+    if (options.allowResume === false) {
+      this.refusals.set(id, "it finished before the message arrived.");
+      return false;
+    }
+    // Resuming is the owner's call — main for a top-level record, the parent agent for a nested one. The human at a
+    // UI surface passes no sender and may always resume.
+    if (!canResume(record, options.sender)) {
+      this.refusals.set(id, resumeOwnerText(record, this.listAgents()));
+      return false;
+    }
     // A failed reopen (for example a missing session file) is a failed delivery: the curated reason goes to the
     // log and to the tool text, and callers get false.
     const reopened = await this.restoreSession(id).catch((err: unknown) => {
@@ -2625,6 +2667,22 @@ export class AgentManager {
     const resolved = resolveAgentRecord(ids, idOrPrefix);
     if (!resolved) return [];
     return "record" in resolved ? [resolved.record.id] : resolved.ambiguous.map((entry) => entry.id);
+  }
+
+  /**
+   * Hands a subagent's message to the main session through the live root's `pi`. One trigger-wake per sender
+   * per `MAIN_WAKE_COOLDOWN_MS`: a later message inside the window is still delivered, queued, and does not
+   * start another turn, so a chain of replies cannot drive the main session's turns. Returns the tool text — pi
+   * reports a failed send only to its own error channel, and no turn outcome is observable here.
+   */
+  sendToMain(pi: ExtensionAPI, from: string, text: string): string {
+    const now = Date.now();
+    const wake = now - (this.mainWakeAt.get(from) ?? 0) >= MAIN_WAKE_COOLDOWN_MS;
+    if (wake) this.mainWakeAt.set(from, now);
+    frameSendToMain(pi, from, text, wake);
+    return wake
+      ? "Message handed to the main session."
+      : "Message handed to the main session. It is queued behind the main session's turn; you woke it recently.";
   }
 
   /** Send a steering message from the UI or the RPC. Fires `onSteered` on every outcome that took the text. */
