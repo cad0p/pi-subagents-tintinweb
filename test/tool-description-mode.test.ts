@@ -196,7 +196,7 @@ describe("toolDescriptionMode", () => {
     expect(tool.description).toBe(
       "Send a message to a subagent by its ID. A running agent takes it as a steer: it is injected into the " +
       "conversation after the current tool execution. A finished agent is resumed with it and keeps its full context. " +
-      "The message is attributed to the sender, not to the user. " +
+      "The message is attributed to the sender, not to the user: text the user types into the agent stays a user turn. " +
       "An id may be given as any unique prefix of at least 4 characters, case-insensitive.",
     );
     expect(tool.promptSnippet).toBe("Send a message to a subagent (resumes it if it has finished)");

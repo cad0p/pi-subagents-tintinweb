@@ -1327,9 +1327,9 @@ const liveSession = () => {
   };
 };
 
-/** Raises the `message_start` the session emits for the last custom message the fork sent. */
-const observeLastCustom = (session: ReturnType<typeof liveSession>) => {
-  const [message] = session.sendCustomMessage.mock.lastCall as unknown as [{ customType: string; content: string; details: unknown }];
+/** Raises the `message_start` the session emits for the custom message the fork sent, the last one when `index` is omitted. */
+const observeLastCustom = (session: ReturnType<typeof liveSession>, index = -1) => {
+  const [message] = session.sendCustomMessage.mock.calls.at(index) as unknown as [{ customType: string; content: string; details: unknown }];
   session.emit({ type: "message_start", message: { role: "custom", ...message } });
 };
 
@@ -1837,11 +1837,11 @@ describe("AgentManager — deliver()", () => {
     record.childSettings = undefined; // the reopen will fail
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     (manager as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining(`dropped 1 input(s) parked for ${id}`)));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining(`dropped 1 of 1 input(s) parked for ${id}`)));
     warn.mockRestore();
   });
 
-  it("logs a refused parked batch once, with the count it lost", async () => {
+  it("logs a refused parked batch once, naming the dropped count over the parked one", async () => {
     manager = new AgentManager();
     resolvedRun();
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
@@ -1850,11 +1850,20 @@ describe("AgentManager — deliver()", () => {
     record.transition = "teardown";
     expect(await manager.deliver(id, "one")).toBe("held");
     expect(await manager.deliver(id, "two")).toBe("held");
-    record.childSettings = undefined; // the reopen will fail
+    expect(await manager.deliver(id, "three")).toBe("held");
+    // Two of the three fail: the line has to name both counts, or "dropped 2" reads as the whole parked batch.
+    const deliver = vi
+      .spyOn(manager, "deliver")
+      .mockResolvedValueOnce("delivered")
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("boom"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     (manager as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining(`dropped 2 input(s) parked for ${id}`)));
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`dropped 2 of 3 input(s) parked for ${id}`)),
+    );
     expect(warn.mock.calls.filter(([line]) => String(line).includes("input(s) parked"))).toHaveLength(1);
+    deliver.mockRestore();
     warn.mockRestore();
   });
 
@@ -3693,6 +3702,27 @@ describe("AgentManager — PR119 r1 findings", () => {
     expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
     expect(manager.takeNestedPending()).toEqual([]);
     expect(manager.resultReachedParent(child)).toBe(true);
+  });
+
+  it("a mixed held batch keeps the accepted wake until its last message is announced", async () => {
+    const { id, session } = await parentWithSession();
+    const record = manager.getRecord(id) as AgentRecord;
+    const child = nestedChild(id);
+    // Two held messages, one announced while the other stays unobserved: the first announcement must not end the
+    // batch's accepted-wake account, or a hand-over nudges this parent's in-flight child a second time.
+    internals(manager).nestedInFlight.add(child);
+    record.held = [{ text: "first", from: "main" }, { text: "second", from: "main" }];
+    settleRun(manager, id);
+    await flush();
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(2);
+    observeLastCustom(session);
+    await flush();
+    expect(manager.takeNestedPending()).toEqual([]);
+    expect(manager.resultReachedParent(child)).toBe(true);
+    // The last announcement does end it: the child is now the hand-over's to nudge.
+    observeLastCustom(session, 0);
+    await flush();
+    expect(manager.takeNestedPending().map((entry) => entry.id)).toEqual(["c1"]);
   });
 
   it("a nested send that keeps failing stops after NESTED_SEND_ATTEMPTS; the parent settles and its result names the child", async () => {

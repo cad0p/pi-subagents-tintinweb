@@ -1340,7 +1340,7 @@ export class AgentManager {
       from?: string;
       /**
        * False when a batch of sends tracks the record's waking slot itself; this send then neither sets nor clears it. The
-       * accepted-wake account stays the send's own: the batch clears it when one of its messages is announced.
+       * accepted-wake account stays the send's own: the batch clears it when its last message is announced or fails.
        */
       track?: boolean;
       customType?: string;
@@ -1385,15 +1385,19 @@ export class AgentManager {
    * sent goes out as the agent-message custom type with its sender in `details`, the owner's text stays a wake. The
    * batch owns the record's waking slot until every send is observed or fails, so the finish check cannot settle over
    * a half-sent batch, and the loss report still names the raw texts rather than the frames. It is one wake for the
-   * record's accepted-wake account too: a send the session took without announcing it keeps the record counted, so the
-   * reload hand-over leaves this parent's in-flight nested results on this activation instead of nudging them a second time.
+   * record's accepted-wake account too, and that account ends only with the batch's last message: a send the session took
+   * without announcing it keeps the record counted, so the reload hand-over leaves this parent's in-flight nested results
+   * on this activation instead of nudging them a second time.
    */
   private flushHeld(record: AgentRecord, session: AgentSession, held: QueuedInput[]): void {
     let pending = held.length;
     this.waking.set(record.id, held.map((input) => input.text).join("\n\n"));
     const settled = () => {
-      pending--;
-      if (pending === 0) this.waking.delete(record.id);
+      if (--pending > 0) return;
+      this.waking.delete(record.id);
+      // The batch's accepted-wake account ends with its last message, not its first announcement: a sibling the session
+      // took without announcing it still runs, so the hand-over must not nudge this parent's nested results a second time.
+      this.acceptedWakes.delete(record.id);
     };
     for (const input of held) {
       this.wake(record, session, renderInput(input), {
@@ -1401,11 +1405,7 @@ export class AgentManager {
         track: false,
         customType: input.from ? AGENT_MESSAGE_TYPE : WAKE_TYPE,
         display: input.from !== undefined,
-        delivered: () => {
-          // A batch message the session announces ends the batch's accepted-wake account: the record is awake and reading.
-          this.acceptedWakes.delete(record.id);
-          settled();
-        },
+        delivered: settled,
         failed: settled,
       });
     }
@@ -1906,7 +1906,7 @@ export class AgentManager {
     void Promise.all(deliveries).then(() => {
       if (reasons.length === 0) return;
       console.warn(
-        `[pi-subagents] dropped ${reasons.length} input(s) parked for ${id}: ${[...new Set(reasons)].join("; ")}`,
+        `[pi-subagents] dropped ${reasons.length} of ${parked.length} input(s) parked for ${id}: ${[...new Set(reasons)].join("; ")}`,
       );
     });
   }

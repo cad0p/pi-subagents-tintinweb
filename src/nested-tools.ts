@@ -336,7 +336,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     label: "Send Message",
     description:
       "Send a message to a nested agent owned by this parent. A running agent takes it as a steer; " +
-      "a finished agent is resumed with it. The message is attributed to you, the sending agent, not to the user. " +
+      "a finished agent is resumed with it. The message is attributed to you, the sending agent, not to the user: " +
+      "text the user types into the agent stays a user turn. " +
       "Use the agent's ID as `to`; an id may be given as any unique prefix of at least 4 characters, case-insensitive.",
     promptSnippet: "Send a message to a nested subagent (resumes it if it has finished)",
     parameters: Type.Object({
