@@ -1075,7 +1075,7 @@ describe("run cap", () => {
     await settle();
     expect(record.waiting).toBeDefined();
     // Input handed to the idle record opens a wake; the child never acknowledges it, so it stays in flight.
-    record.held = ["please also check the logs"];
+    record.held = [{ text: "please also check the logs" }];
     vi.advanceTimersByTime(25);
     await settle();
     const wakes = child.sendCustomMessage.mock.calls.length;

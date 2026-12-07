@@ -10,8 +10,10 @@
  */
 
 import { type AgentResolution, ambiguousAgentIdText } from "./agent-id.js";
+import type { DeliverOptions } from "./agent-manager.js";
 import { deliveryText } from "./delivery-text.js";
 import { isolatedParamError } from "./invocation-config.js";
+import { MAIN_SENDER } from "./message-frame.js";
 import { type ModelRegistry, resolveSpawnModel } from "./model-resolver.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentRecord, DeliverOutcome } from "./types.js";
@@ -65,7 +67,7 @@ export interface SpawnCapable {
    * Deliver a message to an agent's conversation — what `SendMessage` does; a
    * finished agent is resumed. False when the agent is unknown or cannot take input.
    */
-  steer(id: string, message: string): Promise<DeliverOutcome>;
+  steer(id: string, message: string, options?: DeliverOptions): Promise<DeliverOutcome>;
 }
 
 export interface RpcDeps {
@@ -212,7 +214,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
         throw new Error("Steer message must be a non-empty string");
       }
       const id = assertOwned(agentId);
-      const outcome = await manager.steer(id, message);
+      const outcome = await manager.steer(id, message, { from: MAIN_SENDER });
       if (outcome === false) throw new Error(deliveryText(id, outcome, manager.refusalOf(id)));
     },
   );

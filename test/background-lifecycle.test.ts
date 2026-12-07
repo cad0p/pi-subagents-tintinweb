@@ -167,7 +167,7 @@ describe("background lifecycle — pooling and the completion tail", () => {
     expect(record.status).toBe("queued");
     expect(await manager.steer(queued, "go left")).toBe("queued");
     // The session does not exist yet — the message parks until the run starts.
-    expect(record.pendingSteers).toEqual(["go left"]);
+    expect(record.pendingSteers).toEqual([{ text: "go left" }]);
 
     resolveBlocker({ responseText: "blocker done", session: mockSession(), aborted: false, steered: false });
     await manager.getRecord(blocker)!.promise;
@@ -1513,7 +1513,7 @@ describe("background lifecycle — model-visible surfaces", () => {
     expect(textOf(resume)).toContain(`Message queued for agent ${id}.`);
     const record = (globalThis as Record<symbol, any>)[MANAGER_KEY].getRecord(id);
     expect(record.status).toBe("running");
-    expect(record.pendingSteers).toEqual(["more"]);
+    expect(record.pendingSteers).toEqual([{ text: "more", from: "main" }]);
   });
 
   it("steers rather than resumes a message sent from the started event", async () => {

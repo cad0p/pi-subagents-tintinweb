@@ -136,9 +136,11 @@ function emptyPool(): DrainingPool {
   return { runningCount: () => 0, abortAll: vi.fn(() => 0), dispose: vi.fn(), ownAgents: () => [] };
 }
 
-/** Whether a user turn carrying `text` reached the child's transcript. */
-function hasUserText(session: { messages: readonly { role: string; content: unknown }[] }, text: string): boolean {
-  return session.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(text));
+/** Whether the text reached the child's transcript: the owner's user turn, or an agent's framed custom message. */
+function hasMessageText(session: { messages: readonly { role: string; content: unknown }[] }, text: string): boolean {
+  return session.messages.some(
+    (m) => (m.role === "user" || m.role === "custom") && JSON.stringify(m.content).includes(text),
+  );
 }
 
 /** Whether the session recorded a tool result for `toolName`. */
@@ -1335,13 +1337,14 @@ describe("subagents across a real /reload (faux provider)", () => {
     if (!draining?.session) throw new Error("no draining session");
     const drainingSession = draining.session;
     expect(await steerOverBus(publishedRoot().pi.events, draining.id, "STEER-NOTE")).toEqual({ success: true });
+    // RPC steer is attributed to main: the child reads a custom message, not the owner's user turn.
 
     release();
     await vi.waitFor(
       () => expect(after.listAgents().find((r) => r.id === draining.id)?.status).toBe("completed"),
       { timeout: 10_000 },
     );
-    expect(hasUserText(drainingSession, "STEER-NOTE")).toBe(true);
+    expect(hasMessageText(drainingSession, "STEER-NOTE")).toBe(true);
   }, 20_000);
 
   it("delivers a root SendMessage to a draining subagent after a reload", async () => {
@@ -1365,7 +1368,7 @@ describe("subagents across a real /reload (faux provider)", () => {
       () => expect(after.listAgents().find((r) => r.id === draining.id)?.status).toBe("completed"),
       { timeout: 10_000 },
     );
-    expect(hasUserText(drainingSession, "STEER-NOTE")).toBe(true);
+    expect(hasMessageText(drainingSession, "STEER-NOTE")).toBe(true);
   }, 20_000);
 
   it("drives a nested spawn, get_subagent_result and steer from a draining parent", async () => {
@@ -1411,7 +1414,7 @@ describe("subagents across a real /reload (faux provider)", () => {
       () => expect(liveRegistry().listAgents().find((r) => r.id === parentId)?.status).toBe("completed"),
       { timeout: 10_000 },
     );
-    expect(hasUserText(nestedSession, "STEER-NOTE")).toBe(true);
+    expect(hasMessageText(nestedSession, "STEER-NOTE")).toBe(true);
     expect(parentSawChild).toBe(true);
     expect(liveRegistry().listAgents().find((r) => r.id === parentId)?.result).toContain("PARENT-FINISHED");
   }, 20_000);

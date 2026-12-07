@@ -44,6 +44,7 @@ import {
 import { getAgentConfig } from "./agent-types.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, type LedgerWriter, openChildSession, resumedEntry, spawnedEntry } from "./ledger.js";
+import { AGENT_MESSAGE_TYPE, crossSessionFrame } from "./message-frame.js";
 import { describeModel } from "./model-resolver.js";
 import { currentOwnerStamp } from "./owner-identity.js";
 import {
@@ -57,7 +58,7 @@ import {
   toSpawnData,
 } from "./reload-handover.js";
 import { toSingleLine } from "./text-safety.js";
-import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, SubagentType, ThinkingLevel } from "./types.js";
+import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, QueuedInput, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
 import { clearChildUI, dropChildDialogs } from "./ui/child-ui.js";
 import { addUsage, excessUsage, isEmptyUsage, type LifetimeUsage, readSessionUsage, type SessionLike } from "./usage.js";
@@ -265,8 +266,9 @@ function bindSession(record: AgentRecord, session: AgentSession, lifecycle: Sess
   adoptSessionModel(record, session);
   // Flush any steers that arrived before the session was ready
   if (record.pendingSteers?.length) {
-    for (const msg of record.pendingSteers) {
-      session.steer(msg).catch(() => {});
+    for (const input of record.pendingSteers) {
+      if (input.from) queueCustom(record, session, input.text, input.from);
+      else session.steer(input.text).catch(() => {});
     }
     record.pendingSteers = undefined;
   }
@@ -373,12 +375,43 @@ export type ResumeCallbacks = Pick<
   "onToolActivity" | "onTextDelta" | "onTurnEnd" | "onUsage" | "onCompaction"
 >;
 
+/** One delivery's inputs: who sent it, and the callbacks that observe a run a finished record is resumed into. */
+export interface DeliverOptions {
+  /** The sender's frame value: `main`, or an agent's short id. Absent = the owner's own text, untagged. */
+  from?: string;
+  callbacks?: ResumeCallbacks;
+}
+
+/** One parked input as it reaches pi: framed when an agent sent it, plain when the owner typed it. */
+function renderInput(input: QueuedInput): string {
+  return input.from ? crossSessionFrame(input.from, input.text) : input.text;
+}
+
+/**
+ * Queues an agent message on a session without starting a run. The bind window and a draining pool need
+ * exactly that: the spawn's own prompt is issued next, and `sendCustomMessage` would either start a second
+ * run or append the message before the task. The cost is that pi does not list the message in its queued-input
+ * display; the loop still pulls it before the next request.
+ */
+function queueCustom(record: AgentRecord, session: AgentSession, text: string, from: string): void {
+  session.agent.steer({
+    role: "custom",
+    customType: AGENT_MESSAGE_TYPE,
+    content: crossSessionFrame(from, text),
+    display: true,
+    details: { from, batch: `${record.id}:${randomUUID()}` },
+    timestamp: Date.now(),
+  });
+}
+
 /**
  * The prefix a resumed interrupted run carries: what cut it short (a crash, or pi shutting down) and when. A worktree
  * the resume had to recreate is named, with the source its contents come from; a leftover copy says nothing. The run
  * never falls back to the parent's cwd.
  */
 function interruptionNote(record: AgentRecord, text: string, recreated: boolean): string {
+  // An empty text composes the notice alone: a framed resume puts the sender's message ahead of it, and a
+  // trailing blank line would be all this function's text part left behind.
   // A run its parent's settle paused is not a run the crash cut short: say which of the two it was (#298).
   const paused = record.endedBy === "pause";
   const event = paused ? "pause" : record.stoppedAtShutdown ? "stop" : "crash";
@@ -391,10 +424,13 @@ function interruptionNote(record: AgentRecord, text: string, recreated: boolean)
     ? ` Its worktree was recreated at ${record.worktree.path} from ${source}; uncommitted changes made before the interruption are not in it.`
     : "";
   const cause = paused ? "paused when your parent's run ended" : record.stoppedAtShutdown ? "stopped when pi shut down" : "interrupted by a crash";
-  return `You were ${cause}. ${when} A command may have been killed midway; check state before continuing.${gone}\n\n${text}`;
+  const notice = `You were ${cause}. ${when} A command may have been killed midway; check state before continuing.${gone}`;
+  return text.length > 0 ? `${notice}\n\n${text}` : notice;
 }
 
 export class AgentManager {
+  /** Read through a hand-over (`DrainingPool.deliverTakesSender`): this manager's `deliver` takes the sender. */
+  readonly deliverTakesSender = true;
   private agents = new Map<string, AgentRecord>();
   /** In-flight reopens by agent id, so concurrent restores share one session. */
   private reopening = new Map<string, Promise<AgentSession | undefined>>();
@@ -459,7 +495,7 @@ export class AgentManager {
   private lives = new Map<string, Life>();
   /**
    * Records with a wake in flight: sent, and no run has started yet. `decide` treats them as busy. The value is the
-   * user input the wake carries, named in the result if the record finishes before the wake is observed.
+   * raw text a held batch carries, named in the result if the record finishes before that batch is observed.
    */
   private waking = new Map<string, string | undefined>();
   /** Nested results queued per parent. `flushNested` sends a parent's batch when its window closes or its decide runs. */
@@ -485,7 +521,7 @@ export class AgentManager {
   /** Pools of older activations whose runs still count against `maxConcurrent`. */
   private drainingPools: DrainingPool[] = [];
   /** Ids whose hand-over item is being adopted: input for them is parked here until `endAdoption`. */
-  private adopting = new Map<string, string[]>();
+  private adopting = new Map<string, QueuedInput[]>();
   /** Background-work provider names already warned about this activation, so a broken provider warns once, not on every check. */
   private brokenProviders = new Set<string>();
   /** Set once this activation shuts down for a reload: its draining runs settle into it. */
@@ -1007,9 +1043,9 @@ export class AgentManager {
       return;
     }
     if (session && record.held?.length) {
-      const held = record.held.join("\n\n");
+      const held = record.held;
       record.held = undefined;
-      this.wake(record, session, held, { input: true });
+      this.flushHeld(record, session, held);
       life.quiet = undefined;
       return;
     }
@@ -1061,8 +1097,8 @@ export class AgentManager {
   }
 
   /**
-   * The heads-up wake. Skipped once the lifecycle is over, hard-stopped, already forced, or while an input wake is in
-   * flight (the hard stop backstops that case). The wake counts as pending until observed; its observation forces the
+   * The heads-up wake. Skipped once the lifecycle is over, hard-stopped, already forced, or while a held-input wake is
+   * in flight (the hard stop backstops that case). The wake counts as pending until observed; its observation forces the
    * settle at the next finish (`capForced`).
    */
   private headsUp(record: AgentRecord, life: Life): void {
@@ -1275,10 +1311,10 @@ export class AgentManager {
   /**
    * Starts a run, or steers the running one, with a custom message the fork owns. The record counts as busy from the
    * send until the message's `message_start` is observed on the session, or until the send throws. `delivered` runs at
-   * the observation; `failed` runs when the send throws. An `input` wake carries user input, so a finish that drops it
-   * names it. The batch id is random, not a counter: a reloaded activation shares the session with the previous activation's
-   * subscriptions, and a counter restarted at 1 would let a stale listener match the new wake, splice itself out during the
-   * session's emit, and skip the new listener.
+   * the observation; `failed` runs when the send throws. The waking slot the send takes names no text of its own: a
+   * finish names only what a held batch recorded there. The batch id is random, not a counter: a reloaded activation
+   * shares the session with the previous activation's subscriptions, and a counter restarted at 1 would let a stale
+   * listener match the new wake, splice itself out during the session's emit, and skip the new listener.
    */
   private wake(
     record: AgentRecord,
@@ -1287,20 +1323,27 @@ export class AgentManager {
     {
       delivered,
       failed,
-      input = false,
+      from,
+      track = true,
       customType = WAKE_TYPE,
       display = false,
       batch = `${record.id}:${randomUUID()}`,
     }: {
       delivered?: () => void;
       failed?: () => void;
-      input?: boolean;
+      /** The sender of a framed held input: its details name it, and the custom type is the agent message's. */
+      from?: string;
+      /**
+       * False when a batch of sends tracks the record's waking slot itself; this send then neither sets nor clears it. The
+       * accepted-wake account stays the send's own: the batch clears it when its last message is announced or fails.
+       */
+      track?: boolean;
       customType?: string;
       display?: boolean;
       batch?: string;
     } = {},
   ): void {
-    this.waking.set(record.id, input ? content : undefined);
+    if (track) this.waking.set(record.id, undefined);
     let observed = false;
     const off = session.subscribe((event) => {
       if (observed || event.type !== "message_start" || event.message.role !== "custom") return;
@@ -1308,21 +1351,59 @@ export class AgentManager {
       observed = true;
       // pi's emit walks its live listener array: splicing this listener out mid-emit would skip the one after it.
       queueMicrotask(off);
-      this.waking.delete(record.id);
-      this.acceptedWakes.delete(record.id);
+      if (track) {
+        this.waking.delete(record.id);
+        this.acceptedWakes.delete(record.id);
+      }
       delivered?.();
     });
     session
-      .sendCustomMessage({ customType, content, display, details: { batch } }, { triggerTurn: true, deliverAs: "steer" })
+      .sendCustomMessage(
+        { customType, content, display, details: from === undefined ? { batch } : { from, batch } },
+        { triggerTurn: true, deliverAs: "steer" },
+      )
       .then(() => {
+        // An accepted send the session has not announced leaves the record counted as woken-unobserved: the session still
+        // runs it, so a hand-over must not hand its nested results on a second time.
         if (!observed) this.acceptedWakes.add(record.id);
       })
       .catch((err: unknown) => {
         off();
-        this.waking.delete(record.id);
+        if (track) this.waking.delete(record.id);
         console.warn(`[pi-subagents] wake ${record.id} failed: ${err instanceof Error ? err.message : String(err)}`);
         failed?.();
       });
+  }
+
+  /**
+   * Wakes a session with the input parked in its ending window, one message per item and in order: a message an agent
+   * sent goes out as the agent-message custom type with its sender in `details`, the owner's text stays a wake. The
+   * batch owns the record's waking slot until every send is observed or fails, so the finish check cannot settle over
+   * a half-sent batch, and the loss report still names the raw texts rather than the frames. It is one wake for the
+   * record's accepted-wake account too, and that account ends only with the batch's last message: a send the session took
+   * without announcing it keeps the record counted, so the reload hand-over leaves this parent's in-flight nested results
+   * on this activation instead of nudging them a second time.
+   */
+  private flushHeld(record: AgentRecord, session: AgentSession, held: QueuedInput[]): void {
+    let pending = held.length;
+    this.waking.set(record.id, held.map((input) => input.text).join("\n\n"));
+    const settled = () => {
+      if (--pending > 0) return;
+      this.waking.delete(record.id);
+      // The batch's accepted-wake account ends with its last message, not its first announcement: a sibling the session
+      // took without announcing it still runs, so the hand-over must not nudge this parent's nested results a second time.
+      this.acceptedWakes.delete(record.id);
+    };
+    for (const input of held) {
+      this.wake(record, session, renderInput(input), {
+        from: input.from,
+        track: false,
+        customType: input.from ? AGENT_MESSAGE_TYPE : WAKE_TYPE,
+        display: input.from !== undefined,
+        delivered: settled,
+        failed: settled,
+      });
+    }
   }
 
   /**
@@ -1595,7 +1676,7 @@ export class AgentManager {
    * "" when nothing was dropped.
    */
   private dropUndelivered(record: AgentRecord, unsent?: string): string {
-    const lost = [...(unsent ? [unsent] : []), ...(record.held ?? []), ...(record.pendingSteers ?? [])];
+    const lost = [...(unsent ? [unsent] : []), ...(record.held ?? []).map((input) => input.text), ...(record.pendingSteers ?? []).map((input) => input.text)];
     record.held = undefined;
     record.pendingSteers = undefined;
     const queued = record.session?.clearQueue();
@@ -1801,16 +1882,28 @@ export class AgentManager {
     this.handOverIdle();
   }
 
-  /** Delivers input that was answered "held" earlier. A refusal now cannot reach the sender, so it is logged. */
-  private flushParked(id: string, parked: string[]): void {
-    const warn = (why: string) =>
-      console.warn(`[pi-subagents] dropped ${parked.length} input(s) parked for ${id}: ${why}`);
-    this.deliver(id, parked.join("\n\n")).then(
-      (outcome) => {
-        if (outcome === false) warn("refused after the hand-over ended");
-      },
-      (err: unknown) => warn(err instanceof Error ? err.message : String(err)),
+  /**
+   * Delivers input that was answered "held" earlier, one delivery per item so each keeps its sender: the
+   * first resumes a settled record (or steers a running one), the rest steer the run it started. A refusal
+   * now cannot reach the sender, so it is reported once for the batch: every item of a hand-over usually dies
+   * of the same cause, and a line per item would repeat the reason without adding one.
+   */
+  private flushParked(id: string, parked: QueuedInput[]): void {
+    const reasons: string[] = [];
+    const deliveries = parked.map((input) =>
+      this.deliver(id, input.text, { from: input.from }).then(
+        (outcome) => {
+          if (outcome === false) reasons.push("refused after the hand-over ended");
+        },
+        (err: unknown) => reasons.push(err instanceof Error ? err.message : String(err)),
+      ),
     );
+    void Promise.all(deliveries).then(() => {
+      if (reasons.length === 0) return;
+      console.warn(
+        `[pi-subagents] dropped ${reasons.length} of ${parked.length} input(s) parked for ${id}: ${[...new Set(reasons)].join("; ")}`,
+      );
+    });
   }
 
   /**
@@ -2289,33 +2382,39 @@ export class AgentManager {
   /**
    * The one input path to a subagent: `SendMessage` and its nested twin call `deliver` directly; the UI and the
    * cross-extension RPC go through `steer`, which adds the `onSteered` report. Returns how the text was taken
-   * (see `DeliverOutcome`). `callbacks` observe the run a finished record is resumed into.
+   * (see `DeliverOutcome`). `options.from` names the sender; `options.callbacks` observe the run a finished
+   * record is resumed into.
    */
-  async deliver(id: string, text: string, callbacks?: ResumeCallbacks): Promise<DeliverOutcome> {
+  async deliver(id: string, text: string, options: DeliverOptions = {}): Promise<DeliverOutcome> {
+    const { from, callbacks } = options;
     // A refusal answers one delivery: the next one reports its own outcome. A model fallback clears
     // where its reopen starts instead, so a re-entry cannot consume it before its caller reads it.
     this.refusals.delete(id);
     const parked = this.adopting.get(id);
     if (parked) {
-      parked.push(text);
+      parked.push({ text, from });
       return "held";
     }
-    if (!this.agents.has(id)) return this.deliverToDraining(id, text);
+    if (!this.agents.has(id)) return this.deliverToDraining(id, text, options);
     const record = this.agents.get(id);
     if (!record || record.ownerAborted) return false;
     if (record.transition) {
-      record.pendingInput = [...(record.pendingInput ?? []), text];
+      record.pendingInput = [...(record.pendingInput ?? []), { text, from }];
       return "held";
     }
     if (record.ending) {
-      record.held = [...(record.held ?? []), text];
+      record.held = [...(record.held ?? []), { text, from }];
       return "held";
     }
     if (record.status === "queued" || (record.status === "running" && !record.session)) {
-      record.pendingSteers = [...(record.pendingSteers ?? []), text];
+      record.pendingSteers = [...(record.pendingSteers ?? []), { text, from }];
       return "queued";
     }
     if (record.status === "running" && record.session) {
+      if (from) {
+        this.sendAgentMessage(record, id, record.session, text, from);
+        return "delivered";
+      }
       // Not awaited: the tool answers at once. Pending (`preflight`) until pi reports the disposition, the prompt
       // rejects, or the bound in countPreflight passes; a prompt pi defers (during agent_settled) reports when it re-runs.
       // A busy rejection parks the text in `held`; other rejections are logged, not retried.
@@ -2326,7 +2425,7 @@ export class AgentManager {
           report();
           const message = err instanceof Error ? err.message : String(err);
           if (message.includes("already processing")) {
-            record.held = [...(record.held ?? []), text];
+            record.held = [...(record.held ?? []), { text, from }];
             return;
           }
           console.warn(`[pi-subagents] steer ${id} failed: ${message}`);
@@ -2353,11 +2452,16 @@ export class AgentManager {
       return false;
     }
     // Another input may have started or parked the record while the session reopened: take the current state.
-    if (current.status === "running" || current.status === "queued" || current.transition) return this.deliver(id, text, callbacks);
+    if (current.status === "running" || current.status === "queued" || current.transition) return this.deliver(id, text, options);
     const interrupted = current.status === "interrupted";
-    // The paused note first: it says what to do, and the interruption note already wraps the caller's text.
+    // A framed message reads first: it is what the child is answering. The notes still say what cut the run
+    // short and what to do next, in the same prompt. An owner's resume keeps today's note-first string.
+    const body = from ? crossSessionFrame(from, text) : undefined;
     const paused = this.pausedChildrenNote(current.id);
-    const prompt = (paused ? `${paused}\n\n` : "") + (interrupted ? interruptionNote(current, text, this.recreatedWorktrees.has(current.id)) : text);
+    const parts = body
+      ? [body, paused, interrupted ? interruptionNote(current, "", this.recreatedWorktrees.has(current.id)) : ""]
+      : [paused, interrupted ? interruptionNote(current, text, this.recreatedWorktrees.has(current.id)) : text];
+    const prompt = parts.filter((part) => part.length > 0).join("\n\n");
     if (!this.resume(id, prompt, callbacks)) {
       this.releaseResumedWorktree(current);
       this.handOverIdle();
@@ -2431,12 +2535,61 @@ export class AgentManager {
     return release;
   }
 
-  /** Input for a record a draining pool owns. A pool from an older activation has no `deliver`: only a running session takes it. */
-  private async deliverToDraining(id: string, text: string): Promise<DeliverOutcome> {
+  /**
+   * Sends an agent's message as a custom message: pi steers the running turn or starts one, and the frame is
+   * the content the model reads. Not awaited for the outcome — on an idle session `sendCustomMessage` awaits the
+   * whole run. The preflight release rides the send's own resolution on a session that was streaming at send time
+   * (pi queues into the same steering queue there), and an observed `message_start` otherwise: an idle session
+   * starts a run, and a send deferred behind `agent_settled` emits the message only when it re-runs.
+   */
+  private sendAgentMessage(record: AgentRecord, id: string, session: AgentSession, text: string, from: string): void {
+    const release = this.countPreflight(record, id);
+    const batch = `${id}:${randomUUID()}`;
+    const streaming = session.isStreaming || session.agent.state.isStreaming;
+    let observed = false;
+    const off = session.subscribe((event) => {
+      if (observed || event.type !== "message_start" || event.message.role !== "custom") return;
+      if (event.message.customType !== AGENT_MESSAGE_TYPE || batchOf(event.message.details) !== batch) return;
+      observed = true;
+      // pi's emit walks its live listener array: splicing this listener out mid-emit would skip the one after it.
+      queueMicrotask(off);
+      release();
+    });
+    session
+      .sendCustomMessage(
+        { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text), display: true, details: { from, batch } },
+        { triggerTurn: true, deliverAs: "steer" },
+      )
+      .then(() => {
+        if (streaming) release();
+      })
+      .catch((err: unknown) => {
+        off();
+        release();
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes("already processing")) {
+          record.held = [...(record.held ?? []), { text, from }];
+          return;
+        }
+        console.warn(`[pi-subagents] steer ${id} failed: ${message}`);
+      });
+  }
+
+  /**
+   * Input for a record a draining pool owns. A pool whose `deliver` takes the sender parks a framed message on the
+   * pooled record as it parks the owner's text — the teardown, ending and settled windows included — and frames it
+   * when it delivers. A pool from an older activation reads no sender there: only the record's running session can
+   * carry a frame, and a pool with no `deliver` at all takes just that session's steer.
+   */
+  private async deliverToDraining(id: string, text: string, options: DeliverOptions): Promise<DeliverOutcome> {
     const pool = this.drainingPools.find((p) => p.ownAgents().some((r) => r.id === id));
-    if (pool?.deliver) return pool.deliver(id, text);
+    if (pool?.deliver && (!options.from || pool.deliverTakesSender)) return pool.deliver(id, text, options);
     const record = pool?.ownAgents().find((r) => r.id === id);
     if (record?.status !== "running" || !record.session) return false;
+    if (options.from) {
+      this.sendAgentMessage(record, id, record.session, text, options.from);
+      return "delivered";
+    }
     record.session.steer(text).catch((err: unknown) => {
       console.warn(`[pi-subagents] steer ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
     });
@@ -2475,8 +2628,8 @@ export class AgentManager {
   }
 
   /** Send a steering message from the UI or the RPC. Fires `onSteered` on every outcome that took the text. */
-  async steer(id: string, message: string, callbacks?: ResumeCallbacks): Promise<DeliverOutcome> {
-    const outcome = await this.deliver(id, message, callbacks);
+  async steer(id: string, message: string, options: DeliverOptions = {}): Promise<DeliverOutcome> {
+    const outcome = await this.deliver(id, message, options);
     const record = this.getRecord(id);
     if (outcome !== false && record) this.onSteered?.(record, message);
     return outcome;

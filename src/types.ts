@@ -108,6 +108,9 @@ export interface AgentConfig {
  */
 export type DeliverOutcome = "delivered" | "queued" | "resumed" | "resumedAfterCrash" | "held" | false;
 
+/** One input parked for later: the text, and who sent it (absent = the owner). */
+export type QueuedInput = { text: string; from?: string };
+
 export interface AgentRecord {
   id: string;
   type: SubagentType;
@@ -177,15 +180,15 @@ export interface AgentRecord {
    *  its parent's finish names it, and the parent does not wait on it. A resume clears it. */
   nestedStalled?: boolean;
   /** Steering messages queued before the session was ready. */
-  pendingSteers?: string[];
-  /** Input parked while a teardown runs (`transition`); handed over as one resume when it ends. */
-  pendingInput?: string[];
+  pendingSteers?: QueuedInput[];
+  /** Input parked while a teardown runs (`transition`); delivered item by item when it ends. */
+  pendingInput?: QueuedInput[];
   /** Counts runs of the session. Increments at each run start; the finish check's quiet ticks must share one value. */
   runSeq?: number;
   /** Set at `agent_end`, cleared by the finish check that run scheduled. Input is held while set. */
   ending?: boolean;
   /** Input received in the ending window; handed over by the finish check's wake. Blocks finish until then. */
-  held?: string[];
+  held?: QueuedInput[];
   /** Deliveries whose `prompt()` has not reported yet (preflight). Blocks finish until they do. */
   preflight?: number;
   /** Set while the run waits at the slot gate for a pool slot. Cleared when the slot is granted or the wait ends. */

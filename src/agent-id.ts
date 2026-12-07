@@ -20,6 +20,11 @@ const MIN_AGENT_ID_PREFIX = 4;
 /** A resolved id, or the records a prefix matched. */
 export type AgentResolution<T> = { record: T } | { ambiguous: T[] };
 
+/** The id a human and a model read: the 8-character prefix every surface prints and resolves. */
+export function shortAgentId(id: string): string {
+  return id.slice(0, 8);
+}
+
 /**
  * Resolve a caller-supplied id or prefix against `records`: exact first, then a
  * unique case-insensitive prefix of at least `MIN_AGENT_ID_PREFIX` characters.
@@ -49,7 +54,7 @@ export function ambiguousAgentIdText(
   candidates: readonly { id: string; type: string; description: string }[],
 ): string {
   const listed = candidates
-    .map((record) => `${record.id.slice(0, 8)} (${record.type}${record.description ? ` — "${record.description}"` : ""})`)
+    .map((record) => `${shortAgentId(record.id)} (${record.type}${record.description ? ` — "${record.description}"` : ""})`)
     .join(", ");
   return `Agent id "${query}" matches ${candidates.length} agents: ${listed}. Use more characters.`;
 }

@@ -308,6 +308,63 @@ describe("ConversationViewer", () => {
     });
   });
 
+  describe("custom messages", () => {
+    const W = 200;
+
+    it("renders a framed agent message with its sender instead of skipping it", () => {
+      const messages = [{
+        role: "custom",
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="main">\nhello\n</cross-session-message>',
+        display: true,
+        details: { from: "main" },
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      const joined = (viewer as any).buildContentLines(W).join("\n");
+      expect(joined).toContain("[Message from main]");
+      expect(joined).toContain('<cross-session-message from="main">');
+      expect(joined).toContain("hello");
+    });
+
+    it("renders another displayed custom type by its type name", () => {
+      const messages = [{
+        role: "custom",
+        customType: "other-extension-note",
+        content: "note text",
+        display: true,
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      const joined = (viewer as any).buildContentLines(W).join("\n");
+      expect(joined).toContain("[other-extension-note]");
+      expect(joined).toContain("note text");
+    });
+
+    it("skips a custom message pi hides (display: false), like the fork's wakes", () => {
+      const messages = [{
+        role: "custom",
+        customType: "pi-subagents-wake",
+        content: "wake text",
+        display: false,
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      const joined = (viewer as any).buildContentLines(W).join("\n");
+      expect(joined).not.toContain("[pi-subagents-wake]");
+      expect(joined).not.toContain("wake text");
+    });
+  });
+
   describe("safety net against upstream wrapTextWithAnsi bugs", () => {
     // These tests call buildContentLines() directly (via the private method)
     // because render() has its own truncation via row(). The safety net in

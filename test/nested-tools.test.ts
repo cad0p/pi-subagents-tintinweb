@@ -421,7 +421,7 @@ describe("nested Agent tool", () => {
     expect(textOf(resumed)).toContain("had finished; resumed it");
     // No usage callback: the manager reads its own records' sessions and folds each delta into the
     // ancestors itself, so a nested tool has nothing to hand over.
-    expect(manager.deliver).toHaveBeenCalledWith("child-1", "more");
+    expect(manager.deliver).toHaveBeenCalledWith("child-1", "more", { from: "parent-1" });
 
     records.set("foreign", { id: "foreign", status: "completed", parentAgentId: "other" } as AgentRecord);
     const denied = await run(2, { to: "foreign", message: "more" });
@@ -490,8 +490,24 @@ describe("nested result / steer / checkpoint tools", () => {
     vi.mocked(manager.deliver).mockResolvedValueOnce("delivered").mockResolvedValueOnce("queued");
 
     expect(textOf(await run(2, { to: "ready", message: "focus" }))).toContain("Message sent to agent ready.");
-    expect(manager.deliver).toHaveBeenLastCalledWith("ready", "focus");
+    expect(manager.deliver).toHaveBeenLastCalledWith("ready", "focus", { from: "parent-1" });
     expect(textOf(await run(2, { to: "pending", message: "focus" }))).toContain("queued");
+  });
+
+  it("frames the message with this tool set's owner, not its long id", async () => {
+    const ownerId = "parent-0000000001";
+    records.set("child-9", { id: "child-9", status: "running", parentAgentId: ownerId } as AgentRecord);
+    const scoped = createNestedSubagentTools({
+      manager,
+      pi: {} as never,
+      parentAgentId: ownerId,
+      depth: 1,
+      maxSubagentDepth: 2,
+      allowedSubagents: "all",
+      configCwd: cwd,
+    });
+    await scoped[2].execute("call-1", { to: "child-9", message: "focus" }, undefined, undefined, ctx() as never);
+    expect(manager.deliver).toHaveBeenLastCalledWith("child-9", "focus", { from: "parent-0" });
   });
 
   it("checkpoint writes the child's own record and history file", async () => {
