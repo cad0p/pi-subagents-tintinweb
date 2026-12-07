@@ -1296,6 +1296,7 @@ type Internals = {
   agents: Map<string, AgentRecord>;
   lives: Map<string, { lastRun?: unknown; tick?: unknown }>;
   waking: Map<string, string | undefined>;
+  nestedInFlight: Set<AgentRecord>;
   decide(record: AgentRecord, life: unknown): void;
 };
 const internals = (m: AgentManager) => m as unknown as Internals;
@@ -1837,6 +1838,23 @@ describe("AgentManager — deliver()", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     (manager as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining(`dropped 1 input(s) parked for ${id}`)));
+    warn.mockRestore();
+  });
+
+  it("logs a refused parked batch once, with the count it lost", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    const record = manager.getRecord(id)!;
+    await record.promise;
+    record.transition = "teardown";
+    expect(await manager.deliver(id, "one")).toBe("held");
+    expect(await manager.deliver(id, "two")).toBe("held");
+    record.childSettings = undefined; // the reopen will fail
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    (manager as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining(`dropped 2 input(s) parked for ${id}`)));
+    expect(warn.mock.calls.filter(([line]) => String(line).includes("input(s) parked"))).toHaveLength(1);
     warn.mockRestore();
   });
 
@@ -3659,6 +3677,22 @@ describe("AgentManager — PR119 r1 findings", () => {
     manager.deliverNested(child, "child result");
     vi.advanceTimersByTime(NUDGE_HOLD_MS);
     expect(manager.takeNestedPending().map((entry) => entry.id)).toContain("c1");
+  });
+
+  it("a held batch the session accepted but never announced keeps the parent's nested results here", async () => {
+    const { id, session } = await parentWithSession();
+    const record = manager.getRecord(id) as AgentRecord;
+    const child = nestedChild(id);
+    // The hand-over's view: a child whose nested wake this activation sent, and a held batch the session took without a
+    // message_start. The batch is one accepted wake, so the child stays in flight here instead of coming back as a nudge
+    // the new activation delivers a second time.
+    internals(manager).nestedInFlight.add(child);
+    record.held = [{ text: "a note", from: "main" }];
+    settleRun(manager, id);
+    await flush();
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
+    expect(manager.takeNestedPending()).toEqual([]);
+    expect(manager.resultReachedParent(child)).toBe(true);
   });
 
   it("a nested send that keeps failing stops after NESTED_SEND_ATTEMPTS; the parent settles and its result names the child", async () => {

@@ -1338,7 +1338,10 @@ export class AgentManager {
       label?: string;
       /** The sender of a framed held input: its details name it, and the custom type is the agent message's. */
       from?: string;
-      /** False when a batch of sends tracks the record's waking slot itself; this send then neither sets nor clears it. */
+      /**
+       * False when a batch of sends tracks the record's waking slot itself; this send then neither sets nor clears it. The
+       * accepted-wake account stays the send's own: the batch clears it when one of its messages is announced.
+       */
       track?: boolean;
       customType?: string;
       display?: boolean;
@@ -1365,7 +1368,9 @@ export class AgentManager {
         { triggerTurn: true, deliverAs: "steer" },
       )
       .then(() => {
-        if (!observed && track) this.acceptedWakes.add(record.id);
+        // An accepted send the session has not announced leaves the record counted as woken-unobserved: the session still
+        // runs it, so a hand-over must not hand its nested results on a second time.
+        if (!observed) this.acceptedWakes.add(record.id);
       })
       .catch((err: unknown) => {
         off();
@@ -1379,7 +1384,9 @@ export class AgentManager {
    * Wakes a session with the input parked in its ending window, one message per item and in order: a message an agent
    * sent goes out as the agent-message custom type with its sender in `details`, the owner's text stays a wake. The
    * batch owns the record's waking slot until every send is observed or fails, so the finish check cannot settle over
-   * a half-sent batch, and the loss report still names the raw texts rather than the frames.
+   * a half-sent batch, and the loss report still names the raw texts rather than the frames. It is one wake for the
+   * record's accepted-wake account too: a send the session took without announcing it keeps the record counted, so the
+   * reload hand-over leaves this parent's in-flight nested results on this activation instead of nudging them a second time.
    */
   private flushHeld(record: AgentRecord, session: AgentSession, held: QueuedInput[]): void {
     let pending = held.length;
@@ -1394,7 +1401,11 @@ export class AgentManager {
         track: false,
         customType: input.from ? AGENT_MESSAGE_TYPE : WAKE_TYPE,
         display: input.from !== undefined,
-        delivered: settled,
+        delivered: () => {
+          // A batch message the session announces ends the batch's accepted-wake account: the record is awake and reading.
+          this.acceptedWakes.delete(record.id);
+          settled();
+        },
         failed: settled,
       });
     }
@@ -1879,19 +1890,25 @@ export class AgentManager {
   /**
    * Delivers input that was answered "held" earlier, one delivery per item so each keeps its sender: the
    * first resumes a settled record (or steers a running one), the rest steer the run it started. A refusal
-   * now cannot reach the sender, so it is logged.
+   * now cannot reach the sender, so it is reported once for the batch: every item of a hand-over usually dies
+   * of the same cause, and a line per item would repeat the reason without adding one.
    */
   private flushParked(id: string, parked: QueuedInput[]): void {
-    const warn = (why: string) =>
-      console.warn(`[pi-subagents] dropped ${parked.length} input(s) parked for ${id}: ${why}`);
-    for (const input of parked) {
+    const reasons: string[] = [];
+    const deliveries = parked.map((input) =>
       this.deliver(id, input.text, { from: input.from }).then(
         (outcome) => {
-          if (outcome === false) warn("refused after the hand-over ended");
+          if (outcome === false) reasons.push("refused after the hand-over ended");
         },
-        (err: unknown) => warn(err instanceof Error ? err.message : String(err)),
+        (err: unknown) => reasons.push(err instanceof Error ? err.message : String(err)),
+      ),
+    );
+    void Promise.all(deliveries).then(() => {
+      if (reasons.length === 0) return;
+      console.warn(
+        `[pi-subagents] dropped ${reasons.length} input(s) parked for ${id}: ${[...new Set(reasons)].join("; ")}`,
       );
-    }
+    });
   }
 
   /**
