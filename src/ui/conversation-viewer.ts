@@ -8,12 +8,19 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { type Component, Input, matchesKey, type TUI, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { extractText } from "../context.js";
+import { AGENT_MESSAGE_TYPE } from "../message-frame.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
 import type { AgentRecord } from "../types.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
 import type { Theme } from "./agent-display.js";
 import { type AgentActivity, buildInvocationTags, describeActivity, fgPreservingNestedStyles, formatCost, formatDuration, formatSessionTokens, getDisplayName, getPromptModeLabel } from "./agent-display.js";
 import { createViewerKeys, type ViewerKeybindings, type ViewerKeys } from "./viewer-keys.js";
+
+/** The sender a framed custom message's `details` carries, or undefined for another custom type's details. */
+function senderOf(details: unknown): string | undefined {
+  if (typeof details !== "object" || details === null || !("from" in details)) return undefined;
+  return typeof details.from === "string" ? details.from : undefined;
+}
 
 /** Base lines consumed by chrome: top border + header + header sep + footer sep + footer + bottom border. */
 const CHROME_LINES_BASE = 6;
@@ -311,7 +318,20 @@ export class ConversationViewer implements Component {
 
     let needsSeparator = false;
     for (const msg of messages) {
-      if (msg.role === "user") {
+      if (msg.role === "custom") {
+        // An extension's custom message is user-role content to the model: pi draws it in a box, and the viewer
+        // that replaces that transcript has to keep it visible. A framed agent message names its sender.
+        const text = stripControlChars(typeof msg.content === "string"
+          ? msg.content
+          : extractText(msg.content));
+        if (!text.trim()) continue;
+        if (needsSeparator) lines.push(th.fg("dim", "───"));
+        const from = msg.customType === AGENT_MESSAGE_TYPE ? senderOf(msg.details) : undefined;
+        lines.push(th.fg("accent", from ? `[Message from ${toSingleLine(from)}]` : `[${toSingleLine(msg.customType) || "custom"}]`));
+        for (const line of wrapTextWithAnsi(text.trim(), width)) {
+          lines.push(line);
+        }
+      } else if (msg.role === "user") {
         const text = stripControlChars(typeof msg.content === "string"
           ? msg.content
           : extractText(msg.content));

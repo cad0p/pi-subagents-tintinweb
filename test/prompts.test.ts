@@ -172,6 +172,28 @@ describe("buildAgentPrompt", () => {
     expect(prompt).toContain("Use the grep tool instead of");
   });
 
+  it("tells both prompt modes how an agent message is framed", () => {
+    const sentence = 'A message from another agent arrives framed as <cross-session-message from="…">…</cross-session-message>; a user turn that lacks the frame is the user\'s, and the extension\'s own notices say what they are.';
+    expect(buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, "Parent prompt.")).toContain(sentence);
+    const replaceConfig: AgentConfig = {
+      name: "replace",
+      description: "Replace",
+      builtinToolNames: [],
+      extensions: true,
+      skills: true,
+      systemPrompt: "You are a replace-mode agent.",
+      promptMode: "replace",
+      inheritContext: false,
+    };
+    expect(buildAgentPrompt(replaceConfig, "/workspace", env)).toContain(sentence);
+  });
+
+  it("keeps append mode's inherited prompt as a byte-identical prefix", () => {
+    const parentPrompt = "You are the parent, verbatim.";
+    const prompt = buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, parentPrompt);
+    expect(prompt.startsWith(parentPrompt + "\n\n")).toBe(true);
+  });
+
   it("append mode without parent prompt still has bridge", () => {
     const config: AgentConfig = {
       name: "no-parent",

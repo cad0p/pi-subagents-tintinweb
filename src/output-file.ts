@@ -110,7 +110,9 @@ export function streamToOutputFile(
         const entry = {
           isSidechain: true,
           agentId,
-          type: msg.role === "assistant" ? "assistant" : msg.role === "user" ? "user" : "toolResult",
+          // A custom message is user-role content to the model (an extension's wake, a framed agent message), so
+          // the transcript types it "user"; `message.role` stays "custom" and names the type.
+          type: msg.role === "assistant" ? "assistant" : msg.role === "user" || msg.role === "custom" ? "user" : "toolResult",
           message: msg,
           timestamp: new Date().toISOString(),
           cwd,

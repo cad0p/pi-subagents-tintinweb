@@ -45,6 +45,11 @@ export function buildAgentPrompt(
 ): string {
   const activeAgentTag = `<active_agent name="${config.name}"/>\n\n`;
 
+  // One sentence, both prompt modes (and one #302 and #304 keep): without it the frame is decorative, and a child
+  // that reads a frame and an untagged notice alike as the user's is exactly the misattribution #301 fixes.
+  const messageAttribution =
+    `A message from another agent arrives framed as <cross-session-message from="…">…</cross-session-message>; a user turn that lacks the frame is the user's, and the extension's own notices say what they are.`;
+
   const envBlock = `# Environment
 Working directory: ${cwd}
 ${env.isGitRepo ? `Git repository: yes\nBranch: ${env.branch}` : "Not a git repository"}
@@ -87,6 +92,8 @@ You are operating as a sub-agent invoked to handle a specific task.
 - Use absolute file paths
 - Do not use emojis
 - Be concise but complete
+
+${messageAttribution}
 </sub_agent_context>`;
 
     const customSection = config.systemPrompt?.trim()
@@ -104,6 +111,8 @@ You are operating as a sub-agent invoked to handle a specific task.
   // "replace" mode — env header + the config's full system prompt
   const replaceHeader = `You are a pi coding agent sub-agent.
 You have been invoked to handle a specific task autonomously.
+
+${messageAttribution}
 
 ${envBlock}`;
 

@@ -153,6 +153,25 @@ describe("streamToOutputFile", () => {
     expect(entries.every((e) => e.cwd === "/work")).toBe(true);
   });
 
+  it("types a custom message as user and keeps its custom role and type", () => {
+    const session = makeFakeSession([{ role: "user", content: "go" }]);
+    streamToOutputFile(session as never, outPath, "agent-1", "/work");
+
+    session.push({
+      role: "custom",
+      customType: "pi-subagents-message",
+      content: '<cross-session-message from="main">\nhello\n</cross-session-message>',
+      display: true,
+      details: { from: "main" },
+      timestamp: 1,
+    });
+    session.fire({ type: "turn_end" });
+
+    const entry = readEntries().at(-1)!;
+    expect(entry.type).toBe("user");
+    expect(entry.message).toMatchObject({ role: "custom", customType: "pi-subagents-message" });
+  });
+
   it("never re-emits messages already flushed on a previous turn_end", () => {
     const session = makeFakeSession([{ role: "user", content: "go" }]);
     streamToOutputFile(session as never, outPath, "agent-1", "/work");
