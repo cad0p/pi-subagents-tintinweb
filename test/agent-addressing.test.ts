@@ -65,6 +65,7 @@ describe("resolveTarget", () => {
   it("refuses @parent from the main session, which has none", () => {
     expect(resolveTarget("@parent", { records, sender: "main" })).toEqual({
       kind: "refused",
+      code: "invalid",
       reason: 'The main session has no parent. Address an agent by name or id, or use "*".',
     });
   });
@@ -79,6 +80,7 @@ describe("resolveTarget", () => {
   it("refuses main from the main session", () => {
     expect(resolveTarget("main", { records, sender: "main" })).toEqual({
       kind: "refused",
+      code: "invalid",
       reason: 'You are main; the message was not delivered. Address an agent by name or id, or use "*".',
     });
   });
@@ -86,6 +88,7 @@ describe("resolveTarget", () => {
   it("refuses a message that resolves to its sender", () => {
     expect(resolveTarget("audit", { records, sender: { agentId: A_ID }, senderRecord: audit })).toEqual({
       kind: "refused",
+      code: "self",
       reason: '"audit" is you; a message to yourself is not delivered.',
     });
   });
@@ -93,6 +96,7 @@ describe("resolveTarget", () => {
   it("refuses an empty to field", () => {
     expect(resolveTarget("   ", { records, sender: "main" })).toEqual({
       kind: "refused",
+      code: "invalid",
       reason: 'The "to" field is empty; name an agent by name, id or wildcard.',
     });
   });
@@ -108,6 +112,7 @@ describe("resolveTarget", () => {
   it("keeps the not-found text for a query nothing answers", () => {
     expect(resolveTarget("ghost", { records, sender: "main" })).toEqual({
       kind: "refused",
+      code: "not-found",
       reason:
         'No agent "ghost" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.',
     });

@@ -66,6 +66,13 @@ export interface SubagentsSettings {
    */
   schedulingEnabled?: boolean;
   /**
+   * Master switch for cross-session messaging: the decision to open a listening
+   * socket at all. Defaults to `true`, and false wins over `peerInbound`.
+   */
+  peerMessaging?: boolean;
+  /** What this session does with a frame another pi session sends it. Defaults to `"accept"`. */
+  peerInbound?: "accept" | "hold" | "refuse";
+  /**
    * When true, the effective model of each subagent spawn is validated
    * against `enabledModels` from pi's settings — both global
    * (`<agentDir>/settings.json`) and project-local (`<cwd>/.pi/settings.json`),
@@ -300,6 +307,12 @@ function sanitize(raw: unknown): SubagentsSettings {
   }
   if (typeof r.schedulingEnabled === "boolean") {
     out.schedulingEnabled = r.schedulingEnabled;
+  }
+  if (typeof r.peerMessaging === "boolean") {
+    out.peerMessaging = r.peerMessaging;
+  }
+  if (r.peerInbound === "accept" || r.peerInbound === "hold" || r.peerInbound === "refuse") {
+    out.peerInbound = r.peerInbound;
   }
   if (typeof r.scopeModels === "boolean") {
     out.scopeModels = r.scopeModels;

@@ -20,6 +20,11 @@ import {
   REAL_AGENT_DIR_ENV,
 } from "./helpers/hermetic-agent-dir.js";
 
+// Cross-session messaging's directory, pinned unconditionally: a suite run must
+// not bind a socket in the developer's runtime directory, and a test that points
+// PI_CODING_AGENT_DIR at its own fixtures would otherwise escape the guard below.
+process.env.PI_AGENTS_DIR = mkdtempSync(join(tmpdir(), "pi-subagents-test-peers-"));
+
 // Record the displaced real dir so live runs can restore it; without the record
 // a live run would silently use this empty temp dir (see hermetic-agent-dir.ts).
 if (process.env.PI_CODING_AGENT_DIR == null) {
