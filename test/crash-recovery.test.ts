@@ -926,7 +926,7 @@ describe("crash recovery — resume", () => {
 });
 
 /** The four nested tools a delegating agent gets, sorted: the names `resolveChildSettings` builds. */
-const NESTED_TOOL_NAMES = ["Agent", "ListAgents", "SendMessage", "checkpoint"];
+const NESTED_TOOL_NAMES = ["Agent", "ListAgents", "SendMessage", "TaskStop", "checkpoint"];
 
 /** The extension's manager handle: `getRecord` hides nested records, `listAgents` does not. */
 function handle() {
@@ -980,7 +980,7 @@ describe("crash recovery — recovered nesting", () => {
     await startup(made, file);
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
 
-    // Below the cap: the four tools. At it: none.
+    // Below the cap: the five tools. At it: none.
     expect((await resolvedNestedTools(made, "depth-one")).map((tool) => tool.name).sort()).toEqual(NESTED_TOOL_NAMES);
     expect(await resolvedNestedTools(made, "depth-two")).toEqual([]);
     expect((await resolvedNestedTools(made, "no-depth")).map((tool) => tool.name).sort()).toEqual(NESTED_TOOL_NAMES);
