@@ -192,6 +192,14 @@ describe("instruction rendering", () => {
       expect(stripAnsi(text)).toContain("(ctrl+o to expand)");
     });
 
+    it("keeps the row's background through a clipped preview: no full SGR reset before the ellipsis and hint", () => {
+      const { tools } = registerTools();
+      const theme = makeTheme();
+      const text = renderCallText(tools.get("SendMessage"), { to: "abc", message: "x".repeat(200) }, theme);
+      expect(text).not.toContain("\u001b[0m");
+      expect(text).toContain("…");
+    });
+
     it("flattens a multi-line preview and keeps the content visible", () => {
       const { tools } = registerTools();
       const theme = makeTheme();

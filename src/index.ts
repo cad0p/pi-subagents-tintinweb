@@ -2392,7 +2392,9 @@ export default function (pi: ExtensionAPI) {
       }
 
       const plain = toSingleLine(safeTruncate(raw, INSTRUCTION_PREVIEW_SCAN_CHARS));
-      const shown = truncateToWidth(plain, INSTRUCTION_PREVIEW_COLS, "…");
+      // `plain` carries no escapes, so the full SGR reset pi-tui puts around a cut's ellipsis is dropped: mid-row it
+      // would clear the tool row's background for the ellipsis and the expand hint after it.
+      const shown = truncateToWidth(plain, INSTRUCTION_PREVIEW_COLS, "…").replaceAll("\u001b[0m", "");
       // A blind 512-unit cut hides content without changing `plain`.
       const hidden = shown !== plain || raw.length > INSTRUCTION_PREVIEW_SCAN_CHARS || /[\n\r\t]/.test(raw);
       if (!shown) return new Text(head + (hidden ? instructionHint(theme) : ""), 0, 0);
