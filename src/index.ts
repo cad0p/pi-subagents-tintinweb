@@ -2440,9 +2440,7 @@ export default function (pi: ExtensionAPI) {
         const broadcast = broadcastText(results);
         return sendResult(broadcast.text, broadcast.isError ? "failed" : "delivered");
       }
-      if (target.kind === "main") {
-        return sendResult('You are main; the message was not delivered. Address an agent by name or id, or use "*".', "not-found");
-      }
+      // "main" is refused by the resolver itself, so no send path here answers for it twice.
       // An id in its adoption window has no record yet, but its input is parked, not lost.
       const adopting = target.kind === "refused" ? manager.adoptingIdsFor(params.to) : [];
       if (target.kind === "refused" && adopting.length === 0) return sendResult(target.reason, "not-found");
