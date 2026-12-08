@@ -23,6 +23,7 @@ import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./ag
 import { freeName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
+import { createTaskStopTool } from "./agent-stop.js";
 import {
   AGENT_NAME_PARAM,
   AGENT_TOOL_GUIDELINES,
@@ -1321,16 +1322,14 @@ export default function (pi: ExtensionAPI) {
         pi,
         getCtx: () => currentCtx,
         // Same capability boundary as the manager registry: a cross-extension
-        // caller cannot forge nested ownership, and cannot stop, steer or
-        // consume a nested child it does not own.
+        // caller cannot forge nested ownership. `stop` and `steer` act as main and
+        // reach a nested child; `consume` keeps the top-level guard, because its
+        // object is a notification addressed to main.
         manager: {
           spawn: spawnTopLevelChecked,
           resolveRecord: (idOrPrefix) => manager.resolveRecord(idOrPrefix),
           refusalOf: (id) => manager.refusalOf(id),
-          abort: (id) => {
-            const record = manager.getRecord(id);
-            return !record?.parentAgentId && manager.abort(id);
-          },
+          abort: (id) => manager.abort(id),
           // A caller that already showed the model a settled agent's result —
           // pi-tasks' TaskOutput is the one in practice — marks it read here, so
           // the completion notification is not delivered on top of it and does not
@@ -2340,6 +2339,19 @@ export default function (pi: ExtensionAPI) {
   // The same factory a subagent's twin registers, so the two surfaces cannot drift. The roster is read per call:
   // after a spawn, before a settle, and after an eviction alike.
   registerParentTool(createListAgentsTool(() => manager.listAgents()));
+
+  // ---- TaskStop tool ----
+
+  // The same factory a subagent's twin registers: the definition is identical by construction, and only the caller
+  // differs. Records are read per call, so a stop sees the roster at the moment the model asks.
+  registerParentTool(
+    createTaskStopTool({
+      records: () => manager.listAgents(),
+      caller: () => "main",
+      adopting: (query) => manager.adoptingIdsFor(query),
+      stop: (id) => manager.abort(id),
+    }),
+  );
 
   // ---- SendMessage tool ----
 

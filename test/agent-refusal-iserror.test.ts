@@ -88,6 +88,14 @@ describe("Agent refusals are failed tool results (#142)", () => {
     expect(result.isError).toBe(true);
   });
 
+  it("refuses a TaskStop outside the caller's subtree as a FAILED result (#303)", async () => {
+    const { tools } = boot();
+    const result = await tools.get("TaskStop").execute("tc-stop", { task_id: "main" }, undefined, undefined, spawnCtx(cwd));
+
+    expect(textOf(result)).toContain("names no agent you can stop");
+    expect(result.isError).toBe(true);
+  });
+
   it("refuses a spawn whose worktree cannot be created", async () => {
     const { tools } = boot();
     // A temp dir is not a git repo, so the strict worktree path throws.

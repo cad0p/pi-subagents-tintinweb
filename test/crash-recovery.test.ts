@@ -925,8 +925,8 @@ describe("crash recovery — resume", () => {
   });
 });
 
-/** The four nested tools a delegating agent gets, sorted: the names `resolveChildSettings` builds. */
-const NESTED_TOOL_NAMES = ["Agent", "ListAgents", "SendMessage", "checkpoint"];
+/** The five nested tools a delegating agent gets, sorted: the names `resolveChildSettings` builds. */
+const NESTED_TOOL_NAMES = ["Agent", "ListAgents", "SendMessage", "TaskStop", "checkpoint"];
 
 /** The extension's manager handle: `getRecord` hides nested records, `listAgents` does not. */
 function handle() {
@@ -936,7 +936,7 @@ function handle() {
   } | undefined>)[MANAGER_KEY]!;
 }
 
-/** An agent that may delegate: its resolved settings carry the four nested tools. */
+/** An agent that may delegate: its resolved settings carry the five nested tools. */
 function writeNester(): void {
   mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
   writeFileSync(join(tmpDir, ".pi", "agents", "nester.md"), "---\ndescription: delegates\nallowed_subagents: all\n---\nDelegates.\n");
@@ -980,7 +980,7 @@ describe("crash recovery — recovered nesting", () => {
     await startup(made, file);
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
 
-    // Below the cap: the four tools. At it: none.
+    // Below the cap: the five tools. At it: none.
     expect((await resolvedNestedTools(made, "depth-one")).map((tool) => tool.name).sort()).toEqual(NESTED_TOOL_NAMES);
     expect(await resolvedNestedTools(made, "depth-two")).toEqual([]);
     expect((await resolvedNestedTools(made, "no-depth")).map((tool) => tool.name).sort()).toEqual(NESTED_TOOL_NAMES);

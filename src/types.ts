@@ -225,8 +225,8 @@ export interface AgentRecord {
   capForced?: boolean;
   /** Set when the owning parent settled and aborted this nested child. Input is refused: nobody can read the answer. */
   ownerAborted?: boolean;
-  /** How this run ended when it was not its own finish: `stop` = a deliberate stop (user, RPC, parent cascade,
-   *  quit), `pause` = its parent's settle paused it. Cleared by `resume`. */
+  /** How this run ended when it was not its own finish: `stop` = a deliberate stop (user, RPC, `TaskStop`, parent
+   *  cascade, quit), `pause` = its parent's settle paused it. Cleared by `resume`. */
   endedBy?: "stop" | "pause";
   /**
    * Set on a nested run recovered as paused (#298): the parent whose end paused it, when that parent's run ended and

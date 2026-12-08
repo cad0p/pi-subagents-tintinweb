@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentRecord } from "../src/agent-id.js";
+import { TASK_STOP_TOOL } from "../src/agent-tools-text.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents, setStrictAgentFiles } from "../src/custom-agents.js";
 import { ISOLATED_REMOVED } from "../src/invocation-config.js";
@@ -70,6 +71,8 @@ function makeManager(): NestedAgentManager {
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord([...records.values()], idOrPrefix),
     isDraining: () => false,
     listAgents: () => [...records.values()],
+    abort: vi.fn(() => true),
+    adoptingIdsFor: () => [],
   };
 }
 
@@ -90,6 +93,8 @@ function makeRoot(listed: AgentRecord[]): NestedAgentManager {
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord(listed, idOrPrefix),
     isDraining: () => false,
     listAgents: () => listed,
+    abort: vi.fn(() => true),
+    adoptingIdsFor: () => [],
   };
 }
 
@@ -681,7 +686,7 @@ describe("nested roster / steer / checkpoint tools", () => {
       parentAgentId: "parent-1",
     } as AgentRecord);
 
-    const result = await run(3, { summary: "halfway" });
+    const result = await run(4, { summary: "halfway" });
 
     expect(textOf(result)).toContain("Checkpoint saved (turn 3");
     // The refusal's counterpart: a saved checkpoint stays a successful call.
@@ -691,7 +696,7 @@ describe("nested roster / steer / checkpoint tools", () => {
   });
 
   it("checkpoint reports a missing record as a FAILED result instead of throwing", async () => {
-    const result = await run(3, { summary: "x" });
+    const result = await run(4, { summary: "x" });
     expect(textOf(result)).toContain("record not found");
     // Nothing was saved: the result must be a failed one so the child's transcript and
     // row show a failure (#231).
@@ -700,8 +705,32 @@ describe("nested roster / steer / checkpoint tools", () => {
 });
 
 describe("nested tool set shape", () => {
-  it("exposes exactly the four child-safe tools", () => {
-    expect(tools().map((t) => t.name)).toEqual(["Agent", "ListAgents", "SendMessage", "checkpoint"]);
+  it("exposes exactly the child-safe tools, TaskStop included", () => {
+    expect(tools().map((t) => t.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop", "checkpoint"]);
+  });
+
+  it("TaskStop stops through the live root and refuses a record outside the caller's subtree", async () => {
+    records.set("parent-1", { id: "parent-1", type: "scout", description: "p", status: "running", toolUses: 0, startedAt: Date.now(), turnCount: 0 } as AgentRecord);
+    records.set("grand", { id: "grand", name: "grand", type: "scout", description: "g", status: "running", toolUses: 0, startedAt: Date.now(), turnCount: 0, parentAgentId: "parent-1" } as AgentRecord);
+    records.set("peer", { id: "peer", name: "peer", type: "scout", description: "s", status: "running", toolUses: 0, startedAt: Date.now(), turnCount: 0 } as AgentRecord);
+    const stop = tools().find((tool) => tool.name === "TaskStop");
+
+    const accepted = await stop!.execute("call-1", { task_id: "grand" }, undefined, undefined, ctx() as never);
+    expect(manager.abort).toHaveBeenCalledWith("grand");
+    expect(textOf(accepted)).toContain("the stop was accepted");
+
+    const refused = await stop!.execute("call-1", { task_id: "peer" }, undefined, undefined, ctx() as never);
+    expect((refused as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(refused)).toContain("its owner is main");
+  });
+
+  it("TaskStop takes task_id and carries the shared text (#303)", () => {
+    const stop = tools().find((tool) => tool.name === "TaskStop");
+    const schema = stop?.parameters as unknown as { properties: Record<string, unknown> };
+    expect(Object.keys(schema.properties)).toEqual(["task_id"]);
+    expect(stop?.description).toBe(TASK_STOP_TOOL.description);
+    expect(stop?.promptSnippet).toBe(TASK_STOP_TOOL.snippet);
+    expect(stop?.label).toBe("TaskStop");
   });
 
   it("SendMessage takes to and message, and steer_subagent is gone", () => {

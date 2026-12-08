@@ -238,6 +238,33 @@ describe("cross-extension RPC", () => {
       expect(manager.abort).toHaveBeenCalledWith("agent-42");
     });
 
+    it("stops a nested child too — stop acts as main (#303)", async () => {
+      (manager.resolveRecord as ReturnType<typeof vi.fn>).mockReturnValue({
+        record: { id: "nested-7", type: "scout", description: "d", parentAgentId: "parent-9" },
+      });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:stop:reply:req-st5", reply);
+      events.emit("subagents:rpc:stop", { requestId: "req-st5", agentId: "nested-7" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: true });
+      expect(manager.abort).toHaveBeenCalledWith("nested-7");
+    });
+
+    it("stops by name or prefix, acting on the resolved id", async () => {
+      (manager.resolveRecord as ReturnType<typeof vi.fn>).mockReturnValue({
+        record: { id: "agent-42-full", name: "audit", type: "general-purpose", description: "d", parentAgentId: undefined },
+      });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:stop:reply:req-st6", reply);
+      events.emit("subagents:rpc:stop", { requestId: "req-st6", agentId: "audit" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(manager.abort).toHaveBeenCalledWith("agent-42-full");
+    });
+
     it("returns error when agent not found", async () => {
       // No record behind the id — the ownership check refuses it before abort is
       // even consulted, which is what a stale id from a caller looks like.
@@ -340,6 +367,21 @@ describe("cross-extension RPC", () => {
   });
 
   describe("consume RPC", () => {
+    it("still refuses a nested child: its object is a notification addressed to main (#303)", async () => {
+      (manager.resolveRecord as ReturnType<typeof vi.fn>).mockReturnValue({
+        record: { id: "nested-7", type: "scout", description: "d", parentAgentId: "parent-9" },
+      });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:consume:reply:req-cs4", reply);
+      events.emit("subagents:rpc:consume", { requestId: "req-cs4", agentId: "nested-7" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: false, error: "Agent is owned by another agent" });
+      expect(manager.consumeResult).not.toHaveBeenCalled();
+    });
+
+
     it("marks the agent's result read and replies success", async () => {
       registerRpcHandlers(deps);
       const reply = vi.fn();

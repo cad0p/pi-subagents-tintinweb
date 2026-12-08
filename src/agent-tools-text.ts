@@ -2,7 +2,7 @@
  * agent-tools-text.ts — the tool prose both surfaces send, written once.
  *
  * The main session's tools and a subagent's twin are separate registrations, and
- * hand-kept copies drift: one surface keeps a sentence the other lost. The three
+ * hand-kept copies drift: one surface keeps a sentence the other lost. The four
  * definitions that must read identically are built here, and the Agent tool's
  * description is rendered by one builder, so a change to the prose cannot land on
  * one surface only. The one argument that still differs is the type list each
@@ -24,6 +24,7 @@ export const SUBAGENT_TOOL_NAMES = {
   AGENT: "Agent",
   LIST_AGENTS: "ListAgents",
   SEND_MESSAGE: "SendMessage",
+  TASK_STOP: "TaskStop",
 } as const;
 
 /** `SendMessage`'s description, snippet and parameter texts. */
@@ -35,6 +36,18 @@ export const SEND_MESSAGE_TOOL = {
   snippet: "Send a message to an agent by name or id (resumes a finished one you own)",
   to: 'The agent to message: a name, an id, a unique id prefix of at least 4 characters, "@parent" for the agent that spawned you, "main" for the main session, or a wildcard such as "*" or "voice-*" (running and queued agents only).',
   message: "The message to send. The agent receives it framed as a message from you, not as the user's.",
+} as const;
+
+/** `TaskStop`'s description, snippet and parameter texts. */
+export const TASK_STOP_TOOL = {
+  description:
+    "Stop a running or queued agent in your own subtree: an agent you spawned, or any agent below it. " +
+    "Its run unwinds now, and the children it spawned are stopped with it. The main session may stop any agent. " +
+    "An agent outside your subtree is refused, and the refusal names its owner. The agent's owner receives the " +
+    "stopped notification.",
+  snippet: "Stop an agent you own by name or id",
+  taskId:
+    "The agent to stop: a name, an exact id, or a unique id prefix of at least 4 characters. ListAgents shows the agents in this process.",
 } as const;
 
 /** `ListAgents`' description and snippet. The tool takes no parameters. */

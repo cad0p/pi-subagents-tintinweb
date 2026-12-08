@@ -1702,9 +1702,9 @@ export class AgentManager {
     );
     record.held = undefined;
     record.pendingSteers = undefined;
+    lost.push(...steered);
     const queued = record.session?.clearQueue();
     if (queued) lost.push(...queued.steering, ...queued.followUp);
-    lost.push(...steered);
     if (lost.length === 0) return "";
     const quoted = lost.map((text) => `"${text}"`).join(", ");
     return `Input not delivered because the agent finished first: ${quoted}.`;
@@ -2451,8 +2451,9 @@ export class AgentManager {
       // continuation all call `agent.continue()` inside the same `_startRun`, and only that run's `agent_settled`
       // ends it. A session that still streams takes the input as a steer; only one that has stopped holds it for the
       // settle's flush.
-      const streaming = record.session?.isStreaming === true || record.session?.agent.state.isStreaming === true;
-      if (!(record.status === "running" && streaming)) {
+      const session = record.session;
+      const busy = session !== undefined && (session.isStreaming || session.agent.state.isStreaming);
+      if (record.status !== "running" || !busy) {
         record.held = [...(record.held ?? []), { text, from }];
         return "held";
       }
