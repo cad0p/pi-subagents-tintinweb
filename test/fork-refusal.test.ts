@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { inheritContextRefusal, type InheritContextRequest } from "../src/fork.js";
+import { type InheritContextRequest, inheritContextRefusal } from "../src/fork.js";
 import type { AgentConfig } from "../src/types.js";
 
 const CWD = "/work/project";
