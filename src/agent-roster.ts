@@ -10,7 +10,7 @@ import { ownerRef } from "./agent-access.js";
 import { LIST_AGENTS_TOOL, SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import { safeTruncate, toSingleLine } from "./text-safety.js";
 import type { AgentRecord } from "./types.js";
-import { formatDuration, formatMs, getDisplayName } from "./ui/agent-display.js";
+import { formatDuration, formatMs } from "./ui/agent-display.js";
 
 /** Longest last-report line the roster carries. */
 const MAX_REPORT_LINE = 160;
@@ -53,7 +53,8 @@ function rosterLine(record: AgentRecord, records: readonly AgentRecord[]): strin
     `Name: ${record.name ?? "-"}`,
     `Id: ${record.id}`,
     `Owner: ${ownerRef(record, records)}`,
-    `Type: ${toSingleLine(getDisplayName(record.type))}`,
+    // The type id, not its display name: it is the value `subagent_type` takes back.
+    `Type: ${toSingleLine(record.type)}`,
     `Status: ${record.status}`,
     `Elapsed: ${elapsedText(record)}`,
     `Tool: ${record.currentTool ? toSingleLine(record.currentTool) : "-"}`,

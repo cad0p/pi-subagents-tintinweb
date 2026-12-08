@@ -329,6 +329,13 @@ describe("FleetList rendering", () => {
     expect(agentLine).toMatch(/13\.1k token · \d+s/); // "<tokens> · <seconds>s" (timing-agnostic)
   });
 
+  it("labels a row with the type's display name, not the id the model passes back", () => {
+    const h = harness([makeRecord({ name: "probe", description: "named probe" })]);
+    const row = h.render(120).find((l) => l.includes("named probe"))!;
+    expect(row).toContain("probe (Agent)");
+    expect(row).not.toContain("general-purpose");
+  });
+
   it("marks a running row as draining while the manager holds it in a draining pool", () => {
     const agents = [makeRecord({ id: "a1", description: "draining one" })];
     const draining = harness(agents, ["a1"]).render().find((l) => l.includes("draining one"));

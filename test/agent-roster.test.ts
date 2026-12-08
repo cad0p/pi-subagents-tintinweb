@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 import { createListAgentsTool, lastReportLine, renderRoster } from "../src/agent-roster.js";
 import { EXCLUDED_TOOL_NAMES } from "../src/agent-runner.js";
+import { registerAgents } from "../src/agent-types.js";
 import type { AgentRecord } from "../src/types.js";
 import { formatMs } from "../src/ui/agent-display.js";
 
@@ -48,6 +49,28 @@ describe("renderRoster", () => {
       `Name: audit | Id: ${A_ID} | Owner: recon | Type: Explore | Status: completed | Elapsed: ${formatMs(2_500)} | Tool: grep | Last: the docs agree`,
     );
     expect(lines[1]).toContain("Name: recon | Id: " + P_ID + " | Owner: main");
+  });
+
+  it("prints the type id a caller passes back as subagent_type, not its display name", () => {
+    // The general-purpose agent's display name is "Agent": a roster printing it names no type at all.
+    expect(renderRoster([record(A_ID, { type: "general-purpose" })])).toContain("Type: general-purpose |");
+  });
+
+  it("prints a custom agent's type id, not its display_name", () => {
+    registerAgents(new Map([["escalation", {
+      name: "escalation",
+      displayName: "Design | Escalation",
+      description: "design work",
+      extensions: true,
+      skills: true,
+    }]]));
+    try {
+      const line = renderRoster([record(A_ID, { type: "escalation" })]);
+      expect(line).toContain("Type: escalation |");
+      expect(line).not.toContain("Design");
+    } finally {
+      registerAgents(new Map());
+    }
   });
 
   it("prints a dash for an unnamed agent's name and for no current tool", () => {

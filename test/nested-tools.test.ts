@@ -502,8 +502,8 @@ describe("nested Agent tool", () => {
 
     const result = await run(2, { to: "voice-*", message: "status" });
 
-    // Unregistered test types display as the generic "Agent", as getDisplayName does everywhere.
-    expect(textOf(result)).toBe("Sent to 2 agents:\n- voice-a (Agent): delivered\n- voice-b (Agent): queued");
+    // The label carries the type id, the value subagent_type takes — not the type's display name.
+    expect(textOf(result)).toBe("Sent to 2 agents:\n- voice-a (scout): delivered\n- voice-b (scout): queued");
     expect(manager.deliver).toHaveBeenCalledTimes(2);
     expect(manager.deliver).toHaveBeenLastCalledWith("queued-1", "status", {
       from: "lead",

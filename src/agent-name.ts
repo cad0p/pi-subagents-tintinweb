@@ -2,15 +2,14 @@
  * agent-name.ts — a readable name an agent can be addressed by.
  *
  * A name is validated and reserved in one place: `AgentManager.spawn`. The two
- * forms below are what every other surface prints — `agentLabel` for display,
- * `agentRef` for an address a caller can copy into `SendMessage`'s `to` — so a
- * name is never rendered one way in a refusal and another in the roster.
+ * forms below are what every other surface prints — `agentLabel` for the label a
+ * model reads, `agentRef` for an address a caller can copy into `SendMessage`'s
+ * `to` — so a name is never rendered one way in a refusal and another in the roster.
  */
 
 import { shortAgentId } from "./agent-id.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentRecord } from "./types.js";
-import { getDisplayName } from "./ui/agent-display.js";
 
 /** Longest name a caller may give an agent. */
 const MAX_AGENT_NAME = 64;
@@ -79,10 +78,14 @@ export function freeName(name: string, records: readonly AgentRecord[], excludeI
   return nameHolder(name, records, excludeId) === undefined;
 }
 
-/** The display form: `audit (Explore)` for a named record, the type's display name otherwise. */
+/**
+ * The label form: `audit (general-purpose)` for a named record, the bare type id
+ * otherwise. It carries the id `subagent_type` takes rather than the type's display
+ * name, so a model reading a refusal or a broadcast line can pass it straight back;
+ * the TUI surfaces render the display name themselves.
+ */
 export function agentLabel(record: Pick<AgentRecord, "name" | "type">): string {
-  const display = getDisplayName(record.type);
-  return record.name ? `${record.name} (${display})` : display;
+  return record.name ? `${record.name} (${record.type})` : record.type;
 }
 
 /** The address form: the name when it has one, else the short id — a value `to` accepts. */
