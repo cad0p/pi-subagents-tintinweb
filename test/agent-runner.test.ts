@@ -196,6 +196,13 @@ vi.mock("../src/skill-loader.js", () => ({
   preloadSkills: vi.fn(() => []),
 }));
 
+// The real fork projection, spied so one row can stand in a fake parent manager: `vi.fn(actual)` keeps
+// every other row's behaviour, the refusals that read the file included (#267 F7).
+vi.mock("../src/fork.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/fork.js")>();
+  return { ...actual, forkProjection: vi.fn(actual.forkProjection) };
+});
+
 import {
   attachSessionLifecycle,
   type ChildSessionSettings,
@@ -214,6 +221,7 @@ import {
   teardownChildSession,
 } from "../src/agent-runner.js";
 import type { ForkSettings } from "../src/fork.js";
+import { forkProjection } from "../src/fork.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
@@ -2067,6 +2075,45 @@ describe("agent-runner inherit_context fork (#267)", () => {
       "Cannot use inherit_context: your session has no message to fork from, only the call being made now.",
     );
     expect(createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("emits the fork-warning through onToolActivity where the rebuild differs on a lenient model", async () => {
+    // The pre-flight's warning is only useful if it reaches the UI: this is the one place runAgent posts it.
+    const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
+    vi.mocked(forkProjection).mockReturnValueOnce({
+      manager: {
+        buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        getEntries: () => [],
+        appendCustomEntry: vi.fn(),
+        getSessionFile: () => undefined,
+      } as never,
+      forkPointId: "p1",
+    });
+    const { session } = createSession("WARNED");
+    // The copied head replays as "PARENT"; the child's rebuild differs, and its model keeps
+    // mid-conversation system messages, so the patch lands after the prefix instead of a refusal.
+    session.messages = [
+      { role: "system", content: "PARENT", sections: { preamble: "PARENT" }, timestamp: 0 } as never,
+      { role: "user", content: "task" } as never,
+    ];
+    session.systemPrompt = "REBUILT";
+    session.getActiveToolNames = vi.fn(() => ["read"]);
+    session.model = { provider: "faux", id: "m1", compat: { supportsMidConvoSystemMessages: true } };
+    createAgentSession.mockResolvedValue({ session });
+
+    const toolNames: string[] = [];
+    await runAgent(parent, "Explore", "go", {
+      pi: { getActiveTools: () => ["read"] } as never,
+      inheritContext: true,
+      forkAnchor: { leafId: "leaf-1", toolCallId: "call-1" },
+      onToolActivity: (activity) => toolNames.push(activity.toolName),
+    });
+
+    const warning = toolNames.find((name) => name.startsWith("fork-warning:"));
+    expect(warning).toContain("the child's system prompt would differ from yours (section: preamble)");
+    expect(warning).toContain("the copied prefix stays byte-identical");
+    // It forked: the prompt went out.
+    expect(session.prompt).toHaveBeenCalled();
   });
 
   it("a spawn that does not inherit never reads the branch", async () => {

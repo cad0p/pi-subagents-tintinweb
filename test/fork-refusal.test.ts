@@ -197,7 +197,14 @@ describe("forkPreflight", () => {
       getActiveToolNames: () => ["bash", "read"],
       model: pin,
     });
-    expect(forkPreflight(pinned, fork, { parentModel })).toEqual({});
+    expect(forkPreflight(pinned, fork, { parentModel, pinned: true })).toEqual({});
+
+    // An UNPINNED fork that landed on another model anyway — pi could not restore the copy's, no auth
+    // for its provider — forks too, but says so: nothing else tells its owner the prefix is cold (#331 F8).
+    const fellBack = forkPreflight(pinned, fork, { parentModel });
+    expect(fellBack.refusal).toBeUndefined();
+    expect(fellBack.warning).toContain("the child runs opencode-go/deepseek-v4.1-flash, not anthropic/claude-haiku-5-5");
+    expect(fellBack.warning).toContain("cannot reuse that prefix's cache");
 
     // The child on the parent's model again: the same differences refuse.
     const sameModel = subject({
@@ -209,7 +216,7 @@ describe("forkPreflight", () => {
     expect(forkPreflight(sameModel, fork, { parentModel: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" } }).refusal)
       .toContain("the child's system prompt would differ from yours (section: rules)");
     // A tool difference is refused too on the same model, whatever the prompt.
-    expect(forkPreflight(pinned, fork, { parentModel: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" } }).refusal)
+    expect(forkPreflight(pinned, fork, { parentModel: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" }, pinned: true }).refusal)
       .toContain("in a different order");
     // An unknown parent model (a fork with no copied file, an older branch) keeps today's checks.
     expect(forkPreflight(sameModel, fork).refusal).toContain("section: rules");

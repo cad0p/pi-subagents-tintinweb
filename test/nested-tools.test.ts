@@ -696,6 +696,37 @@ describe("a fork's spawn pair (#267)", () => {
     expect(forkTools(false).map((tool) => tool.name)).toEqual(["ListAgents", "SendMessage"]);
   });
 
+  it("captures the fork point with this call's id, read off the ctx before it awaits (#267 F7)", async () => {
+    // The leaf is the call's own tool result, as it is once pi has persisted the assistant message: the
+    // anchor pairs it with the call id, and `forkPointOf` is what cuts back to the message before it.
+    const spawned = await tools()[0].execute(
+      "toolu_nested_1",
+      { subagent_type: "scout", description: "d", prompt: "p", inherit_context: true },
+      undefined,
+      undefined,
+      { ...ctx(), sessionManager: { getSessionId: () => "child-session", getLeafId: () => "entry-tool-result" } } as never,
+    );
+    expect(textOf(spawned)).toContain("Agent ID: child-1");
+    expect(spawns[0].options.forkAnchor).toEqual({ leafId: "entry-tool-result", toolCallId: "toolu_nested_1" });
+
+    // A spawn that does not inherit carries no anchor at all: there is no cut to make.
+    await tools()[0].execute("toolu_nested_2", { subagent_type: "scout", description: "d", prompt: "p" }, undefined, undefined, ctx() as never);
+    expect(spawns[1].options.forkAnchor).toBeUndefined();
+  });
+
+  it("answers a schedule request with the main-session reason, not the missing opt-in (#331 F6)", async () => {
+    const result = await forkTools()[0].execute(
+      "call-1",
+      { subagent_type: "scout", description: "d", prompt: "p", schedule: "5m" },
+      undefined,
+      undefined,
+      ctx() as never,
+    );
+
+    expect(textOf(result)).toContain("Scheduling is available only from the main session");
+    expect(textOf(result)).not.toContain("allowed_subagents");
+  });
+
   it("refuses the spawn call, naming allowed_subagents, and starts nothing", async () => {
     const result = await forkTools()[0].execute(
       "call-1",

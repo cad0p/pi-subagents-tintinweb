@@ -1488,7 +1488,7 @@ export async function resolveChildSettings(
   // The spawn pair is a declaration for every fork, spawned or reopened (#267 F1): the block has to match
   // the parent's, and the call itself is refused at execute. At spawn the parent's list is the rule; on a
   // reopen there is none — pi restores the loadout from the copied transcript.
-  const spawnPair = (fork ? forkCarriesSpawnPair(parentTools) : false) || (forkReopen && forkCarriesSpawnPair(undefined));
+  const spawnPair = forkReopen || (fork && forkCarriesSpawnPair(parentTools));
   const agentName = agentConfig?.name ?? type;
   const forkIdentityBlock = fork ? forkIdentity(agentName, effectiveCwd, env, parentRef) : undefined;
 
@@ -1757,12 +1757,17 @@ export function resumeForkSettings(
 export function forkPreflight(
   session: ForkPreflightSubject,
   fork: ForkSettings,
-  options: { parentModel?: { provider: string; modelId: string } | null } = {},
+  options: {
+    parentModel?: { provider: string; modelId: string } | null;
+    /** The spawn moved the child to a model of its own (a `model:` pin), which forks to pay the miss. */
+    pinned?: boolean;
+  } = {},
 ): { refusal?: string; warning?: string } {
-  // A fork on another model cannot hit the parent's cache whatever the prompt: a provider keys its
-  // cache per model, so the checks below would protect nothing and would refuse the pinned fork the
-  // design allows (§5/Q5 — a pin forks and pays the miss knowingly). pi patches or collapses the
-  // head for this child as for any session; the copied messages are still the fork's.
+  // A child on another model than the copy cannot hit its prefix's cache whatever the prompt: a provider
+  // keys its cache per model, so the checks below would protect nothing and would refuse the pinned fork
+  // the design allows (§5/Q5). A pin pays that miss knowingly and says so nowhere; an unpinned fork that
+  // landed elsewhere anyway — pi could not restore the copy's model, no auth for its provider — warns,
+  // because nothing else would tell its owner the prefix is cold (#331 F8).
   const child = session.model;
   const parent = options.parentModel;
   if (
@@ -1770,7 +1775,10 @@ export function forkPreflight(
     child?.provider !== undefined && child.id !== undefined &&
     (child.provider !== parent.provider || child.id !== parent.modelId)
   ) {
-    return {};
+    if (options.pinned === true) return {};
+    return {
+      warning: `inherit_context: the child runs ${child.provider}/${child.id}, not ${parent.provider}/${parent.modelId}, the model its copied prefix ran, so the provider cannot reuse that prefix's cache; the copied messages are still the fork's.`,
+    };
   }
   const messages = session.messages;
   const mismatch = forkPrefixMismatch({
@@ -1880,7 +1888,10 @@ export async function runAgent(
   if (settings.fork) {
     // The parent's model comes from the copied branch, so a pin that changes it can skip the
     // cache pre-flight: a different model cannot hit the parent's cache anyway (#267 §5).
-    const preflight = forkPreflight(session, settings.fork, { parentModel: forkTarget?.copiedSelection.model });
+    const preflight = forkPreflight(session, settings.fork, {
+      parentModel: forkTarget?.copiedSelection.model,
+      pinned: settings.pinSelection === true,
+    });
     if (preflight.warning !== undefined) {
       options.onToolActivity?.({ type: "end", toolName: `fork-warning:${preflight.warning}` });
     }

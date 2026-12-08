@@ -94,6 +94,11 @@ interface SpawnOptions {
   /** Replace the parent loader's prompt with a custom one, which a forked child cannot rebuild. */
   customParentPrompt?: string;
   /**
+   * The model the parent's session runs. `faux-2` differs from the settings default the child would
+   * resolve on its own, which is what makes the unpinned row tell a restore from a default (#331 F4).
+   */
+  parentModel?: "faux-1" | "faux-2";
+  /**
    * Give the parent the four orchestration tools a main session carries, so the fork's tool block has a
    * spawn pair to reproduce (#267 F1). Their definitions are the extension's own, built by the same
    * factory a nested child uses.
@@ -201,7 +206,7 @@ async function runForkSpawn(options: SpawnOptions = {}) {
   const { session: parent } = await createAgentSession({
     cwd,
     agentDir,
-    model: faux.getModel("faux-1"),
+    model: faux.getModel(options.parentModel ?? "faux-1"),
     modelRuntime: runtime,
     resourceLoader: loader,
     sessionManager: parentManager,
@@ -334,7 +339,10 @@ describe("an inherit_context child is a fork of the parent (#267)", () => {
   });
 
   it("(4) an unpinned fork runs the parent's model and thinking, and records no change", async () => {
-    const { parent, captured, childSession, failure } = await runForkSpawn();
+    // The parent runs faux-2 while the settings default the child would resolve on its own is faux-1:
+    // the row tells "restored the parent's live selection" from "resolved a default" (#331 F4).
+    const { parent, captured, childSession, failure } = await runForkSpawn({ parentModel: "faux-2" });
+    expect(parent.model?.id).toBe("faux-2");
     expect(failure).toBeUndefined();
     expect(captured.at(-1)?.model).toBe(parent.model?.id);
     expect(childSession?.model?.id).toBe(parent.model?.id);

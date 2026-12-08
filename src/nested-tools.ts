@@ -252,19 +252,20 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     // inside `execute`, never by a different definition.
     ...getOrBuildAgentToolSpec(),
     execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
+      // Scheduling is a main-session surface (#304): the field is declared above
+      // for parity, and a child that fills it is told so here. It comes first: the reason a call
+      // fails is the surface it asked for, not the opt-in the child lacks (#331 F6).
+      if (params.schedule !== undefined) {
+        return textResult(
+          'Scheduling is available only from the main session: a subagent cannot register a scheduled job. Omit "schedule" to start this agent now.',
+          true,
+        );
+      }
       // Carried for the parent's tool block, not for use: a fork whose agent never set
       // `allowed_subagents` has no types to spawn, and an absent list is how this function says so.
       if (allowedSubagents === undefined) {
         return textResult(
           "Nested subagent call blocked: this agent did not set `allowed_subagents`, so it cannot spawn. Complete the task directly.",
-          true,
-        );
-      }
-      // Scheduling is a main-session surface (#304): the field is declared above
-      // for parity, and a child that fills it is told so here.
-      if (params.schedule !== undefined) {
-        return textResult(
-          'Scheduling is available only from the main session: a subagent cannot register a scheduled job. Omit "schedule" to start this agent now.',
           true,
         );
       }
