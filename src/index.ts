@@ -2320,7 +2320,8 @@ export default function (pi: ExtensionAPI) {
           `${fallbackNote}Agent ${isQueued ? "queued" : "started"} in background.\n` +
           `Agent ID: ${id}\n` +
           (record?.name ? `Name: ${record.name}\n` : "") +
-          `Type: ${displayName}\n` +
+          // The type id, not `displayName`: it is the value the caller can pass back as `subagent_type`.
+          `Type: ${subagentType}\n` +
           `Description: ${params.description}\n` +
           (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
           (isQueued ? `Position: queued (max ${manager.getMaxConcurrent()} concurrent)\n` : "") +

@@ -1036,6 +1036,21 @@ describe("background lifecycle — model-visible surfaces", () => {
     expect(textOf(spawn)).not.toContain("when this agent completes");
   });
 
+  it("names the spawned agent's type by its id, not its display name", async () => {
+    resolvedRun();
+    const { tools } = registerExtension();
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-type",
+      { prompt: "go", description: "d", subagent_type: "general-purpose" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+
+    // The general-purpose agent's display name is "Agent" — not a value subagent_type accepts.
+    expect(textOf(spawn)).toContain("Type: general-purpose\n");
+    expect(textOf(spawn)).not.toContain("Type: Agent\n");
+  });
+
   it("routes an RPC spawn through the real manager: pools behind maxConcurrent", async () => {
     let resolveFirst!: (v: any) => void;
     vi.mocked(runAgent).mockImplementation((_c, _t, prompt) =>
