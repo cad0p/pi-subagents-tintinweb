@@ -138,6 +138,18 @@ pi --no-extensions $(for f in ~/.pi/agent/extensions/*.ts; do printf -- '-e %s '
   text cannot forge rows or leak into the terminal: display copies are
   sanitized, model-facing payloads are not.
 
+## Cross-session messaging
+
+A change to the peer transport (one Unix socket per session, discovery, the roster's peers block, `peerMessaging` / `peerInbound`) is checked with two live panes started from the reference command above. Both share the shell's `$XDG_RUNTIME_DIR` and leave `PI_AGENTS_DIR` unset, so the documented default directory is what runs; a pane started with a different `PI_AGENTS_DIR`, a separate login session or a container sees no peers, and that is expected.
+
+- `ls -la $XDG_RUNTIME_DIR/pi-agents` after both sessions start: one `.sock` and one `.json` per session, the directory `drwx------`, each socket and each metadata file `-rw-------`. The suite asserts the same modes on a non-root run (`test/peer-transport.test.ts`).
+- `ctrl+o` on a `ListAgents` result: the peers block stays inside the tool row's box, under the agent lines, and the row renders in at least one dark theme like any other tool row.
+- `SendMessage({ to: "session:<name>" })` from the other pane while the target is idle: the target starts a turn whose first block is the `<cross-session-message from="...">` frame, with `from-session` naming the sender's session id. Sending again while a long command runs steers into that same turn — one turn, one assistant close, no second turn.
+- `kill -9` the peer process, then `ListAgents`: the entry is gone at the next probe, while its two files stay on disk until the five-second sweep gate opens. A send to it answers `No agent or pi session matches "<address>". Live pi sessions: ...`.
+- `/reload` in one pane: its endpoint is rebound to the reloaded session and the other pane still reaches it; `/new`, `/resume` and `/fork` move the endpoint to the new session id the same way.
+- Cross-uid, root only: `sudo -u nobody node -e '<connect client>'` against a running session's socket answers `EACCES`, because the directory's `0700` is what refuses the connect. Quote the directory and socket modes from `ls -la` in the same capture. The suite's cross-uid arm is `skipIf(process.getuid() !== 0)`.
+- Automated: `npm run lint`, `npm run typecheck`, `npm run test`. `test/peer-protocol.test.ts`, `test/peer-transport.test.ts` and `test/peer-session-e2e.test.ts` cover the address grammar and wire, real sockets with their modes and sweep, and two processes delivering one frame; none needs a provider or a key.
+
 ## Visual proof
 
 Required for every PR that changes what a pi session shows or how it behaves
