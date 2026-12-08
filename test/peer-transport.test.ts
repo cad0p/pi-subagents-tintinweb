@@ -1,0 +1,363 @@
+/**
+ * peer-transport.test.ts — real sockets in a temporary PI_AGENTS_DIR: what one
+ * endpoint writes, what discovery reads back, what the sweep is allowed to
+ * remove, and how a frame becomes the same custom message an in-process send
+ * produces.
+ *
+ * Every case here is one process. The cross-uid arms stay root-only, and the
+ * two-pi-process case is the manual proof's, because the suite's sessions are
+ * built in-process and need no provider.
+ */
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderPeerBlock } from "../src/agent-roster.js";
+import type { PeerInbound, PeerRef, PeerRoster } from "../src/peer-protocol.js";
+import { activePeer, listPeers, sendToPeer, startPeerListener, type PeerListener } from "../src/peer-transport.js";
+
+const SESSION_ID = "01a23d7e-1111-7111-8111-000000000001";
+/** A different time bucket, so the two endpoints' file-name handles differ: one process, two sessions, in tests only. */
+const OTHER_ID = "01a251f9-2222-7222-8222-000000000002";
+
+/** One pi.sendMessage call as the transport makes it. */
+interface Sent {
+  content: string;
+  triggerTurn: boolean;
+  deliverAs: string;
+  details: unknown;
+}
+
+function fakePi(): { pi: ExtensionAPI; sent: Sent[] } {
+  const sent: Sent[] = [];
+  const pi = {
+    sendMessage: (message: { content: string; details?: unknown }, options?: { triggerTurn?: boolean; deliverAs?: string }) => {
+      sent.push({
+        content: message.content,
+        triggerTurn: options?.triggerTurn === true,
+        deliverAs: options?.deliverAs ?? "",
+        details: message.details,
+      });
+    },
+  } as unknown as ExtensionAPI;
+  return { pi, sent };
+}
+
+let dir = "";
+const boundListeners: PeerListener[] = [];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "pi-peers-test-"));
+  process.env.PI_AGENTS_DIR = dir;
+});
+
+afterEach(() => {
+  for (const started of boundListeners.splice(0)) started.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** The endpoint, once the socket answers: binding is asynchronous by construction. */
+async function bound(target: PeerListener): Promise<PeerRef> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const ref = target.ref();
+    if (ref !== undefined) return ref;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("the listener never bound");
+}
+
+function start(options: { policy?: PeerInbound; name?: string; isShuttingDown?: () => boolean; sessionId?: string } = {}): {
+  listener: PeerListener;
+  sent: Sent[];
+} {
+  const { pi, sent } = fakePi();
+  const started = startPeerListener({
+    pi,
+    sessionId: options.sessionId ?? SESSION_ID,
+    ...(options.name === undefined ? {} : { name: options.name }),
+    cwd: dir,
+    policy: options.policy ?? "accept",
+    isShuttingDown: options.isShuttingDown ?? (() => false),
+  });
+  boundListeners.push(started);
+  return { listener: started, sent };
+}
+
+/** One request over one connection, as any same-uid client would send it. */
+function exchange(socketPath: string, request: unknown): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(socketPath);
+    let buffer = "";
+    socket.setTimeout(3_000, () => {
+      socket.destroy();
+      reject(new Error("no answer"));
+    });
+    socket.once("connect", () => socket.write((typeof request === "string" ? request : JSON.stringify(request)) + "\n"));
+    socket.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline >= 0) {
+        socket.destroy();
+        resolve(buffer.slice(0, newline));
+      }
+    });
+    socket.once("error", reject);
+  });
+}
+
+function message(socketPath: string, text: string, fromSession = OTHER_ID, to = SESSION_ID): Promise<{ ok: boolean; error?: string }> {
+  return exchange(socketPath, {
+    v: 1,
+    kind: "message",
+    to,
+    text,
+    from: { session: fromSession, name: "builder" },
+    sentAt: Date.now(),
+  }).then((line) => JSON.parse(line) as { ok: boolean; error?: string });
+}
+
+/** A metadata row written by hand: the sweep, dedupe and unreadable cases build their state with it. */
+function writeRow(over: Record<string, unknown> = {}): { metadataPath: string; socketPath: string } {
+  const stem = typeof over.stem === "string" ? over.stem : "01a23d7e-9999";
+  const socketPath = join(dir, stem + ".sock");
+  const metadataPath = join(dir, stem + ".json");
+  writeFileSync(
+    metadataPath,
+    JSON.stringify({ v: 1, sessionId: OTHER_ID, cwd: dir, pid: 4242, socket: socketPath, startedAt: 1, ...over }),
+    { mode: 0o600 },
+  );
+  return { metadataPath, socketPath };
+}
+
+
+describe("one endpoint per session", () => {
+  it("writes one socket and one metadata file, with the modes that make same-uid trust real", async () => {
+    const { listener: started } = start({ name: "auditor" });
+    const ref = await bound(started);
+    expect(ref.sessionId).toBe(SESSION_ID);
+    const stem = SESSION_ID.slice(0, 8) + "-" + process.pid;
+    const socketPath = join(dir, stem + ".sock");
+    const metadataPath = join(dir, stem + ".json");
+    expect(existsSync(socketPath)).toBe(true);
+    const metadata = JSON.parse(readFileSync(metadataPath, "utf8")) as Record<string, unknown>;
+    expect(metadata.sessionId).toBe(SESSION_ID);
+    expect(metadata.name).toBe("auditor");
+    expect(metadata.pid).toBe(process.pid);
+    if (process.getuid?.() !== 0) {
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(socketPath).mode & 0o777).toBe(0o600);
+      expect(statSync(metadataPath).mode & 0o777).toBe(0o600);
+    }
+    expect((await listPeers({ refresh: true })).map((row) => row.sessionId)).toEqual([SESSION_ID]);
+  });
+
+  it("drops the row at once when the probe fails, while both files are still on disk", async () => {
+    const { socketPath, metadataPath } = writeRow({ name: "ghost" });
+    const server = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    expect((await listPeers({ refresh: true })).map((row) => row.name)).toEqual(["ghost"]);
+    // server.close() unlinks the socket itself, so the metadata file is what proves the gate has not run yet.
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    expect(await listPeers({ refresh: true })).toEqual([]);
+    expect(existsSync(metadataPath)).toBe(true);
+  });
+});
+
+describe("what a frame is", () => {
+  it("answers accept with the same custom message and a frame that names the sender's session", async () => {
+    const { listener: started, sent } = start({ name: "auditor" });
+    const ref = await bound(started);
+    expect((await message(ref.socket as string, "hello")).ok).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].triggerTurn).toBe(true);
+    expect(sent[0].deliverAs).toBe("steer");
+    expect(sent[0].content).toContain('from="builder"');
+    expect(sent[0].content).toContain('from-session="' + OTHER_ID + '"');
+  });
+
+  it("parks a frame under hold, and delivers nothing under refuse while naming the policy", async () => {
+    const held = start({ policy: "hold" });
+    const heldRef = await bound(held.listener);
+    expect((await message(heldRef.socket as string, "parked")).ok).toBe(true);
+    expect(held.sent[0].triggerTurn).toBe(false);
+    held.listener.stop();
+
+    const refused = start({ policy: "refuse", sessionId: OTHER_ID });
+    const refusedRef = await bound(refused.listener);
+    const answer = await message(refusedRef.socket as string, "no", SESSION_ID, OTHER_ID);
+    expect(answer.ok).toBe(false);
+    expect(answer.error).toContain("inbound policy is refuse");
+    expect(refused.sent).toEqual([]);
+  });
+
+  it("refuses a frame that arrives after the shutdown flag, and stop() removes both files", async () => {
+    let shuttingDown = false;
+    const { listener: started, sent } = start({ isShuttingDown: () => shuttingDown });
+    const ref = await bound(started);
+    shuttingDown = true;
+    const answer = await message(ref.socket as string, "late");
+    expect(answer.ok).toBe(false);
+    expect(answer.error).toContain("shutting down");
+    expect(sent).toEqual([]);
+    const stem = SESSION_ID.slice(0, 8) + "-" + process.pid;
+    started.stop();
+    boundListeners.splice(boundListeners.indexOf(started), 1);
+    expect(existsSync(join(dir, stem + ".sock"))).toBe(false);
+    expect(existsSync(join(dir, stem + ".json"))).toBe(false);
+    expect(activePeer()).toBeUndefined();
+  });
+
+  it("refuses a request addressed to another session and one that is not JSON", async () => {
+    const { listener: started, sent } = start();
+    const ref = await bound(started);
+    const wrong = await exchange(ref.socket as string, { v: 1, kind: "message", to: OTHER_ID, text: "x", from: { session: OTHER_ID } });
+    expect(wrong).toContain("addressed to another session");
+    const broken = await exchange(ref.socket as string, "sorry");
+    expect(broken).toContain("not JSON");
+    expect(sent).toEqual([]);
+  });
+});
+
+
+describe("discovery and the sweep", () => {
+  it("rewrites the metadata on rename, so the new name resolves and the old one does not", async () => {
+    const { listener: started } = start({ name: "builder" });
+    const ref = await bound(started);
+    expect((await listPeers({ refresh: true }))[0].name).toBe("builder");
+    started.rename("reviewer");
+    const rows = await listPeers({ refresh: true });
+    expect(rows[0].name).toBe("reviewer");
+    expect(rows[0].socket).toBe(ref.socket);
+    const roster: PeerRoster = { kind: "ok", peers: rows };
+    expect(renderPeerBlock(roster)).toContain("Name: reviewer");
+  });
+
+  it("probes, unlinks and binds over a stale file at its own path", async () => {
+    const ownPath = join(dir, SESSION_ID.slice(0, 8) + "-" + process.pid + ".sock");
+    writeFileSync(ownPath, "");
+    const { listener: started } = start();
+    const ref = await bound(started);
+    expect(ref.socket).toBe(ownPath);
+    expect(statSync(ownPath).isSocket()).toBe(true);
+  });
+
+  it("sweeps a dead endpoint's metadata and its recorded socket after the gate, and never a path outside the directory", async () => {
+    const dead = writeRow({ name: "gone" });
+    writeFileSync(dead.socketPath, "");
+    const old = Date.now() / 1000 - 60;
+    utimesSync(dead.metadataPath, old, old);
+    utimesSync(dead.socketPath, old, old);
+    const outside = join(tmpdir(), "pi-peers-outside-" + process.pid + ".sock");
+    writeFileSync(outside, "");
+    const escaping = writeRow({ stem: "01a23d7e-8888", socket: outside });
+    utimesSync(escaping.metadataPath, old, old);
+    await listPeers({ refresh: true });
+    expect(existsSync(dead.metadataPath)).toBe(false);
+    expect(existsSync(dead.socketPath)).toBe(false);
+    expect(existsSync(escaping.metadataPath)).toBe(false);
+    expect(existsSync(outside)).toBe(true);
+    rmSync(outside, { force: true });
+  });
+
+  it("sweeps an orphan socket that has no metadata beside it", async () => {
+    const orphan = join(dir, "01a23d7e-6666.sock");
+    writeFileSync(orphan, "");
+    const old = Date.now() / 1000 - 60;
+    utimesSync(orphan, old, old);
+    await listPeers({ refresh: true });
+    expect(existsSync(orphan)).toBe(false);
+  });
+
+  it("lists an unreadable metadata file by its prefix and addresses it as session:<prefix>", async () => {
+    writeFileSync(join(dir, "01a23d7e-7777.json"), "{ not json");
+    const socketPath = join(dir, "01a23d7e-7777.sock");
+    const server = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const rows = await listPeers({ refresh: true });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].metadataUnreadable).toBe(true);
+    expect(rows[0].short).toBe("01a23d7e");
+    expect(renderPeerBlock({ kind: "ok", peers: rows })).toContain("Metadata unreadable; address it as session:01a23d7e.");
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it("dedupes two endpoints on one session id to the newest and lists the older as superseded", async () => {
+    const { listener: started } = start();
+    const ref = await bound(started);
+    const shadow = writeRow({ sessionId: SESSION_ID, socket: ref.socket, pid: process.pid + 1, startedAt: 1 });
+    const rows = await listPeers({ refresh: true });
+    expect(rows).toHaveLength(2);
+    expect(rows[0].sessionId).toBe(SESSION_ID);
+    expect(rows[0].supersededBy).toBeUndefined();
+    expect(rows[1].supersededBy).toBe(process.pid);
+    expect(rows[1].name).toBeUndefined();
+    rmSync(shadow.metadataPath, { force: true });
+  });
+
+  it("answers the roster's own states in one line each", async () => {
+    expect(renderPeerBlock({ kind: "ok", peers: [] })).toBe("No other pi session is reachable on this machine.");
+    expect(renderPeerBlock({ kind: "off" })).toBe("Peer messaging is off in this session (peerMessaging).");
+    expect(renderPeerBlock({ kind: "unsupported" })).toBe("Peer messaging is unsupported on this platform.");
+    expect(renderPeerBlock({ kind: "error", reason: "boom" })).toBe("Peer messaging could not start: boom.");
+  });
+});
+
+describe("sending", () => {
+  it("delivers to a live endpoint and maps a refusal to the peer's own reason", async () => {
+    const { listener: started } = start({ name: "auditor" });
+    await bound(started);
+    const peer = (await listPeers({ refresh: true }))[0];
+    expect(await sendToPeer(peer, "hello")).toEqual({
+      text: 'Message delivered to pi session "auditor" (' + peer.short + ").",
+      ok: true,
+    });
+    const refused = start({ policy: "refuse", sessionId: OTHER_ID, name: "refuser" });
+    const refusedRef = await bound(refused.listener);
+    const refusing = { sessionId: OTHER_ID, short: refusedRef.sessionId.slice(0, 8), name: "refuser", socket: refusedRef.socket };
+    const answer = await sendToPeer(refusing, "hello");
+    expect(answer.ok).toBe(false);
+    expect(answer.text).toContain("inbound policy is refuse");
+    refused.listener.stop();
+  });
+
+  it("refuses locally, opening no connection, when this session has no endpoint", async () => {
+    const { socketPath } = writeRow({ name: "ghost" });
+    const peer = { sessionId: OTHER_ID, short: "01a23d7e", name: "ghost", socket: socketPath };
+    const answer = await sendToPeer(peer, "hello");
+    expect(answer.ok).toBe(false);
+    expect(answer.text).toContain("is not listening for cross-session messages");
+    expect(answer.text).toContain('nothing can be delivered to "ghost"');
+  });
+
+  it("refuses an oversize frame before it connects", async () => {
+    const { listener: started } = start();
+    await bound(started);
+    const peer = { sessionId: OTHER_ID, short: "01a23d7e", socket: join(dir, "nowhere.sock") };
+    const answer = await sendToPeer(peer, "x".repeat(70_000));
+    expect(answer.ok).toBe(false);
+    expect(answer.text).toContain("larger than 65536 bytes");
+  });
+
+  it("answers the busy line to a ninth concurrent inbound connection", async () => {
+    const { listener: started } = start();
+    const ref = await bound(started);
+    const parked = Array.from({ length: 8 }, () => connect(ref.socket as string));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const answer = await message(ref.socket as string, "one too many");
+    expect(answer.ok).toBe(false);
+    expect(answer.error).toContain("handling 8 inbound connections");
+    for (const socket of parked) socket.destroy();
+  });
+
+  it("rate limits a sender's 31st frame in a minute", async () => {
+    const { listener: started } = start();
+    const ref = await bound(started);
+    for (let index = 0; index < 30; index += 1) expect((await message(ref.socket as string, "n" + index)).ok).toBe(true);
+    const refused = await message(ref.socket as string, "one too many");
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain("rate limited");
+    expect((await message(ref.socket as string, "another sender", "01a23d7e-3333-7333-8333-000000000003")).ok).toBe(true);
+  });
+});
