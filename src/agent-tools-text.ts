@@ -134,7 +134,7 @@ export function agentToolParameters(args: { isolation: boolean; schedule: boolea
     inherit_context: Type.Optional(
       Type.Boolean({
         description:
-          "If true, fork this conversation into the agent: the child's session is pi's own fork of this one at the spawn call, so its first request repeats this session's system prompt and messages (tool calls and results included) and the provider cache hits. Default: false (fresh context). Unpinned, the child runs this session's live model and thinking level; an agent's model: or thinking: pin runs the pin, and a different model pays the cache miss. Refused when the child would get different tools or a different system prompt.",
+          "If true, fork this conversation into the agent: the child's session is pi's own fork of this one at the spawn call, so its first request repeats this session's system prompt and messages (tool calls and results included) and the provider cache hits. Default: false (fresh context). Unpinned, the child runs this session's live model and thinking level; an agent's model: or thinking: pin runs the pin — a model: pin resolves its own thinking level too, as a non-fork spawn does — and a different model pays the cache miss. Refused when the child would get different tools or a different system prompt.",
       }),
     ),
     ...isolationParam(args.isolation),
@@ -342,7 +342,7 @@ If the target is already known, use a direct tool — \`read\` for a known path,
 - To continue a previously spawned agent, use SendMessage with the agent's name or ID as the \`to\` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.
 - Use SendMessage to send mid-run messages to a running subagent.
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.
-- Use inherit_context when the agent needs this conversation: the child is a fork of this session, so it sees the tool calls and results too and its first request repeats this session's prefix (the provider cache hits). It only works for an agent that keeps this session's tools and prompt, and it runs on this session's model and thinking level unless the agent pins them.${args.isolationGuideline}${args.scheduleGuideline}
+- Use inherit_context when the agent needs this conversation: the child is a fork of this session, so it sees the tool calls and results too and its first request repeats this session's prefix (the provider cache hits). It only works for an agent that keeps this session's tools and prompt, and it runs on this session's model and thinking level unless the agent pins them — a \`model:\` pin resolves its own thinking level too, as a non-fork spawn does.${args.isolationGuideline}${args.scheduleGuideline}
 
 ## Writing the prompt
 

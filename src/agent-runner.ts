@@ -369,7 +369,7 @@ export async function resolveScopedModels(
  * events but are not tool uses; counting them inflated `toolUses` — and the
  * fleet row and header built from it — by one per warning.
  */
-const DIAGNOSTIC_ACTIVITY_PREFIXES = ["scoped-models-error:", "extension-error:", "tools-error:", "fork-warning:"];
+const DIAGNOSTIC_ACTIVITY_PREFIXES = ["scoped-models-error:", "extension-error:", "tools-error:"];
 
 /** True for a diagnostic event masquerading as a tool activity. */
 export function isDiagnosticActivity(toolName: string): boolean {
@@ -545,8 +545,10 @@ export interface RunOptions {
   /** Called with the resolved child settings before its session is built, so a failed reload can rebuild it. */
   onChildSettings?: (settings: ChildSessionSettings) => void;
   /**
-   * Called with pi's `modelFallbackMessage` when a reopened session could not restore its model
-   * and pi fell back to another one (#264). Never on a spawn: a spawn passes an explicit model.
+   * The owner's warning sink. Two messages take it: pi's `modelFallbackMessage` when a reopened session
+   * could not restore its model and pi fell back to another one (#264), and the fork pre-flight's warning
+   * when a fork starts off the model its copied prefix ran (#267). Both are one line for a notification;
+   * nothing reads them back.
    */
   onModelFallback?: (message: string) => void;
   /** Called at the end of each agentic turn with the cumulative count. */
@@ -1892,9 +1894,9 @@ export async function runAgent(
       parentModel: forkTarget?.copiedSelection.model,
       pinned: settings.pinSelection === true,
     });
-    if (preflight.warning !== undefined) {
-      options.onToolActivity?.({ type: "end", toolName: `fork-warning:${preflight.warning}` });
-    }
+    // The owner's warning sink, not the tool-activity channel: a diagnostic name is only ever counted or
+    // skipped, so a message sent that way reached no surface (#331 F8).
+    if (preflight.warning !== undefined) options.onModelFallback?.(preflight.warning);
     if (preflight.refusal !== undefined) {
       // The copy is unlinked before the refusal settles, so neither it nor the role and marker entries
       // survive in /resume: a refused fork leaves nothing behind, exactly as the static gate's refusal

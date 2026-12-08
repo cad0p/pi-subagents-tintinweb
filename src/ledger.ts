@@ -6,7 +6,7 @@
  */
 
 import { existsSync, statSync } from "node:fs";
-import { type SessionEntry, type SessionHeader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { type OwnerHost, type OwnerStamp, ownerAlive } from "./owner-identity.js";
 import { type AgentRecord, type EffectiveThinkingLevel, THINKING_LEVELS } from "./types.js";
 import { type LifetimeUsage, readLifetimeUsage } from "./usage.js";
@@ -317,19 +317,6 @@ export function spawnsOf(entries: readonly SessionEntry[]): Map<string, SpawnedL
     if (spawned) spawns.set(spawned.id, spawned);
   }
   return spawns;
-}
-
-/**
- * The entries a session wrote itself, without those a fork copied from its source. `/fork` and `pi --fork` copy the
- * source's entries with their timestamps under a new header that names the source as `parentSession`, so a copied
- * entry is no newer than that header. The runs a copied ledger entry names belong to the source session, which
- * recovers them on its own reopen: the fork must not recover them too, or two parents resume one child transcript.
- */
-export function ownEntries(header: SessionHeader | null, entries: readonly SessionEntry[]): readonly SessionEntry[] {
-  if (!header?.parentSession) return entries;
-  const forkedAt = Date.parse(header.timestamp);
-  if (Number.isNaN(forkedAt)) return entries;
-  return entries.filter((entry) => !(Date.parse(entry.timestamp) <= forkedAt));
 }
 
 /**

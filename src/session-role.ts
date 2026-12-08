@@ -6,9 +6,12 @@
  * (`ctx.mode`, an argv scan) reads a host mode, not a role. So every child records itself once, as a
  * plain `custom` entry — pi keeps those out of the model's context, which is what keeps a child's
  * request byte-identical to the main session's (#304). Nothing here is shown, announced or prompted.
+ *
+ * The fork boundary's readers live here too (`readForkEntry`, `ownEntries`): both read the entry list a
+ * fork copies, and neither belongs below a consumer that only formats what it finds there.
  */
 
-import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionHeader, SessionManager } from "@earendil-works/pi-coding-agent";
 
 /** The customType a subagent session records itself under. A consumer in another extension matches this string. */
 export const ROLE_ENTRY_TYPE = "subagents:role";
@@ -108,4 +111,17 @@ export function readForkEntry(entries: readonly SessionEntry[]): ForkMarker | un
     return { parentSession: data.parentSession, forkPointId: data.forkPointId };
   }
   return undefined;
+}
+
+/**
+ * The entries a session wrote itself, without those a fork copied from its source. `/fork` and `pi --fork` copy the
+ * source's entries with their timestamps under a new header that names the source as `parentSession`, so a copied
+ * entry is no newer than that header. The runs a copied ledger entry names belong to the source session, which
+ * recovers them on its own reopen: the fork must not recover them too, or two parents resume one child transcript.
+ */
+export function ownEntries(header: SessionHeader | null, entries: readonly SessionEntry[]): readonly SessionEntry[] {
+  if (!header?.parentSession) return entries;
+  const forkedAt = Date.parse(header.timestamp);
+  if (Number.isNaN(forkedAt)) return entries;
+  return entries.filter((entry) => !(Date.parse(entry.timestamp) <= forkedAt));
 }

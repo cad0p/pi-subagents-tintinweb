@@ -964,6 +964,10 @@ export class AgentManager {
       onChildSettings: (settings) => {
         record.childSettings = settings;
       },
+      // Shown, not buffered: the fork pre-flight's warning — and a spawn pi could not put on the model the
+      // fork copied — reaches the owner while it runs, and no tool text asks for it later. The buffer
+      // `noteModelFallback` fills is the SendMessage result's, which only a reopen has (#331 F8).
+      onModelFallback: (message) => this.onModelFallback?.(record, message),
       onSessionCreated: (session, lifecycle) => {
         // The lifecycle settled before its session existed (a stop during createChildSession). Nothing
         // else retires this session, so it is torn down here instead of bound to the settled record.

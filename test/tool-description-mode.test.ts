@@ -163,7 +163,7 @@ describe("toolDescriptionMode", () => {
         "- To continue a previously spawned agent, use SendMessage with the agent's name or ID as the `to` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.",
         "- Use SendMessage to send mid-run messages to a running subagent.",
         "- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.",
-        "- Use inherit_context when the agent needs this conversation: the child is a fork of this session, so it sees the tool calls and results too and its first request repeats this session's prefix (the provider cache hits). It only works for an agent that keeps this session's tools and prompt, and it runs on this session's model and thinking level unless the agent pins them.",
+        "- Use inherit_context when the agent needs this conversation: the child is a fork of this session, so it sees the tool calls and results too and its first request repeats this session's prefix (the provider cache hits). It only works for an agent that keeps this session's tools and prompt, and it runs on this session's model and thinking level unless the agent pins them — a `model:` pin resolves its own thinking level too, as a non-fork spawn does.",
         '- Use isolation: "worktree" to give the agent its own git worktree (safe parallel file modifications); leave it unset, or pass "off", for none. The worktree is removed when the agent finishes; if it made changes, they are committed to a branch and the branch is named in the result.',
       ].join("\n"),
     );

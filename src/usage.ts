@@ -2,7 +2,7 @@
 
 import type { Usage } from "@earendil-works/pi-ai";
 import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
-import { ownEntries } from "./ledger.js";
+import { ownEntries } from "./session-role.js";
 
 /**
  * Lifetime usage components: one session's cumulative spend. A record's value is read from
@@ -221,7 +221,7 @@ export const UNATTRIBUTED_NOTE = "unattributed";
  * a restart cannot re-book what a live read already took. The entries are keyed the way
  * `sessionFileUsage` keys a child's file, so both sides of that subtraction name the same accounts.
  *
- * A fork copies its source's entries, so the caller filters them (`ownEntries` in ledger.ts).
+ * A fork copies its source's entries, so the caller filters them (`ownEntries` in session-role.ts).
  */
 export function bookedSubagentUsage(entries: readonly SessionEntry[]): Map<string, LifetimeUsage> {
   const booked = new Map<string, LifetimeUsage>();

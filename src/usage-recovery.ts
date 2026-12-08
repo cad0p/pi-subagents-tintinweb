@@ -8,7 +8,8 @@
  */
 
 import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
-import { type AccountedTotal, openChildSession, ownEntries, type SpawnedLedgerEntry, spawnsOf } from "./ledger.js";
+import { type AccountedTotal, openChildSession, type SpawnedLedgerEntry, spawnsOf } from "./ledger.js";
+import { ownEntries } from "./session-role.js";
 import { type LifetimeUsage, sessionFileUsage } from "./usage.js";
 
 /** A child's session as the walk reads it: its header, which tells a fork from a session of its own. */

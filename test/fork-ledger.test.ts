@@ -12,8 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LEDGER_VERSION, ownEntries, replayLedger, type SpawnedLedgerEntry, spawnsOf } from "../src/ledger.js";
+import { LEDGER_VERSION, replayLedger, type SpawnedLedgerEntry, spawnsOf } from "../src/ledger.js";
 import type { OwnerHost } from "../src/owner-identity.js";
+import { ownEntries } from "../src/session-role.js";
 import { walkUsageTotals } from "../src/usage-recovery.js";
 
 const COPIED_AT = Date.parse("2026-12-08T10:00:00.000Z");

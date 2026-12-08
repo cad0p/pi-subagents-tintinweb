@@ -2077,8 +2077,9 @@ describe("agent-runner inherit_context fork (#267)", () => {
     expect(createAgentSession).not.toHaveBeenCalled();
   });
 
-  it("emits the fork-warning through onToolActivity where the rebuild differs on a lenient model", async () => {
-    // The pre-flight's warning is only useful if it reaches the UI: this is the one place runAgent posts it.
+  it("reports the pre-flight warning to the owner's warning sink, where the rebuild differs on a lenient model", async () => {
+    // The pre-flight's warning is only useful if it reaches the UI: `onModelFallback` is that sink — the
+    // manager shows it as a warning notification. The tool-activity channel has no surface for a message.
     const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
     vi.mocked(forkProjection).mockReturnValueOnce({
       manager: {
@@ -2101,17 +2102,22 @@ describe("agent-runner inherit_context fork (#267)", () => {
     session.model = { provider: "faux", id: "m1", compat: { supportsMidConvoSystemMessages: true } };
     createAgentSession.mockResolvedValue({ session });
 
+    const onModelFallback = vi.fn();
     const toolNames: string[] = [];
     await runAgent(parent, "Explore", "go", {
       pi: { getActiveTools: () => ["read"] } as never,
       inheritContext: true,
       forkAnchor: { leafId: "leaf-1", toolCallId: "call-1" },
       onToolActivity: (activity) => toolNames.push(activity.toolName),
+      onModelFallback,
     });
 
-    const warning = toolNames.find((name) => name.startsWith("fork-warning:"));
+    expect(onModelFallback).toHaveBeenCalledTimes(1);
+    const [warning] = onModelFallback.mock.calls[0];
     expect(warning).toContain("the child's system prompt would differ from yours (section: preamble)");
     expect(warning).toContain("the copied prefix stays byte-identical");
+    // Nothing rides the tool-activity channel here: it counts tool uses and paints a tool name, never a message.
+    expect(toolNames).toEqual([]);
     // It forked: the prompt went out.
     expect(session.prompt).toHaveBeenCalled();
   });

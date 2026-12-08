@@ -51,7 +51,7 @@ import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-k
 import { publishImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
-import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, ownEntries, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
+import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
@@ -65,7 +65,7 @@ import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
-import { readForkEntry } from "./session-role.js";
+import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
@@ -985,8 +985,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   manager.resolveSettings = recoveredSettings;
-  // pi's "Could not restore model …" from a reopen, shown on the child as pi shows it on main:
-  // a warning in the TUI whether or not the child's view is open (#264).
+  // The warning sink every child owns, live or reopened: pi's "Could not restore model …" from a reopen
+  // (#264) and a fork's pre-flight warning at spawn (#267), shown as pi shows its own on main — a TUI
+  // warning whether or not the child's view is open.
   manager.onModelFallback = (record, message) => {
     // The display copy is one line: the message embeds provider/model ids read from the session
     // file. The SendMessage result stays raw, as the model-facing copy.
@@ -2999,7 +3000,7 @@ Guidelines for choosing settings:
 - For code modification tasks: include edit, write
 - Use prompt_mode: append if the agent should keep the default system prompt and add specialization on top
 - Use prompt_mode: replace for fully custom agents with their own personality/instructions
-- Set inherit_context: true only if the agent needs the parent's conversation (tool calls and results included) and would keep the parent's tools and prompt; a restricted tools: list or its own prompt makes the call refused. It runs on the parent's model and thinking level unless the agent pins them
+- Set inherit_context: true only if the agent needs the parent's conversation (tool calls and results included) and would keep the parent's tools and prompt; a restricted tools: list or its own prompt makes the call refused. It runs on the parent's model and thinking level unless the agent pins them; a model: pin resolves its own thinking level too, as a non-fork spawn does
 - To keep an agent hermetic (no MCP/extension tools, no skills), set extensions: false and skills: false, and omit allowed_subagents
 - Set output_transcript: false to skip writing this agent's transcript; it doesn't keep the run off disk — every run writes a pi session file while it runs (kept after it settles only with persist_session: true), and isolation: worktree commits and memory still write
 - Only include frontmatter fields that differ from defaults — omit fields where the default is fine

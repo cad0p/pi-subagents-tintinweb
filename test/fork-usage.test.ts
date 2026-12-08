@@ -8,7 +8,7 @@
 
 import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { ownEntries } from "../src/ledger.js";
+import { ownEntries } from "../src/session-role.js";
 import { readSessionUsage, type SessionLike, sessionFileUsage } from "../src/usage.js";
 
 /** The instant the fork was written: everything up to it is the parent's, everything after is the child's. */
