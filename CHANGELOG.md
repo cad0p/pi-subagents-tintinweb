@@ -82,6 +82,7 @@ All notable changes to this project will be documented in this file.
 - *(spawn)* A queued spawn and inherit_context take the parent's values at spawn (closes #287)
 - *(recovery)* A paused nested child is not a crash victim (closes #298)
 - *(sendmessage)* A clipped preview keeps the tool row's background (closes #313) ([#314](https://github.com/cad0p/pi-subagents-tintinweb/pull/314))
+- *(roster)* Model-facing text names an agent's type by its id (closes #311) ([#315](https://github.com/cad0p/pi-subagents-tintinweb/pull/315))
 
 ### 🚜 Refactor
 
