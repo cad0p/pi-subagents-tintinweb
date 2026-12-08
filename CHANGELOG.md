@@ -43,6 +43,7 @@ All notable changes to this project will be documented in this file.
 - *(session)* A child session records its own role (closes #310) ([#312](https://github.com/cad0p/pi-subagents-tintinweb/pull/312))
 - *(agents)* TaskStop stops an agent by name or id (closes #303) ([#316](https://github.com/cad0p/pi-subagents-tintinweb/pull/316))
 - *(tools)* Every agent sees the same Agent and messaging tools; checkpoint removed (closes #304) ([#318](https://github.com/cad0p/pi-subagents-tintinweb/pull/318))
+- *(cap)* The run cap asks for a report instead of stopping the run (closes #305) ([#320](https://github.com/cad0p/pi-subagents-tintinweb/pull/320))
 
 ### 🐛 Bug Fixes
 
