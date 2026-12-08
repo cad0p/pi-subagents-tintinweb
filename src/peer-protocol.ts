@@ -12,7 +12,7 @@
  * peers and is always resolvable by its full id.
  */
 
-import { resolveTarget, type Target, type TargetContext } from "./agent-access.js";
+import { notFoundText, resolveTarget, type Target, type TargetContext } from "./agent-access.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { safeTruncate, toSingleLine } from "./text-safety.js";
 
@@ -223,13 +223,20 @@ export function peerLabel(peer: PeerRef): string {
   return name.length > 0 ? `${name} (${peerId(peer)})` : peerId(peer);
 }
 
-/** The refusal for an address neither namespace holds, listing what is live — never this session itself. */
+/**
+ * The refusal for an address neither namespace holds. A peer sentence is only
+ * worth carrying when there is a live session to name — never this session
+ * itself. With nothing live, a bare address is the local miss it was before
+ * peers existed, next step included, while a `session:` address keeps its own
+ * namespace instead of reading as an agent this process never had.
+ */
 export function addressNotFoundText(query: string, peers: readonly PeerRef[], self?: string): string {
   const live = addressablePeers(peers)
     .filter((peer) => peer.sessionId !== self)
     .map(peerLabel);
-  const listed = live.length > 0 ? `Live pi sessions: ${live.join(", ")}.` : "No other pi session is reachable on this machine.";
-  return `No agent or pi session matches "${query.trim()}". ${listed} Nothing was delivered.`;
+  if (live.length > 0) return `No agent or pi session matches "${query.trim()}". Live pi sessions: ${live.join(", ")}. Nothing was delivered.`;
+  if (forcedPeerQuery(query) !== undefined) return `No pi session matches "${query.trim()}". Nothing was delivered.`;
+  return notFoundText(query.trim());
 }
 
 /** The refusal for a name or prefix two live sessions hold. */

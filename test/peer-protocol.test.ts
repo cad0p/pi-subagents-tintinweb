@@ -261,9 +261,16 @@ describe("resolveAddress", () => {
     expect(target.kind).toBe("wildcard");
   });
 
-  it("answers a peer-less session: directory with the not-found text, naming what is live", async () => {
+  it("answers a peer-less session: miss in its own namespace, not as a missing agent", async () => {
     const target = await resolveAddress("session:auditor", { records: [], sender: "main", peers: [] });
+    expect(target.kind === "refused" ? target.code : undefined).toBe("not-found");
+    expect(target.kind === "refused" ? target.reason : "").toBe('No pi session matches "session:auditor". Nothing was delivered.');
+  });
+
+  it("answers a session: miss with the not-found text, naming what is live", async () => {
+    const target = await resolveAddress("session:auditor", { records: [], sender: "main", peers: [builder] });
     expect(target.kind === "refused" ? target.reason : "").toContain('No agent or pi session matches "session:auditor".');
+    expect(target.kind === "refused" ? target.reason : "").toContain("Live pi sessions: ");
     expect(target.kind === "refused" ? target.code : undefined).toBe("not-found");
   });
 
@@ -322,8 +329,9 @@ describe("resolveAddress", () => {
     expect(addressNotFoundText("auditor", [builderRow])).toBe(
       'No agent or pi session matches "auditor". Live pi sessions: builder (01a23d7e-22). Nothing was delivered.',
     );
+    // Nothing live to name: the miss reads as the local one, next step included, with no sentence about peers.
     expect(addressNotFoundText("auditor", [])).toBe(
-      'No agent or pi session matches "auditor". No other pi session is reachable on this machine. Nothing was delivered.',
+      'No agent "auditor" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.',
     );
     expect(ambiguousPeerText("x", [auditor, builder])).toBe(
       '"x" matches 2 live pi sessions: auditor (01a2), builder (01a2). Use more characters, or the full session id.',

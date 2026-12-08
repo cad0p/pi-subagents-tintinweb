@@ -76,8 +76,25 @@ const SWEEP_GRACE_MS = 5_000;
 /** How long one discovery snapshot is reused. */
 const CACHE_MS = 1_000;
 
+/**
+ * How long a connection refused at the cap may keep its descriptor, whatever its
+ * client does. A client that never reads never sends its own FIN either, so the
+ * half-closed socket would otherwise stay open for as long as the session lives —
+ * and the descriptor with it.
+ */
+const REFUSED_LINGER_MS = 1_000;
+
 /** The longest socket path an endpoint may take, leaving room for the platform's sun_path (108 bytes on Linux). */
 const MAX_SOCKET_PATH = 100;
+
+/**
+ * The file-name stems `endpointStem` writes, and the only ones a temp file may
+ * be swept by: eight characters of a session id — a uuidv7, so hex — with the pid
+ * or alone, plus the two shortened fallbacks. The protocol alphabet is looser
+ * than this on purpose, and a loose test here would unlink any old dotfile
+ * another writer left in the directory.
+ */
+const ENDPOINT_STEM = /^(?:[0-9a-f]{8}(?:-\d+)?|p\d+|peer)$/;
 
 /**
  * Where every session on this machine agrees to meet: $PI_AGENTS_DIR when set
@@ -312,9 +329,10 @@ function dedupeRows(rows: readonly PeerRef[]): PeerRef[] {
 /**
  * Remove what a dead endpoint left behind, and only that: the metadata file, the
  * path recorded in it when that path is inside our own directory and is the
- * metadata's sibling socket, and an orphan socket whose metadata is gone. The
- * mtime gate keeps a peer that is still starting up out of it, and nothing
- * outside the directory is ever unlinked.
+ * metadata's sibling socket, an orphan socket whose metadata is gone, and the
+ * `.<stem>.tmp` file a rename between the two never finished. The mtime gate
+ * keeps a peer that is still starting up out of it — a healthy write renames in
+ * the same tick — and nothing outside the directory is ever unlinked.
  */
 function sweep(dir: string, dead: readonly SnapshotEntry[], orphans: readonly { path: string; mtimeMs: number }[]): void {
   const now = Date.now();
@@ -355,6 +373,34 @@ function orphanSockets(dir: string, stems: ReadonlySet<string>): { path: string;
   return sockets;
 }
 
+/**
+ * The `.<stem>.tmp` files a rename left behind, with their mtimes. Nothing here
+ * opens them: the name is the whole claim — the metadata writer only ever writes
+ * a dot, an endpoint stem and `.tmp` — and the sweep's gate is what keeps a write
+ * that is still in flight out of it.
+ */
+function orphanTemps(dir: string): { path: string; mtimeMs: number }[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const temps: { path: string; mtimeMs: number }[] = [];
+  for (const fileName of names) {
+    if (!fileName.startsWith(".") || !fileName.endsWith(".tmp")) continue;
+    if (!ENDPOINT_STEM.test(fileName.slice(1, -".tmp".length))) continue;
+    const path = join(dir, fileName);
+    try {
+      const info = statSync(path);
+      if (!info.isFile() || !ownedByThisUser(info)) continue;
+      temps.push({ path, mtimeMs: info.mtimeMs });
+    } catch {
+    }
+  }
+  return temps;
+}
+
 /** One directory read, one probe per endpoint, one restricted sweep. */
 async function readSnapshot(): Promise<PeerRef[]> {
   const resolved = resolvePeerDirectory();
@@ -370,6 +416,8 @@ async function readSnapshot(): Promise<PeerRef[]> {
   for (const orphan of orphanSockets(dir, stems)) {
     if ((await probeSocket(orphan.path)) === "dead") orphans.push(orphan);
   }
+  // A temp file has no socket to probe: its name and the gate alone say it is nobody's.
+  orphans.push(...orphanTemps(dir));
   sweep(dir, dead, orphans);
   return dedupeRows(rows);
 }
@@ -549,8 +597,21 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
   };
 
   const serve = async (socket: Socket): Promise<void> => {
-    const overflow = connections.size >= PEER_MAX_CONNECTIONS;
-    if (!overflow) connections.add(socket);
+    // Every accepted socket carries an error handler before anything is written: a client that resets the connection
+    // first — discovery's own probe does exactly that — raises ECONNRESET on the write, and an unhandled one of those
+    // takes the whole pi session down. A socket that reset has nothing left to say, so it is only dropped.
+    socket.on("error", () => socket.destroy());
+    // A connection past the cap is refused, never served, and so holds no slot: counting it would let nine refused
+    // clients that never read wedge the cap for good. The busy line goes out before anything is read, and the
+    // descriptor is dropped on a deadline, because such a client never closes its own half of the connection.
+    if (connections.size >= PEER_MAX_CONNECTIONS) {
+      answer(socket, { v: 1, ok: false, error: PEER_BUSY_ERROR });
+      const linger = setTimeout(() => socket.destroy(), REFUSED_LINGER_MS);
+      socket.once("close", () => clearTimeout(linger));
+      return;
+    }
+    // Served connections are what the cap counts, and each is read on its own.
+    connections.add(socket);
     socket.once("close", () => connections.delete(socket));
     const read = await readLine(socket, PEER_IDLE_TIMEOUT_MS);
     if (read.line === undefined) {
@@ -573,10 +634,6 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     }
     if (policy === "refuse") {
       answer(socket, { v: 1, ok: false, error: PEER_REFUSED_ERROR });
-      return;
-    }
-    if (overflow) {
-      answer(socket, { v: 1, ok: false, error: PEER_BUSY_ERROR });
       return;
     }
     const decision = limiter.take(decoded.request.from.session);
