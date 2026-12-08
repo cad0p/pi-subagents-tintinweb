@@ -42,6 +42,7 @@ import {
   peerConnectFailedText,
   peerDeliveredText,
   peerFromValue,
+  peerNoAnswerText,
   peerOversizeText,
   peerRefusedText,
   uniquePrefix,
@@ -663,22 +664,30 @@ async function readLine(socket: Socket, timeoutMs: number): Promise<{ line?: str
   });
 }
 
-/** One request and one answer over one connection: connect, write the line, read the answer. */
-function exchange(socketPath: string, line: string): Promise<{ answer?: string; failure?: "connect" | "timeout" }> {
+/**
+ * One request and one answer over one connection. The two failures are kept
+ * apart because they mean different things: "connect" is a socket that refused
+ * the connection, so nothing was written; "no-answer" is a connection that was
+ * made and then went quiet, so the frame may well be in the peer's session.
+ */
+function exchange(socketPath: string, line: string): Promise<{ answer?: string; failure?: "connect" | "no-answer" }> {
   return new Promise((resolve) => {
     const socket = connect(socketPath);
     let settled = false;
+    let connected = false;
     let buffer = "";
-    const finish = (value: { answer?: string; failure?: "connect" | "timeout" }) => {
+    const finish = (value: { answer?: string; failure?: "connect" | "no-answer" }) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
       socket.destroy();
       resolve(value);
     };
-    const deadline = setTimeout(() => finish({ failure: "timeout" }), PEER_CONNECT_TIMEOUT_MS + PEER_RESPONSE_TIMEOUT_MS);
+    const quiet = () => finish({ failure: connected ? "no-answer" : "connect" });
+    const deadline = setTimeout(quiet, PEER_CONNECT_TIMEOUT_MS + PEER_RESPONSE_TIMEOUT_MS);
     socket.once("connect", () => {
-      socket.setTimeout(PEER_RESPONSE_TIMEOUT_MS, () => finish({ failure: "timeout" }));
+      connected = true;
+      socket.setTimeout(PEER_RESPONSE_TIMEOUT_MS, quiet);
       socket.write(line);
     });
     socket.on("data", (chunk: Buffer) => {
@@ -686,8 +695,8 @@ function exchange(socketPath: string, line: string): Promise<{ answer?: string; 
       const newline = buffer.indexOf("\n");
       if (newline >= 0) finish({ answer: buffer.slice(0, newline) });
     });
-    socket.once("error", () => finish({ failure: "connect" }));
-    socket.once("close", () => finish({ failure: "timeout" }));
+    socket.once("error", quiet);
+    socket.once("close", quiet);
   });
 }
 
@@ -720,7 +729,9 @@ export async function sendToPeer(
   const line = encodePeerLine(request);
   if (Buffer.byteLength(line, "utf8") > PEER_MAX_FRAME_BYTES) return { text: peerOversizeText(peer), ok: false };
   const exchanged = await exchange(peer.socket, line);
-  if (exchanged.answer === undefined) return { text: peerConnectFailedText(peer), ok: false };
+  if (exchanged.answer === undefined) {
+    return { text: exchanged.failure === "connect" ? peerConnectFailedText(peer) : peerNoAnswerText(peer), ok: false };
+  }
   const decoded = decodePeerResponse(exchanged.answer);
   if ("error" in decoded) return { text: peerRefusedText(peer, decoded.error), ok: false };
   if (!decoded.response.ok) return { text: peerRefusedText(peer, decoded.response.error), ok: false };

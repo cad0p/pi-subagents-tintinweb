@@ -221,6 +221,15 @@ export function peerRefusedText(peer: PeerRef, reason: string): string {
   return `Nothing was delivered to pi session "${peer.name ?? peer.short}" (${peer.short}): ${reason}`;
 }
 
+/**
+ * What a sender is told when nothing came back in time. The frame may already be
+ * with the peer — a stopped or busy session reads it late — so this text must not
+ * claim nothing was delivered, nor invite a blind resend.
+ */
+export function peerNoAnswerText(peer: PeerRef): string {
+  return `No answer from pi session "${peer.name ?? peer.short}" (${peer.short}): it did not answer in time and may already have the message. Check that session before sending again.`;
+}
+
 /** What a sender is told when the peer's socket refused the connect. */
 export function peerConnectFailedText(peer: PeerRef): string {
   return `Nothing was delivered to pi session "${peer.name ?? peer.short}" (${peer.short}): its socket refused the connection, so the session has probably exited. Use ListAgents to see the live sessions.`;

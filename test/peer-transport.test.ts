@@ -364,6 +364,22 @@ describe("sending", () => {
     expect(answer.text).toContain('nothing can be delivered to "ghost"');
   });
 
+  it("tells a sender the peer did not answer in time rather than that it refused", async () => {
+    const { listener: started } = start();
+    await bound(started);
+    const silentPath = join(dir, "silent.sock");
+    const parked: ReturnType<typeof connect>[] = [];
+    // Accepts, never answers: the frame is in the peer's socket buffer, not refused and not confirmed.
+    const server = createServer((socket) => parked.push(socket as unknown as ReturnType<typeof connect>));
+    await new Promise<void>((resolve) => server.listen(silentPath, resolve));
+    const answer = await sendToPeer({ sessionId: OTHER_ID, short: "01a251f9", name: "slow", socket: silentPath }, "hello");
+    expect(answer.ok).toBe(false);
+    expect(answer.text).toContain("did not answer in time and may already have the message");
+    expect(answer.text).not.toContain("refused the connection");
+    for (const socket of parked) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
   it("refuses an oversize frame before it connects", async () => {
     const { listener: started } = start();
     await bound(started);
