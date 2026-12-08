@@ -54,7 +54,7 @@ function childSession(sessionManager?: unknown): AgentSession {
     messages: [],
     subscribe: () => () => {},
     isStreaming: false,
-    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false },
+    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] },
     clearQueue: () => ({ steering: [], followUp: [] }),
     sendCustomMessage: vi.fn(async () => {}),
 

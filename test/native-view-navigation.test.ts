@@ -103,7 +103,7 @@ function childSession(sessionId: string): AgentSession {
     model,
     modelRuntime: { isUsingSubscription: () => false },
     state: { model, thinkingLevel: "off" },
-    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false },
+    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] },
     extensionRunner: {
       getEntryRenderer: () => undefined,
       emit: vi.fn(async () => {}),

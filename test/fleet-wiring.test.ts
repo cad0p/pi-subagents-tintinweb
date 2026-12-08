@@ -102,7 +102,7 @@ async function toggleShowModel(agents: AgentsHandler): Promise<void> {
 function mockRunWithSession(hang = false): void {
   vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
     // The settled record keeps a snapshot of the session it handed over.
-    const session = { dispose: vi.fn(), subscribe: () => () => {}, getSessionStats: () => ({}), isStreaming: false, model: { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }, agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionFile: () => undefined, getSessionId: () => "s-fleet", getHeader: () => ({ type: "session" }), getEntries: () => [] } } as unknown as AgentSession;
+    const session = { dispose: vi.fn(), subscribe: () => () => {}, getSessionStats: () => ({}), isStreaming: false, model: { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }, agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionFile: () => undefined, getSessionId: () => "s-fleet", getHeader: () => ({ type: "session" }), getEntries: () => [] } } as unknown as AgentSession;
     opts.onSessionCreated?.(session, attachSessionLifecycle(session));
     if (hang) return new Promise<never>(() => {});
     return { responseText: "done", session, aborted: false, steered: false };

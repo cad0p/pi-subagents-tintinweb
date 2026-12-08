@@ -55,7 +55,7 @@ describe("status note reaches the parent through the real handlers", () => {
   it("background turn-limit abort → the notification flags an incomplete outcome", async () => {
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "partial work so far",
-      session: { dispose: vi.fn(), agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as unknown as AgentSession,
+      session: { dispose: vi.fn(), agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as unknown as AgentSession,
       aborted: true, // hard turn-limit abort
       steered: false,
     });
@@ -111,7 +111,7 @@ describe("status note reaches the parent through the real handlers", () => {
       record.capMinutes = 2;
       record.limitReason = "time";
       record.timeLimit = "wrapped";
-      return { responseText: "", session: { dispose: vi.fn(), agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as unknown as AgentSession, aborted: false, steered: false, failure: "provider down" };
+      return { responseText: "", session: { dispose: vi.fn(), agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as unknown as AgentSession, aborted: false, steered: false, failure: "provider down" };
     });
     const { pi, tools } = makePi();
     subagentsExtension(pi);

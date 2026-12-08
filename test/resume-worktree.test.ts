@@ -76,7 +76,7 @@ const mockSession = (sessionFile?: string) =>
     subscribe: () => () => {},
     sessionId: "child-session-id",
     isStreaming: false,
-    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false },
+    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] },
     clearQueue: () => ({ steering: [], followUp: [] }),
     sendCustomMessage: () => Promise.resolve(),
     sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => sessionFile, getHeader: () => ({ type: "session" }), getEntries: () => [] },
