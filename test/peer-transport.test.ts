@@ -16,7 +16,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderPeerBlock } from "../src/agent-roster.js";
 import type { PeerInbound, PeerRef, PeerRoster } from "../src/peer-protocol.js";
-import { activePeer, listPeers, type PeerListener, sendToPeer, startPeerListener } from "../src/peer-transport.js";
+import { activePeer, listPeers, type PeerListener, peerRoster, sendToPeer, startPeerListener } from "../src/peer-transport.js";
 
 const SESSION_ID = "01a23d7e-1111-7111-8111-000000000001";
 /** A different time bucket, so the two endpoints' file-name handles differ: one process, two sessions, in tests only. */
@@ -222,6 +222,13 @@ describe("what a frame is", () => {
 
 
 describe("discovery and the sweep", () => {
+  it("says a session with no endpoint is not listening yet, not that the setting is off", async () => {
+    const { listener: started } = start();
+    await bound(started);
+    started.stop();
+    expect(await peerRoster()).toEqual({ kind: "idle" });
+  });
+
   it("rewrites the metadata on rename, so the new name resolves and the old one does not", async () => {
     const { listener: started } = start({ name: "builder" });
     const ref = await bound(started);
@@ -332,6 +339,7 @@ describe("discovery and the sweep", () => {
   it("answers the roster's own states in one line each", async () => {
     expect(renderPeerBlock({ kind: "ok", peers: [] })).toBe("No other pi session is reachable on this machine.");
     expect(renderPeerBlock({ kind: "off" })).toBe("Peer messaging is off in this session (peerMessaging).");
+    expect(renderPeerBlock({ kind: "idle" })).toBe("This pi session is not listening for cross-session messages yet.");
     expect(renderPeerBlock({ kind: "unsupported" })).toBe("Peer messaging is unsupported on this platform.");
     expect(renderPeerBlock({ kind: "error", reason: "boom" })).toBe("Peer messaging could not start: boom.");
   });

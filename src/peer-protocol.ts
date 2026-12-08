@@ -45,6 +45,8 @@ export interface PeerRef {
 /** What the roster shows above the peer lines, or why it shows none. */
 export type PeerRoster =
   | { kind: "ok"; peers: readonly PeerRef[] }
+  /** No endpoint is bound yet, or one just stopped: nothing to accept, nothing switched off. */
+  | { kind: "idle" }
   | { kind: "off" }
   | { kind: "unsupported" }
   | { kind: "error"; reason: string };

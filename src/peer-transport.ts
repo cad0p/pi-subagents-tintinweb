@@ -391,7 +391,9 @@ export async function listPeers(options: { refresh?: boolean; selfSessionId?: st
 
 /** What the roster shows: the addressable peers, or why there are none. */
 export async function peerRoster(selfSessionId?: string): Promise<PeerRoster> {
-  if (sessionState.kind === "off" || sessionState.kind === "idle") return { kind: "off" };
+  if (sessionState.kind === "off") return { kind: "off" };
+  // The window between session_start and the listen callback, and a stopped session: the setting is on, nothing is bound.
+  if (sessionState.kind === "idle") return { kind: "idle" };
   if (sessionState.kind === "unsupported") return { kind: "unsupported" };
   if (sessionState.kind === "error") return { kind: "error", reason: sessionState.reason };
   return { kind: "ok", peers: addressablePeers(await listPeers({ selfSessionId })) };

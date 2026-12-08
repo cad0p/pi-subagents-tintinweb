@@ -103,6 +103,7 @@ function peerLine(peer: PeerRef): string {
  */
 export function renderPeerBlock(roster: PeerRoster): string {
   if (roster.kind === "off") return "Peer messaging is off in this session (peerMessaging).";
+  if (roster.kind === "idle") return "This pi session is not listening for cross-session messages yet.";
   if (roster.kind === "unsupported") return "Peer messaging is unsupported on this platform.";
   if (roster.kind === "error") return `Peer messaging could not start: ${roster.reason}.`;
   if (roster.peers.length === 0) return "No other pi session is reachable on this machine.";
