@@ -88,6 +88,7 @@ All notable changes to this project will be documented in this file.
 - *(sendmessage)* A clipped preview keeps the tool row's background (closes #313) ([#314](https://github.com/cad0p/pi-subagents-tintinweb/pull/314))
 - *(roster)* Model-facing text names an agent's type by its id (closes #311) ([#315](https://github.com/cad0p/pi-subagents-tintinweb/pull/315))
 - *(sendmessage)* A message to a run that continues is steered, not held (closes #308) ([#317](https://github.com/cad0p/pi-subagents-tintinweb/pull/317))
+- *(tools)* Only the main session freezes the shared Agent spec (closes #319) ([#322](https://github.com/cad0p/pi-subagents-tintinweb/pull/322))
 
 ### 🚜 Refactor
 
