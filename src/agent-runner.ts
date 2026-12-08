@@ -1345,7 +1345,7 @@ export async function createChildSession(
   // ones pi would not declare. They stay registered and re-activatable: codemode and
   // `tool_search` reach them, and the scope gate above still applies.
   // A fork's allowlist is the parent's declared set, so nothing of it is undeclared.
-  const undeclared = fork ? [] : allowedTools.filter((name) => !declaredTools.includes(name));
+  const undeclared = allowedTools.filter((name) => !declaredTools.includes(name));
   if (undeclared.length > 0) {
     const keep = new Set(session.getActiveToolNames());
     for (const name of undeclared) keep.delete(name);
@@ -1474,6 +1474,9 @@ export async function resolveChildSettings(
   // the first user message instead (#267 D3): pi would put anything passed as an override at the head
   // of the request, which is exactly the prefix the fork exists to share.
   const fork = options.inheritContext === true;
+  // The parent's declared tools, in its order: exactly what a fork declares, and what tells the nested
+  // set which orchestration names it has to carry for the child's block to match (#267).
+  const parentTools = parent.activeTools ?? options.pi.getActiveTools?.() ?? [];
   const agentName = agentConfig?.name ?? type;
   const forkIdentityBlock = fork ? forkIdentity(agentName, effectiveCwd, env, parentRef) : undefined;
 
@@ -1533,6 +1536,11 @@ export async function resolveChildSettings(
         depth: runtime.depth,
         maxSubagentDepth: effectiveMaxDepth,
         ...(spawnable && spawner !== undefined ? { allowedSubagents: spawner } : {}),
+        // A fork declares the parent's tools (#267): when the parent carried the spawn pair, so does the
+        // child, definition for definition, or its tool block would differ and its cache would miss. An
+        // agent that never opted into nesting keeps the pair as a definition only — the call is refused
+        // in `execute`, which is where #304 checks allowed types.
+        ...(fork && parentTools.includes(SUBAGENT_TOOL_NAMES.AGENT) ? { carriesSpawnPair: true } : {}),
         configCwd,
       };
   const nestedTools = nestedContext === undefined ? [] : createNestedSubagentTools(nestedContext);
@@ -1605,7 +1613,7 @@ export async function resolveChildSettings(
         ...forkLoaderFlags(parent.sections),
         // The parent's declared tools, in its order. The nested pair this child provides carries the same
         // names the parent declared, so the list is the parent's own.
-        tools: parent.activeTools ?? options.pi.getActiveTools?.() ?? [],
+        tools: parentTools,
         identity: forkIdentityBlock,
       }
     : undefined;

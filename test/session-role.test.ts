@@ -1,6 +1,6 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { ROLE_ENTRY_TYPE, type SessionRole, writeRoleEntry } from "../src/session-role.js";
+import { FORK_ENTRY_TYPE, ROLE_ENTRY_TYPE, readForkEntry, type SessionRole, writeRoleEntry } from "../src/session-role.js";
 
 const role = (over: Partial<SessionRole> = {}): SessionRole => ({
   id: "a1b2c3d4e5f6",
@@ -15,6 +15,38 @@ const sessionManagerOf = () => SessionManager.inMemory("/tmp");
 
 const roleEntries = (sessionManager: SessionManager) =>
   sessionManager.getEntries().filter((entry) => entry.type === "custom" && entry.customType === ROLE_ENTRY_TYPE);
+
+describe("the subagents:fork marker (#267)", () => {
+  it("reads the boundary a fork recorded", () => {
+    const sessionManager = sessionManagerOf();
+    sessionManager.appendCustomEntry(FORK_ENTRY_TYPE, { v: 1, parentSession: "/sessions/parent.jsonl", forkPointId: "entry-7" });
+
+    expect(readForkEntry(sessionManager.getEntries())).toEqual({
+      parentSession: "/sessions/parent.jsonl",
+      forkPointId: "entry-7",
+    });
+  });
+
+  it("returns the last well-formed marker, skipping a malformed one instead of hiding the fork", () => {
+    const sessionManager = sessionManagerOf();
+    // A fork of a fork copies its parent's marker and appends its own; one bad payload must not turn
+    // the reopen back into append mode.
+    sessionManager.appendCustomEntry(FORK_ENTRY_TYPE, { v: 1, parentSession: "/sessions/grandparent.jsonl", forkPointId: "entry-3" });
+    sessionManager.appendCustomEntry(FORK_ENTRY_TYPE, { v: 2, parentSession: 7 });
+
+    expect(readForkEntry(sessionManager.getEntries())).toEqual({
+      parentSession: "/sessions/grandparent.jsonl",
+      forkPointId: "entry-3",
+    });
+  });
+
+  it("returns undefined for a session that was not forked from another", () => {
+    const sessionManager = sessionManagerOf();
+    sessionManager.appendCustomEntry(ROLE_ENTRY_TYPE, { v: 1, role: "subagent", type: "Explore" });
+
+    expect(readForkEntry(sessionManager.getEntries())).toBeUndefined();
+  });
+});
 
 describe("the subagents:role entry (#310)", () => {
   it("records the child's role as its first entry, with every field it has", () => {

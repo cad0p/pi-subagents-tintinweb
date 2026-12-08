@@ -205,6 +205,7 @@ import {
   isDiagnosticActivity,
   parseExtensionsSpec,
   parseExtSelectors,
+  resolveChildSettings,
   resolveScopedModels,
   resumeAgent,
   resumeForkSettings,
@@ -3249,6 +3250,37 @@ describe("nested tool set split (#304)", () => {
     expect(tools).not.toContain("Agent");
     expect(tools).not.toContain("TaskStop");
     expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["ListAgents", "SendMessage"]));
+  });
+
+  it("a fork declares the parent's spawn pair although its agent never opted in (#267)", async () => {
+    // A spawning parent always carries the four, so a fork has to declare them too or its tool block
+    // — and the cache prefix — differs. The pair is a declaration: the call is refused at execute.
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("FORKED").session });
+    const parentTools = ["read", "bash", "Agent", "ListAgents", "SendMessage", "TaskStop"];
+
+    const settings = await resolveChildSettings(undefined, "Explore", {
+      pi: { getActiveTools: () => parentTools } as never,
+      inheritContext: true,
+      parent: {
+        cwd: "/tmp",
+        systemPrompt: "parent prompt",
+        projectTrusted: true,
+        modelRegistry: { find: vi.fn(), getAvailable: () => [] } as never,
+        activeTools: parentTools,
+        session: { file: "/sessions/parent.jsonl", dir: "/sessions" },
+      },
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "fork-00001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    expect(settings.nestedTools.map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+    await createChildSession(settings, {
+      buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+      getEntries: () => [],
+      appendCustomEntry: vi.fn(),
+    } as never, {});
+    // Exactly the parent's list, in the parent's order: the spawn pair included.
+    expect(lastToolsPassed()).toEqual(parentTools);
   });
 
   it("an opted-in child below the cap gets all four, so the split is not an always-pair", async () => {

@@ -124,6 +124,13 @@ export interface NestedToolContext {
   /** "all" = any enabled agent; string[] = only those types. Never empty. Absent = no spawn half; the
    *  messaging pair is unconditional. */
   allowedSubagents?: "all" | string[];
+  /**
+   * Declare the spawn pair although `allowedSubagents` is absent (#267). An `inherit_context` fork has to
+   * reproduce the parent's tool block byte for byte or its provider cache misses, and a spawning parent
+   * always carries the four. Only the definition is carried: a call is refused in `execute`, where #304
+   * checks allowed types — never by a different definition.
+   */
+  carriesSpawnPair?: boolean;
   /** Root used for agent/config discovery; may differ from the agent's working directory. */
   configCwd: string;
 }
@@ -209,10 +216,10 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 
   // The leaf and the agent that never opted in get the messaging pair only: no
   // spawn half, so the names are stripped by the allowlist and the call gate.
-  // From here on the opt-in is required — it is what the spawn pair exists for,
-  // so an undefined one cannot express "no types allowed".
+  // A fork is the exception (#267): it carries the parent's own spawn pair — the
+  // definitions, not the permission — and the call is refused in `execute` below.
   const allowedSubagents = context.allowedSubagents;
-  if (allowedSubagents === undefined) return [listAgentsTool, sendMessageTool];
+  if (allowedSubagents === undefined && context.carriesSpawnPair !== true) return [listAgentsTool, sendMessageTool];
 
   // Agents resolve from a registry built for THIS branch's config root (under
   // worktree isolation, the copy). Never via registerAgents — that is
@@ -229,13 +236,13 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     buildAgentRegistry(
       loadCustomAgents(context.configCwd, false, { refuseRemovedKeys: isStrictAgentFilesEnabled() }),
     );
-  const allowedTypesIn = (registry: Map<string, AgentConfig>): Set<string> | undefined =>
-    allowedSubagents === "all"
+  const allowedTypesIn = (registry: Map<string, AgentConfig>, allowed: "all" | string[]): Set<string> | undefined =>
+    allowed === "all"
       ? undefined
-      : new Set(allowedSubagents.map(name => resolveTypeIn(registry, name) ?? name));
-  const availableIn = (registry: Map<string, AgentConfig>): string[] => {
-    const allowed = allowedTypesIn(registry);
-    return getAvailableTypesIn(registry).filter(name => allowed === undefined || allowed.has(name));
+      : new Set(allowed.map(name => resolveTypeIn(registry, name) ?? name));
+  const availableIn = (registry: Map<string, AgentConfig>, allowed: "all" | string[]): string[] => {
+    const types = allowedTypesIn(registry, allowed);
+    return getAvailableTypesIn(registry).filter(name => types === undefined || types.has(name));
   };
 
   const agentTool = defineTool({
@@ -245,6 +252,14 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     // inside `execute`, never by a different definition.
     ...getOrBuildAgentToolSpec(),
     execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
+      // Carried for the parent's tool block, not for use: a fork whose agent never set
+      // `allowed_subagents` has no types to spawn, and an absent list is how this function says so.
+      if (allowedSubagents === undefined) {
+        return textResult(
+          "Nested subagent call blocked: this agent did not set `allowed_subagents`, so it cannot spawn. Complete the task directly.",
+          true,
+        );
+      }
       // Scheduling is a main-session surface (#304): the field is declared above
       // for parity, and a child that fills it is told so here.
       if (params.schedule !== undefined) {
@@ -269,11 +284,11 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       const resolvedType = resolveTypeIn(registry, rawType);
       if (!resolvedType || !isValidTypeIn(registry, resolvedType)) {
         return textResult(
-          `Unknown or disabled nested agent type: "${rawType}". Available: ${availableIn(registry).join(", ") || "none"}.`,
+          `Unknown or disabled nested agent type: "${rawType}". Available: ${availableIn(registry, allowedSubagents).join(", ") || "none"}.`,
           true,
         );
       }
-      const allowed = allowedTypesIn(registry);
+      const allowed = allowedTypesIn(registry, allowedSubagents);
       if (allowed !== undefined && !allowed.has(resolvedType)) {
         return textResult(
           `Nested agent type "${resolvedType}" is not allowed for this parent. Allowed: ${[...allowed].join(", ")}.`,

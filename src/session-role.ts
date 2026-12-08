@@ -95,15 +95,16 @@ export function writeForkEntry(sessionManager: SessionManager, marker: ForkMarke
 
 /**
  * The fork boundary a session recorded, or undefined for a session that was not forked from another.
- * The last entry wins: a fork of a fork copies its parent's marker and appends its own, and the child's
- * own is the boundary its view and its output start after.
+ * The last well-formed entry wins: a fork of a fork copies its parent's marker and appends its own, and
+ * the child's own is the boundary its view and its output start after. A malformed payload is skipped
+ * rather than ending the search, so one bad entry cannot turn a fork's reopen back into append mode.
  */
 export function readForkEntry(entries: readonly SessionEntry[]): ForkMarker | undefined {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry.type !== "custom" || entry.customType !== FORK_ENTRY_TYPE) continue;
     const data = entry.data as { parentSession?: unknown; forkPointId?: unknown } | undefined;
-    if (typeof data?.parentSession !== "string" || typeof data.forkPointId !== "string") return undefined;
+    if (typeof data?.parentSession !== "string" || typeof data.forkPointId !== "string") continue;
     return { parentSession: data.parentSession, forkPointId: data.forkPointId };
   }
   return undefined;

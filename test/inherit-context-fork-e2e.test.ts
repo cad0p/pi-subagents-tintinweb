@@ -36,6 +36,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ParentHandles, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
+import { createNestedSubagentTools, type NestedAgentManager } from "../src/nested-tools.js";
 import { FORK_ENTRY_TYPE } from "../src/session-role.js";
 import type { ThinkingLevel } from "../src/types.js";
 import { createFauxModelRuntime } from "./helpers/faux-runtime.js";
@@ -92,6 +93,30 @@ interface SpawnOptions {
   thinking?: ThinkingLevel;
   /** Replace the parent loader's prompt with a custom one, which a forked child cannot rebuild. */
   customParentPrompt?: string;
+  /**
+   * Give the parent the four orchestration tools a main session carries, so the fork's tool block has a
+   * spawn pair to reproduce (#267 F1). Their definitions are the extension's own, built by the same
+   * factory a nested child uses.
+   */
+  orchestrationTools?: boolean;
+}
+
+/** A manager the parent's orchestration tools are built against; this row never calls one. */
+function fakeNestedManager(): NestedAgentManager {
+  return {
+    spawn: () => "child-1",
+    deliver: async () => "delivered" as const,
+    refusalOf: () => undefined,
+    modelFallbackOf: () => undefined,
+    getRecord: () => undefined,
+    resolveRecord: () => undefined,
+    isDraining: () => false,
+    listAgents: () => [],
+    abort: () => false,
+    adoptingIdsFor: () => [],
+    sendToMain: () => "",
+    noteOwnerReport: () => {},
+  };
 }
 
 /**
@@ -157,6 +182,21 @@ async function runForkSpawn(options: SpawnOptions = {}) {
   });
   await loader.reload();
 
+  // A main session declares the four orchestration tools next to its built-ins; the row below needs
+  // that shape, and the definitions come from the factory a nested child spreads.
+  const nestedManager = fakeNestedManager();
+  const orchestrationTools = options.orchestrationTools === true
+    ? createNestedSubagentTools({
+        manager: nestedManager,
+        root: nestedManager,
+        pi: {} as never,
+        parentAgentId: "parent-000001",
+        depth: 1,
+        maxSubagentDepth: 2,
+        allowedSubagents: "all",
+        configCwd: cwd,
+      })
+    : [];
   const parentManager = SessionManager.create(cwd, join(cwd, "sessions"));
   const { session: parent } = await createAgentSession({
     cwd,
@@ -166,7 +206,8 @@ async function runForkSpawn(options: SpawnOptions = {}) {
     resourceLoader: loader,
     sessionManager: parentManager,
     settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
-    tools: ["read", "bash"],
+    tools: ["read", "bash", ...orchestrationTools.map((tool) => tool.name)],
+    ...(orchestrationTools.length > 0 ? { customTools: orchestrationTools } : {}),
   });
   // Turn 1: a real bash call and its result, then the parent's answer.
   await parent.prompt("read value.txt");
@@ -221,6 +262,11 @@ async function runForkSpawn(options: SpawnOptions = {}) {
       pi: { exec: async () => ({ code: 1, stdout: "", stderr: "" }), getActiveTools: () => parent.getActiveToolNames() } as never,
       parent: parentHandles,
       inheritContext: true,
+      // The manager hands a real spawn this child's own nesting context; a fork refuses without one
+      // because it could not build the parent's block.
+      ...(options.orchestrationTools === true
+        ? { nestedRuntime: { manager: nestedManager, parentAgentId: "child-uuid-00001", depth: 1, maxSubagentDepth: 2 } }
+        : {}),
       onSessionCreated: (session) => {
         childSession = session;
       },
@@ -228,7 +274,7 @@ async function runForkSpawn(options: SpawnOptions = {}) {
   } catch (err) {
     failure = err;
   }
-  return { cwd, parent, parentLastRequest, captured, childSession, failure, parentHandles };
+  return { cwd, parent, parentLastRequest, captured, childSession, failure, parentHandles, parentTools: parent.getActiveToolNames() };
 }
 
 describe("an inherit_context child is a fork of the parent (#267)", () => {
@@ -258,6 +304,33 @@ describe("an inherit_context child is a fork of the parent (#267)", () => {
     const entries = childSession?.sessionManager.getEntries() ?? [];
     expect(childSession?.sessionManager.getHeader()?.parentSession).toBe(parent.sessionManager.getSessionFile());
     expect(entries.some((entry) => entry.type === "custom" && entry.customType === FORK_ENTRY_TYPE)).toBe(true);
+  });
+
+  it("(F1) forks a file-defined agent with no allowed_subagents over a parent carrying the full main tool set", async () => {
+    const { parentLastRequest, captured, childSession, failure, parentTools } = await runForkSpawn({ orchestrationTools: true });
+    // On 7cc4845 this spawn is refused: the child drops the parent's Agent and TaskStop and the
+    // pre-flight blames the agent file for a difference the extension introduced.
+    expect(failure).toBeUndefined();
+    const childFirst = captured.at(-1);
+    if (!parentLastRequest || !childFirst) throw new Error("both requests were not captured");
+    // The parent really declared them, so the row is about the four and not about read/bash.
+    expect(parentTools).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
+    // The child's tool block is the parent's, definition for definition and in the parent's order:
+    // that block is what the provider's cache keys the fork's shared prefix on.
+    expect(childFirst.tools).toEqual(parentLastRequest.tools);
+    expect(childFirst.tools).toEqual(parentTools);
+    // The spawn pair is carried as a declaration: the agent never opted into nesting, so the call is
+    // refused by the tool itself, exactly where #304 checks allowed types.
+    const agent = childSession?.getToolDefinition("Agent");
+    const refusal = await agent?.execute(
+      "child-agent-call",
+      { subagent_type: "fork-probe", description: "d", prompt: "p" },
+      undefined,
+      undefined,
+      undefined as never,
+    );
+    expect((refusal as { isError?: boolean } | undefined)?.isError).toBe(true);
+    expect(JSON.stringify(refusal)).toContain("did not set `allowed_subagents`");
   });
 
   it("(4) an unpinned fork runs the parent's model and thinking, and records no change", async () => {

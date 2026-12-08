@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentRecord } from "../src/agent-id.js";
-import { TASK_STOP_TOOL } from "../src/agent-tools-text.js";
+import { getOrBuildAgentToolSpec, TASK_STOP_TOOL } from "../src/agent-tools-text.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents, setStrictAgentFiles } from "../src/custom-agents.js";
 import { ISOLATED_REMOVED } from "../src/invocation-config.js";
@@ -672,6 +672,43 @@ describe("nested roster / steer / stop tools", () => {
     expect(spawns).toHaveLength(0);
   });
 
+});
+
+describe("a fork's spawn pair (#267)", () => {
+  /** The set a forked child gets: its agent never set allowed_subagents, so the pair is a declaration. */
+  const forkTools = (carriesSpawnPair = true) =>
+    createNestedSubagentTools({
+      manager,
+      root: manager,
+      pi: {} as never,
+      parentAgentId: "parent-1",
+      depth: 1,
+      maxSubagentDepth: 2,
+      ...(carriesSpawnPair ? { carriesSpawnPair: true } : {}),
+      configCwd: cwd,
+    });
+
+  it("declares the parent's four tools although the agent never opted into nesting", () => {
+    expect(forkTools().map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+    // The definition is the root's own: the child's tool block is what the parent's cache prefix carries.
+    expect(forkTools()[0].description).toBe(getOrBuildAgentToolSpec().description);
+    // Negative control: without a fork the split is unchanged — the messaging pair only.
+    expect(forkTools(false).map((tool) => tool.name)).toEqual(["ListAgents", "SendMessage"]);
+  });
+
+  it("refuses the spawn call, naming allowed_subagents, and starts nothing", async () => {
+    const result = await forkTools()[0].execute(
+      "call-1",
+      { subagent_type: "scout", description: "d", prompt: "p" },
+      undefined,
+      undefined,
+      ctx() as never,
+    );
+
+    expect((result as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(result)).toContain("did not set `allowed_subagents`");
+    expect(spawns).toHaveLength(0);
+  });
 });
 
 describe("nested tool set shape", () => {
