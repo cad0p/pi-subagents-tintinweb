@@ -55,7 +55,7 @@ describe("child-session context", () => {
   it("a root activation from that timer registers the parent tools", async () => {
     const root = makePi();
     await fromTimerArmedDuringConstruction(() => subagentsExtension(root.pi));
-    expect([...root.tools.keys()]).toEqual(expect.arrayContaining(["Agent", "get_subagent_result", "SendMessage"]));
+    expect([...root.tools.keys()]).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage"]));
   });
 
   it("a child activation still skips the parent tools", async () => {

@@ -204,6 +204,7 @@ describe("strictAgentFiles gates extension activation", () => {
       // sampled by a fresh tool set — the advertised type list is fixed at build.
       const buildNested = () => createNestedSubagentTools({
         manager,
+        root: manager,
         pi: {} as never,
         parentAgentId: "parent-1",
         depth: 1,

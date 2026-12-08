@@ -111,17 +111,17 @@ describe("nested ownership metadata", () => {
     expect(entry().listAgents().some((r: { id: string }) => r.id === nestedId)).toBe(true);
   });
 
-  it("the parent-facing tools treat a nested record as absent", async () => {
+  it("addresses a nested record from the main session: the roster lists it and SendMessage reaches it", async () => {
+    // #302 D8 removed the "a nested child answers only its parent" wall. The registry's
+    // getRecord stays top-level for the owner-facing surfaces; addressing is whole-process.
     const parentId = entry().spawn({}, ctx(), "general-purpose", "go", { description: "parent" });
     const { id: nestedId } = stampedNested(parentId);
 
     const call = (name: string, params: Record<string, unknown>) =>
       root.tools.get(name).execute("tc", params, undefined, undefined, ctx());
-    expect(textOf(await call("get_subagent_result", { agent_id: nestedId }))).toContain("not found");
-    // SendMessage says why it cannot reach it: a nested child is addressed through its parent, and nothing was delivered.
-    const answer = textOf(await call("SendMessage", { to: nestedId, message: "x" }));
-    expect(answer).toContain("is a nested child");
-    expect(answer).toContain("Nothing was delivered");
+    expect(textOf(await call("ListAgents", {}))).toContain(nestedId);
+    // The record is running with no session yet, so the message is queued, not refused.
+    expect(textOf(await call("SendMessage", { to: nestedId, message: "x" }))).toContain("queued");
   });
 
   it("the RPC surface cannot spawn with forged metadata or stop a nested child", async () => {

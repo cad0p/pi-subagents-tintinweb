@@ -10,6 +10,7 @@
  * delivery (#306) can reuse it verbatim.
  */
 
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { safeTruncate, toSingleLine } from "./text-safety.js";
 
 /** Custom message type of a framed message between agents. */
@@ -26,6 +27,18 @@ const DISALLOWED_FROM_CHARS = /[^A-Za-z0-9_-]/gu;
 
 /** An opening or closing frame tag in a body, which must not form a tag of its own. */
 const FRAME_TAG = /<\/?cross-session-message/gi;
+
+/**
+ * Hand a subagent's message to the main session as a framed custom message. `triggerTurn` starts a turn in
+ * the main session; without it the message is queued and delivered at its next boundary. pi's `sendMessage`
+ * is `void` and reports a failed send only to its own error channel, so no outcome is observable here.
+ */
+export function sendToMain(pi: ExtensionAPI, from: string, text: string, triggerTurn: boolean): void {
+  pi.sendMessage(
+    { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text), display: true, details: { from } },
+    { triggerTurn, deliverAs: "steer" },
+  );
+}
 
 /**
  * Render one agent message: the sender in an attribute, the body untouched

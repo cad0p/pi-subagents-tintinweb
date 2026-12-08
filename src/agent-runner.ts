@@ -24,6 +24,9 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { shortAgentId } from "./agent-id.js";
+import { agentRef } from "./agent-name.js";
+import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getBuiltinToolSnippets, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
 import { buildParentContext, extractText } from "./context.js";
@@ -39,18 +42,6 @@ import { preloadSkills } from "./skill-loader.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
 import { createChildUIProxy, onChildDialogFlag } from "./ui/child-ui.js";
-
-/**
- * Tool names registered by THIS extension. Single source of truth so the
- * registration sites (index.ts) and the subagent exclusion list below can't
- * drift apart. These are our own tools, not pi built-ins, so they can't be
- * derived from pi — but they only need defining once.
- */
-export const SUBAGENT_TOOL_NAMES = {
-  AGENT: "Agent",
-  GET_RESULT: "get_subagent_result",
-  SEND_MESSAGE: "SendMessage",
-} as const;
 
 /** Names of tools registered by this extension that subagents must NOT inherit. */
 export const EXCLUDED_TOOL_NAMES: string[] = Object.values(SUBAGENT_TOOL_NAMES);
@@ -460,6 +451,12 @@ export interface RunOptions {
   parent?: ParentHandles;
   /** Manager-assigned id; routes this run's child dialogs, extension errors, and slot gate. */
   agentId?: string;
+  /**
+   * The child's pi session name, applied once the session exists and before
+   * `onSessionCreated`. A resume applies it only when the reopened file has no
+   * name of its own, so a user's `/name` in the child always wins.
+   */
+  sessionName?: string;
   /** Id of the agent that spawned this one; undefined for a top-level agent. A nested child holds a pool slot like any other run. */
   parentAgentId?: string;
   model?: Model<any>;
@@ -1123,7 +1120,7 @@ export async function createChildSession(
       if (definition.promptSnippet) snippets[name] = definition.promptSnippet;
     }
     // Injected nested tools are not extension tools, so their snippets have to
-    // be added here — otherwise the child is handed Agent/get_subagent_result
+    // be added here — otherwise the child is handed Agent/ListAgents/SendMessage
     // and told nothing about them.
     for (const definition of nestedTools) {
       if (definition.promptSnippet) snippets[definition.name] = definition.promptSnippet;
@@ -1371,8 +1368,16 @@ export async function resolveChildSettings(
 
   const env = await detectEnv(options.pi, effectiveCwd);
 
-  // Build prompt extras (memory, skill preloading)
-  const extras: PromptExtras = { worktree: options.worktree };
+  // Build prompt extras (memory, skill preloading). A nested child is told the address of the agent that started
+  // it; a top-level child is not, so its attribution sentence keeps naming the main session alone. The address
+  // comes from the run's real parent (parentAgentId, undefined for a top-level agent) — never from
+  // nestedRuntime.parentAgentId, which is this child's own id.
+  const parentId = options.parentAgentId;
+  const parentRecord = parentId === undefined ? undefined : options.nestedRuntime?.manager.getRecord(parentId);
+  const parentRef = parentId === undefined
+    ? undefined
+    : parentRecord ? agentRef(parentRecord) : shortAgentId(parentId);
+  const extras: PromptExtras = { worktree: options.worktree, ...(parentRef ? { parentRef } : {}) };
 
   const { extensions, excludeExtensions, skills } = config;
 
@@ -1443,9 +1448,15 @@ export async function resolveChildSettings(
   const nestedTools = agentConfig?.allowedSubagents && nestedRuntime
     ? createNestedSubagentTools({
         // Getters: a child reloaded by the new code keeps these closures, so the live root is read per call.
-        // A parent still held by a draining pool keeps its nested calls on that pool's manager.
+        // A spawn stays with the manager that owns this parent — a parent a draining activation still holds keeps
+        // its spawns in that pool, so its children go with it — while the roster, addressing and every delivery
+        // reach the live root, which lists the draining pools and forwards to them: a draining parent still sees
+        // and reaches the agents a reload created.
         get manager() {
           return routedManagerFor({ manager: nestedRuntime.manager, pi: options.pi }, nestedRuntime.parentAgentId);
+        },
+        get root() {
+          return routedRoot({ manager: nestedRuntime.manager, pi: options.pi }).manager;
         },
         get pi() {
           return routedRoot({ manager: nestedRuntime.manager, pi: options.pi }).pi;
@@ -1591,6 +1602,9 @@ export async function runAgent(
       );
   options.onChildSettings?.(settings);
   const session = await createChildSession(settings, sessionManager, options);
+  // Before the lifecycle and onSessionCreated: a hook that paints the child already reads the name, and the
+  // name is in memory from here (it reaches the file with the child's first prompt).
+  if (options.sessionName) session.setSessionName(options.sessionName);
 
   const lifecycle = attachSessionLifecycle(session);
   options.onSessionCreated?.(session, lifecycle);
@@ -1637,8 +1651,11 @@ export async function resumeAgent(
     maxTurns?: number;
     turnBudget?: TurnBudget;
     observer?: RunObserver;
+    /** Applied only when the reopened session has no name: the child's own or a user's `/name` is never overwritten. */
+    sessionName?: string;
   } = {},
 ): Promise<{ text: string; failure?: string }> {
+  if (options.sessionName && session.sessionName === undefined) session.setSessionName(options.sessionName);
   const result = await attachSessionLifecycle(session).prompt(prompt, {
     signal: options.signal,
     maxTurns: options.maxTurns,

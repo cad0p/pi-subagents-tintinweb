@@ -183,6 +183,7 @@ describe("nested resume — the transcript keeps streaming (#237)", () => {
   function nestedTools(parentAgentId: string) {
     return createNestedSubagentTools({
       manager: liveManager() as unknown as NestedAgentManager,
+      root: liveManager() as unknown as NestedAgentManager,
       pi: {} as never,
       parentAgentId,
       depth: 1,

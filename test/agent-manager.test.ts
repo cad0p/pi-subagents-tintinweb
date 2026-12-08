@@ -3,10 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerBackgroundWorkProvider } from "@cad0p/pi-background-work";
-import { type AgentSession, type ExtensionContext, type SessionEntry, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, type ExtensionAPI, type ExtensionContext, type SessionEntry, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager, NUDGE_HOLD_MS, setQuietMs } from "../src/agent-manager.js";
-import { consumeResult } from "../src/agent-result-tool.js";
 import { registerAgents } from "../src/agent-types.js";
 import { listSubagentWork } from "../src/background-work.js";
 import { toDto } from "../src/reload-handover.js";
@@ -1543,6 +1542,127 @@ describe("AgentManager — deliver()", () => {
     expect(record.result).toBe("again done");
   });
 
+  it("refuses a settled record's resume to a sender that does not own it, naming the owner", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    const record = manager.getRecord(id)!;
+    await record.promise;
+    vi.mocked(resumeAgent).mockClear();
+
+    expect(await manager.deliver(id, "more", { sender: { agentId: "parent-1" } })).toBe(false);
+    const refusal = manager.refusalOf(id) ?? "";
+    expect(refusal).toContain('only its owner, main');
+    expect(refusal).toContain('Send your instruction to "main" instead.');
+    expect(resumeAgent).not.toHaveBeenCalled();
+
+    // The human at a UI surface passes no sender and may always resume.
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    expect(await manager.deliver(id, "more", { sender: undefined })).toBe("resumed");
+    await manager.getRecord(id)?.promise;
+  });
+
+  it("refuses main the resume of a nested settled child, and lets its owner take it", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const parent = manager.spawn(mockPi, mockCtx, "X", "p", { description: "parent" });
+    const childId = manager.spawn(mockPi, mockCtx, "X", "p", { description: "child", parentAgentId: parent });
+    const child = manager.getRecord(childId)!;
+    await child.promise;
+    await manager.getRecord(parent)!.promise;
+    vi.mocked(resumeAgent).mockClear();
+
+    expect(await manager.deliver(childId, "more", { sender: "main" })).toBe(false);
+    expect(manager.refusalOf(childId)).toContain("only its owner, " + parent.slice(0, 8));
+
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "again" });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    expect(await manager.deliver(childId, "more", { sender: { agentId: parent } })).toBe("resumed");
+    await manager.getRecord(childId)?.promise;
+  });
+
+  it("does not gate a running target on who the sender is", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
+
+    expect(await manager.deliver(id, "go", { sender: { agentId: "another-agent" } })).toBe("delivered");
+    expect(session.prompt).toHaveBeenCalledWith("go", expect.objectContaining({ streamingBehavior: "steer" }));
+  });
+
+  it("reports a wildcard target that settled first instead of reopening it", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    await manager.getRecord(id)!.promise;
+    vi.mocked(resumeAgent).mockClear();
+
+    expect(await manager.deliver(id, "anyone", { allowResume: false, sender: "main" })).toBe(false);
+    expect(manager.refusalOf(id)).toBe("it finished before the message arrived.");
+    expect(resumeAgent).not.toHaveBeenCalled();
+  });
+
+  it("stamps the tool a run is executing, and clears it on the matching end or at a resume", async () => {
+    manager = new AgentManager();
+    let opts!: RunOptions;
+    vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, runOptions) => {
+      opts = runOptions;
+      hostChild(runOptions, liveSession());
+      return new Promise(() => {});
+    });
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    const record = manager.getRecord(id)!;
+
+    opts.onToolActivity?.({ type: "start", toolName: "grep" });
+    expect(record.currentTool).toBe("grep");
+    // A non-matching end is another tool's: the newest one is still running.
+    opts.onToolActivity?.({ type: "end", toolName: "read" });
+    expect(record.currentTool).toBe("grep");
+    opts.onToolActivity?.({ type: "end", toolName: "grep" });
+    expect(record.currentTool).toBeUndefined();
+    // A spawn-time diagnostic rides the same channel and is not a tool.
+    opts.onToolActivity?.({ type: "start", toolName: "scoped-models-error:x" });
+    expect(record.currentTool).toBeUndefined();
+
+    // Settle the run, then resume it: the wrapper of that run is the other place a tool is stamped.
+    settleRun(manager, id);
+    await record.promise;
+    record.currentTool = "bash";
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "again" });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    expect(await manager.deliver(id, "more")).toBe("resumed");
+    expect(record.currentTool).toBeUndefined();
+    const resumeOptions = vi.mocked(resumeAgent).mock.calls[0][2] as { onToolActivity?: (activity: { type: "start" | "end"; toolName: string }) => void };
+    resumeOptions.onToolActivity?.({ type: "start", toolName: "edit" });
+    expect(record.currentTool).toBe("edit");
+    resumeOptions.onToolActivity?.({ type: "end", toolName: "edit" });
+    expect(record.currentTool).toBeUndefined();
+    await record.promise;
+  });
+
+  it("asks for a turn on every message a subagent sends, so a second one still wakes an idle main", async () => {
+    manager = new AgentManager();
+    const sendMessage = vi.fn();
+    const pi = { sendMessage } as unknown as ExtensionAPI;
+
+    expect(manager.sendToMain(pi, "audit", "first")).toBe("Message handed to the main session.");
+    // Same sender, latest: no window may leave this one appended to an idle main without a turn.
+    expect(manager.sendToMain(pi, "audit", "second")).toBe("Message handed to the main session.");
+    expect(manager.sendToMain(pi, "recon", "third")).toBe("Message handed to the main session.");
+
+    expect(sendMessage).toHaveBeenCalledTimes(3);
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({
+      customType: "pi-subagents-message",
+      content: '<cross-session-message from="audit">\nfirst\n</cross-session-message>',
+      display: true,
+      details: { from: "audit" },
+    });
+    expect(sendMessage.mock.calls[0][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
+    expect(sendMessage.mock.calls[1][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
+    expect(sendMessage.mock.calls[2][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
+  });
+
   it("a resumed agent reads the frame first, then the paused note, then the interruption notice", async () => {
     manager = new AgentManager();
     resolvedRun();
@@ -2325,6 +2445,12 @@ describe("AgentManager — nested results batch per parent (#83)", () => {
   /** A settled nested child of `parentId`. */
   const nestedChild = (parentId: string) => ({ parentAgentId: parentId, resultDelivered: false, status: "completed" }) as unknown as AgentRecord;
 
+  /** The marks the RPC `consume` verb sets: the caller already showed the model this result. */
+  const consumed = (record: AgentRecord) => {
+    record.resultConsumed = true;
+    record.resultDelivered = true;
+  };
+
   /** A hosted parent, then fake timers so the window is driven by `vi.advanceTimersByTime`. */
   const parentWithSession = async () => {
     manager = new AgentManager();
@@ -2353,7 +2479,7 @@ describe("AgentManager — nested results batch per parent (#83)", () => {
     expect([first.resultDelivered, second.resultDelivered]).toEqual([true, true]);
     const third = nestedChild(id);
     manager.deliverNested(third, "third");
-    expect(consumeResult(third)).toBe(true);
+    consumed(third);
     vi.advanceTimersByTime(NUDGE_HOLD_MS * 2);
     expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
   });
@@ -2363,7 +2489,7 @@ describe("AgentManager — nested results batch per parent (#83)", () => {
     const child = nestedChild(id);
     manager.deliverNested(child, "child result");
     vi.advanceTimersByTime(50);
-    expect(consumeResult(child)).toBe(true);
+    consumed(child);
     vi.advanceTimersByTime(NUDGE_HOLD_MS);
     expect(session.sendCustomMessage).not.toHaveBeenCalled();
   });
@@ -2397,21 +2523,21 @@ describe("AgentManager — nested results batch per parent (#83)", () => {
     const second = nestedChild(id);
     manager.deliverNested(first, "first");
     manager.deliverNested(second, "second");
-    expect(consumeResult(second)).toBe(true);
+    consumed(second);
     vi.advanceTimersByTime(NUDGE_HOLD_MS);
     expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
     expect(session.sendCustomMessage).toHaveBeenCalledWith(expect.objectContaining({ content: "first" }), expect.anything());
   });
 
-  it("a result reads as reached the parent only while its sent batch is unobserved, and is not consumed", async () => {
+  it("a result is in flight only while its sent batch is unobserved, and that never consumes it", async () => {
     const { id, session } = await parentWithSession();
     const child = nestedChild(id);
     manager.deliverNested(child, "child result");
-    expect(manager.resultReachedParent(child)).toBe(false);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(false);
     vi.advanceTimersByTime(NUDGE_HOLD_MS);
-    expect(manager.resultReachedParent(child)).toBe(true);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(true);
     observeLastCustom(session);
-    expect(manager.resultReachedParent(child)).toBe(false);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(false);
     expect(child.resultConsumed).toBeUndefined();
   });
 
@@ -3619,7 +3745,7 @@ describe("AgentManager — PR119 r1 findings", () => {
     await flush();
     expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
     expect(manager.getRecord(id)?.settled).toBe(true);
-    expect(manager.resultReachedParent(child)).toBe(false);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(false);
     expect(manager.getRecord(id)?.result ?? "").toContain("c1");
   });
 
@@ -3644,11 +3770,11 @@ describe("AgentManager — PR119 r1 findings", () => {
     manager.deliverNested(child, "child result");
     vi.advanceTimersByTime(NUDGE_HOLD_MS);
     await flush();
-    expect(manager.resultReachedParent(child)).toBe(false);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(false);
     vi.advanceTimersByTime(NUDGE_HOLD_MS);
     expect(session.sendCustomMessage).toHaveBeenCalledTimes(2);
     expect(session.sendCustomMessage).toHaveBeenLastCalledWith(expect.objectContaining({ content: "child result" }), expect.anything());
-    expect(manager.resultReachedParent(child)).toBe(true);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(true);
   });
 
   it("a wake's observation does not make the listener after it miss the message_start", async () => {
@@ -3675,7 +3801,7 @@ describe("AgentManager — PR119 r1 findings", () => {
     expect(deliver).toHaveBeenCalledWith(id, "child result");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("refused nested result(s) c1"));
     expect(child.resultDelivered).toBe(false);
-    expect(manager.resultReachedParent(child)).toBe(false);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(false);
     deliver.mockRestore();
     warn.mockRestore();
   });
@@ -3701,7 +3827,7 @@ describe("AgentManager — PR119 r1 findings", () => {
     await flush();
     expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
     expect(manager.takeNestedPending()).toEqual([]);
-    expect(manager.resultReachedParent(child)).toBe(true);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(true);
   });
 
   it("a mixed held batch keeps the accepted wake until its last message is announced", async () => {
@@ -3718,7 +3844,7 @@ describe("AgentManager — PR119 r1 findings", () => {
     observeLastCustom(session);
     await flush();
     expect(manager.takeNestedPending()).toEqual([]);
-    expect(manager.resultReachedParent(child)).toBe(true);
+    expect(internals(manager).nestedInFlight.has(child)).toBe(true);
     // The last announcement does end it: the child is now the hand-over's to nudge.
     observeLastCustom(session, 0);
     await flush();

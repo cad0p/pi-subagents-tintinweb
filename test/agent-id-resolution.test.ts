@@ -4,9 +4,10 @@
  *
  * The ids a human and a model read are the 8-character prefixes the transcript
  * prints, so an exact-only lookup made the printed id unusable. The resolver
- * lives on the manager; each surface resolves, then applies its ownership check.
- * Exact ids keep their old meaning, an ambiguous prefix is refused with its
- * candidates named, and `getRecord` stays the exact identity lookup.
+ * lives on the manager; each surface resolves, then applies its own rule — steering
+ * is open, resuming stays with the owner. Exact ids keep their old meaning, an
+ * ambiguous prefix is refused with its candidates named, and `getRecord` stays
+ * the exact identity lookup.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,9 +19,9 @@ vi.mock("../src/agent-runner.js", async () => {
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { resolveAgentRecord } from "../src/agent-id.js";
+import { canResume } from "../src/agent-access.js";
+import { ambiguousAgentIdText, resolveAgentRecord } from "../src/agent-id.js";
 import { AgentManager } from "../src/agent-manager.js";
-import { agentAmbiguousResponse, ownedResolution } from "../src/agent-result-tool.js";
 import { runAgent, setDefaultMaxTurns } from "../src/agent-runner.js";
 import { type EventBus, registerRpcHandlers, type SpawnCapable } from "../src/cross-extension-rpc.js";
 import subagentsExtension from "../src/index.js";
@@ -84,13 +85,12 @@ describe("AgentManager.resolveRecord", () => {
     const resolved = manager.resolveRecord("065a8");
     expect(resolved && "ambiguous" in resolved ? resolved.ambiguous : []).toEqual([a, b]);
 
-    const response = agentAmbiguousResponse("065a8", [a, b]);
-    expect(response.isError).toBe(true);
-    expect(textOf(response)).toContain("065a8d25");
-    expect(textOf(response)).toContain("065a8e11");
-    expect(textOf(response)).toContain("scan deps");
-    expect(textOf(response)).toContain("run tests");
-    expect(textOf(response)).toContain("Use more characters");
+    const text = ambiguousAgentIdText("065a8", [a, b]);
+    expect(text).toContain("065a8d25");
+    expect(text).toContain("065a8e11");
+    expect(text).toContain("scan deps");
+    expect(text).toContain("run tests");
+    expect(text).toContain("Use more characters");
   });
 
   it("matches case-insensitively after trimming", () => {
@@ -104,22 +104,18 @@ describe("AgentManager.resolveRecord", () => {
   });
 });
 
-describe("ownership after resolution", () => {
-  it("does not reach another parent's child by prefix", () => {
+describe("resume ownership", () => {
+  it("lets only the owner resume a settled record", () => {
     const child = record(B_ID, { parentAgentId: "parent-2", description: "other child" });
-    const manager = managerWith([child]);
-
-    expect(ownedResolution(manager.resolveRecord(B_ID.slice(0, 8)), "parent-1")).toBeUndefined();
-    expect(ownedResolution(manager.resolveRecord(B_ID.slice(0, 8)), "parent-2")).toEqual({ record: child });
+    expect(canResume(child, { agentId: "parent-1" })).toBe(false);
+    expect(canResume(child, { agentId: "parent-2" })).toBe(true);
+    expect(canResume(child, "main")).toBe(false);
+    expect(canResume(record(A_ID), "main")).toBe(true);
   });
 
-  it("narrows an ambiguous prefix to the caller's own records before reporting it", () => {
-    const mine = record(A_ID, { parentAgentId: "parent-1", description: "mine" });
-    const theirs = record(B_ID, { parentAgentId: "parent-2", description: "theirs" });
-    const manager = managerWith([mine, theirs]);
-
-    expect(ownedResolution(manager.resolveRecord("065a8"), "parent-1")).toEqual({ record: mine });
-    expect(ownedResolution(manager.resolveRecord("065a8"), "parent-2")).toEqual({ record: theirs });
+  it("treats an absent sender as the human at a UI surface, who may always resume", () => {
+    expect(canResume(record(A_ID), undefined)).toBe(true);
+    expect(canResume(record(A_ID, { parentAgentId: "parent-2" }), undefined)).toBe(true);
   });
 });
 
@@ -145,9 +141,9 @@ function nestedManager(records: AgentRecord[]): NestedAgentManager {
     refusalOf: () => undefined,
     getRecord: (id: string) => records.find((candidate) => candidate.id === id),
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord(records, idOrPrefix),
-    resultReachedParent: () => false,
     isDraining: () => false,
     listAgents: () => records,
+    sendToMain: () => "Message handed to the main session.",
   };
 }
 
@@ -155,6 +151,7 @@ function nestedTool(records: AgentRecord[], parentAgentId: string, name: string)
   const manager = nestedManager(records);
   const tool = createNestedSubagentTools({
     manager,
+    root: manager,
     pi: {} as never,
     parentAgentId,
     depth: 1,
@@ -173,38 +170,6 @@ const nestedCtx = () => ({
   sessionManager: { getSessionId: () => "child-session" },
 });
 
-describe("nested get_subagent_result", () => {
-  const child = record(A_ID, { parentAgentId: "parent-1", description: "scan deps" });
-  const sibling = record(B_ID, { parentAgentId: "parent-2", description: "other parent's child" });
-
-  it("answers the report for an 8-character prefix owned by this parent", async () => {
-    const { tool } = nestedTool([child, sibling], "parent-1", "get_subagent_result");
-    const result = await tool.execute("tc", { agent_id: A_ID.slice(0, 8) }, undefined, undefined, nestedCtx() as never);
-
-    expect(result.isError).toBe(false);
-    expect(textOf(result)).toContain(A_ID);
-    expect(textOf(result)).toContain("scan deps");
-  });
-
-  it("refuses a prefix that only names another parent's child", async () => {
-    const { tool } = nestedTool([child, sibling], "parent-1", "get_subagent_result");
-    const result = await tool.execute("tc", { agent_id: B_ID.slice(0, 8) }, undefined, undefined, nestedCtx() as never);
-
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("not found");
-  });
-
-  it("refuses a prefix that matches two of this parent's children", async () => {
-    const twin = record(B_ID, { parentAgentId: "parent-1", description: "run tests" });
-    const { tool } = nestedTool([child, twin], "parent-1", "get_subagent_result");
-    const result = await tool.execute("tc", { agent_id: "065a8" }, undefined, undefined, nestedCtx() as never);
-
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("065a8d25");
-    expect(textOf(result)).toContain("065a8e11");
-  });
-});
-
 describe("nested SendMessage", () => {
   const child = record(A_ID, { parentAgentId: "parent-1", description: "scan deps" });
   const sibling = record(B_ID, { parentAgentId: "parent-2", description: "other parent's child" });
@@ -215,7 +180,7 @@ describe("nested SendMessage", () => {
 
     expect(result.isError).toBe(false);
     // No usage callback: the manager reads its own records' sessions and folds each delta itself.
-    expect(manager.deliver).toHaveBeenCalledWith(A_ID, "go on", { from: "parent-1" });
+    expect(manager.deliver).toHaveBeenCalledWith(A_ID, "go on", { from: "parent-1", sender: { agentId: "parent-1" } });
   });
 });
 
@@ -301,25 +266,6 @@ describe("main tools", () => {
     rmSync(agentDir, { recursive: true, force: true });
   });
 
-  it("resolves the 8-character id the transcript prints", async () => {
-    const spawned = await tools.get("Agent")!.execute(
-      "spawn-tc",
-      { prompt: "go", description: "scan deps", subagent_type: "general-purpose" },
-      undefined, undefined, spawnCtx(cwd),
-    );
-    const id = agentIdOf(spawned);
-
-    const result = await tools.get("get_subagent_result")!.execute(
-      "pull-tc",
-      { agent_id: id.slice(0, 8) },
-      undefined, undefined, spawnCtx(cwd),
-    );
-
-    expect(result.isError).toBe(false);
-    expect(textOf(result)).toContain(id);
-    expect(textOf(result)).toContain("scan deps");
-  });
-
   it("delivers to the agent a prefix names, not to the prefix", async () => {
     const spawned = await tools.get("Agent")!.execute(
       "spawn-tc",
@@ -347,34 +293,6 @@ describe("main tools", () => {
     if (!impl) throw new Error("the extension published no impl route");
     return impl.root().manager;
   }
-
-  it("names the hand-over, not a cleanup, when a prefix is still being adopted", async () => {
-    rootManager().beginAdoption(A_ID);
-
-    const result = await tools.get("get_subagent_result")!.execute(
-      "pull-tc",
-      { agent_id: A_ID.slice(0, 8) },
-      undefined, undefined, spawnCtx(cwd),
-    );
-
-    expect((result as { isError?: boolean }).isError).toBeFalsy();
-    expect(textOf(result)).toContain("handing over after a reload");
-    expect(textOf(result)).toContain(A_ID);
-  });
-
-  it("says two agents are handing over when the prefix matches both, never that one was evicted", async () => {
-    const manager = rootManager();
-    manager.beginAdoption(A_ID);
-    manager.beginAdoption(B_ID);
-
-    const result = await tools.get("get_subagent_result")!.execute(
-      "pull-tc",
-      { agent_id: "065a8" },
-      undefined, undefined, spawnCtx(cwd),
-    );
-
-    expect(textOf(result)).toBe("2 agents are handing over after a reload; retry in a moment.");
-  });
 
   it("refuses a SendMessage prefix that names two hand-overs, naming both", async () => {
     const manager = rootManager();

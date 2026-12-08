@@ -707,7 +707,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
  * Extract the text of every `Agent` tool result in a session's history. The row
  * is always the background envelope (`started`/`resumed` in background); child
  * output arrives later through the held completion notification or
- * `get_subagent_result`.
+ * `ListAgents`.
  */
 export function agentToolResults(session: AgentSession): string[] {
   const out: string[] = [];
@@ -725,7 +725,7 @@ export function agentToolResults(session: AgentSession): string[] {
 /**
  * All text across the whole conversation — assistant turns, user/nudge messages,
  * and every tool result. Use this to assert a child's output *materialized
- * somewhere* (a `get_subagent_result` result, a held completion notification),
+ * somewhere* (a `ListAgents` roster line, a held completion notification),
  * rather than only in the parent's final message which may summarize it.
  */
 export function conversationText(session: AgentSession): string {

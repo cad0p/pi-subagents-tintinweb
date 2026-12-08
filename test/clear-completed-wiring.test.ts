@@ -1,16 +1,13 @@
 /**
  * clear-completed-wiring.test.ts — reproduces issue #108 end-to-end through the
- * REAL session lifecycle handlers + the REAL get_subagent_result tool.
+ * REAL session lifecycle handlers.
  *
  * Bug: a background agent that has COMPLETED but whose result the LLM hasn't read
  * yet (resultConsumed=false) was wiped by clearCompleted() on session_start /
- * session_before_switch, so the next get_subagent_result returned "Agent not
- * found". The fix makes both handlers call clearCompleted(true), preserving
- * unread records (the 10-minute timer evicts them later).
- *
- * These tests exercise the wiring, not the manager method in isolation: spawn a
- * real background agent, let it complete, fire the real session event, then read
- * it back through the real tool — the exact path the reporter hit.
+ * session_before_switch, so the next read found nothing. The fix makes both
+ * handlers call clearCompleted(true), preserving unread records (the 10-minute
+ * timer evicts them later). Since #302 the read surfaces are the roster and the
+ * RPC `consume` verb, so the record itself is what these tests inspect.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +22,8 @@ vi.mock("../src/agent-runner.js", async () => {
 import { setQuietMs } from "../src/agent-manager.js";
 import { runAgent } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
-import { settledRecord, textOf } from "./helpers/subagents-harness.js";
+import type { AgentRecord } from "../src/types.js";
+import { MANAGER_KEY, settledRecord, textOf } from "./helpers/subagents-harness.js";
 
 setQuietMs(20);
 
@@ -64,8 +62,14 @@ function ctx() {
 }
 
 
+/** The manager registry this activation published. */
+function recordOf(id: string): AgentRecord | undefined {
+  const manager = (globalThis as Record<symbol, { getRecord(id: string): AgentRecord | undefined } | undefined>)[MANAGER_KEY];
+  return manager?.getRecord(id);
+}
+
 // Spawn a real background agent and drive it to status "completed" with
-// resultConsumed=false (only get_subagent_result sets that flag for background).
+// resultConsumed=false (only a read surface sets that flag for background).
 async function spawnCompletedBackgroundAgent(tools: Map<string, any>): Promise<string> {
   vi.mocked(runAgent).mockResolvedValue({
     responseText: "THE-RESULT-PAYLOAD",
@@ -127,10 +131,10 @@ describe("issue #108: unread completed background agents survive session events"
     // The exact #108 trigger: a session switch fires before the LLM read the result.
     await lifecycle.get("session_before_switch")?.();
 
-    const res = await tools.get("get_subagent_result").execute("tc-read", { agent_id: id }, undefined, undefined, ctx());
-    const out = textOf(res);
-    expect(out).not.toContain("Agent not found");
-    expect(out).toContain("THE-RESULT-PAYLOAD");
+    const record = recordOf(id);
+    expect(record, "an unread settled record survives a session switch").toBeDefined();
+    expect(record?.result).toContain("THE-RESULT-PAYLOAD");
+    expect(textOf(await tools.get("ListAgents").execute("tc-read", {}, undefined, undefined, ctx()))).toContain("THE-RESULT-PAYLOAD");
 
     await lifecycle.get("session_shutdown")?.({}, ctx());
   });
@@ -142,28 +146,27 @@ describe("issue #108: unread completed background agents survive session events"
 
     await lifecycle.get("session_start")?.({}, ctx());
 
-    const res = await tools.get("get_subagent_result").execute("tc-read", { agent_id: id }, undefined, undefined, ctx());
-    const out = textOf(res);
-    expect(out).not.toContain("Agent not found");
-    expect(out).toContain("THE-RESULT-PAYLOAD");
+    expect(recordOf(id), "an unread settled record survives a resume").toBeDefined();
+    expect(textOf(await tools.get("ListAgents").execute("tc-read", {}, undefined, undefined, ctx()))).toContain("THE-RESULT-PAYLOAD");
 
     await lifecycle.get("session_shutdown")?.({}, ctx());
   });
 
-  it("once read, a session switch DOES evict it — the fix stays surgical, no leak", async () => {
-    const { pi, tools, lifecycle } = makePi();
+  it("once consumed, a session switch DOES evict it — the fix stays surgical, no leak", async () => {
+    const { pi, tools, lifecycle, events } = makePi();
     subagentsExtension(pi);
     const id = await spawnCompletedBackgroundAgent(tools);
 
-    // LLM reads the result → resultConsumed=true.
-    const first = await tools.get("get_subagent_result").execute("tc-read1", { agent_id: id }, undefined, undefined, ctx());
-    expect(textOf(first)).toContain("THE-RESULT-PAYLOAD");
+    // A caller that already showed the model the result marks it read over the RPC verb.
+    await lifecycle.get("session_start")?.({}, ctx());
+    await events.get("subagents:rpc:consume")?.({ requestId: "c1", agentId: id });
+    expect(recordOf(id)?.resultConsumed).toBe(true);
 
     // Now a session switch SHOULD clean it up (consumed records are not preserved).
     await lifecycle.get("session_before_switch")?.();
 
-    const second = await tools.get("get_subagent_result").execute("tc-read2", { agent_id: id }, undefined, undefined, ctx());
-    expect(textOf(second)).toContain("Agent not found");
+    expect(recordOf(id), "a consumed settled record is evicted").toBeUndefined();
+    expect(textOf(await tools.get("ListAgents").execute("tc-read2", {}, undefined, undefined, ctx()))).not.toContain(id);
 
     await lifecycle.get("session_shutdown")?.({}, ctx());
   });

@@ -113,12 +113,18 @@ export type QueuedInput = { text: string; from?: string };
 
 export interface AgentRecord {
   id: string;
+  /** Readable address given at spawn (1-64 of `[A-Za-z0-9_-]`, unique case-insensitively). Absent on an unnamed
+   *  record and on one recovered from a ledger entry that predates names. */
+  name?: string;
   type: SubagentType;
   description: string;
   /** `interrupted`: a run cut short by a crash or a quit and rebuilt from the ledger. A final, resumable status that behaves like `stopped`. */
   status: "queued" | "running" | "completed" | "steered" | "aborted" | "stopped" | "error" | "interrupted";
   result?: string;
   error?: string;
+  /** The tool the run is executing right now, for `ListAgents`. Stamped by the manager's activity
+   *  wrappers; cleared when the tool ends and wherever the run-local turn count resets. */
+  currentTool?: string;
   toolUses: number;
   startedAt: number;
   completedAt?: number;
@@ -168,12 +174,13 @@ export interface AgentRecord {
   /** Whether a completion was already announced for this run. A hand-over carries it so the adopting
    *  activation does not announce a run the old activation reported; a resume clears it for its new run. */
   notified?: boolean;
-  /** Set when result was already consumed via get_subagent_result — suppresses completion notification. */
+  /** Set when the result was already shown to its consumer (the RPC `consume` verb) — suppresses the
+   *  completion notification. */
   resultConsumed?: boolean;
   /** Set once the run's result reached its consumer or can no longer reach one: the completion nudge was
-   *  sent (a throwing send counts, so a retry cannot duplicate it), the parent pulled it with
-   *  `get_subagent_result`, or the owning parent settled and aborted this child. Set by `index.ts`
-   *  (nudge/pull) and `agent-manager.ts` (parent settle). Read by the pi-background-work provider, which
+   *  sent (a throwing send counts, so a retry cannot duplicate it), an RPC caller marked it consumed, or the
+   *  owning parent settled and aborted this child. Set by `index.ts` (nudge/consume) and
+   *  `agent-manager.ts` (parent settle). Read by the pi-background-work provider, which
    *  lists a record until this is true. A resume clears it for the new run. */
   resultDelivered?: boolean;
   /** Set when the owning parent refused this child's nested result after NESTED_SEND_ATTEMPTS sends. The child stays pullable,
@@ -263,23 +270,23 @@ export interface AgentRecord {
    *  carries no turn), so it describes the current run; the record's `toolUses`
    *  stays cumulative across resumes. A second source exists in the `Agent`
    *  tool's execute closure (the closure-local `AgentActivity.turnCount` used
-   *  for the live FleetView row), which is unreachable from `get_subagent_result`'s
-   *  separate execute — hence the record needs its own field.
-   *  `get_subagent_result` surfaces it in its running header;
-   *  the `checkpoint` tool reads it as the turn label. */
+   *  for the live FleetView row), which is unreachable from a surface that reads
+   *  the record — hence the record needs its own field. `ListAgents` reads it
+   *  through the roster line's status and the `checkpoint` tool reads it as the
+   *  turn label. */
   turnCount?: number;
   /** Latest checkpoint written by the subagent's `checkpoint` tool call.
    *  Undefined until the subagent calls the tool. The full history lives in
-   *  the `.checkpoints.md` file; this field holds only the latest for inline
-   *  display in `get_subagent_result`. */
+   *  the `.checkpoints.md` file; this field holds only the latest, which
+   *  `ListAgents` falls back to for a run that reported nothing else. */
   lastCheckpoint?: {
     turn: number;
     summary: string;
   };
   /** Whether at least one `.checkpoints.md` write succeeded for this agent.
    *  Latching-true: set to true on the first successful write and never reset
-   *  to false. `get_subagent_result` only surfaces the `Checkpoint history:`
-   *  path when this is true — a failed first write leaves `lastCheckpoint` set
+   *  to false. Nothing surfaces the `Checkpoint history:` path from this flag
+   *  any more; a failed first write leaves `lastCheckpoint` set
    *  (the in-memory display is still useful) but must not advertise a file
    *  that doesn't exist. A later failure after earlier successes returns the
    *  soft warning but leaves the flag true so the parent can still read the
@@ -317,10 +324,10 @@ export interface AgentRecord {
   rootCwd?: string;
   /** Effective max turns applied to the agent's run — caller-supplied value,
    *  then the agent-config value, then the settings default
-   *  (`getDefaultMaxTurns()`), then normalized. Captured at spawn so
-   *  `renderRunning` and the `checkpoint` tool read the same value the
-   *  FleetView row displays (the activity tracker is closure-local and
-   *  unreachable from `get_subagent_result`). Resolved in `manager.spawn`
+   *  (`getDefaultMaxTurns()`), then normalized. Captured at spawn so the
+   *  `checkpoint` tool reads the same value the FleetView row displays (the
+   *  activity tracker is closure-local and unreachable from a surface that reads
+   *  the record). Resolved in `manager.spawn`
    *  so every spawn path (Agent tool, scheduler, RPC) agrees on the value. */
   effectiveMaxTurns?: number;
 }

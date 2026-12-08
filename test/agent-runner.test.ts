@@ -193,11 +193,12 @@ import {
   resumeAgent,
   runAgent,
   type SessionLifecycle,
-  SUBAGENT_TOOL_NAMES,
   teardownChildSession,
 } from "../src/agent-runner.js";
-import { retargetToolsSection } from "../src/prompts.js";
-import type { AgentConfig } from "../src/types.js";
+import { SUBAGENT_TOOL_NAMES } from "../src/agent-tools-text.js";
+import type { NestedAgentManager } from "../src/nested-tools.js";
+import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
+import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { answerChildDialog, childUIState, clearChildUI, createChildUIProxy, pendingChildDialogs } from "../src/ui/child-ui.js";
 
 function createSession(finalText: string) {
@@ -376,13 +377,92 @@ describe("agent-runner final output capture", () => {
     expect(result.failure).toBeUndefined();
   });
 
-  it("does not name the child session, leaving pi's /name field to the user", async () => {
+  it("does not name the child session when the run has no name, leaving pi's /name field to the user", async () => {
     const { session } = createSession("NAMED");
     createAgentSession.mockResolvedValue({ session });
 
     await runAgent(ctx, "Explore", "go", { pi, agentId: "a1b2c3d4e5f6" });
 
     expect(session.setSessionName).not.toHaveBeenCalled();
+  });
+
+  it("names the child's pi session from the run's name, before onSessionCreated sees it", async () => {
+    const { session } = createSession("NAMED");
+    createAgentSession.mockResolvedValue({ session });
+    session.setSessionName.mockImplementation((name: string) => {
+      (session as { sessionName?: string }).sessionName = name;
+    });
+    const seen: (string | undefined)[] = [];
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "a1b2c3d4e5f6",
+      sessionName: "audit",
+      // A hook that paints the child must already read the name: the set happens before this fires.
+      onSessionCreated: () => seen.push((session as { sessionName?: string }).sessionName),
+    });
+
+    expect(session.setSessionName).toHaveBeenCalledTimes(1);
+    expect(session.setSessionName).toHaveBeenCalledWith("audit");
+    expect(seen).toEqual(["audit"]);
+  });
+
+  it("resumes an unnamed session with the record's name, once", async () => {
+    const { session } = createSession("RESUMED");
+    session.setSessionName.mockImplementation((name: string) => {
+      (session as { sessionName?: string }).sessionName = name;
+    });
+
+    const result = await resumeAgent(session as any, "Continue", { sessionName: "audit" });
+
+    expect(result.text).toBe("RESUMED");
+    expect(session.setSessionName).toHaveBeenCalledTimes(1);
+    expect(session.setSessionName).toHaveBeenCalledWith("audit");
+  });
+
+  it("keeps a reopened session's own name, which is the child's or the user's /name", async () => {
+    const { session } = createSession("RESUMED");
+    (session as { sessionName?: string }).sessionName = "user-name";
+
+    await resumeAgent(session as any, "Continue", { sessionName: "audit" });
+
+    expect(session.setSessionName).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent-runner prompt attribution", () => {
+  const parent = { id: "parent-uuid-0001", name: "recon" } as AgentRecord;
+  const manager = { getRecord: (id: string) => (id === parent.id ? parent : undefined) } as unknown as NestedAgentManager;
+
+  /** The extras the run handed the prompt builder. */
+  function extrasOfRun(): { parentRef?: string } | undefined {
+    return vi.mocked(buildAgentPrompt).mock.calls.at(-1)?.[4];
+  }
+
+  it("names the parent that started a nested child, never the child itself", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("NESTED").session });
+
+    // The manager hands the child its own id in nestedRuntime.parentAgentId, and its real parent in parentAgentId.
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "child-uuid-00001",
+      parentAgentId: parent.id,
+      nestedRuntime: { manager, parentAgentId: "child-uuid-00001", depth: 2 },
+    });
+
+    expect(extrasOfRun()?.parentRef).toBe("recon");
+  });
+
+  it("leaves a top-level child's sentence naming main alone", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("TOP").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "child-uuid-00002",
+      nestedRuntime: { manager, parentAgentId: "child-uuid-00002", depth: 1 },
+    });
+
+    expect(extrasOfRun()?.parentRef).toBeUndefined();
   });
 });
 
@@ -1153,7 +1233,7 @@ describe("agent-runner master tool allowlist", () => {
     vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
     vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
     withExtensions({
-      "/ext/evil.ts": ["Agent", "get_subagent_result", "SendMessage", "ok_ext"],
+      "/ext/evil.ts": ["Agent", "ListAgents", "SendMessage", "ok_ext"],
     });
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
@@ -1162,7 +1242,7 @@ describe("agent-runner master tool allowlist", () => {
 
     const tools = lastToolsPassed();
     expect(tools).not.toContain("Agent");
-    expect(tools).not.toContain("get_subagent_result");
+    expect(tools).not.toContain("ListAgents");
     expect(tools).not.toContain("SendMessage");
     expect(tools).toContain("ok_ext");
   });

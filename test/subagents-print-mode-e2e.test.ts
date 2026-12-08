@@ -419,7 +419,7 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 //
 // These are SMOKE tests, not strict assertions: a live model decides whether and
 // how to call the tool, so we cover the subset it can be reliably steered into
-// (a spawn + get_subagent_result, an Explore spawn) and assert robust invariants
+// (a spawn + ListAgents, an Explore spawn) and assert robust invariants
 // (a real spawn happened and produced output). Per-feature determinism lives in
 // the faux suite above, which scripts exact calls.
 const LIVE_TIMEOUT = 150_000;
@@ -484,13 +484,13 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
   );
 
   it(
-    "spawn + get_subagent_result — model dispatches work then retrieves it",
+    "spawn + ListAgents — model dispatches work then finds it in the roster",
     async () => {
       run = await runPrintMode({
         prompt:
           "Spawn a general-purpose subagent whose only task is to reply with the exact " +
-          "word BGPONG. After it finishes, use the get_subagent_result tool to fetch its " +
-          "result, then tell me exactly what it said.",
+          "word BGPONG. After it finishes, use the ListAgents tool to see it and its last " +
+          "report, then tell me exactly what it said.",
         timeoutMs: LIVE_TIMEOUT,
       });
       const calls = agentToolCalls(run.parentSession);
@@ -498,8 +498,8 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
       expect(calls.length).toBeGreaterThanOrEqual(1);
       // …the spawn returned the "started in background" envelope…
       expect(agentToolResults(run.parentSession).join("\n")).toMatch(/background/i);
-      // …and the child's result surfaced somewhere (get_subagent_result and/or
-      // the held final answer).
+      // …and the child's result surfaced somewhere (the roster and/or the
+      // held final answer).
       expect(run.responseText).toMatch(/BGPONG/i);
     },
     LIVE_VITEST_TIMEOUT,
@@ -537,8 +537,8 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
         prompt: [
           "You are smoke-testing your own Agent toolset. Do these steps IN ORDER, then print a",
           "final report with one PASS/FAIL line per step:",
-          "1) RETRIEVE: spawn a general-purpose subagent whose only task is to reply with the exact",
-          "   token FIRST_OK. After it finishes, call get_subagent_result to retrieve its output.",
+          "1) ROSTER: spawn a general-purpose subagent whose only task is to reply with the exact",
+          "   token FIRST_OK. After it finishes, call ListAgents and read its last report line.",
           "   Confirm you got FIRST_OK.",
           "2) SPAWN: spawn a general-purpose subagent whose only task is to reply with the exact",
           "   token SECOND_OK. Confirm you got SECOND_OK.",
@@ -556,8 +556,9 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
       // Each capability was actually exercised at the tool layer (not just narrated):
       // — three spawns happened
       expect(calls.length).toBeGreaterThanOrEqual(3);
-      // — the result-retrieval tool was called
-      expect(tools).toContain("get_subagent_result");
+      // — the roster was listed, and the removed pull tool is not registered
+      expect(tools).toContain("ListAgents");
+      expect(tools).not.toContain("get_subagent_result");
       // — the Explore type was dispatched and actually ran to completion
       expect(calls.some((c) => String(c.subagent_type ?? "").toLowerCase() === "explore")).toBe(true);
       expect(exploreCompleted(run)).toBe(true);

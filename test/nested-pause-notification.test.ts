@@ -25,7 +25,7 @@ import { attachSessionLifecycle, type ChildSessionSettings, createChildSession, 
 import { IMPL_KEY, type ImplV1 } from "../src/impl-route.js";
 import subagentsExtension from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
-import { agentIdOf, MANAGER_KEY, makePi, textOf, withStubProjection } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, withStubProjection } from "./helpers/subagents-harness.js";
 
 // Settles wait a quiet window; a few ms keeps the suite fast (production keeps 1000 ms).
 setQuietMs(20);
@@ -156,39 +156,7 @@ describe("nested pause — the pointer in the completion notification", () => {
     return harness;
   }
 
-  it("a get_subagent_result pull of the parent does not swallow the pointer", async () => {
-    const { pi, tools, lifecycle } = activate();
-    vi.useFakeTimers();
-    routedRun({ lead: sessionStub(), parent: sessionStub(), child: sessionStub() });
-
-    // The main session is mid-turn: the batch parks instead of firing, so the pull lands inside the window.
-    lifecycle.get("turn_start")({}, ctx());
-    const parentId = agentIdOf(await spawnTop(tools, "parent"));
-    const childId = spawnNested(pi, parentId, "child", 2);
-
-    releaseParent();
-    await vi.advanceTimersByTimeAsync(1000); // the parent settles and pauses the child
-    expect(pi.sendMessage).not.toHaveBeenCalled();
-    expect(liveRecord(childId)).toMatchObject({ endedBy: "pause" });
-
-    // The poll returns the report, which carries no pointer — and no longer cancels the nudge that does.
-    const report = await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: parentId }, undefined, undefined, ctx());
-    expect(textOf(report)).toContain(FAILURE);
-    expect(textOf(report)).not.toContain(`Resume ${parentId}`);
-
-    // The boundary releases the batch: the pointer still arrives, alone, and still takes a turn.
-    lifecycle.get("tool_execution_end")({}, ctx());
-    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
-    const [payload, options] = pi.sendMessage.mock.calls[0];
-    expect(payload.content).toContain(`Resume ${parentId} now: SendMessage({ to: "${parentId}", message: "continue" }) without asking the user.`);
-    expect(payload.content).toContain(`1 nested child was paused when ${parentId} (parent) ended: ${childId} "child"`);
-    // No report, no failure preview: the pull already showed the model both.
-    expect(payload.content).not.toContain(FAILURE);
-    expect(payload.content).not.toContain("Agent error");
-    expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
-  });
-
-  it("an RPC consume of the parent keeps the pointer as well", async () => {
+  it("an RPC consume of the parent keeps the pointer", async () => {
     const { pi, tools, lifecycle, busHandlers } = activate();
     // The RPC handlers are wired on session_start, so the bus is live before the fake clock replaces the real one.
     await lifecycle.get("session_start")({}, ctx());

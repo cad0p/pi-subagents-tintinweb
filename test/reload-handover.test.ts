@@ -15,11 +15,13 @@ import type { NestedAgentManager } from "../src/nested-tools.js";
 import {
   type AgentDto,
   type DrainingPool,
+  failedSpecDto,
   fromDto,
   HANDOVER_KEY,
   type HandoverEvent,
   type HandoverItem,
   publishHandovers,
+  type QueuedSpec,
   ReloadHandover,
   slotHoldersOf,
   takeHandovers,
@@ -884,5 +886,32 @@ describe("AgentManager hand-over", () => {
     const booked = { input: oldPool.input + newPool.input, output: oldPool.output + newPool.output };
     expect(booked).toEqual({ input: 300, output: 150 });
     expect(second.getRecord(id)!.lifetimeUsage).toMatchObject({ input: 300, output: 150 });
+  });
+});
+
+describe("failedSpecDto keeps a name only while it is free", () => {
+  const spec = (name: string): QueuedSpec => ({
+    id: "spec-1",
+    type: "Explore",
+    prompt: "audit the docs",
+    options: { description: "queued audit", name },
+  });
+
+  it("keeps the name the spec was queued with", () => {
+    const dto = failedSpecDto(spec("audit"), new Error("its cwd is gone"), []);
+    expect(dto.name).toBe("audit");
+    expect(dto.error).toBe("its cwd is gone");
+  });
+
+  it("drops a name another record took, and says so in the error", () => {
+    const holder = { id: "holder-1", name: "audit" } as AgentRecord;
+    const dto = failedSpecDto(spec("audit"), new Error("its cwd is gone"), [holder]);
+    expect(dto.name).toBeUndefined();
+    expect(dto.error).toBe('its cwd is gone (name "audit" was taken by another agent; this run has no name)');
+  });
+
+  it("does not read the spec's own record as a holder", () => {
+    const own = { id: "spec-1", name: "audit" } as AgentRecord;
+    expect(failedSpecDto(spec("audit"), new Error("boom"), [own]).name).toBe("audit");
   });
 });

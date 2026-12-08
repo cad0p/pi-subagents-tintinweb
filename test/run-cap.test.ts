@@ -9,7 +9,6 @@ import { attachSessionLifecycle, type ChildSessionSettings, createChildSession, 
 import { formatTaskNotification } from "../src/index.js";
 import { createNestedSubagentTools } from "../src/nested-tools.js";
 import type { HandoverEvent } from "../src/reload-handover.js";
-import { renderAgentReport } from "../src/result-report.js";
 import type { AgentRecord } from "../src/types.js";
 import { answerChildDialog, createChildUIProxy, onChildDialogFlag } from "../src/ui/child-ui.js";
 
@@ -796,7 +795,7 @@ describe("run cap", () => {
     child.end("report");
     await settle();
     expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 }).split("\n")[0]).toContain("Agent wrapped up for the time limit: work** (wrapped up for the 2 min time limit; resume with SendMessage to continue)");
-    expect(renderAgentReport(record)).toContain("(wrapped up for the 2 min time limit; resume with SendMessage to continue)");
+    expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 })).toContain("(wrapped up for the 2 min time limit; resume with SendMessage to continue)");
   });
   it("a wrap-up whose report turn fails reads errored while wrapping up, in the notification header and the result note", async () => {
     pending = [bgItem];
@@ -813,7 +812,7 @@ describe("run cap", () => {
     await settle();
     expect(record).toMatchObject({ status: "error", limitReason: "time", timeLimit: "wrapped" });
     expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 }).split("\n")[0]).toContain("Agent errored while wrapping up for the time limit: work** — provider down (errored while wrapping up for the 2 min time limit; the report was not written; resume with SendMessage to continue)");
-    expect(renderAgentReport(record)).toContain("(errored while wrapping up for the 2 min time limit; the report was not written; resume with SendMessage to continue)");
+    expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 })).toContain("(errored while wrapping up for the 2 min time limit; the report was not written; resume with SendMessage to continue)");
   });
   it("a run that fails and then hits the cap is a hard stop: it reads stopped at the time limit, not errored while wrapping up", async () => {
     pending = [bgItem];
@@ -827,7 +826,7 @@ describe("run cap", () => {
     await settle();
     expect(record).toMatchObject({ status: "error", limitReason: "time", timeLimit: "stopped" });
     expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 }).split("\n")[0]).toContain("Agent stopped at the time limit: work** — provider down (stopped at the 2 min time limit; resume with SendMessage to continue)");
-    expect(renderAgentReport(record)).toContain("(stopped at the 2 min time limit; resume with SendMessage to continue)");
+    expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 })).toContain("(stopped at the 2 min time limit; resume with SendMessage to continue)");
   });
   it("a hard stop reads stopped at the time limit, in the notification header and the result note", async () => {
     const child = fakeChild();
@@ -838,7 +837,7 @@ describe("run cap", () => {
     await settle();
     expect(child.sendCustomMessage).not.toHaveBeenCalled();
     expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 }).split("\n")[0]).toContain("Agent stopped at the time limit: work** (stopped at the 2 min time limit; resume with SendMessage to continue)");
-    expect(renderAgentReport(record)).toContain("(stopped at the 2 min time limit; resume with SendMessage to continue)");
+    expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 })).toContain("(stopped at the 2 min time limit; resume with SendMessage to continue)");
   });
   it("the debug channel reports the observed heads-up and the wrapped settle, in that order", async () => {
     pending = [bgItem];
@@ -1032,7 +1031,7 @@ describe("run cap", () => {
     const notification = formatTaskNotification(record, { failurePreviewMaxChars: 65536 });
     expect(notification).toContain("STOPPED BY THE USER");
     expect(notification).not.toContain("time limit");
-    expect(renderAgentReport(record)).toContain("STOPPED BY THE USER");
+    expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 })).toContain("STOPPED BY THE USER");
   });
 
   it("a cap that fires after abort, before the run was ever observed, still settles the record", async () => {
@@ -1248,6 +1247,7 @@ describe("run cap", () => {
     vi.mocked(resumeAgent).mockImplementationOnce(async () => ({ text: "DONE" }) as never);
     const send = createNestedSubagentTools({
       manager,
+      root: manager,
       pi,
       parentAgentId: parent.id,
       depth: 1,

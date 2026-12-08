@@ -59,13 +59,14 @@ export interface SpawnCapable {
   ): AgentResolution<Pick<AgentRecord, "id" | "type" | "description" | "parentAgentId">> | undefined;
   /**
    * Mark a settled agent's result as read by the caller, suppressing the
-   * completion notification — what `get_subagent_result` does when it returns
-   * one. False when there is no such agent, or it has not settled yet.
+   * completion notification — the caller already showed the model that result.
+   * False when there is no such agent, or it has not settled yet.
    */
   consumeResult(id: string): boolean;
   /**
-   * Deliver a message to an agent's conversation — what `SendMessage` does; a
-   * finished agent is resumed. False when the agent is unknown or cannot take input.
+   * Deliver a message to an agent's conversation, as main's `SendMessage` would: any running
+   * agent takes it, a finished one is resumed if main owns it. False when the agent is unknown
+   * or cannot take input.
    */
   steer(id: string, message: string, options?: DeliverOptions): Promise<DeliverOutcome>;
 }
@@ -165,12 +166,17 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
     },
   );
 
-  // Only the session's own agents are this RPC's to stop, steer or consume. A
-  // nested child is owned by the agent *waiting on it*, and aborting, redirecting
-  // or silencing it out from under that owner turns another extension's request
-  // into a failed step here. Defence in depth rather than a live hole: no RPC
-  // hands out agent ids, so a caller has no ordinary way to name one it does not
-  // own — but the guard is cheap and the id may leak some other way.
+  // Only the session's own agents are this RPC's to stop or consume. A nested
+  // child is owned by the agent *waiting on it*, and aborting or silencing it out
+  // from under that owner turns another extension's request into a failed step
+  // here. Defence in depth rather than a live hole: no RPC hands out agent ids, so
+  // a caller has no ordinary way to name one it does not own — but the guard is
+  // cheap and the id may leak some other way.
+  //
+  // `steer` is deliberately the exception: it acts as main, and main may steer any
+  // running agent. Resuming a settled one is still the owner's call, decided inside
+  // `deliver`, so a steer cannot reopen another owner's work. #303 revisits the
+  // pair when it defines subtree stop.
   //
   // Resolution comes first, then ownership filters the candidates: a prefix that
   // matches a nested child and a top-level agent resolves to the top-level one,
@@ -207,14 +213,21 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
   // that agent needs — a second CI failure on the head it is already fixing, a
   // review that landed mid-run — can hand it over instead of spawning a second
   // agent for the same work or dropping the fact. Outside the ping version
-  // handshake, like consume: additive and best-effort.
+  // handshake, like consume: additive and best-effort. A name works wherever an
+  // id does (the shared resolver accepts both); the documented contract stays
+  // "by id", because an out-of-process caller has no way to learn a name.
   const unsubSteer = handleRpc<{ requestId: string; agentId: string; message: unknown }>(
     events, "subagents:rpc:steer", async ({ agentId, message }) => {
       if (typeof message !== "string" || message.trim().length === 0) {
         throw new Error("Steer message must be a non-empty string");
       }
-      const id = assertOwned(agentId);
-      const outcome = await manager.steer(id, message, { from: MAIN_SENDER });
+      // Main's audience, not the top-level one: an out-of-process caller may steer a nested child, and only the
+      // owner is checked, inside `deliver`, when the target has already settled.
+      const resolved = manager.resolveRecord(agentId);
+      if (!resolved) throw new Error("Agent not found");
+      if ("ambiguous" in resolved) throw new Error(ambiguousAgentIdText(agentId, resolved.ambiguous));
+      const id = resolved.record.id;
+      const outcome = await manager.steer(id, message, { from: MAIN_SENDER, sender: "main" });
       if (outcome === false) throw new Error(deliveryText(id, outcome, manager.refusalOf(id)));
     },
   );

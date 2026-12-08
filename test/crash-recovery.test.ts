@@ -23,6 +23,7 @@ vi.mock("../src/agent-runner.js", async (importOriginal) => ({
 }));
 
 import { setQuietMs } from "../src/agent-manager.js";
+import { assertAgentName } from "../src/agent-name.js";
 import { attachSessionLifecycle, type ChildSessionSettings, createChildSession, resumeAgent, runAgent } from "../src/agent-runner.js";
 import { runInChildSessionContext } from "../src/child-context.js";
 import subagentsExtension from "../src/index.js";
@@ -166,6 +167,20 @@ describe("crash recovery — startup report", () => {
     expect(message.content).toContain("a2");
     expect(message.content).not.toContain("live");
     await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["a1", "a2"]));
+  });
+
+  it("restores a recovered run's name, restores none for an older entry, and refuses another holder", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("n1", DEAD_PID, { name: "audit" }), spawned("n2", DEAD_PID)]);
+    writeChildFiles("n1", "n2");
+    const made = boot(file);
+
+    await startup(made, file);
+
+    const registry = (globalThis as Record<symbol, { getRecord?: (id: string) => AgentRecord | undefined; listAgents?: () => AgentRecord[] } | undefined>)[MANAGER_KEY];
+    expect(registry?.getRecord?.("n1")?.name).toBe("audit");
+    expect(registry?.getRecord?.("n2")?.name).toBeUndefined();
+    expect(() => assertAgentName("audit", registry?.listAgents?.() ?? [])).toThrow(/already used by agent audit/);
   });
 
   it("shows the interrupted rows at reopen, before any tool has run", async () => {
@@ -333,14 +348,15 @@ describe("crash recovery — startup report", () => {
     expect(message.content).toContain(NOTE);
   });
 
-  it("settles a crash report that get_subagent_result consumes inside the hold window; a reopen reports nothing", async () => {
+  it("settles a crash report that the RPC consume marks read inside the hold window; a reopen reports nothing", async () => {
     const file = join(tmpDir, "parent.jsonl");
     writeChildFiles("held");
     writeSession(file, [spawned("held", DEAD_PID)]);
     const made = boot(file);
 
     await startup(made, file);
-    await made.tools.get("get_subagent_result").execute("tc-held", { agent_id: "held" }, undefined, undefined, spawnCtx(tmpDir));
+    // The bus registers on session_start; a caller that already showed the model the result marks it read.
+    await made.busHandlers.get("subagents:rpc:consume")!({ requestId: "consume-held", agentId: "held" });
 
     await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["held"]));
     await quiet();
@@ -426,17 +442,16 @@ describe("crash recovery — startup report", () => {
     expect(second.pi.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("get_subagent_result names a recovered shutdown stop as one, not as a crash", async () => {
+  it("the recovery notification names a recovered shutdown stop as one, not as a crash", async () => {
     const file = join(tmpDir, "parent.jsonl");
     writeSession(file, [spawned("g1", DEAD_PID), custom("subagents:record", { id: "g1", status: "stopped", shutdown: true })]);
     writeChildFiles("g1");
     const made = boot(file);
     await startup(made, file);
 
-    const result = await made.tools.get("get_subagent_result").execute("tc-g1", { agent_id: "g1" }, undefined, undefined, spawnCtx(tmpDir));
-
-    const text = result.content[0].text as string;
-    expect(text).toContain("Status: interrupted (INTERRUPTED when pi shut down before completion");
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const text = made.pi.sendMessage.mock.calls[0][0].content as string;
+    expect(text).toContain("1 subagent was stopped when pi shut down: g1 (task g1)");
     expect(text).not.toContain("crash");
   });
 
@@ -553,7 +568,7 @@ describe("crash recovery — startup report", () => {
     const made = boot(file);
 
     await startup(made, file);
-    await made.tools.get("get_subagent_result").execute("tc-held", { agent_id: "held" }, undefined, undefined, spawnCtx(tmpDir));
+    await made.busHandlers.get("subagents:rpc:consume")!({ requestId: "consume-held", agentId: "held" });
 
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
     const [message] = made.pi.sendMessage.mock.calls[0];
@@ -907,7 +922,7 @@ describe("crash recovery — resume", () => {
 });
 
 /** The four nested tools a delegating agent gets, sorted: the names `resolveChildSettings` builds. */
-const NESTED_TOOL_NAMES = ["Agent", "SendMessage", "checkpoint", "get_subagent_result"];
+const NESTED_TOOL_NAMES = ["Agent", "ListAgents", "SendMessage", "checkpoint"];
 
 /** The extension's manager handle: `getRecord` hides nested records, `listAgents` does not. */
 function handle() {

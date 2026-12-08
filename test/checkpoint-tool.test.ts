@@ -11,7 +11,7 @@
  * manager via the global registry. A single-activation harness would mask a
  * closure-vs-registry regression in that lookup.
  */
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -303,16 +303,13 @@ describe("checkpoint tool", () => {
     expect(record.lastCheckpoint.summary).toBe("would-be-written");
   });
 
-  it("does not surface the Checkpoint history path in get_subagent_result when the file write failed", async () => {
+  it("keeps the in-memory checkpoint after a failed file write, without claiming the file", async () => {
     // A failed file write leaves record.lastCheckpoint set (the in-memory
-    // display is still useful) but record.checkpointsFileOk is false, so
-    // get_subagent_result must not advertise a `Checkpoint history:` path that
-    // doesn't exist. The `Latest checkpoint (turn N):` line still renders.
+    // display is still useful) but checkpointsFileOk unset, and no file exists:
+    // the roster falls back to the summary, and nothing advertises a path.
     const dir = mkdtempSync(join(tmpdir(), "pi-checkpoint-gate-"));
     const outputFile = join(dir, "agent.output");
-    // Create the transcript file on disk so the existsSync gate on the
-    // transcript path passes — this test isolates the checkpointsFileOk gate,
-    // not the existsSync gate (covered by get-subagent-result.test.ts).
+    // Create the transcript file on disk, as every production record's outputFile is.
     writeFileSync(outputFile, "", "utf-8");
     const { root, child, id } = await setupAgent({ sessionId: "child-sess-gate", outputFile });
 
@@ -327,34 +324,22 @@ describe("checkpoint tool", () => {
     const handle = (globalThis as Record<symbol, any>)[MANAGER_KEY];
     const record = handle.getRecord(id);
     // lastCheckpoint is set; checkpointsFileOk stays undefined (latching-true:
-    // set on first success, never set to false on failure) so the gate in
-    // get_subagent_result suppresses the `Checkpoint history:` path.
+    // set on first success, never set to false on failure).
     expect(record.lastCheckpoint.summary).toBe("first write fails");
     expect(record.checkpointsFileOk).toBeUndefined();
+    expect(existsSync(`${outputFile}.checkpoints.md`)).toBe(false);
 
-    const out = textOf(await root.tools.get("get_subagent_result").execute(
-      "gsr-tc", { agent_id: id }, undefined, undefined, {} as any,
-    ));
-    // The in-memory latest-checkpoint line still renders.
-    expect(out).toContain("Latest checkpoint (turn 3):");
-    expect(out).toContain("  first write fails");
-    // The `Checkpoint history:` path must NOT be advertised — checkpointsFileOk
-    // is undefined and the file doesn't exist.
-    expect(out).not.toContain("Checkpoint history:");
-    // The transcript path is still present (the file exists on disk).
-    expect(out).toContain("Full transcript:");
-    // The footer must drop 'checkpoints' since the checkpoints path is
-    // suppressed — it should say 'transcript' only, not 'checkpoints / transcript'.
-    expect(out).toContain("grep or read the transcript for more detail.");
-    expect(out).not.toContain("checkpoints / transcript");
+    // The in-memory checkpoint is still the record's last report line.
+    const out = textOf(await root.tools.get("ListAgents").execute("roster-tc", {}, undefined, undefined, {} as any));
+    expect(out).toContain("| Last: first write fails");
+    expect(out).not.toContain("checkpoints.md");
   });
 
-  it("keeps checkpointsFileOk latching-true across a later write failure so the parent still sees the path", async () => {
+  it("keeps checkpointsFileOk latching-true across a later write failure", async () => {
     // A successful first write sets checkpointsFileOk = true. A later checkpoint
     // call whose appendFileSync throws (disk fills mid-run) must NOT flip the
     // flag back to false — the file from the first write still exists and is
-    // readable, so get_subagent_result should keep surfacing the `Checkpoint
-    // history:` path. The flag is latching-true: set on first success, never reset.
+    // readable. The flag is latching-true: set on first success, never reset.
     const dir = mkdtempSync(join(tmpdir(), "pi-checkpoint-latch-"));
     const outputFile = join(dir, "agent.output");
     const { root, child, id } = await setupAgent({ sessionId: "child-sess-latch", outputFile });
@@ -377,12 +362,12 @@ describe("checkpoint tool", () => {
     expect(textOf(res)).toBe("Checkpoint saved in memory, but file write failed: disk full.");
     expect(handle.getRecord(id).checkpointsFileOk).toBe(true);
 
-    const out = textOf(await root.tools.get("get_subagent_result").execute(
-      "gsr-tc", { agent_id: id }, undefined, undefined, {} as any,
-    ));
-    // The latch stayed true, so the parent can still reach the file's prior content.
-    expect(out).toContain("Checkpoint history:");
-    expect(out).toContain(checkpointsPath);
+    // The latch stayed true, and the file still holds the first write's content.
+    expect(readFileSync(checkpointsPath, "utf-8")).toContain("first write ok");
+    // The latest (failed-to-append) checkpoint is still the record's last report line.
+    expect(textOf(await root.tools.get("ListAgents").execute("roster-tc", {}, undefined, undefined, {} as any))).toContain(
+      "| Last: second write fails",
+    );
 
     rmSync(dir, { recursive: true, force: true });
   });
