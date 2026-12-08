@@ -27,6 +27,7 @@ import { type AgentResolution, shortAgentId } from "./agent-id.js";
 import type { DeliverOptions } from "./agent-manager.js";
 import { agentRef, assertAgentName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
+import { createTaskStopTool } from "./agent-stop.js";
 import {
   AGENT_NAME_PARAM,
   AGENT_TOOL_GUIDELINES,
@@ -96,6 +97,10 @@ export interface NestedAgentManager {
   /** True while a draining activation still holds the run; its children stay with it. */
   isDraining(id: string): boolean;
   listAgents(): AgentRecord[];
+  /** Stop one record: true when the stop was taken, false when it had already settled. */
+  abort(id: string): boolean;
+  /** Ids a reload is handing over, for a query that resolves to no record. */
+  adoptingIdsFor(idOrPrefix: string): string[];
   /** Hand a message to the main session, waking it when it is idle. Returns the tool text. */
   sendToMain(pi: ExtensionAPI, from: string, text: string): string;
 }
@@ -427,5 +432,15 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     },
   });
 
-  return [agentTool, listAgentsTool, sendMessageTool, checkpointTool];
+  // The model's stop, on the same process-wide records its roster and its SendMessage read: a parent a draining
+  // activation still holds reaches the agents a reload created, and the four functions are the ones the main
+  // surface passes, so the definition is identical by construction (#303).
+  const taskStopTool = createTaskStopTool({
+    records: () => context.root.listAgents(),
+    caller: () => ({ agentId: context.parentAgentId }),
+    adopting: (query) => context.root.adoptingIdsFor(query),
+    stop: (id) => context.root.abort(id),
+  });
+
+  return [agentTool, listAgentsTool, sendMessageTool, taskStopTool, checkpointTool];
 }

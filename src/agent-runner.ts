@@ -1440,7 +1440,7 @@ export async function resolveChildSettings(
     ? inheritedMaxDepth
     : Math.min(inheritedMaxDepth, agentConfig.maxSubagentDepth);
   // At (or past) the cap this agent can never spawn, so it can never own a child
-  // to fetch from or steer either — inject nothing rather than four tools whose
+  // to fetch from or steer either — inject nothing rather than five tools whose
   // every call is an error. This is also what makes maxSubagentDepth 0/1 mean
   // "nesting off" instead of "nesting always fails".
   const nestedRuntime = options.nestedRuntime && options.nestedRuntime.depth < effectiveMaxDepth

@@ -124,7 +124,7 @@ describe("nested ownership metadata", () => {
     expect(textOf(await call("SendMessage", { to: nestedId, message: "x" }))).toContain("queued");
   });
 
-  it("the RPC surface cannot spawn with forged metadata or stop a nested child", async () => {
+  it("the RPC surface cannot spawn with forged metadata, but stops a nested child as main (#303)", async () => {
     const bus = new Map<string, (raw: unknown) => unknown>();
     const pi = {
       registerTool: vi.fn(),
@@ -159,11 +159,12 @@ describe("nested ownership metadata", () => {
     expect(record.parentAgentId).toBeUndefined();
     expect(record.rootSessionId).toBeUndefined();
 
-    // A nested child is not stoppable through the RPC surface.
+    // `stop` acts as main: the nested child is stopped, while `consume` keeps the
+    // top-level guard, because its object is a notification addressed to main.
     const parentId = entry().spawn({}, ctx(), "general-purpose", "go", { description: "parent" });
     const { id: nestedId } = stampedNested(parentId);
     const stopHandler = bus.get("subagents:rpc:stop");
     await stopHandler!({ requestId: "r2", agentId: nestedId });
-    expect(entry().listAgents().find((r: { id: string }) => r.id === nestedId).status).toBe("running");
+    expect(entry().listAgents().find((r: { id: string }) => r.id === nestedId).status).toBe("stopped");
   });
 });
