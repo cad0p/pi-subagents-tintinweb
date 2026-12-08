@@ -2077,7 +2077,7 @@ export default function (pi: ExtensionAPI) {
 
     // ---- Execute ----
 
-    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+    execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
       // The schema no longer declares `isolated`, but TypeBox accepts unknown
       // properties and RPC forwards them verbatim — refuse the removed flag here
       // rather than silently spawning an agent that is not hermetic.
@@ -2122,6 +2122,13 @@ export default function (pi: ExtensionAPI) {
       const configuredThinking = resolvedConfig.thinking;
       let thinking = configuredThinking;
       const inheritContext = resolvedConfig.inheritContext;
+      // The fork point, read before this call awaits anything (#267): pi persists this assistant
+      // message at `message_end`, before it runs the message's tools, so by the time the child's
+      // session is projected the leaf may already be the spawn's own tool result. The anchor pins the
+      // cut to the message before the call; a sibling tool result produced in the same turn goes with it.
+      // A scheduled call runs at fire time and has no conversation to cut: it is refused there instead.
+      const leafId = inheritContext && !params.schedule ? ctx.sessionManager.getLeafId() : null;
+      const forkAnchor = leafId === null ? undefined : { leafId, toolCallId };
       const isolation = resolvedConfig.isolation;
       // Whether this spawn writes its .output transcript. Per-agent
       // frontmatter (`output_transcript`) wins; otherwise the project/global
@@ -2278,6 +2285,7 @@ export default function (pi: ExtensionAPI) {
             model,
             maxTurns: effectiveMaxTurns,
             inheritContext,
+            forkAnchor,
             thinkingLevel: thinking,
             isolation,
             invocation: agentInvocation,

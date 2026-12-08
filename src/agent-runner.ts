@@ -2,10 +2,10 @@
  * agent-runner.ts — Core execution engine: creates sessions, runs agents, collects results.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
+import { type AssistantMessage, getCurrentSystemMessage, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext, LoadExtensionsResult, ModelRegistry, ScopedModel, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   type AgentSession,
@@ -29,16 +29,17 @@ import { agentRef } from "./agent-name.js";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getBuiltinToolSnippets, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
-import { buildParentContext, extractText } from "./context.js";
+import { extractText } from "./context.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
+import { type ForkAnchor, type ForkSettings, forkLoaderFlags, forkPrefixMismatch, forkProjection, forkRefusal } from "./fork.js";
 import { routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
-import { buildAgentPrompt, type PromptExtras, retargetToolsSection } from "./prompts.js";
-import { writeRoleEntry } from "./session-role.js";
+import { buildAgentPrompt, forkIdentity, type PromptExtras, retargetToolsSection } from "./prompts.js";
+import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { preloadSkills } from "./skill-loader.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
@@ -368,7 +369,7 @@ export async function resolveScopedModels(
  * events but are not tool uses; counting them inflated `toolUses` — and the
  * fleet row and header built from it — by one per warning.
  */
-const DIAGNOSTIC_ACTIVITY_PREFIXES = ["scoped-models-error:", "extension-error:", "tools-error:"];
+const DIAGNOSTIC_ACTIVITY_PREFIXES = ["scoped-models-error:", "extension-error:", "tools-error:", "fork-warning:"];
 
 /** True for a diagnostic event masquerading as a tool activity. */
 export function isDiagnosticActivity(toolName: string): boolean {
@@ -402,8 +403,17 @@ export interface ParentHandles {
   projectTrusted: boolean;
   /** The parent's registry, for model pins and the child's scope. A reference, not a copy: it outlives the session. */
   modelRegistry: ModelRegistry;
-  /** The parent's branch formatted for `inherit_context`, or "" when the spawn does not inherit. */
-  inheritedContext: string;
+  /**
+   * The section names of the parent's current system message, i.e. what its own prompt is made of.
+   * A fork's loader flags follow them (#267): a parent started with `--no-skills` or with no
+   * AGENTS.md must not get a child that loads them, or the child would rebuild a different prompt.
+   */
+  sections?: Record<string, string | null>;
+  /**
+   * The parent's leaf and the id of the tool call that spawns this child, captured in the tool call
+   * before it awaits anything (#267). Absent when a caller spawns without one, which a fork refuses.
+   */
+  forkAnchor?: ForkAnchor;
   /**
    * The tools the parent session declares, which gate its `defaultActive: false` tools in the child. Snapshotted
    * because `pi` is activation-scoped too: reading it through a retired child session's `pi` throws the same
@@ -418,10 +428,10 @@ export interface ParentHandles {
  * Snapshot the parent's contributions to a run. Call it while the caller's context is live — in the tool
  * call, never from a callback that runs after it returns.
  */
-export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOptions, "inheritContext" | "pi">): ParentHandles {
+export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOptions, "inheritContext" | "pi" | "forkAnchor">): ParentHandles {
   const sessionManager = ctx.sessionManager;
-  // The branch is read only for `inherit_context`, exactly where `buildParentContext` read it before this
-  // moved to spawn time; the session file and its directory are what the child's own session nests under.
+  // The session file and its directory are what the child's own session nests under; a fork opens
+  // that file instead of creating one.
   const file = sessionManager.getSessionFile();
   return {
     cwd: ctx.cwd,
@@ -429,7 +439,12 @@ export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOpt
     systemPrompt: ctx.getSystemPrompt(),
     projectTrusted: ctx.isProjectTrusted(),
     modelRegistry: ctx.modelRegistry,
-    inheritedContext: options.inheritContext ? buildParentContext(ctx) : "",
+    // The prompt's own sections, read off the branch the parent is about to fork: a fork's loader flags
+    // are derived from them, so the child rebuilds the prompt the copied entry carries.
+    sections: options.inheritContext
+      ? getCurrentSystemMessage(sessionManager.buildSessionProjection().messages)?.sections
+      : undefined,
+    forkAnchor: options.forkAnchor,
     activeTools: options.pi.getActiveTools?.(),
     session: { file, dir: file === undefined ? undefined : sessionManager.getSessionDir() },
   };
@@ -468,6 +483,11 @@ export interface RunOptions {
   observer?: RunObserver;
   signal?: AbortSignal;
   inheritContext?: boolean;
+  /**
+   * The fork point of an `inherit_context` spawn: the parent's leaf and the spawn's own tool call,
+   * captured synchronously in the tool call (#267). Copied into the parent handles, never read here.
+   */
+  forkAnchor?: ForkAnchor;
   thinkingLevel?: ThinkingLevel;
   /** Override working directory (e.g. for worktree isolation). */
   cwd?: string;
@@ -918,6 +938,17 @@ export interface ChildSessionSettings {
   thinkingLevel: EffectiveThinkingLevel | undefined;
   scopedModels: ScopedModel[];
   parentModelRuntime: AgentSessionOptions["modelRuntime"];
+  /**
+   * Set when this child is a fork of its parent's session (#267): the loader flags, the tool list and
+   * the identity block the fork is built from. A fork's system prompt and tool declarations are the
+   * parent's, so the settings carry no prompt of their own — `systemPrompt` is empty.
+   */
+  fork?: ForkSettings;
+  /**
+   * True when the spawn pins a model and/or a thinking level that must be passed even though the
+   * session has messages (#267 D6). A fork pins or restores; a normal child only ever restores (#264).
+   */
+  pinSelection?: boolean;
 }
 
 /**
@@ -950,6 +981,8 @@ export async function createChildSession(
     thinkingLevel,
     scopedModels,
     parentModelRuntime,
+    fork,
+    pinSelection,
   } = settings;
   const agentDir = getAgentDir();
 
@@ -1107,6 +1140,20 @@ export async function createChildSession(
     });
 
   /**
+   * A fork declares exactly the parent's tools, in the parent's order: it is the parent's request
+   * that has to repeat byte for byte. A reopen passes none, and pi restores the loadout from the
+   * copied transcript (`_restoreToolsFromTranscript`) — the loadout this spawn declared.
+   */
+  const forkToolNames = (): string[] | undefined => {
+    if (!fork?.tools) return undefined;
+    const keep = fork.tools.filter((name) =>
+      (!EXCLUDED_TOOL_NAMES.includes(name) || nestedToolNames.has(name)) && !disallowed?.(name));
+    // A nested tool the parent did not declare is the child's own (an agent that opted into nesting
+    // under a parent that never had the pair); its declarations follow the parent's.
+    return [...keep, ...[...nestedToolNames].filter((name) => !fork.tools?.includes(name))];
+  };
+
+  /**
    * The child's prompt, with the `<tools>` block it inherits from the parent
    * retargeted at the tools it actually declares — see `retargetToolsSection`.
    */
@@ -1159,14 +1206,22 @@ export async function createChildSession(
     noExtensions: noExtensions || parentExtensionFlags.noExtensions,
     additionalExtensionPaths,
     extensionsOverride,
-    noSkills,
+    // A fork's loader follows the parent's own prompt sections (#267): a parent without skills or
+    // without AGENTS.md must not get a child that adds them, or the rebuilt prompt would differ.
+    noSkills: fork ? fork.noSkills : noSkills,
     noPromptTemplates: true,
     noThemes: true,
-    noContextFiles: true,
+    noContextFiles: fork ? fork.noContextFiles : true,
     // pi reads this once, at the end of `reload()`, with the extension set already
     // filtered — so the prompt is retargeted at what the child really loads.
-    systemPromptOverride: () => childPrompt(loader.getExtensions()),
-    appendSystemPromptOverride: () => [],
+    //
+    // A fork passes neither override: its system prompt is the parent's, copied into its session,
+    // and pi rebuilds that same prompt from the loader. An override would replace it, and the
+    // child's request would no longer start with the parent's bytes.
+    ...(fork ? {} : {
+      systemPromptOverride: () => childPrompt(loader.getExtensions()),
+      appendSystemPromptOverride: () => [],
+    }),
   });
   // Marked as a child session: the extension factory runs inside reload(), and a
   // subagent activation must not register the parent-facing tools (see
@@ -1243,8 +1298,8 @@ export async function createChildSession(
   }
 
   const extensionTools = scopedExtensionTools(loader.getExtensions());
-  const allowedTools = scopedToolNames(extensionTools);
-  const declaredTools = declarableTools(extensionTools);
+  const allowedTools = forkToolNames() ?? scopedToolNames(extensionTools);
+  const declaredTools = fork ? allowedTools : declarableTools(extensionTools);
   // The same scope, for calls that skip the allowlist: pi keeps a registered MCP tool
   // callable through `ctx.executeTool()` (a codemode script) and through `tool_search`
   // even when the agent never selected it.
@@ -1257,7 +1312,7 @@ export async function createChildSession(
   // only when the request passes neither (core/sdk.js:84-101, 121-127). #264: a session with
   // messages continues where it stopped, as `pi --session <file>` does; a session with none keeps
   // the spawn request. pi's own predicate is messages, not entries (core/sdk.js:84-85).
-  const restores = sessionManager.buildSessionContext().messages.length > 0;
+  const restores = sessionManager.buildSessionContext().messages.length > 0 && pinSelection !== true;
   const sessionOpts: AgentSessionOptions = {
     cwd: effectiveCwd,
     agentDir,
@@ -1266,7 +1321,8 @@ export async function createChildSession(
     ...(parentModelRuntime !== undefined && { modelRuntime: parentModelRuntime }),
     ...(restores ? {} : { model }),
     scopedModels,
-    tools: allowedTools,
+    // A reopened fork declares nothing: pi restores the loadout from the copied transcript.
+    ...(!fork || fork.tools ? { tools: allowedTools } : {}),
     // The denylist has to reach pi as well as the allowlist math: MCP tools are
     // kept registered even when the allowlist does not name them (pi only filters
     // MCP when the allowlist mentions `mcp__`), so a `disallowed_tools: mcp__…`
@@ -1288,7 +1344,8 @@ export async function createChildSession(
   // included. Those must stay undeclared, as in the main session, so take back the
   // ones pi would not declare. They stay registered and re-activatable: codemode and
   // `tool_search` reach them, and the scope gate above still applies.
-  const undeclared = allowedTools.filter((name) => !declaredTools.includes(name));
+  // A fork's allowlist is the parent's declared set, so nothing of it is undeclared.
+  const undeclared = fork ? [] : allowedTools.filter((name) => !declaredTools.includes(name));
   if (undeclared.length > 0) {
     const keep = new Set(session.getActiveToolNames());
     for (const name of undeclared) keep.delete(name);
@@ -1413,9 +1470,18 @@ export async function resolveChildSettings(
     }
   }
 
+  // A fork keeps the parent's system prompt and tool declarations, and carries its own identity in
+  // the first user message instead (#267 D3): pi would put anything passed as an override at the head
+  // of the request, which is exactly the prefix the fork exists to share.
+  const fork = options.inheritContext === true;
+  const agentName = agentConfig?.name ?? type;
+  const forkIdentityBlock = fork ? forkIdentity(agentName, effectiveCwd, env, parentRef) : undefined;
+
   // Build system prompt from agent config
-  let systemPrompt: string;
-  if (agentConfig) {
+  let systemPrompt = "";
+  if (fork) {
+    // The copied prompt is the child's prompt; nothing is built here.
+  } else if (agentConfig) {
     systemPrompt = buildAgentPrompt(agentConfig, effectiveCwd, env, parentSystemPrompt, extras);
   } else {
     // Unknown type fallback: spread the canonical general-purpose config (defensive —
@@ -1513,7 +1579,9 @@ export async function resolveChildSettings(
   // rather than exporting it; the fallback chain stays delegated because an
   // empty scope passes no model at all. Fresh spawns only — a resume reopens an
   // existing session file, where pi restores the file's own model (#264).
-  if (model === undefined && options.forResume !== true && scopedModels.length > 0) {
+  // A fork never takes a settings default: unpinned, it restores the parent's live selection from the
+  // copied branch, which is the only selection that keeps its request on the parent's prefix (§5).
+  if (!fork && model === undefined && options.forResume !== true && scopedModels.length > 0) {
     const savedProvider = resolutionSettings.getDefaultProvider();
     const savedModelId = resolutionSettings.getDefaultModel();
     const savedInScope = savedProvider && savedModelId
@@ -1530,9 +1598,24 @@ export async function resolveChildSettings(
   // is what createAgentSession needs to keep extension-registered providers
   // (test/e2e/isolated-provider.e2e.test.ts guards the private `.runtime` reach).
   const parentModelRuntime: AgentSessionOptions["modelRuntime"] = modelRuntimeOf(parentModelRegistry);
+  // What a fork is built from beyond the agent's own knobs: the parent's loader flags and tools, and the
+  // identity block that opens its first prompt. A pinned fork records the model and level it changes.
+  const forkSettings: ForkSettings | undefined = fork
+    ? {
+        ...forkLoaderFlags(parent.sections),
+        // The parent's declared tools, in its order. The nested pair this child provides carries the same
+        // names the parent declared, so the list is the parent's own.
+        tools: parent.activeTools ?? options.pi.getActiveTools?.() ?? [],
+        identity: forkIdentityBlock,
+      }
+    : undefined;
   const settings: ChildSessionSettings = {
     type,
     agentConfig,
+    ...(fork ? { fork: forkSettings } : {}),
+    // A pinned fork passes its pins even though the session has messages, and records each one it
+    // changes; an unpinned one passes none and pi restores the branch's own (#267 D6).
+    ...(fork && (model !== undefined || thinkingLevel !== undefined) ? { pinSelection: true } : {}),
     effectiveCwd,
     configCwd,
     projectTrusted,
@@ -1550,6 +1633,109 @@ export async function resolveChildSettings(
     parentModelRuntime,
   };
   return settings;
+}
+
+/** What the fork pre-flight reads off the session it just built. */
+export interface ForkPreflightSubject {
+  /** The session's projected messages: the copied prefix, as pi will send it. */
+  messages: readonly { role: string }[];
+  /** The prompt pi rebuilds for this child from its loader and tools. */
+  systemPrompt: string;
+  /** The tools pi declares to the model, in order. */
+  getActiveToolNames(): string[];
+  /** The model the child will call; only its mid-conversation system-message support is read. */
+  model?: { compat?: unknown };
+}
+
+/** What a fork's spawn takes from the parent's session file. */
+interface ForkTarget {
+  /** The manager that now IS the child's session. */
+  manager: SessionManager;
+  /** The parent's file, named in the fork marker. */
+  parentSession: string;
+  /** The entry the copy ends at. */
+  forkPointId: string;
+  /** What the copied branch last recorded, i.e. what pi restores for an unpinned child. */
+  copiedSelection: { model: { provider: string; modelId: string } | null; thinkingLevel: string };
+}
+
+/**
+ * pi's own fork of the parent's file, opened at the fork point captured in the spawn's tool call.
+ * An in-memory parent has no file and a spawn with no captured anchor has no point to cut at: both
+ * are refused rather than guessed, because a fork that cannot start from the parent's bytes is not
+ * the call the user made (#267 Q9, D2).
+ */
+function forkParentOf(
+  parent: ParentHandles,
+  parentSession: string | undefined,
+  parentSessionDir: string | undefined,
+  configuredSessionDir: string | undefined,
+  cwd: string,
+): ForkTarget {
+  if (parentSession === undefined) throw new Error(forkRefusal("your session has no file to fork"));
+  const anchor = parent.forkAnchor;
+  if (anchor === undefined) throw new Error(forkRefusal("your session has no message to fork from, only the call being made now"));
+  const projection = forkProjection(parentSession, configuredSessionDir ?? parentSessionDir, cwd, anchor);
+  // Read before the spawn appends anything: the selection pi restores into an unpinned child.
+  const { model, thinkingLevel } = projection.manager.buildSessionContext();
+  return {
+    manager: projection.manager,
+    parentSession,
+    forkPointId: projection.forkPointId,
+    copiedSelection: { model, thinkingLevel },
+  };
+}
+
+/**
+ * Appends the selection a pinned fork changed, so the file, the footer, `sessionSelection` and a
+ * later resume name the pin rather than the model it was copied from (#267 D6). A pin equal to the
+ * copied selection writes nothing: the child and the parent are on one model either way.
+ */
+function appendForkSelection(
+  sessionManager: SessionManager,
+  session: AgentSession,
+  copied: ForkTarget["copiedSelection"] | undefined,
+): void {
+  const model = session.model;
+  if (model && (copied?.model?.provider !== model.provider || copied.model.modelId !== model.id)) {
+    sessionManager.appendModelChange(model.provider, model.id);
+  }
+  if (copied !== undefined && session.thinkingLevel !== copied.thinkingLevel) {
+    sessionManager.appendThinkingLevelChange(session.thinkingLevel);
+  }
+}
+
+/**
+ * Why this fork would not start with the parent's bytes, or undefined when it would (#267 §3).
+ *
+ * The system comparison is the pair pi itself diffs before a run: the replay of the copied system
+ * messages against the prompt it rebuilds for this child. Equal means pi appends no patch, so the
+ * copied head — the cached prefix — goes out untouched. Not equal means a patch is coming: fatal
+ * where the provider rewrites the head with it, a warning where the model keeps mid-conversation
+ * system messages and the patch lands after the prefix instead.
+ *
+ * The tool comparison is ordered, because order is part of the prefix: the last tool definition is
+ * the one Anthropic marks as a cache breakpoint.
+ */
+export function forkPreflight(session: ForkPreflightSubject, fork: ForkSettings): { refusal?: string; warning?: string } {
+  const messages = session.messages;
+  const mismatch = forkPrefixMismatch({
+    replayPrompt: getCurrentSystemPrompt(messages),
+    replaySections: getCurrentSystemMessage(messages)?.sections,
+    rebuiltPrompt: session.systemPrompt,
+    tools: session.getActiveToolNames(),
+    expectedTools: fork.tools ?? session.getActiveToolNames(),
+  });
+  if (mismatch.tools !== undefined) return { refusal: forkRefusal(mismatch.tools) };
+  if (mismatch.system === undefined) return {};
+  // pi treats an unset flag as "the API's own default", so only an explicit true is a promise the head
+  // stays put; anything else refuses rather than risk a rewritten prefix.
+  const compat = session.model?.compat;
+  const keepsMidConvoSystem =
+    typeof compat === "object" && compat !== null && "supportsMidConvoSystemMessages" in compat &&
+    compat.supportsMidConvoSystemMessages === true;
+  if (!keepsMidConvoSystem) return { refusal: forkRefusal(mismatch.system) };
+  return { warning: `inherit_context: ${mismatch.system}, so pi appends a system message to this child's first request; the copied prefix stays byte-identical.` };
 }
 
 export async function runAgent(
@@ -1595,13 +1781,23 @@ export async function runAgent(
   // `sessionDir` setting or `--session <file>` when it opened the parent, so the
   // parent is asked rather than those sources being re-read here. A nested
   // agent's parent is its spawner, so its child follows the spawner's directory.
-  const sessionManager = parentSession === undefined
-    ? SessionManager.inMemory(effectiveCwd)
-    : SessionManager.create(
-        effectiveCwd,
-        configuredSessionDir ?? parentSessionDir,
-        { parentSession },
-      );
+  //
+  // A fork (#267) is the exception to the "create a session" rule: pi's fork is a file operation, so
+  // the child's manager IS the parent's session file, branched at the spawn call. The copy keeps the
+  // parent's messages with their ids and gets its own fresh header, so the child's request starts
+  // with the parent's bytes and the provider cache hits.
+  const forkTarget = options.inheritContext === true
+    ? forkParentOf(parent, parentSession, parentSessionDir, configuredSessionDir, effectiveCwd)
+    : undefined;
+  const sessionManager = forkTarget
+    ? forkTarget.manager
+    : parentSession === undefined
+      ? SessionManager.inMemory(effectiveCwd)
+      : SessionManager.create(
+          effectiveCwd,
+          configuredSessionDir ?? parentSessionDir,
+          { parentSession },
+        );
   // The child records its own role before anything binds to the session: a `session_start` handler
   // in a child extension reads `getEntries()` and must already see it (#310). A `custom` entry
   // yields no context message, so the child's request stays byte-identical to the main session's.
@@ -1614,8 +1810,35 @@ export async function runAgent(
     depth: options.nestedRuntime?.depth,
     parentAgentId: options.parentAgentId,
   });
+  // The fork boundary, right after the role entry: a custom entry adds no context message, so it
+  // changes no byte of the child's request, and the view, the output transcript and a reopen read it
+  // to tell the copied prefix from the child's own turns.
+  if (forkTarget) {
+    writeForkEntry(sessionManager, { parentSession: forkTarget.parentSession, forkPointId: forkTarget.forkPointId });
+  }
   options.onChildSettings?.(settings);
   const session = await createChildSession(settings, sessionManager, options);
+  // A pinned fork records the selection it changed, so the file, the footer, `sessionSelection` and a
+  // later resume name the pin rather than the parent's model (#267 D6). Written before the prompt and
+  // after the fork marker; an unpinned fork writes neither and restores the branch's own.
+  if (settings.fork && settings.pinSelection) appendForkSelection(sessionManager, session, forkTarget?.copiedSelection);
+
+  if (settings.fork) {
+    const preflight = forkPreflight(session, settings.fork);
+    if (preflight.warning !== undefined) {
+      options.onToolActivity?.({ type: "end", toolName: `fork-warning:${preflight.warning}` });
+    }
+    if (preflight.refusal !== undefined) {
+      // The copy is unlinked before the refusal settles, so neither it nor the role and marker entries
+      // survive in /resume: a refused fork leaves nothing behind, exactly as the static gate's refusal
+      // (#304) leaves no record behind.
+      await teardownChildSession(session);
+      const file = sessionManager.getSessionFile();
+      if (file !== undefined) rmSync(file, { force: true });
+      throw new Error(preflight.refusal);
+    }
+  }
+
   // Before the lifecycle and onSessionCreated: a hook that paints the child already reads the name, and the
   // name is in memory from here (it reaches the file with the child's first prompt).
   if (options.sessionName) session.setSessionName(options.sessionName);
@@ -1623,13 +1846,9 @@ export async function runAgent(
   const lifecycle = attachSessionLifecycle(session);
   options.onSessionCreated?.(session, lifecycle);
 
-  // Build the effective prompt: optionally prepend the parent conversation, which was formatted at spawn
-  // for the same reason the handles were — reading the branch here would need a ctx the parent may not own
-  // any more.
-  let effectivePrompt = prompt;
-  if (options.inheritContext && parent.inheritedContext) {
-    effectivePrompt = parent.inheritedContext + prompt;
-  }
+  // A fork child opens its first prompt with the identity block the parent's system prompt used to carry
+  // (#267 §4): it sits after the cached prefix, so it changes no cached byte.
+  const effectivePrompt = settings.fork?.identity ? settings.fork.identity + "\n\n" + prompt : prompt;
 
   const maxTurns = normalizeMaxTurns(options.maxTurns ?? agentConfig?.maxTurns ?? defaultMaxTurns);
   const result = await lifecycle.prompt(effectivePrompt, {

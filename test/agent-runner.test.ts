@@ -180,6 +180,8 @@ vi.mock("../src/env.js", () => ({
 
 vi.mock("../src/prompts.js", () => ({
   buildAgentPrompt: vi.fn(() => "system prompt"),
+  // The identity block a fork's first prompt opens with; its text is unit-tested in prompts.test.ts.
+  forkIdentity: vi.fn(() => "fork identity"),
   // Identity: the retargeting itself is unit-tested against the real module
   // (prompts.test.ts); here we assert what the runner asks it to list.
   retargetToolsSection: vi.fn((prompt: string) => prompt),
@@ -2011,24 +2013,17 @@ describe("agent-runner extension allowlist", () => {
 });
 
 
-// #287 — inherit_context formats the parent's branch for the child's prompt. Done after the child session
-// exists (the old place), that read lands in the window where the parent's run may have ended and its
-// session been retired: pi's ctx getters throw and a spawn the manager accepted dies instead of running.
-// The preamble is a value, so it is taken with the rest of the parent's handles, at spawn.
-describe("agent-runner inherit_context preamble (#287)", () => {
-  /** A parent ctx that goes stale the moment the child session is being built, as a settled parent's does. */
-  const parentGoingStale = () => {
+// #287 / #267 — an inherit_context spawn forks the parent's session file. The parent values it needs are
+// taken with the rest of the handles, at spawn: a queued spawn starts after its parent's run may have ended
+// and that ctx throws by then.
+describe("agent-runner inherit_context fork (#267)", () => {
+  /** A parent ctx whose every getter throws once the parent ends, as a settled parent's does. */
+  const parentGoingStale = (options: { file?: string } = {}) => {
     let stale = false;
     const live = <T>(value: T): T => {
       if (stale) throw new Error("This extension ctx is stale after session replacement or reload.");
       return value;
     };
-    const branch = [
-      {
-        type: "message", id: "e1", parentId: null, timestamp: new Date(0).toISOString(),
-        message: { role: "user", content: "investigate the queue drain" },
-      },
-    ];
     return {
       ctx: {
         get cwd() { return live("/tmp"); },
@@ -2038,8 +2033,10 @@ describe("agent-runner inherit_context preamble (#287)", () => {
         getSystemPrompt: () => live("parent prompt"),
         isProjectTrusted: () => live(true),
         sessionManager: {
-          getBranch: vi.fn(() => live(branch)),
-          getSessionFile: () => live(undefined as string | undefined),
+          getBranch: vi.fn(() => live([])),
+          // The parent's prompt sections, which a fork's loader flags follow.
+          buildSessionProjection: () => live({ messages: [] as unknown[] }),
+          getSessionFile: () => live(options.file),
           getSessionDir: () => live("/sessions"),
         },
       } as any,
@@ -2047,23 +2044,26 @@ describe("agent-runner inherit_context preamble (#287)", () => {
     };
   };
 
-  it("builds the inherited conversation at spawn, so a parent that ends while the child loads still runs", async () => {
-    const { ctx: parent, goStale } = parentGoingStale();
-    const { session } = createSession("INHERITED");
-    // The parent's run ends inside the window: the flip happens while the child session is being created,
-    // which is exactly where the old code read ctx.sessionManager.getBranch().
-    createAgentSession.mockImplementation(async () => {
-      goStale();
-      return { session };
-    });
+  it("refuses a parent with no session file, so nothing is invented to fork", async () => {
+    const { ctx: parent } = parentGoingStale();
+    const { session } = createSession("NEVER");
+    createAgentSession.mockResolvedValue({ session });
 
-    const result = await runAgent(parent, "Explore", "do the work", { pi, inheritContext: true });
+    await expect(runAgent(parent, "Explore", "do the work", { pi, inheritContext: true })).rejects.toThrow(
+      "Cannot use inherit_context: your session has no file to fork. Start it without inherit_context, or spawn a child with your tools and prompt.",
+    );
+    expect(createAgentSession).not.toHaveBeenCalled();
+  });
 
-    expect(result.responseText).toBe("INHERITED");
-    const prompt = session.prompt.mock.calls[0][0] as string;
-    expect(prompt).toContain("# Parent Conversation Context");
-    expect(prompt).toContain("[User]: investigate the queue drain");
-    expect(prompt.endsWith("do the work")).toBe(true);
+  it("refuses a spawn with no captured fork point rather than guessing a cut", async () => {
+    const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
+    const { session } = createSession("NEVER");
+    createAgentSession.mockResolvedValue({ session });
+
+    await expect(runAgent(parent, "Explore", "do the work", { pi, inheritContext: true })).rejects.toThrow(
+      "Cannot use inherit_context: your session has no message to fork from, only the call being made now.",
+    );
+    expect(createAgentSession).not.toHaveBeenCalled();
   });
 
   it("a spawn that does not inherit never reads the branch", async () => {

@@ -8,10 +8,16 @@
  * request byte-identical to the main session's (#304). Nothing here is shown, announced or prompted.
  */
 
-import type { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 
 /** The customType a subagent session records itself under. A consumer in another extension matches this string. */
 export const ROLE_ENTRY_TYPE = "subagents:role";
+/**
+ * The customType a forked session records the fork boundary under (#267). A `custom` entry adds no
+ * context message, so it changes no byte of the child's request; it is what the view, the output
+ * transcript and a reopen read to know that the entries before it were copied from the parent.
+ */
+export const FORK_ENTRY_TYPE = "subagents:fork";
 /** The payload's version, like the ledger's: a later shape is `v: 2`, not a new customType. */
 export const ROLE_VERSION = 1;
 /**
@@ -69,4 +75,36 @@ export function writeRoleEntry(sessionManager: SessionManager, role: SessionRole
     ...(depth === undefined ? {} : { depth }),
     ...(role.parentAgentId === undefined ? {} : { parentAgentId: role.parentAgentId }),
   });
+}
+
+/** What a fork records about itself, once, right after its role entry. */
+export interface ForkMarker {
+  /** The parent's session file, which the fork's header already names as `parentSession`; kept for a reader of the entry alone. */
+  parentSession: string;
+  /** The entry the copy ends at, in the parent's ids (the copy keeps them). */
+  forkPointId: string;
+}
+
+/** The payload's version, like the role entry's: a later shape is `v: 2`, not a new customType. */
+export const FORK_VERSION = 1;
+
+/** Records the fork boundary. */
+export function writeForkEntry(sessionManager: SessionManager, marker: ForkMarker): void {
+  sessionManager.appendCustomEntry(FORK_ENTRY_TYPE, { v: FORK_VERSION, ...marker });
+}
+
+/**
+ * The fork boundary a session recorded, or undefined for a session that was not forked from another.
+ * The last entry wins: a fork of a fork copies its parent's marker and appends its own, and the child's
+ * own is the boundary its view and its output start after.
+ */
+export function readForkEntry(entries: readonly SessionEntry[]): ForkMarker | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type !== "custom" || entry.customType !== FORK_ENTRY_TYPE) continue;
+    const data = entry.data as { parentSession?: unknown; forkPointId?: unknown } | undefined;
+    if (typeof data?.parentSession !== "string" || typeof data.forkPointId !== "string") return undefined;
+    return { parentSession: data.parentSession, forkPointId: data.forkPointId };
+  }
+  return undefined;
 }

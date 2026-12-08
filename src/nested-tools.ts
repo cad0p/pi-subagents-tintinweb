@@ -34,6 +34,7 @@ import { getOrBuildAgentToolSpec, SEND_MESSAGE_TOOL } from "./agent-tools-text.j
 import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn, isValidTypeIn, resolveTypeIn } from "./agent-types.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents } from "./custom-agents.js";
 import { deliveryText } from "./delivery-text.js";
+import type { ForkAnchor } from "./fork.js";
 import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { resolveSpawnModel } from "./model-resolver.js";
 import { modelScopeWarning } from "./model-scope.js";
@@ -62,6 +63,8 @@ export interface NestedSpawnOptions {
   model?: Model<any>;
   maxTurns?: number;
   inheritContext?: boolean;
+  /** The nested fork's cut point, captured in the tool call before it awaits anything (#267). */
+  forkAnchor?: ForkAnchor;
   thinkingLevel?: ThinkingLevel;
   isolation?: IsolationMode;
   invocation?: AgentInvocation;
@@ -241,7 +244,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     // how deep the branch sits and that scheduling is main-only are refused
     // inside `execute`, never by a different definition.
     ...getOrBuildAgentToolSpec(),
-    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+    execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
       // Scheduling is a main-session surface (#304): the field is declared above
       // for parity, and a child that fills it is told so here.
       if (params.schedule !== undefined) {
@@ -286,6 +289,11 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       const invocation = resolveAgentInvocationConfig(config, params, {
         worktreeAllowed: isWorktreeIsolationEnabled(),
       });
+      // The fork point, read before this call awaits anything (#267): pi persists this assistant
+      // message before it runs its tools, so the leaf may already be the spawn's own tool result by
+      // the time the fork is projected. A nested fork cuts at the child's own branch.
+      const leafId = invocation.inheritContext ? ctx.sessionManager.getLeafId() : null;
+      const forkAnchor = leafId === null ? undefined : { leafId, toolCallId };
       // The agent file's pin, resolved by pi's resolver on this child's registry (which shares the
       // parent's runtime). A pin pi refuses, or whose provider has no auth, refuses the nested call
       // before any record exists — the same immediate refusal the top-level Agent tool gives.
@@ -339,6 +347,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         model,
         maxTurns: invocation.maxTurns,
         inheritContext: invocation.inheritContext,
+        forkAnchor,
         thinkingLevel,
         isolation: invocation.isolation,
         invocation: {

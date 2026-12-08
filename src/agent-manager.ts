@@ -44,7 +44,7 @@ import {
   teardownChildSession,
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
-import { inheritContextRefusal } from "./fork.js";
+import { type ForkAnchor, inheritContextRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, type LedgerWriter, openChildSession, resumedEntry, spawnedEntry } from "./ledger.js";
 import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
@@ -348,6 +348,12 @@ export interface SpawnOptions {
   model?: Model<any>;
   maxTurns?: number;
   inheritContext?: boolean;
+  /**
+   * The fork point of an `inherit_context` spawn, captured by the calling tool before it awaits
+   * anything (#267): the parent's leaf and the spawn's own tool call. Undefined for a caller that
+   * has no live session, which a fork refuses rather than guessing a cut.
+   */
+  forkAnchor?: ForkAnchor;
   thinkingLevel?: ThinkingLevel;
   /**
    * Skip the maxConcurrent queue check for this spawn — start immediately even
@@ -893,6 +899,7 @@ export class AgentManager {
       model: options.model,
       maxTurns: options.maxTurns,
       inheritContext: options.inheritContext,
+      forkAnchor: options.forkAnchor,
       thinkingLevel: options.thinkingLevel,
       // Resolved by the caller's own registry (a nested spawn reads its branch's
       // config root), so the run does not re-resolve it against the global one.
