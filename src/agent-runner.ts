@@ -1706,6 +1706,25 @@ function appendForkSelection(
 }
 
 /**
+ * The settings a fork's reopen uses (#267 §6): the marker in the file keeps fork mode, so the child
+ * keeps the prompt it copied instead of gaining the append-mode override, the loader flags follow the
+ * sections that prompt carries, and nothing is passed for the tools or the selection — pi restores
+ * both from the transcript, which is the loadout the spawn declared and the selection it recorded.
+ */
+export function resumeForkSettings(
+  settings: ChildSessionSettings,
+  sections: Record<string, string | null> | undefined,
+): ChildSessionSettings {
+  return {
+    ...settings,
+    model: undefined,
+    thinkingLevel: undefined,
+    pinSelection: undefined,
+    fork: forkLoaderFlags(sections),
+  };
+}
+
+/**
  * Why this fork would not start with the parent's bytes, or undefined when it would (#267 §3).
  *
  * The system comparison is the pair pi itself diffs before a run: the replay of the copied system

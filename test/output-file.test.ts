@@ -82,6 +82,10 @@ function makeFakeSession(initialMessages: unknown[] = []) {
     push(...msgs: unknown[]) {
       entries.push(...msgs.map(entryFor));
     },
+    /** Append a raw projected entry: a fork's marker is a custom entry with no messages of its own. */
+    pushEntry(sourceEntry: Record<string, unknown>, messages: unknown[] = []) {
+      entries.push({ sourceEntry: sourceEntry as FakeEntry["sourceEntry"], messages });
+    },
     /**
      * Swap the whole projection, like pi's compaction (`agent.state.messages = ...`).
      * A message already projected keeps its entry (and id), as pi's rebuild does.
@@ -124,6 +128,28 @@ describe("streamToOutputFile", () => {
       .split("\n")
       .map((line) => JSON.parse(line));
   }
+
+  it("starts a fork's transcript at the child's own turn (#267)", () => {
+    // A fork's projection opens with the parent's prefix; the marker says where it ends, and the
+    // transcript must not repeat the parent's conversation as this child's.
+    const session = makeFakeSession();
+    session.pushEntry({ id: "system", type: "message" }, [{ role: "system", content: "PARENT PROMPT" }]);
+    session.pushEntry({ id: "parent-turn", type: "message" }, [{ role: "user", content: "PARENT TASK" }]);
+    session.pushEntry({ id: "marker", type: "custom", customType: "subagents:fork" }, []);
+    session.pushEntry({ id: "own-prompt", type: "message" }, [{ role: "user", content: "IDENTITY\n\nchild task" }]);
+    streamToOutputFile(session as never, outPath, "agent-1", "/work");
+
+    session.push({ role: "assistant", content: [{ type: "text", text: "done" }] });
+    session.fire({ type: "turn_end" });
+
+    const written = readEntries();
+    // The spawn path's initial entry (the child's prompt), then the child's own projected prompt and
+    // its answer: the copied system entry and the parent's turn are counted off, not written.
+    expect(written).toHaveLength(3);
+    expect(written[1].message).toEqual({ role: "user", content: "IDENTITY\n\nchild task" });
+    expect(written[2].message).toMatchObject({ role: "assistant", content: [{ type: "text", text: "done" }] });
+    expect(JSON.stringify(written)).not.toContain("PARENT TASK");
+  });
 
   it("writes nothing past the initial entry until turn_end fires", () => {
     const session = makeFakeSession([{ role: "user", content: "do the thing" }]);

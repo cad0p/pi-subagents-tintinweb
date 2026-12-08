@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, rmSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { type BackgroundWorkPolicy, listBackgroundWorkProviders, readBackgroundWorkPolicy, sessionIdentityForms, sessionKey } from "@cad0p/pi-background-work";
-import type { Model } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, type Model } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
   type ExtensionAPI,
@@ -38,6 +38,7 @@ import {
   type RunObserver,
   type RunOutcome,
   resumeAgent,
+  resumeForkSettings,
   runAgent,
   type SessionLifecycle,
   type ToolActivity,
@@ -61,7 +62,7 @@ import {
   toDto,
   toSpawnData,
 } from "./reload-handover.js";
-import { writeRoleEntry } from "./session-role.js";
+import { readForkEntry, writeRoleEntry } from "./session-role.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, QueuedInput, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
@@ -2315,6 +2316,12 @@ export class AgentManager {
             ? openChildSession(sessionFile, childSettings.effectiveCwd)
             : SessionManager.inMemory(childSettings.effectiveCwd, undefined, memoryEntries);
           if (!sessionManager) throw new Error(`Cannot resume ${id}: its session file ${sessionFile} is missing or unreadable.`);
+          // A fork keeps its own prompt, tools and selection on a reopen: the marker it recorded says the
+          // file's prefix was copied, so the append-mode override and the spawn's allowlist stay out (#267 §6).
+          const forkMarker = readForkEntry(sessionManager.getEntries());
+          const settingsForSession = forkMarker
+            ? resumeForkSettings(childSettings, getCurrentSystemMessage(sessionManager.buildSessionContext().messages)?.sections)
+            : childSettings;
           // A resumed file keeps the entry it has; a child written by an older build gains one here,
           // before `createChildSession` binds the child's extensions (#310).
           writeRoleEntry(sessionManager, {
@@ -2325,7 +2332,7 @@ export class AgentManager {
             parentAgentId: record.parentAgentId,
           });
           // Checked inside the shared promise so a session reopened for an evicted record is torn down once.
-          return createChildSession(childSettings, sessionManager, {
+          return createChildSession(settingsForSession, sessionManager, {
             agentId: id,
             parentAgentId: record.parentAgentId,
             uiTheme: this.uiTheme?.(),

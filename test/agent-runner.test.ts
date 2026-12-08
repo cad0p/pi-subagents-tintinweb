@@ -207,10 +207,12 @@ import {
   parseExtSelectors,
   resolveScopedModels,
   resumeAgent,
+  resumeForkSettings,
   runAgent,
   type SessionLifecycle,
   teardownChildSession,
 } from "../src/agent-runner.js";
+import type { ForkSettings } from "../src/fork.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
@@ -2075,6 +2077,78 @@ describe("agent-runner inherit_context fork (#267)", () => {
 
     expect(session.prompt.mock.calls[0][0]).toBe("plain");
     expect(parent.sessionManager.getBranch).not.toHaveBeenCalled();
+  });
+});
+
+
+// #267 §6 — a fork child's reopen. The marker in its file is what keeps fork mode: without it the
+// rebuilt settings would put back the append-mode override and the agent's allowlist, and the first
+// post-resume request would no longer start with the bytes the spawn sent.
+describe("agent-runner fork child session (#267)", () => {
+  const forkSettings: ForkSettings = { noSkills: true, noContextFiles: true, tools: ["read", "bash"], identity: "IDENTITY" };
+
+  function settings(overrides: Partial<ChildSessionSettings> = {}): ChildSessionSettings {
+    return {
+      type: "Explore",
+      agentConfig: undefined,
+      effectiveCwd: "/tmp",
+      configCwd: "/tmp",
+      projectTrusted: true,
+      extensions: true,
+      excludeExtensions: undefined,
+      extSelectors: [],
+      noSkills: false,
+      systemPrompt: "",
+      toolNames: ["read", "bash", "edit"],
+      parentActiveTools: new Set(["read", "bash"]),
+      nestedTools: [],
+      model: undefined,
+      thinkingLevel: undefined,
+      scopedModels: [],
+      parentModelRuntime: undefined,
+      ...overrides,
+    };
+  }
+
+  const manager = () => ({
+    buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+    getEntries: () => [],
+    appendCustomEntry: vi.fn(),
+  }) as any;
+
+  it("takes its prompt from the copied transcript and declares the parent's tools in its order", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+
+    await createChildSession(settings({ fork: forkSettings }), manager(), {});
+
+    const loaderOpts = lastLoaderOpts();
+    // No override at all: pi rebuilds the prompt the copied entry carries, and the child's identity
+    // arrives in its first user message instead.
+    expect(loaderOpts).not.toHaveProperty("systemPromptOverride");
+    expect(loaderOpts).not.toHaveProperty("appendSystemPromptOverride");
+    // The loader flags follow the parent's own sections.
+    expect(loaderOpts).toMatchObject({ noSkills: true, noContextFiles: true });
+    // Exactly the parent's list, in the parent's order.
+    expect(lastToolsPassed()).toEqual(["read", "bash"]);
+  });
+
+  it("passes no tools on a reopen, so pi restores the loadout from the transcript", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+
+    // What the marker's reopen builds: the flags follow the copied prompt's sections, and nothing is
+    // passed for the tools or the selection (pi restores both).
+    const resumed = resumeForkSettings(
+      settings({ fork: forkSettings, model: undefined, thinkingLevel: "high", pinSelection: true }),
+      { preamble: "P", project_context: "CTX" },
+    );
+
+    await createChildSession(resumed, manager(), {});
+
+    expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("tools");
+    expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("thinkingLevel");
+    expect(resumed.fork).toEqual({ noSkills: true, noContextFiles: false });
   });
 });
 

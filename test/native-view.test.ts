@@ -136,6 +136,7 @@ function childSession(over: Record<string, unknown> = {}): any {
       getEntries: () => [],
       getEntryCount: () => 0,
       buildSessionContext: () => ({ messages: [] }),
+      getHeader: () => null,
     },
     // A live session has these too, and pi's render reaches two of them through `this.session`.
     settingsManager: {
@@ -1562,6 +1563,7 @@ describe("child view slash commands (#252)", () => {
       buildContextEntries: () => [message("user", "SETTLED TEXT")],
       buildSessionContext: () => ({ messages: [] }),
       getEntries: () => [assistantEntry(3, 2, 0)],
+      getHeader: () => null,
       getCwd: () => "/settled",
       getSessionFile: () => "/settled/session.jsonl",
       getSessionId: () => "settled-sid",

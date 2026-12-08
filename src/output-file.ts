@@ -9,6 +9,7 @@ import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { FORK_ENTRY_TYPE } from "./session-role.js";
 
 /**
  * Project/global default for writing a subagent's `.output` transcript; a custom
@@ -77,9 +78,24 @@ export function streamToOutputFile(
   path: string,
   agentId: string,
   cwd: string,
-  startIndex = 1,
+  /** Explicit count of already-written projected messages (a resume). Omitted on a spawn. */
+  startIndex?: number,
 ): () => void {
   const projection = () => session.sessionManager.buildSessionProjection().entries;
+
+  /**
+   * How much of the projection belongs to the parent, for a transcript that starts at the child's own
+   * turn. A fork's projection opens with the copied prefix, and the fork marker (#267) says where it
+   * ends; every other session starts after pi's system entry, which a transcript never contains.
+   */
+  const forkPrefix = (): number | undefined => {
+    let count = 0;
+    for (const { sourceEntry, messages } of projection()) {
+      if (sourceEntry.type === "custom" && sourceEntry.customType === FORK_ENTRY_TYPE) return count;
+      count += messages.length;
+    }
+    return undefined;
+  };
 
   // `startIndex` counts the projection's leading messages that are not written.
   // For a fresh spawn that is message 0, pi's system entry, which the transcript
@@ -96,7 +112,9 @@ export function streamToOutputFile(
   // projects anything (the prompt is sent after the session is handed over), so
   // a prefix marked then would be empty and the system entry would be written.
   const written = new Set<string>();
-  let alreadyOnDisk = startIndex;
+  // The fork prefix is in the session from the start, so it is read here; a spawn's own prompt is not,
+  // and is written by the first flush, as it always was.
+  let alreadyOnDisk = startIndex ?? forkPrefix() ?? 1;
 
   const flush = () => {
     for (const { sourceEntry, messages } of projection()) {
