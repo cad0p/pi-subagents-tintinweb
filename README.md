@@ -424,7 +424,7 @@ The limit counts running turns, nested children included: a child takes a slot w
 
 Every subagent run is written to a normal pi session file while it runs — default agents included — so a crashed, killed, or interrupted run leaves a transcript pi's `/resume` can recover. The child's session header records the parent session file as `parentSession`, so subagent sessions nest under the run that spawned them in pi's `/resume` picker. A worktree-isolated child records its worktree as its cwd, so under a custom session directory (`--session-dir`, `PI_CODING_AGENT_SESSION_DIR`, the `sessionDir` setting) it shows only in `/resume`'s all-sessions scope ([#88](https://github.com/cad0p/pi-subagents-tintinweb/issues/88)).
 
-Every subagent session also records its own role, as a `subagents:role` custom entry — its first entry after the header. It is the child's own statement that it is a subagent, so an extension can tell a subagent from a top-level session without inferring the role from its host (`ctx.mode` is a host mode) or from the header, whose `parentSession` `/fork` and `/clone` write too. The payload:
+Every subagent session also records its own role, as a `subagents:role` custom entry — on a spawn, its first entry after the header; a resumed one, or one a fork copied into the child, may come later. It is the child's own statement that it is a subagent, so an extension can tell a subagent from a top-level session without inferring the role from its host (`ctx.mode` is a host mode) or from the header, whose `parentSession` `/fork` and `/clone` write too. The payload:
 
 ```json
 { "v": 1, "role": "subagent", "id": "a1b2c3d4e5f6", "name": "audit", "type": "Explore", "depth": 1 }
