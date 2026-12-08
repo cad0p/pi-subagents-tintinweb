@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { createListAgentsTool, lastReportLine, renderRoster } from "../src/agent-roster.js";
+import { EXCLUDED_TOOL_NAMES } from "../src/agent-runner.js";
 import type { AgentRecord } from "../src/types.js";
 import { formatMs } from "../src/ui/agent-display.js";
 
@@ -111,6 +112,12 @@ describe("lastReportLine", () => {
 });
 
 describe("createListAgentsTool", () => {
+  it("registers under the name the child exclusion list holds", () => {
+    // One source for the name: a rename in the roster would otherwise stop excluding the tool from a child that
+    // did not opt into nesting.
+    expect(EXCLUDED_TOOL_NAMES).toContain(createListAgentsTool(() => []).name);
+  });
+
   it("takes no parameters and reads the list per call", async () => {
     const records: AgentRecord[] = [];
     const tool = createListAgentsTool(() => records);

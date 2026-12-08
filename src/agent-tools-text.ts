@@ -15,6 +15,17 @@ import type { ToolDescriptionMode } from "./settings.js";
 import type { AgentConfig } from "./types.js";
 import { shortModelLabel } from "./ui/agent-display.js";
 
+/**
+ * Tool names registered by this extension: one source for the registrations (the main session's and a nested
+ * agent's twin), the child exclusion list and the `ListAgents` factory. Our own tools, not pi built-ins, so they
+ * cannot be derived from pi — but they only need naming once.
+ */
+export const SUBAGENT_TOOL_NAMES = {
+  AGENT: "Agent",
+  LIST_AGENTS: "ListAgents",
+  SEND_MESSAGE: "SendMessage",
+} as const;
+
 /** `SendMessage`'s description, snippet and parameter texts. */
 export const SEND_MESSAGE_TOOL = {
   description:

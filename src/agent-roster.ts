@@ -7,7 +7,7 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { ownerRef } from "./agent-access.js";
-import { LIST_AGENTS_TOOL } from "./agent-tools-text.js";
+import { LIST_AGENTS_TOOL, SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import { safeTruncate, toSingleLine } from "./text-safety.js";
 import type { AgentRecord } from "./types.js";
 import { formatDuration, formatMs, getDisplayName } from "./ui/agent-display.js";
@@ -74,7 +74,7 @@ export function renderRoster(records: readonly AgentRecord[]): string {
  */
 export function createListAgentsTool(list: () => AgentRecord[]): ToolDefinition {
   return defineTool({
-    name: "ListAgents",
+    name: SUBAGENT_TOOL_NAMES.LIST_AGENTS,
     label: "List Agents",
     description: LIST_AGENTS_TOOL.description,
     promptSnippet: LIST_AGENTS_TOOL.snippet,

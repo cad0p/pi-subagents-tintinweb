@@ -22,7 +22,7 @@ import { shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { freeName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
-import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
+import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
 import {
   AGENT_NAME_PARAM,
   AGENT_TOOL_GUIDELINES,
@@ -33,6 +33,7 @@ import {
   isolationCompactGuidelineText,
   isolationGuidelineText,
   SEND_MESSAGE_TOOL,
+  SUBAGENT_TOOL_NAMES,
   scheduleGuidelineText,
   setToolDescriptionMode,
 } from "./agent-tools-text.js";

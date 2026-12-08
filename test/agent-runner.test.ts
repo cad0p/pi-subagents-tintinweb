@@ -193,9 +193,9 @@ import {
   resumeAgent,
   runAgent,
   type SessionLifecycle,
-  SUBAGENT_TOOL_NAMES,
   teardownChildSession,
 } from "../src/agent-runner.js";
+import { SUBAGENT_TOOL_NAMES } from "../src/agent-tools-text.js";
 import { retargetToolsSection } from "../src/prompts.js";
 import type { AgentConfig } from "../src/types.js";
 import { answerChildDialog, childUIState, clearChildUI, createChildUIProxy, pendingChildDialogs } from "../src/ui/child-ui.js";
