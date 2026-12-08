@@ -121,12 +121,17 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
     }
   },
   getAgentDir,
+  // The nested tool set is built for every manager-spawned child now, so the runner's
+  // tests need the identity wrapper the real module exports.
+  defineTool: (definition: unknown) => definition,
   SessionManager: { inMemory: sessionManagerInMemory, create: sessionManagerCreate },
   SettingsManager: { create: settingsManagerCreate },
 }));
 
 vi.mock("../src/agent-types.js", () => ({
   BUILTIN_TOOL_NAMES: ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  // The lazy Agent spec reads the process registry when no root froze one.
+  getAvailableTypes: () => ["general-purpose"],
   getConfig: vi.fn(() => ({
     displayName: "Explore",
     description: "Explore",
@@ -1337,13 +1342,6 @@ describe("agent-runner master tool allowlist", () => {
     expect(tools).not.toContain("ListAgents");
     expect(tools).not.toContain("SendMessage");
     expect(tools).toContain("ok_ext");
-  });
-
-  it("checkpoint is not in EXCLUDED_TOOL_NAMES or SUBAGENT_TOOL_NAMES (regression guard)", () => {
-    // A regression adding `checkpoint` to either set would silently drop it
-    // from the subagent allowlist — these pin that it never happens.
-    expect(EXCLUDED_TOOL_NAMES).not.toContain("checkpoint");
-    expect(Object.values(SUBAGENT_TOOL_NAMES)).not.toContain("checkpoint");
   });
 
   it("extensions: false with disallowedTools — denylist applies to built-ins", async () => {

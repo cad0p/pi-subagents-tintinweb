@@ -13,8 +13,8 @@
  *     never opened.
  *
  * It also pins the read side: the parent-facing tools and the registry treat a
- * nested record as absent, while `listAgents` (which the subagent-facing
- * `checkpoint` tool resolves its own record through) stays complete.
+ * nested record as absent, while `listAgents` (the roster every surface reads)
+ * stays complete.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -106,8 +106,7 @@ describe("nested ownership metadata", () => {
 
     // Parent-facing read surface: absent.
     expect(entry().getRecord(nestedId)).toBeUndefined();
-    // The subagent-facing checkpoint tool resolves its own record through
-    // listAgents, so that stays complete.
+    // The roster lists every agent in the process, so that stays complete.
     expect(entry().listAgents().some((r: { id: string }) => r.id === nestedId)).toBe(true);
   });
 

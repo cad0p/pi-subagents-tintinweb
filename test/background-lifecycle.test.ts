@@ -710,26 +710,6 @@ describe("background lifecycle — resume", () => {
     await rec.promise;
   });
 
-  it("clears the prior run's latest checkpoint when a resume starts", async () => {
-    manager = new AgentManager();
-    const id = await spawnSettled();
-    await manager.restoreSession(id);
-    const record = manager.getRecord(id)!;
-    record.lastCheckpoint = { turn: 7, summary: "PRIOR-RUN-SUMMARY" };
-    let resolveResume!: (v: any) => void;
-    vi.mocked(resumeAgent).mockImplementation(() => new Promise((r) => { resolveResume = r; }));
-
-    const rec = manager.resume(id, "more")!;
-    // Run-local: the prior run's latest checkpoint is gone before the resumed
-    // run can write its own, so a progress read cannot surface stale findings.
-    expect(record.lastCheckpoint).toBeUndefined();
-
-    record.lastCheckpoint = { turn: 2, summary: "resumed summary" };
-    resolveResume({ text: "resumed" });
-    await rec.promise;
-    expect(record.lastCheckpoint).toEqual({ turn: 2, summary: "resumed summary" });
-  });
-
   it("takes no slot at resume, counts the run from its first provider request, and drains a queued spawn when it settles", async () => {
     manager = new AgentManager(undefined, 1);
     const id = await spawnSettled();
@@ -812,7 +792,6 @@ describe("background lifecycle — resume", () => {
     const record = manager.getRecord(id)!;
     record.resultConsumed = true; // a prior pull the resume must not lose on rollback
     record.turnCount = 7; // the prior run's final count
-    record.lastCheckpoint = { turn: 7, summary: "prior run summary" };
     const before = {
       status: record.status,
       result: record.result,
@@ -835,7 +814,6 @@ describe("background lifecycle — resume", () => {
     expect(record.resultConsumed).toBe(before.resultConsumed);
     expect(record.abortController).toBe(before.abortController);
     expect(record.turnCount).toBe(7);
-    expect(record.lastCheckpoint).toEqual({ turn: 7, summary: "prior run summary" });
   });
 
   it("a refused resume leaks no pool slot — a queued spawn still starts after the blocker settles", async () => {
@@ -1425,44 +1403,6 @@ describe("background lifecycle — model-visible surfaces", () => {
     const row = rowOf(renderAgents());
     expect(row).toBeDefined();
     expect(row).toContain("✓");
-  });
-
-  it("does not surface the prior run's latest checkpoint after a resume", async () => {
-    resolvedRun("first");
-    const { tools } = registerExtension();
-
-    const spawn = await tools.get("Agent").execute(
-      "tc-first",
-      { prompt: "first", description: "d", subagent_type: "general-purpose" },
-      undefined, undefined, spawnCtx(tmpDir),
-    );
-    const id = agentIdOf(spawn);
-    const handle = (globalThis as Record<symbol, any>)[MANAGER_KEY];
-    const record = handle.getRecord(id);
-    await record.promise;
-    record.lastCheckpoint = { turn: 7, summary: "PRIOR-RUN-SUMMARY" };
-
-    let resolveResume!: (v: any) => void;
-    vi.mocked(resumeAgent).mockImplementation(() => new Promise((r) => { resolveResume = r; }));
-    await tools.get("SendMessage").execute(
-      "tc-resume",
-      { to: id, message: "more" },
-      undefined, undefined, spawnCtx(tmpDir),
-    );
-
-    // A roster read while the resumed run is live reports the resumed run's
-    // own (empty) checkpoint state, not the prior run's summary.
-    expect(record.lastCheckpoint).toBeUndefined();
-    const running = textOf(await tools.get("ListAgents").execute("roster-tc", {}, undefined, undefined, {} as any));
-    expect(running).toContain("| Status: running |");
-    expect(running).not.toContain("PRIOR-RUN-SUMMARY");
-
-    resolveResume({ text: "second" });
-    await record.promise;
-
-    // The completed notification does not resurrect it either.
-    expect(record.lastCheckpoint).toBeUndefined();
-    expect(textOf(await tools.get("ListAgents").execute("roster-tc", {}, undefined, undefined, {} as any))).not.toContain("PRIOR-RUN-SUMMARY");
   });
 
   it("writes only the resumed turn to the transcript when the session already has messages", async () => {
