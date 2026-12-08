@@ -111,7 +111,7 @@ const CAP_FULL_LEAD_MINUTES = 3;
  *  another send holds. */
 const CAP_GIVE_UP_ATTEMPTS = 3;
 
-/** How long a cap send to an idle session may stay unannounced before it counts as failed. */
+/** How long a cap send that started no run may stay unannounced before it counts as failed. */
 const CAP_SEND_DEADLINE_MS = 30_000;
 
 /** Named in the result when the notice budget runs out. The cap writes no status, so this note carries the cause. */
@@ -164,6 +164,9 @@ interface Life {
   /** Set while the report notice is owed: the notice opens the report turn the record must stay open for, so decide
    *  must not finish it first. Cleared when the notice is observed, or by the interval close that gives up on it. */
   capNoticeOwed?: boolean;
+  /** Whether the owed notice was queued behind a streaming run instead of starting one. Only a queued notice can be
+   *  left behind in the session's queue by a run that ends before its next steering poll. */
+  capNoticeQueued?: boolean;
   /** Report notices sent this interval. The budget runs out on a send that keeps failing, and the interval gives up. */
   capNoticeAttempts?: number;
   /** Re-checks the interrupt stage spent on a waking slot another send holds. A slot that never clears reaches give-up. */
@@ -1105,8 +1108,18 @@ export class AgentManager {
     // starts, which this check would otherwise finish before the child reads it. The stop block above still wins, and
     // the flag clears when the notice lands or its budget runs out.
     if (life.capNoticeOwed) {
-      life.quiet = undefined;
-      return;
+      // A run that ends on an error or abort, or on a turn_end `end` decision, returns without another steering poll,
+      // and a notice it queued is then still in the session's queue with the session idle and no timer left to send it
+      // again. pi polls that queue at the start of a run, so the drain below starts a run that announces it; the only
+      // thing left holding the record open would be the notice's own unnamed waking slot, for a poll that cannot come.
+      // A notice that started a run cannot be here: that run announces it before its first turn.
+      if (!life.capNoticeQueued || !session?.agent.hasQueuedMessages()) {
+        life.quiet = undefined;
+        return;
+      }
+      life.capNoticeOwed = false;
+      life.capNoticeQueued = undefined;
+      if (this.waking.get(record.id) === undefined) this.waking.delete(record.id);
     }
     // A delivered prompt still in its preflight is not torn down under it, but a soft-limited run finishes once idle.
     if ((record.preflight ?? 0) > 0) {
@@ -1220,9 +1233,10 @@ export class AgentManager {
       this.retryCapEvent(record, life, "interrupt", again);
       return;
     }
-    // A held batch names its texts in the waking slot, while on this path the only send that can hold an unnamed one is
-    // this interval's own steer, so the slot's text separates the two. A batch's slot is not the interval's to take or
-    // clear: it re-checks, and a slot that never clears reaches the give-up instead of re-checking forever.
+    // An unnamed slot is taken as this interval's own, as before: `flushNested` and decide's continuation wake hold
+    // unnamed slots too, and the stage's notice follows either. A named slot is a held batch's and is left alone: its
+    // texts are recorded there, so the stage re-checks instead of taking or clearing it, and a slot that never clears
+    // reaches the give-up rather than re-checking forever.
     if (this.waking.get(record.id) !== undefined) {
       life.capSlotChecks = (life.capSlotChecks ?? 0) + 1;
       if (life.capSlotChecks < CAP_GIVE_UP_ATTEMPTS) {
@@ -1269,13 +1283,17 @@ export class AgentManager {
    * it. The interval closes when the notice lands. A send that fails -- it throws, or the session takes it and never
    * announces it -- keeps the flag and retries, and `decide` cannot finalize in between, whatever the clock does, until
    * the budget runs out: a session that no longer reads the notice would otherwise keep the run open forever. Only a
-   * send to an idle session is timed, so a busy child is never spent as an unread one.
+   * send that started no run is timed, so a busy child is never spent as an unread one. One attempt fails once,
+   * whichever of its two failure signals fires first, so it cannot spend two attempts or arm two re-checks.
    */
   private capReportNotice(record: AgentRecord, life: Life, session: AgentSession, close: () => void, again: () => void): void {
     const attempt = (life.capNoticeAttempts ?? 0) + 1;
     life.capNoticeAttempts = attempt;
     life.capNoticeOwed = true;
+    let spent = false;
     const failed = () => {
+      if (spent) return;
+      spent = true;
       if (attempt < CAP_GIVE_UP_ATTEMPTS) {
         this.retryCapEvent(record, life, "interrupt", again);
         return;
@@ -1286,13 +1304,17 @@ export class AgentManager {
     // A send to a session that is streaming is queued behind the step it is in -- with or without a tool call, since
     // `abort()` returns only once the run is idle -- and announced at that run's next poll, however long it takes: a
     // child that is busy is not a child that stopped reading, so it gets no deadline and waits on the interval's own
-    // timers. A send to an idle session starts its run at once, so one the session never announces would leave the owed
-    // flag with no timer to retry it: that send gets a deadline.
+    // timers. A send to an idle session starts its run in the same tick, so a session still streaming when the deadline
+    // fires has taken the notice: its run announces it once `_prepareRun` returns, however long compaction or the
+    // `before_agent_start` hooks take, and the deadline must not spend that send. Only a send that started no run --
+    // one deferred behind `agent_settled` -- is still idle there, and that is the send the deadline bounds.
     const queuedBehindRun = session.isStreaming || session.agent.state.isStreaming;
+    life.capNoticeQueued = queuedBehindRun;
     const deadline = queuedBehindRun
       ? undefined
       : setTimeout(() => {
           if (this.lives.get(record.id) !== life || this.capTimers.get(record.id)?.deadline !== deadline) return;
+          if (session.isStreaming || session.agent.state.isStreaming) return;
           this.waking.delete(record.id);
           failed();
         }, CAP_SEND_DEADLINE_MS);
@@ -1331,6 +1353,7 @@ export class AgentManager {
   private closeInterval(record: AgentRecord, life: Life, capMs: number, due: number): void {
     if (this.lives.get(record.id) !== life) return;
     life.capNoticeOwed = false;
+    life.capNoticeQueued = undefined;
     life.capNoticeAttempts = undefined;
     life.capSlotChecks = undefined;
     const now = Date.now();

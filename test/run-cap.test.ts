@@ -57,6 +57,8 @@ const fakeChild = () => {
     for (const listen of listeners) listen(event as AgentSessionEvent);
   };
   const messages: unknown[] = [];
+  /** pi's steering queue: a send to a streaming session lands here, and the run's next poll announces it. */
+  const queue: { customType: string; content: string; details?: unknown }[] = [];
   let finishPrompt: (() => void) | undefined;
   const setStreaming = (on: boolean) => {
     child.isStreaming = on;
@@ -90,11 +92,15 @@ const fakeChild = () => {
     finishPrompt?.();
     finishPrompt = undefined;
   };
-  /** The parent's wake reaches the session: its message_start is what the manager observes. */
+  /** A custom message's message_start, as the run's steering poll emits it. */
+  const announce = (message: { customType: string; content: string; details?: unknown }) => {
+    emit({ type: "message_start", message: { role: "custom", customType: message.customType, content: message.content, details: message.details } });
+  };
+  /** The run's next poll reads the oldest queued message; with nothing queued, the wake last sent. */
   const deliver = () => {
-    const last = child.sendCustomMessage.mock.lastCall?.[0];
+    const last = queue.shift() ?? child.sendCustomMessage.mock.lastCall?.[0];
     if (!last) throw new Error("no wake was sent");
-    emit({ type: "message_start", message: { role: "custom", customType: last.customType, content: last.content, details: last.details } });
+    announce(last);
   };
   /** The run ends on a microtask, as an abort ends it. The check runs again then, so two aborts in one tick end it once. */
   const stopRun = () => {
@@ -115,7 +121,7 @@ const fakeChild = () => {
     sessionId: "child-session-id",
     isStreaming: false,
     messages,
-    agent: { state: { isStreaming: false, pendingToolCalls: new Set<string>() }, hasQueuedMessages: () => false },
+    agent: { state: { isStreaming: false, pendingToolCalls: new Set<string>() }, hasQueuedMessages: () => queue.length > 0 },
     clearQueue: () => ({ steering: [], followUp: [] }),
     subscribe: (listen: (event: AgentSessionEvent) => void) => {
       listeners.add(listen);
@@ -143,7 +149,23 @@ const fakeChild = () => {
       return Promise.resolve();
     }),
     steer: vi.fn(),
-    sendCustomMessage: vi.fn((_message: { customType: string; content: string; details?: unknown }, _options?: unknown) => Promise.resolve()),
+    sendCustomMessage: vi.fn((message: { customType: string; content: string; details?: unknown }, options?: { triggerTurn?: boolean }) => {
+      // pi queues a send to a streaming session and announces it at the run's next steering poll.
+      if (child.isStreaming) {
+        queue.push(message);
+        return Promise.resolve();
+      }
+      if (!options?.triggerTurn) return Promise.resolve();
+      if (child.idleSend === "start-run") {
+        // `_startRun` marks the session streaming before `_prepareRun`; the announcement waits for its return.
+        begin();
+        queue.push(message);
+        return Promise.resolve();
+      }
+      // A send to an idle session starts a run, and that run's first steering poll announces what was queued for it.
+      for (const queued of queue.splice(0)) announce(queued);
+      return Promise.resolve();
+    }),
     dispose: vi.fn(),
     extensionRunner: { emit: () => Promise.resolve() },
     sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] },
@@ -153,6 +175,12 @@ const fakeChild = () => {
     deliver,
     toolStart,
     toolEnd,
+    /**
+     * `start-run`: the session marks itself streaming in the same tick as the send and announces the message only once
+     * `_prepareRun` returns, the way pi's `_startRun` does. Unset: the send is taken and starts nothing, the shape of a
+     * send deferred behind the session's `agent_settled` emit.
+     */
+    idleSend: undefined as "start-run" | undefined,
     /** The next abort stays pending until `releaseAbort`, or rejects. */
     holdNextAbort: (mode: "pending" | "reject") => {
       nextAbort = mode;
@@ -212,7 +240,14 @@ const wakeCount = (child: FakeChild) => child.sendCustomMessage.mock.calls.lengt
 const lifeOf = (id: string) =>
   (
     manager as unknown as {
-      lives: Map<string, { reportAt?: number; capSteerAt?: number; capNoticeOwed?: boolean; capSlotChecks?: number; capNote?: string }>;
+      lives: Map<string, {
+        reportAt?: number;
+        capSteerAt?: number;
+        capNoticeOwed?: boolean;
+        capNoticeAttempts?: number;
+        capSlotChecks?: number;
+        capNote?: string;
+      }>;
     }
   ).lives.get(id);
 
@@ -559,7 +594,7 @@ describe("run cap", () => {
       expect(completions).toHaveLength(1);
     });
 
-    it("a notice the session accepts but never announces spends its budget and closes", async () => {
+    it("a send that starts no run spends its deadline and closes", async () => {
       const child = fakeChild();
       runChild(child);
       const record = spawnChild(capDir);
@@ -567,7 +602,8 @@ describe("run cap", () => {
       child.toolStart();
       vi.advanceTimersByTime(STEER_AT_MS);
       child.deliver();
-      // The session takes the notice and never announces it: the send resolves, and no message_start follows.
+      // The notice goes to an idle session and starts no run: accepted, nothing announced, the session idle. That is
+      // the shape of a send deferred behind the session's `agent_settled` emit, and the one send a deadline bounds.
       vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
       await settle();
       expect(child.abort).toHaveBeenCalledTimes(1);
@@ -606,9 +642,10 @@ describe("run cap", () => {
       vi.advanceTimersByTime(STEER_AT_MS);
       expect(wakeCount(child)).toBe(1);
       child.deliver();
-      // The tool ends but the run keeps streaming, which is the only queued state an interrupt can find: `abort()`
-      // returns once the run is idle, so a streaming session here has no tool in flight. The notice is queued behind
-      // the current step and announced at that run's next poll.
+      // The tool ends but the run keeps streaming: the ordinary between-steps state, where `abort()` returns once the
+      // run is idle, so this session has no tool in flight and nothing is cut. The notice is queued behind the current
+      // step and announced at that run's next poll. The abort-error arm reaches the notice from a run with a tool still
+      // in flight, and is untimed for the same reason: a streaming session is reading its queue, not gone.
       child.toolEnd();
       vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
       await settle();
@@ -631,6 +668,115 @@ describe("run cap", () => {
       expect(record).toMatchObject({ status: "completed", result: "report" });
       expect(record.limitReason).toBeUndefined();
       expect(completions).toHaveLength(1);
+    });
+
+    it("a notice queued behind a run that ends without another poll is announced by the drain, and the record settles", async () => {
+      const child = fakeChild();
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      child.toolStart();
+      vi.advanceTimersByTime(STEER_AT_MS);
+      expect(wakeCount(child)).toBe(1);
+      child.deliver();
+      // Between steps when the interrupt stage runs, so the notice it sends is queued behind the run.
+      child.toolEnd();
+      vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      expect(lastWake(child)?.content).toContain("The time cap interrupted the command");
+      const life = lifeOf(record.id);
+      expect(life?.capNoticeOwed).toBe(true);
+      // The run then ends on its own end -- an error or abort stop, or a turn_end `end` decision -- with no further
+      // steering poll, so the notice stays in the queue with the session idle. The drain's wake starts a run whose
+      // first poll announces it.
+      child.end("");
+      await quietSettle();
+      expect(life?.capNoticeOwed).toBe(false);
+      expect(life?.capNote).toBeUndefined();
+      // The record settles on its own end, its owner is told, and its slot is back in the pool.
+      expect(record.status).toBe("completed");
+      expect(record.limitReason).toBeUndefined();
+      expect(record.result ?? "").not.toContain("could not be delivered");
+      expect(record.result ?? "").not.toContain("Input not delivered");
+      expect(completions).toHaveLength(1);
+      expect(formatTaskNotification(record, { failurePreviewMaxChars: 65536 }).split("\n")[0]).toContain("completed");
+      expect(manager.runningCount()).toBe(0);
+    });
+
+    it("a deadline that fires while the notice's own run is still preparing is not a failed send", async () => {
+      const child = fakeChild();
+      // pi starts a run on a send to an idle session in the same tick, and announces the notice only once
+      // `_prepareRun` (compaction, `before_agent_start`) returns.
+      child.idleSend = "start-run";
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      child.toolStart();
+      vi.advanceTimersByTime(STEER_AT_MS);
+      child.deliver();
+      vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
+      await settle();
+      expect(child.abort).toHaveBeenCalledTimes(1);
+      expect(wakeCount(child)).toBe(2);
+      expect(child.isStreaming).toBe(true);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      // The deadline finds the session streaming the notice's run: the send was taken, so no attempt is spent, no
+      // re-check is armed, and the interval does not give up on a notice the child is about to read.
+      vi.advanceTimersByTime(SEND_DEADLINE_MS + RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      expect(lifeOf(record.id)?.capNoticeAttempts).toBe(1);
+      expect(lifeOf(record.id)?.capNote).toBeUndefined();
+      // The run announces it, and the record settles on its own end.
+      child.deliver();
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(false);
+      child.end("report");
+      await quietSettle();
+      expect(record).toMatchObject({ status: "completed", result: "report" });
+      expect(record.result ?? "").not.toContain("could not be delivered");
+      expect(completions).toHaveLength(1);
+    });
+
+    it("a deadline that fires and a send that rejects later spend one attempt between them", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const child = fakeChild();
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      child.toolStart();
+      vi.advanceTimersByTime(STEER_AT_MS);
+      child.deliver();
+      // The notice goes to an idle session that starts no run, so it carries a deadline; its send rejects only after
+      // that deadline has fired, the same attempt's other failure signal.
+      let rejectSend = () => {};
+      child.sendCustomMessage.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectSend = () => reject(new Error("send failed"));
+          }),
+      );
+      vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
+      await settle();
+      expect(child.abort).toHaveBeenCalledTimes(1);
+      expect(wakeCount(child)).toBe(2);
+      expect(lifeOf(record.id)?.capNoticeAttempts).toBe(1);
+      // The deadline spends attempt one and arms the interval's one re-check.
+      vi.advanceTimersByTime(SEND_DEADLINE_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      // The rejection lands late in the same attempt: it spends nothing more and arms no second re-check.
+      rejectSend();
+      await settle();
+      vi.advanceTimersByTime(RECHECK_MS - 1);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      vi.advanceTimersByTime(1);
+      await settle();
+      expect(wakeCount(child)).toBe(3);
+      expect(lifeOf(record.id)?.capNoticeAttempts).toBe(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("send failed"));
     });
   });
 
