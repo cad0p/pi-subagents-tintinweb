@@ -236,15 +236,7 @@ export function getDisplayName(type: SubagentType): string {
   return getConfig(type).displayName;
 }
 
-/** Short label for prompt mode: "twin" for append, nothing for replace (the default). */
-export function getPromptModeLabel(type: SubagentType): string | undefined {
-  const config = getConfig(type);
-  return config.promptMode === "append" ? "twin" : undefined;
-}
-
 /**
- * Mode label is not included — callers add it where they want it.
- *
  * Both model forms come back so each surface can pick by width; the
  * "(asked X)" annotation is applied here rather than by callers, so a level the
  * spawn did not honor cannot be rendered as though it had been.

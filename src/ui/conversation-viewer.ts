@@ -7,13 +7,14 @@
 
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { type Component, Input, matchesKey, type TUI, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { getConfig } from "../agent-types.js";
 import { extractText } from "../context.js";
 import { AGENT_MESSAGE_TYPE } from "../message-frame.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
 import type { AgentRecord } from "../types.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
 import type { Theme } from "./agent-display.js";
-import { type AgentActivity, buildInvocationTags, describeActivity, fgPreservingNestedStyles, formatCost, formatDuration, formatSessionTokens, getDisplayName, getPromptModeLabel } from "./agent-display.js";
+import { type AgentActivity, buildInvocationTags, describeActivity, fgPreservingNestedStyles, formatCost, formatDuration, formatSessionTokens, getDisplayName } from "./agent-display.js";
 import { createViewerKeys, type ViewerKeybindings, type ViewerKeys } from "./viewer-keys.js";
 
 /** The sender a framed custom message's `details` carries, or undefined for another custom type's details. */
@@ -152,8 +153,6 @@ export class ConversationViewer implements Component {
     // Header
     lines.push(hrTop);
     const name = toSingleLine(getDisplayName(this.record.type));
-    const modeLabel = getPromptModeLabel(this.record.type);
-    const modeTag = modeLabel ? ` ${th.fg("dim", `(${modeLabel})`)}` : "";
     const statusIcon = this.record.status === "running"
       ? th.fg("accent", "●")
       : this.record.status === "completed"
@@ -177,9 +176,17 @@ export class ConversationViewer implements Component {
     const cost = this.showCost ? formatCost(getLifetimeCost(usage)) : "";
     if (cost) headerParts.push(cost);
 
-    lines.push(row(
-      `${statusIcon} ${th.bold(name)}${modeTag}  ${th.fg("muted", toSingleLine(this.record.description))} ${th.fg("dim", "·")} ${fgPreservingNestedStyles(th, "dim", headerParts.join(" · "))}`,
-    ));
+    // The mode in plain words, all-or-nothing: drawn only when the whole header fits
+    // with it, because half a phrase ("· prompt: inhe...") says less than nothing and
+    // the room it would take is the live figures'. `append` is what makes a child
+    // follow the parent's rules; `replace` is the unmarked default.
+    const head = `${statusIcon} ${th.bold(name)}  ${th.fg("muted", toSingleLine(this.record.description))} ${th.fg("dim", "·")} `;
+    const promptPart = getConfig(this.record.type).promptMode === "append" ? "prompt: inherits parent" : "";
+    if (promptPart && visibleWidth(head) + visibleWidth([...headerParts, promptPart].join(" · ")) <= innerW) {
+      headerParts.push(promptPart);
+    }
+
+    lines.push(row(`${head}${fgPreservingNestedStyles(th, "dim", headerParts.join(" · "))}`));
     const invocationLine = this.invocationLine();
     if (invocationLine) lines.push(row(invocationLine));
     lines.push(hrMid);
