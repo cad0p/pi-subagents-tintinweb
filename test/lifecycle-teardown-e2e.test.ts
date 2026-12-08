@@ -381,6 +381,7 @@ describe("child session lifecycle — full stack", () => {
     let resumed = false;
     let watched: Record<string, unknown> | undefined;
     let reopenedTranscript = "";
+    let reopenedRoles = -1;
     run = await runPrintMode({
       prompt: "Delegate.",
       additionalExtensionPaths: [FIXTURE],
@@ -398,6 +399,10 @@ describe("child session lifecycle — full stack", () => {
         await waitForSettle(() => expect(watched?.settled).toBe(true));
         const reopened = await rootManager()?.restoreSession(String(watched?.id));
         reopenedTranscript = JSON.stringify(reopened?.messages);
+        // #310: an in-memory child carries its role entry too, from the entries it kept at settle.
+        reopenedRoles = (reopened?.sessionManager.getEntries() ?? []).filter(
+          (entry) => entry.type === "custom" && entry.customType === "subagents:role",
+        ).length;
         return sendMessageCall({ to: String(watched?.id), message: "Again." });
       },
     });
@@ -406,6 +411,7 @@ describe("child session lifecycle — full stack", () => {
     expect(watched?.sessionFile).toBeUndefined();
     expect(watched?.memoryEntries).toBeDefined();
     expect(reopenedTranscript).toContain("Work.");
+    expect(reopenedRoles).toBe(1);
     expect(String(watched?.result)).toContain("again done");
   });
 });

@@ -1,0 +1,72 @@
+/**
+ * session-role.ts — the one entry that tells a consumer a session is a subagent (#310).
+ *
+ * The runner knows what a child is, but nothing about it reached the child's own session: the header's
+ * `parentSession` is written by /fork and /clone too, and a reader that infers the role from its host
+ * (`ctx.mode`, an argv scan) reads a host mode, not a role. So every child records itself once, as a
+ * plain `custom` entry — pi keeps those out of the model's context, which is what keeps a child's
+ * request byte-identical to the main session's (#304). Nothing here is shown, announced or prompted.
+ */
+
+import type { SessionManager } from "@earendil-works/pi-coding-agent";
+
+/** The customType a subagent session records itself under. A consumer in another extension matches this string. */
+export const ROLE_ENTRY_TYPE = "subagents:role";
+/** The payload's version, like the ledger's: a later shape is `v: 2`, not a new customType. */
+export const ROLE_VERSION = 1;
+/**
+ * The role a child records. Its own value rather than a second customType, so a later kind of session
+ * (a main-session marker) is a new role under the same entry type.
+ */
+const ROLE_SUBAGENT = "subagent";
+
+/**
+ * What a child session records about itself — only the fields that vary per agent: `writeRoleEntry`
+ * stamps the version and the role. Readers take the LAST entry: a fork copies its parent's entry into the
+ * child, the child's own follows, and last wins names the child.
+ */
+export interface SessionRole {
+  /** The agent id. Absent on a direct `runAgent` call that passes none (a test, an SDK host). */
+  id?: string;
+  /** The readable name (#302). Absent on an unnamed agent and on one recovered from a ledger entry that predates names. */
+  name?: string;
+  type: string;
+  /**
+   * The agent's own depth: 1 top-level, 2 for a child of a child, and absent when a nested run's depth is
+   * unknown — a record recovered from a ledger written before the field, which recovery treats as at the
+   * branch cap (`recoveredSettings`) because that is its tool-gate policy, not a depth anyone knows.
+   */
+  depth?: number;
+  /** The spawning agent's id; absent at the top level. An agent id, never a session: the parent's conversation is the header's `parentSession`. */
+  parentAgentId?: string;
+}
+
+/**
+ * Appends the role entry unless this agent's is already in the session: one per spawn, one per resumed
+ * file. The check is any-match on the agent's own id, not last-wins: a fork copies its parent's entry and
+ * appends its own, and either one may be the last entry of the file.
+ */
+export function writeRoleEntry(sessionManager: SessionManager, role: SessionRole): void {
+  type Entry = { type?: unknown; customType?: unknown; data?: { id?: unknown } };
+  // An id-less write always appends: its only caller starts on a manager this write is the first entry of.
+  if (
+    role.id !== undefined &&
+    (sessionManager.getEntries() as ReadonlyArray<Entry | undefined>).some(
+      (entry) => entry?.type === "custom" && entry.customType === ROLE_ENTRY_TYPE && entry.data?.id === role.id,
+    )
+  ) {
+    return;
+  }
+  // A top-level agent is depth 1 by definition; a nested one whose depth is unknown says nothing rather
+  // than invent 1, which the presence of `parentAgentId` would contradict (README, Session Persistence).
+  const depth = role.depth ?? (role.parentAgentId === undefined ? 1 : undefined);
+  sessionManager.appendCustomEntry(ROLE_ENTRY_TYPE, {
+    v: ROLE_VERSION,
+    role: ROLE_SUBAGENT,
+    ...(role.id === undefined ? {} : { id: role.id }),
+    ...(role.name === undefined ? {} : { name: role.name }),
+    type: role.type,
+    ...(depth === undefined ? {} : { depth }),
+    ...(role.parentAgentId === undefined ? {} : { parentAgentId: role.parentAgentId }),
+  });
+}

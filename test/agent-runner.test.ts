@@ -12,6 +12,8 @@ const {
   sessionManagerInMemory,
   sessionManagerCreate,
   sessionManagerContext,
+  sessionManagerEntries,
+  sessionManagerAppendEntry,
   settingsManagerCreate,
   settingsManagerGetSessionDir,
   settingsManagerGetEnabledModels,
@@ -32,13 +34,21 @@ const {
   // messages, not entries (`core/sdk.js:84-85`), so a test sets this to simulate a reopened
   // session and leaves it empty for a fresh spawn (#264).
   sessionManagerContext: { messages: [] as unknown[] },
+  // What the child's manager reports for `getEntries()`: the role write (#310) walks it. Empty on a
+  // fresh spawn, so the write always appends; a test that simulates a resumed file seeds it.
+  sessionManagerEntries: { current: [] as unknown[] },
+  sessionManagerAppendEntry: vi.fn(),
   sessionManagerInMemory: vi.fn(() => ({
     kind: "memory-session-manager",
     buildSessionContext: () => ({ messages: sessionManagerContext.messages }),
+    getEntries: () => sessionManagerEntries.current,
+    appendCustomEntry: sessionManagerAppendEntry,
   })),
   sessionManagerCreate: vi.fn(() => ({
     kind: "persistent-session-manager",
     buildSessionContext: () => ({ messages: sessionManagerContext.messages }),
+    getEntries: () => sessionManagerEntries.current,
+    appendCustomEntry: sessionManagerAppendEntry,
   })),
   settingsManagerGetSessionDir: vi.fn(() => undefined as string | undefined),
   settingsManagerGetEnabledModels: vi.fn(() => undefined as string[] | undefined),
@@ -254,6 +264,8 @@ beforeEach(() => {
   sessionManagerInMemory.mockClear();
   sessionManagerCreate.mockClear();
   sessionManagerContext.messages = [];
+  sessionManagerEntries.current = [];
+  sessionManagerAppendEntry.mockReset();
   ctx.sessionManager.getSessionFile.mockReset();
   // A normal host session has a file; the ephemeral case opts out per test.
   ctx.sessionManager.getSessionFile.mockReturnValue("/sessions/parent.jsonl");
@@ -427,6 +439,85 @@ describe("agent-runner final output capture", () => {
     await resumeAgent(session as any, "Continue", { sessionName: "audit" });
 
     expect(session.setSessionName).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent-runner session role entry (#310)", () => {
+  it("records a top-level child's role before its extensions bind", async () => {
+    const { session } = createSession("ROLE");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "a1b2c3d4e5f6",
+      sessionName: "probe",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "a1b2c3d4e5f6", depth: 1 },
+    });
+
+    expect(sessionManagerAppendEntry).toHaveBeenCalledTimes(1);
+    expect(sessionManagerAppendEntry).toHaveBeenCalledWith("subagents:role", {
+      v: 1,
+      role: "subagent",
+      id: "a1b2c3d4e5f6",
+      name: "probe",
+      type: "Explore",
+      depth: 1,
+    });
+    // A top-level agent has no spawning agent, so the key is absent rather than null.
+    expect(Object.keys(sessionManagerAppendEntry.mock.calls[0][1] as object)).not.toContain("parentAgentId");
+    // The write precedes the loader call that binds the child's extensions.
+    expect(sessionManagerAppendEntry.mock.invocationCallOrder[0]).toBeLessThan(
+      session.bindExtensions.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("records a nested child's own depth and its spawning agent", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("NESTED").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "child-uuid-00002",
+      parentAgentId: "parent-uuid-0001",
+      // The manager sets nestedRuntime.depth to this agent's own depth, not its parent's.
+      nestedRuntime: { manager: { getRecord: () => undefined } as unknown as NestedAgentManager, parentAgentId: "child-uuid-00002", depth: 2 },
+    });
+
+    expect(sessionManagerAppendEntry).toHaveBeenCalledWith("subagents:role", {
+      v: 1,
+      role: "subagent",
+      id: "child-uuid-00002",
+      type: "Explore",
+      depth: 2,
+      parentAgentId: "parent-uuid-0001",
+    });
+  });
+
+  it("marks a direct caller's child without an id, and gives it depth 1 when no runtime is passed", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("DIRECT").session });
+
+    await runAgent(ctx, "Explore", "go", { pi });
+
+    expect(sessionManagerAppendEntry).toHaveBeenCalledWith("subagents:role", { v: 1, role: "subagent", type: "Explore", depth: 1 });
+    expect(Object.keys(sessionManagerAppendEntry.mock.calls[0][1] as object)).not.toContain("id");
+  });
+
+  it("writes no message, so the child's request is the one the prompt alone produces", async () => {
+    const { session } = createSession("CLEAN");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, agentId: "a1b2c3d4e5f6" });
+
+    // A plain `custom` entry is state, not context: the session's messages stay the prompt's own.
+    expect(session.messages).toEqual([{ role: "assistant", content: [{ type: "text", text: "CLEAN" }] }]);
+  });
+
+  it("appends nothing when the session already holds this agent's entry", async () => {
+    sessionManagerEntries.current = [{ type: "custom", customType: "subagents:role", data: { id: "a1b2c3d4e5f6" } }];
+    createAgentSession.mockResolvedValue({ session: createSession("DEDUPED").session });
+
+    await runAgent(ctx, "Explore", "go", { pi, agentId: "a1b2c3d4e5f6" });
+
+    expect(sessionManagerAppendEntry).not.toHaveBeenCalled();
   });
 });
 
@@ -1138,6 +1229,7 @@ describe("agent-runner resumed child selection (#264)", () => {
         { type: "model_change", provider: "acme", modelId: "m1" },
         { type: "thinking_level_change", thinkingLevel: "low" },
       ],
+      appendCustomEntry: sessionManagerAppendEntry,
     });
 
     await runAgent(ctx, "Explore", "go", { pi, model: m2 as any, thinkingLevel: "low" });
