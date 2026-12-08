@@ -65,6 +65,7 @@ import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
+import { readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
@@ -1665,6 +1666,10 @@ export default function (pi: ExtensionAPI) {
     }
     const parentCwd = record.cwd ?? ctx.cwd;
     const cwd = record.runCwd && existsSync(record.runCwd) ? record.runCwd : parentCwd;
+    // A fork's tool set survives the crash with its file: the marker is what says the prefix was copied, so
+    // the rebuild carries the parent's spawn pair exactly as the spawn did (#267 F1, §6).
+    const forkedSession = record.sessionFile !== undefined &&
+      readForkEntry(openChildSession(record.sessionFile, cwd)?.getEntries() ?? []) !== undefined;
     // A recovered parent gets its nested tools back, exactly as the live path hands them down. A top-level record
     // is depth 1; a nested entry that recorded no depth predates the field and is treated as at the cap — the
     // messaging-pair-only state it has today, so no old ledger entry gains a spawn tool it never had.
@@ -1684,6 +1689,7 @@ export default function (pi: ExtensionAPI) {
       configCwd: record.configCwd && existsSync(record.configCwd) ? record.configCwd : cwd,
       worktree: record.worktree && existsSync(record.worktree.path) ? { path: record.worktree.path, parentCwd } : undefined,
       forResume: true,
+      ...(forkedSession ? { forkedSession: true } : {}),
     });
     return settings;
   }

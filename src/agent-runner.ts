@@ -32,7 +32,7 @@ import { runInChildSessionContext } from "./child-context.js";
 import { extractText } from "./context.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
-import { type ForkAnchor, type ForkSettings, forkLoaderFlags, forkPrefixMismatch, forkProjection, forkRefusal } from "./fork.js";
+import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkPrefixMismatch, forkProjection, forkRefusal } from "./fork.js";
 import { routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
@@ -465,6 +465,11 @@ export interface RunOptions {
    * it, and then `ctx` is never read: the parent's run may have ended before this one starts (#287).
    */
   parent?: ParentHandles;
+  /**
+   * Settings for a record whose session file records a fork marker (#267): a crash-recovered run re-derives
+   * them off the ledger, and the fork's tool set has to come back with them.
+   */
+  forkedSession?: boolean;
   /** Manager-assigned id; routes this run's child dialogs, extension errors, and slot gate. */
   agentId?: string;
   /**
@@ -1474,9 +1479,16 @@ export async function resolveChildSettings(
   // the first user message instead (#267 D3): pi would put anything passed as an override at the head
   // of the request, which is exactly the prefix the fork exists to share.
   const fork = options.inheritContext === true;
+  // A reopen of a fork rebuilds the fork it reopens, not a fresh one: nothing is forked here, and the
+  // marker that made a caller reopen it also keeps the fork's tool set (#267 §6).
+  const forkReopen = options.forkedSession === true;
   // The parent's declared tools, in its order: exactly what a fork declares, and what tells the nested
   // set which orchestration names it has to carry for the child's block to match (#267).
   const parentTools = parent.activeTools ?? options.pi.getActiveTools?.() ?? [];
+  // The spawn pair is a declaration for every fork, spawned or reopened (#267 F1): the block has to match
+  // the parent's, and the call itself is refused at execute. At spawn the parent's list is the rule; on a
+  // reopen there is none — pi restores the loadout from the copied transcript.
+  const spawnPair = (fork ? forkCarriesSpawnPair(parentTools) : false) || (forkReopen && forkCarriesSpawnPair(undefined));
   const agentName = agentConfig?.name ?? type;
   const forkIdentityBlock = fork ? forkIdentity(agentName, effectiveCwd, env, parentRef) : undefined;
 
@@ -1536,11 +1548,9 @@ export async function resolveChildSettings(
         depth: runtime.depth,
         maxSubagentDepth: effectiveMaxDepth,
         ...(spawnable && spawner !== undefined ? { allowedSubagents: spawner } : {}),
-        // A fork declares the parent's tools (#267): when the parent carried the spawn pair, so does the
-        // child, definition for definition, or its tool block would differ and its cache would miss. An
-        // agent that never opted into nesting keeps the pair as a definition only — the call is refused
-        // in `execute`, which is where #304 checks allowed types.
-        ...(fork && parentTools.includes(SUBAGENT_TOOL_NAMES.AGENT) ? { carriesSpawnPair: true } : {}),
+        // An agent that never opted into nesting keeps the pair as a definition only — the call is
+        // refused in `execute`, which is where #304 checks allowed types.
+        ...(spawnPair ? { carriesSpawnPair: true } : {}),
         configCwd,
       };
   const nestedTools = nestedContext === undefined ? [] : createNestedSubagentTools(nestedContext);

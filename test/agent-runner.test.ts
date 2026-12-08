@@ -3283,6 +3283,31 @@ describe("nested tool set split (#304)", () => {
     expect(lastToolsPassed()).toEqual(parentTools);
   });
 
+  it("a fork's reopen rebuilds the parent's spawn pair too, so a recovered child keeps its block", async () => {
+    // A crash-recovered record re-derives its settings off the ledger (#267 §6). Its marker says the prefix
+    // was copied, so the tool set the spawn declared has to come back with it (#267 F1).
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("REOPENED").session });
+
+    const settings = await resolveChildSettings(undefined, "Explore", {
+      pi: {} as never,
+      forkedSession: true,
+      forResume: true,
+      parent: {
+        cwd: "/tmp",
+        systemPrompt: "parent prompt",
+        projectTrusted: true,
+        modelRegistry: { find: vi.fn(), getAvailable: () => [] } as never,
+        session: { file: "/sessions/forked.jsonl", dir: "/sessions" },
+      },
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "fork-00002", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    expect(settings.nestedTools.map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+    // Nothing is forked here: the reopen is what supplies the prompt and the loadout.
+    expect(settings.fork).toBeUndefined();
+  });
+
   it("an opted-in child below the cap gets all four, so the split is not an always-pair", async () => {
     vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({ allowedSubagents: "all" }));
     createAgentSession.mockResolvedValue({ session: createSession("SPAWNER").session });

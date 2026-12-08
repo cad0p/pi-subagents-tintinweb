@@ -12,6 +12,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { SessionManager, type SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import type { AgentConfig, IsolationMode } from "./types.js";
 
 /** Everything the gate reads: values the caller already resolved, never a second read of the agent file. */
@@ -218,6 +219,20 @@ export function forkLoaderFlags(sections: Record<string, string | null> | undefi
     noSkills: sections?.skills === undefined,
     noContextFiles: sections?.project_context === undefined,
   };
+}
+
+/**
+ * Whether a fork child declares the parent's spawn pair as well (#267). Its tool block is the parent's own,
+ * so the pair rides along as a **declaration**: the call is refused at execute time, where #304 checks
+ * allowed types and depth, never by a different definition.
+ *
+ * One rule for both paths. At spawn `tools` is the parent's list, which IS the child's allowlist: a parent
+ * that never carried the pair must not gift it to a child that would then declare more. On a reopen
+ * (`tools` undefined) nothing is passed — pi restores the loadout from the copied transcript — so the
+ * definitions are registered and only the names that transcript carries become active.
+ */
+export function forkCarriesSpawnPair(tools: readonly string[] | undefined): boolean {
+  return tools === undefined || tools.includes(SUBAGENT_TOOL_NAMES.AGENT);
 }
 
 
