@@ -11,12 +11,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { resolveAgentRecord } from "../src/agent-id.js";
 import { TASK_STOP_TOOL } from "../src/agent-tools-text.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents, setStrictAgentFiles } from "../src/custom-agents.js";
 import { ISOLATED_REMOVED } from "../src/invocation-config.js";
 import { setScopeModelsEnabled } from "../src/model-scope.js";
+import { startPeerListener } from "../src/peer-transport.js";
 import { createNestedSubagentTools, type NestedAgentManager, type NestedSpawnOptions } from "../src/nested-tools.js";
 import { loadSettings } from "../src/settings.js";
 import type { AgentRecord } from "../src/types.js";
@@ -756,3 +758,40 @@ describe("allowed_subagents parsing", () => {
     expect(loadCustomAgents(cwd).get("capped")?.maxSubagentDepth).toBe(3);
   });
 });
+
+describe("a nested send to another pi session", () => {
+  it("delivers through the socket without reporting to the run cap or reaching deliver", async () => {
+    const peerDir = mkdtempSync(join(tmpdir(), "nested-peers-"));
+    const previous = process.env.PI_AGENTS_DIR;
+    process.env.PI_AGENTS_DIR = peerDir;
+    const pi = { sendMessage: () => {} } as unknown as ExtensionAPI;
+    // The peer binds first, so the second listener is the one activePeer() reports: this process's own session.
+    const listeners = [
+      startPeerListener({
+        pi,
+        sessionId: "bbbb2222-0000-7000-8000-000000000002",
+        name: "auditor",
+        cwd: peerDir,
+        policy: "accept",
+        isShuttingDown: () => false,
+      }),
+      startPeerListener({ pi, sessionId: "aaaa1111-0000-7000-8000-000000000001", cwd: peerDir, policy: "accept", isShuttingDown: () => false }),
+    ];
+    try {
+      for (let attempt = 0; attempt < 200 && listeners.some((listener) => listener.ref() === undefined); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const result = await run(2, { to: "session:auditor", message: "hello" });
+      expect(textOf(result)).toContain('Message delivered to pi session "auditor"');
+      // A cross-session message is not a report to this agent's owner, and it never touches the local delivery path.
+      expect(manager.deliver).not.toHaveBeenCalled();
+      expect(manager.noteOwnerReport).not.toHaveBeenCalled();
+    } finally {
+      for (const listener of listeners) listener.stop();
+      if (previous === undefined) delete process.env.PI_AGENTS_DIR;
+      else process.env.PI_AGENTS_DIR = previous;
+      rmSync(peerDir, { recursive: true, force: true });
+    }
+  });
+});
+
