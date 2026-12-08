@@ -722,6 +722,29 @@ describe("ConversationViewer", () => {
       expect(out).not.toContain("twin");
     });
 
+    it("cuts the phrase, not the token count or cost, as the header narrows", () => {
+      // At 80 the header has no room for the phrase; the live figures stay. At 90
+      // and 100 everything fits, so the phrase is there too.
+      for (const [width, phrase] of [[80, false], [90, true], [100, true]] as const) {
+        const viewer = new ConversationViewer(
+          mockTui(30, width),
+          mockSession(),
+          mockRecord({ type: "general-purpose", lifetimeUsage: { input: 13100, output: 0, cacheWrite: 0, cost: 0.01 } }),
+          undefined,
+          ansiTheme(),
+          vi.fn(),
+          undefined,
+          undefined,
+          undefined,
+          true, // showCost
+        );
+        const out = viewer.render(width).join("\n");
+        expect(out, `width ${width}`).toContain("13.1k token");
+        expect(out, `width ${width}`).toContain("~$0.01");
+        expect(out.includes("prompt: inherits parent"), `width ${width}: phrase`).toBe(phrase);
+      }
+    });
+
     it("shows nothing for a replace agent", () => {
       const viewer = new ConversationViewer(
         mockTui(30, 120), mockSession(), mockRecord({ type: "Explore" }), undefined, ansiTheme(), vi.fn(),

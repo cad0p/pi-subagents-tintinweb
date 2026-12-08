@@ -165,9 +165,6 @@ export class ConversationViewer implements Component {
     const headerParts: string[] = [duration];
     const toolUses = this.activity?.toolUses ?? this.record.toolUses;
     if (toolUses > 0) headerParts.unshift(`${toolUses} tool${toolUses === 1 ? "" : "s"}`);
-    // The prompt mode in plain words, only when it is not the default: `append` is
-    // what makes a child follow the parent's rules, and "replace" is the unmarked case.
-    if (getConfig(this.record.type).promptMode === "append") headerParts.push("prompt: inherits parent");
     // The viewer opens on finished agents too, whose activity entry is long
     // gone — the record is the only place their totals survive.
     const usage = this.activity?.lifetimeUsage ?? this.record.lifetimeUsage;
@@ -178,6 +175,10 @@ export class ConversationViewer implements Component {
     }
     const cost = this.showCost ? formatCost(getLifetimeCost(usage)) : "";
     if (cost) headerParts.push(cost);
+    // Last, so a narrow header cuts the static mode word before the live figures:
+    // `append` is what makes a child follow the parent's rules, "replace" is the
+    // unmarked default.
+    if (getConfig(this.record.type).promptMode === "append") headerParts.push("prompt: inherits parent");
 
     lines.push(row(
       `${statusIcon} ${th.bold(name)}  ${th.fg("muted", toSingleLine(this.record.description))} ${th.fg("dim", "·")} ${fgPreservingNestedStyles(th, "dim", headerParts.join(" · "))}`,

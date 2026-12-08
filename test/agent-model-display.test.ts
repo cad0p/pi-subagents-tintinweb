@@ -306,13 +306,17 @@ describe("the read-back reaching the surfaces", () => {
 
     const result = await tools.get("Agent").execute(
       "tc-mode",
-      { prompt: "go", description: "mode row", subagent_type: "general-purpose" },
+      { prompt: "go", description: "mode row", subagent_type: "general-purpose", max_turns: 5 },
       undefined,
       undefined,
       { ...spawnCtx(cwd), model: PARENT_MODEL },
     );
 
-    expect((result as { details?: { tags?: string[] } }).details?.tags ?? []).not.toContain("twin");
+    // The positive tag first: without it this case would also pass if the row stopped
+    // carrying tags at all, which is the one thing it must not regress to.
+    const tags = (result as { details?: { tags?: string[] } }).details?.tags;
+    expect(tags).toContain("max turns: 5");
+    expect(tags).not.toContain("twin");
   });
 });
 
