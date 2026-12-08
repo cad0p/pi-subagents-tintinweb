@@ -1641,13 +1641,14 @@ describe("AgentManager — deliver()", () => {
     await record.promise;
   });
 
-  it("wakes the main session once per sender inside the cooldown, and keeps delivering after it", async () => {
+  it("asks for a turn on every message a subagent sends, so a second one still wakes an idle main", async () => {
     manager = new AgentManager();
     const sendMessage = vi.fn();
     const pi = { sendMessage } as unknown as ExtensionAPI;
 
     expect(manager.sendToMain(pi, "audit", "first")).toBe("Message handed to the main session.");
-    expect(manager.sendToMain(pi, "audit", "second")).toContain("queued behind the main session's turn");
+    // Same sender, latest: no window may leave this one appended to an idle main without a turn.
+    expect(manager.sendToMain(pi, "audit", "second")).toBe("Message handed to the main session.");
     expect(manager.sendToMain(pi, "recon", "third")).toBe("Message handed to the main session.");
 
     expect(sendMessage).toHaveBeenCalledTimes(3);
@@ -1658,7 +1659,7 @@ describe("AgentManager — deliver()", () => {
       details: { from: "audit" },
     });
     expect(sendMessage.mock.calls[0][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
-    expect(sendMessage.mock.calls[1][1]).toEqual({ triggerTurn: false, deliverAs: "steer" });
+    expect(sendMessage.mock.calls[1][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
     expect(sendMessage.mock.calls[2][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
   });
 

@@ -81,8 +81,6 @@ const NOTIFICATION_TYPE = "subagent-notification";
 /** Grace window between an agent settling and its completion notification being sent, so a batch that settles together goes out as one message. Nested results settling in it share one message. */
 export const NUDGE_HOLD_MS = 200;
 
-/** One trigger-wake of the main session per subagent sender inside this window; later messages are queued without one. */
-export const MAIN_WAKE_COOLDOWN_MS = 60_000;
 /** Failed sends of one parent's nested batch before its nested results stop being sent: they stay pullable and are named at its finish. */
 export const NESTED_SEND_ATTEMPTS = 3;
 
@@ -538,8 +536,6 @@ export class AgentManager {
   private adopting = new Map<string, QueuedInput[]>();
   /** Background-work provider names already warned about this activation, so a broken provider warns once, not on every check. */
   private brokenProviders = new Set<string>();
-  /** When each subagent last woke the main session by name, for `sendToMain`'s one-wake-per-sender window. */
-  private mainWakeAt = new Map<string, number>();
   /** Set once this activation shuts down for a reload: its draining runs settle into it. */
   private handover?: ReloadHandover;
   /**
@@ -2670,19 +2666,15 @@ export class AgentManager {
   }
 
   /**
-   * Hands a subagent's message to the main session through the live root's `pi`. One trigger-wake per sender
-   * per `MAIN_WAKE_COOLDOWN_MS`: a later message inside the window is still delivered, queued, and does not
-   * start another turn, so a chain of replies cannot drive the main session's turns. Returns the tool text — pi
-   * reports a failed send only to its own error channel, and no turn outcome is observable here.
+   * Hands a subagent's message to the main session through the live root's `pi`. Every message asks for a turn: pi
+   * steers a message into the running turn when main is mid-turn, and starts a turn when it is idle — whereas a send
+   * without the trigger appends the frame and starts nothing, so a message arriving between two of main's turns would
+   * be read only when the user next typed. Returns the tool text: pi reports a failed send only to its own error
+   * channel, and no turn outcome is observable here.
    */
   sendToMain(pi: ExtensionAPI, from: string, text: string): string {
-    const now = Date.now();
-    const wake = now - (this.mainWakeAt.get(from) ?? 0) >= MAIN_WAKE_COOLDOWN_MS;
-    if (wake) this.mainWakeAt.set(from, now);
-    frameSendToMain(pi, from, text, wake);
-    return wake
-      ? "Message handed to the main session."
-      : "Message handed to the main session. It is queued behind the main session's turn; you woke it recently.";
+    frameSendToMain(pi, from, text, true);
+    return "Message handed to the main session.";
   }
 
   /** Send a steering message from the UI or the RPC. Fires `onSteered` on every outcome that took the text. */

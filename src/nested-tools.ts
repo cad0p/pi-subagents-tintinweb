@@ -96,7 +96,7 @@ export interface NestedAgentManager {
   /** True while a draining activation still holds the run; its children stay with it. */
   isDraining(id: string): boolean;
   listAgents(): AgentRecord[];
-  /** Hand a message to the main session: one trigger-wake per sender per cooldown. Returns the tool text. */
+  /** Hand a message to the main session, waking it when it is idle. Returns the tool text. */
   sendToMain(pi: ExtensionAPI, from: string, text: string): string;
 }
 
