@@ -925,7 +925,7 @@ describe("crash recovery — resume", () => {
   });
 });
 
-/** The four nested tools a delegating agent gets, sorted: the names `resolveChildSettings` builds. */
+/** The five nested tools a delegating agent gets, sorted: the names `resolveChildSettings` builds. */
 const NESTED_TOOL_NAMES = ["Agent", "ListAgents", "SendMessage", "TaskStop", "checkpoint"];
 
 /** The extension's manager handle: `getRecord` hides nested records, `listAgents` does not. */
@@ -936,7 +936,7 @@ function handle() {
   } | undefined>)[MANAGER_KEY]!;
 }
 
-/** An agent that may delegate: its resolved settings carry the four nested tools. */
+/** An agent that may delegate: its resolved settings carry the five nested tools. */
 function writeNester(): void {
   mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
   writeFileSync(join(tmpDir, ".pi", "agents", "nester.md"), "---\ndescription: delegates\nallowed_subagents: all\n---\nDelegates.\n");
