@@ -99,8 +99,11 @@ function batchOf(details: unknown): string | undefined {
 /** Longest a delivered prompt may stay unreported before its preflight stops counting against finish (a deferred re-run that throws never reports). */
 const PREFLIGHT_TIMEOUT_MS = 30_000;
 
-/** The run cap's heads-up lands this long before the cap; a cap of 2 min or less puts it at half the cap. */
-const HEADS_UP_LEAD_MS = 60_000;
+/** A run cap steers two minutes before its boundary and interrupts one minute after that, or, under three
+ *  minutes, steers halfway and interrupts a quarter of the way before the boundary. */
+const CAP_STEER_LEAD_MS = 120_000;
+const CAP_INTERRUPT_LEAD_MS = 60_000;
+const CAP_FULL_LEAD_MINUTES = 3;
 
 /** Distinct background-work policy warnings already logged, so a warning is shown once per process. */
 const policyWarnings = new Set<string>();
@@ -120,6 +123,14 @@ export function readPolicy(cwd: string): BackgroundWorkPolicy {
 const CONTINUE_NOTICE =
   "Input or background work you were waiting on is ready. Continue your task. When you are done, your final message is your result; restate anything from before the wait that the parent needs.";
 
+/** The cap's first stage: the report it asks for goes to the owner, and the run continues either way. */
+const CAP_REPORT_STEER =
+  "Time cap: send your report to @parent now with SendMessage. Say what is done, what is left and how to continue. Your run continues after this; nothing here ends it.";
+
+/** The cap's second stage, after the tool in flight was cut: the same report, and the command is not restarted. */
+const CAP_REPORT_NOTICE =
+  "The time cap interrupted the command you had running -- its result is an abort, not the command's own failure. Send your report to @parent now with SendMessage. Do not restart the command: your run continues, and this repeats if no report arrives.";
+
 /**
  * Open run lifecycle of one record. It runs from admission until the finish check settles the record, which
  * can span several runs (a wake reopens it). It lives off the record: the timer and the last outcome are
@@ -131,8 +142,13 @@ interface Life {
   lastRun?: RunOutcome;
   failed?: { error: unknown };
   quiet?: { runSeq: number; at: number };
-  /** Set when the run cap's hard stop ended the lifecycle: decide settles it once the session is idle. */
-  hardStopped?: boolean;
+  /** When this interval's report steer was sent: the deadline a report has to beat. Unset while no steer stands. */
+  capSteerAt?: number;
+  /** The last accepted report to this run's owner, compared against capSteerAt. */
+  reportAt?: number;
+  /** Set while the report notice is owed: the cap's abort ended this run, so decide must not write its end as a
+   *  terminal status. Cleared when the notice is observed, or by the interval close that gives up on it. */
+  capNoticeOwed?: boolean;
   tick: ReturnType<typeof setInterval>;
   /** Writes the terminal status and result, and returns the result text. */
   finish(run: RunOutcome, failed: { error: unknown } | undefined): string;
@@ -368,11 +384,15 @@ export interface SpawnOptions {
   agentConfig?: AgentConfig;
 }
 
-/** One line of the cap diagnostic channel: when the heads-up was observed, when the hard stop fired, when the lifecycle settled. */
+/**
+ * One line of the cap diagnostic channel: when the interval's steer was sent, when its interrupt cut a tool, when a
+ * report reached the child's owner, when the lifecycle settled. Nothing here ends a run, so a settle line carries a
+ * time limit only for a record an older release wrote one on.
+ */
 export type CapEvent =
-  | { kind: "headsUp"; id: string; at: number; startedAt: number; capMinutes?: number; left: string; interrupted: boolean }
+  | { kind: "headsUp"; id: string; at: number; startedAt: number; capMinutes?: number }
   | { kind: "interrupt"; id: string; at: number; startedAt: number; capMinutes?: number; pendingTools: number; abortMs: number }
-  | { kind: "hardStop"; id: string; at: number; startedAt: number; capMinutes?: number; streaming: boolean; pendingTools: number }
+  | { kind: "report"; id: string; at: number; startedAt?: number; capMinutes?: number }
   | { kind: "settle"; id: string; at: number; startedAt: number; capMinutes?: number; status: string; limitReason?: "time"; timeLimit?: "wrapped" | "stopped" };
 
 /** The five activity callbacks a resumed run forwards to its caller. */
@@ -476,7 +496,7 @@ export class AgentManager {
    */
   uiTheme?: () => Theme | undefined;
   /**
-   * Diagnostic sink (#112 item 4): the cap's heads-up, hard stop and settle. The extension always assigns it; the
+   * Diagnostic sink (#112 item 4): the cap's steer, interrupt, report and settle. The extension always assigns it; the
    * PI_SUBAGENTS_DEBUG gate lives inside the sink, so each emit site builds the payload and its `Date.now()` and the
    * sink discards them when the gate is off.
    */
@@ -519,18 +539,8 @@ export class AgentManager {
   private acceptedWakes = new Set<string>();
   /** Consecutive failed nested sends per parent. Reset by an observed send and when the parent finishes. */
   private nestedSendFailures = new Map<string, number>();
-  /** Run-cap timers per record: the heads-up and the hard stop. Cleared at the final settle, teardown and dispose. */
-  private capTimers = new Map<
-    string,
-    {
-      headsUp: ReturnType<typeof setTimeout>;
-      hardStop: ReturnType<typeof setTimeout>;
-      /** When the hard stop fires. A parked hard stop moves it; the heads-up's "left" is counted from it. */
-      due: number;
-      /** Releases the heads-up's hold on the session, when a streaming child with no tool is waiting for an event. */
-      hold?: () => void;
-    }
-  >();
+  /** Run-cap timers per record: one interval's steer and the interrupt that follows it. Cleared at the final settle, teardown and dispose. */
+  private capTimers = new Map<string, { steer: ReturnType<typeof setTimeout>; interrupt?: ReturnType<typeof setTimeout>; due: number }>();
   /** Pools of older activations whose runs still count against `maxConcurrent`. */
   private drainingPools: DrainingPool[] = [];
   /** Ids whose hand-over item is being adopted: input for them is parked here until `endAdoption`. */
@@ -800,7 +810,7 @@ export class AgentManager {
         // Precedence: a hard abort keeps "aborted"; then a failed final turn
         // (provider error that pi resolved instead of rejecting, #144) is an
         // honest "error" — not a completion with an empty or stale result.
-        // A time-limit hard stop ends its run aborted, but it is a completion, not an abort.
+        // A record an older release ended at the time limit was aborted but is a completion, not an abort.
         if (run.aborted && record.limitReason !== "time") {
           record.status = "aborted";
         } else if (run.failure) {
@@ -896,7 +906,7 @@ export class AgentManager {
         record.childSettings = settings;
       },
       onSessionCreated: (session, lifecycle) => {
-        // The lifecycle settled before its session existed (a hard stop or abort during createChildSession). Nothing
+        // The lifecycle settled before its session existed (a stop during createChildSession). Nothing
         // else retires this session, so it is torn down here instead of bound to the settled record.
         if (this.lives.get(record.id) !== life) {
           void teardownChildSession(session);
@@ -1033,7 +1043,7 @@ export class AgentManager {
   private decide(record: AgentRecord, life: Life): void {
     if (this.lives.get(record.id) !== life) return;
     // A stopped run whose runner never reports (its session was torn down) finishes on the tick once idle.
-    if (!life.lastRun && !life.failed && !life.hardStopped && !(life.observed && record.status === "stopped")) return;
+    if (!life.lastRun && !life.failed && !(life.observed && record.status === "stopped")) return;
     record.ending = false;
     if (record.transition) return;
     if (life.failed) {
@@ -1048,9 +1058,14 @@ export class AgentManager {
     }
     // A stopped record does not wait on deliveries: abort() must settle it even if a prompt never reports, or a wake
     // it queued never drains. An aborted loop returns without draining its steering queue, so `waking` may never clear.
-    // The same holds for a time-limit hard stop: it settles once the session is idle, whatever input it left.
-    if (record.status === "stopped" || life.hardStopped) {
+    if (record.status === "stopped") {
       this.finalize(record, life);
+      return;
+    }
+    // A report the cap asked for, whose notice is still owed: this run's end is the cap's, so it is not a terminal
+    // state. The stop block above still wins, and the interval close clears the flag when it gives up on it.
+    if (life.capNoticeOwed) {
+      life.quiet = undefined;
       return;
     }
     // A delivered prompt still in its preflight is not torn down under it, but a soft-limited run finishes once idle.
@@ -1079,13 +1094,6 @@ export class AgentManager {
       life.quiet = undefined;
       return;
     }
-    // The heads-up reached a run that has now ended: settle, whatever background work is still listed.
-    if (record.capForced) {
-      record.limitReason = "time";
-      record.timeLimit = "wrapped";
-      this.finalize(record, life);
-      return;
-    }
     const items = session ? this.pendingWork(session) : [];
     if (items.length > 0) {
       record.waiting = { since: record.waiting?.since ?? Date.now(), items };
@@ -1106,68 +1114,52 @@ export class AgentManager {
 
   /**
    * Arms the run cap of one lifecycle: `maxBackgroundWait` of wall time from admission or resume, gate time included.
-   * The heads-up comes at the lead (a minute before the cap, or half of a cap of two minutes or less); the hard stop
-   * at the cap. Both are unref'd and cleared by `clearCap` at the lifecycle's final settle.
+   * One interval steers the run to report before its boundary and interrupts it if no report arrived; nothing here
+   * settles the record. Both timers are unref'd and cleared by `clearCap` at the lifecycle's final settle.
    */
   private armCap(record: AgentRecord, life: Life): void {
     const capMinutes = readPolicy(record.cwd ?? process.cwd()).maxBackgroundWait;
     record.capMinutes = capMinutes;
-    const capMs = capMinutes * 60_000;
-    const leadMs = capMs <= 2 * HEADS_UP_LEAD_MS ? capMs / 2 : capMs - HEADS_UP_LEAD_MS;
-    const headsUp = setTimeout(() => this.headsUp(record, life), leadMs);
-    const hardStop = setTimeout(() => this.hardStop(record, life), capMs);
-    headsUp.unref();
-    hardStop.unref();
-    this.capTimers.set(record.id, { headsUp, hardStop, due: Date.now() + capMs });
+    this.armCapInterval(record, life, capMinutes * 60_000, Date.now() + capMinutes * 60_000);
+  }
+
+  /** Arms one interval's steer timer. The leads are derived here, so no caller has to carry them. */
+  private armCapInterval(record: AgentRecord, life: Life, capMs: number, due: number): void {
+    const leadMs = capMs >= CAP_FULL_LEAD_MINUTES * 60_000 ? CAP_STEER_LEAD_MS : capMs / 2;
+    const steer = setTimeout(() => this.capSteer(record, life, capMs, due), Math.max(0, due - leadMs - Date.now()));
+    steer.unref();
+    this.capTimers.set(record.id, { steer, due });
   }
 
   /**
-   * The heads-up wake. Skipped once the lifecycle is over, hard-stopped, already forced, or while a held-input wake is
-   * in flight (the hard stop backstops that case). The wake counts as pending until observed; its observation forces the
-   * settle at the next finish (`capForced`).
+   * The interval's first stage: asks the child to report to its owner. Nothing is aborted and nothing is held; a steer
+   * sent while a tool runs is read at the run's next loop poll. A parked dialog, a record whose run is not on its
+   * session, or a wake already in flight re-checks rather than dropping the event.
    */
-  private headsUp(record: AgentRecord, life: Life): void {
+  private capSteer(record: AgentRecord, life: Life, capMs: number, due: number): void {
+    if (this.lives.get(record.id) !== life || this.capTimers.get(record.id)?.due !== due) return;
     const session = record.session;
-    if (this.lives.get(record.id) !== life) return;
-    if (record.dialog) {
-      this.retryParkedCap(record, life, "headsUp");
+    if (record.dialog || record.status !== "running" || !session || this.waking.has(record.id)) {
+      this.retryCapEvent(record, life, "steer", () => this.capSteer(record, life, capMs, due));
       return;
     }
-    if (life.hardStopped || record.capForced || !session) return;
-    if (record.status !== "running" || this.waking.has(record.id)) return;
-    const streaming = session.isStreaming || session.agent.state.isStreaming;
-    if (!streaming) {
-      this.warnHeadsUp(record, session, false);
-      return;
-    }
-    // pi polls steering only at loop start, after prepareNextTurn and after turn_end. A steer sent while a tool runs
-    // waits behind it, so the tool is interrupted; a streamed response with no tool waits for the next event.
-    if (session.agent.state.pendingToolCalls.size > 0) {
-      void this.interruptForHeadsUp(record, life, session);
-      return;
-    }
-    this.holdHeadsUp(record, life, session);
-  }
-
-  /**
-   * Sends the heads-up wake. `left` is counted from the hard stop's due time at send time, so a late warning, or one
-   * after a parked hard stop moved the due time, does not still say "1 minute". The interrupted variant says the command
-   * was cut, so the child reports on it rather than treating the abort as its own failure.
-   */
-  private warnHeadsUp(record: AgentRecord, session: AgentSession, interrupted: boolean): void {
-    const timers = this.capTimers.get(record.id);
-    if (!timers) return;
-    const s = Math.max(0, Math.round((timers.due - Date.now()) / 1000));
-    const left = s >= 60 ? "1 minute" : `${s} seconds`;
-    const content = interrupted
-      ? `You have ${left} left. This message interrupted the command you had running, or that command finished while the message was being delivered. If it was cut, its result is an abort, not the command's own failure. Do not start another command. Write your report now: name the command, say what is done and what is left, how to continue, and say to run it in the background if it must keep running. It is your result.`
-      : `You have ${left} left. Write your report now: what is done, what is left, how to continue. It is your result.`;
-    this.wake(record, session, content, {
-      delivered: () => {
-        record.capForced = true;
-        this.onCapEvent?.({ kind: "headsUp", id: record.id, at: Date.now(), startedAt: record.startedAt, capMinutes: record.capMinutes, left, interrupted });
+    const steerAt = Date.now();
+    life.capSteerAt = steerAt;
+    this.wake(record, session, CAP_REPORT_STEER, {
+      failed: () => {
+        life.capSteerAt = undefined;
+        this.retryCapEvent(record, life, "steer", () => this.capSteer(record, life, capMs, due));
       },
     });
+    this.onCapEvent?.({ kind: "headsUp", id: record.id, at: steerAt, startedAt: record.startedAt, capMinutes: record.capMinutes });
+    const interrupt = setTimeout(() => void this.capInterrupt(record, life, capMs, due), this.gapFor(capMs));
+    interrupt.unref();
+    this.capTimers.set(record.id, { ...this.capTimers.get(record.id)!, interrupt });
+  }
+
+  /** The steer-to-interrupt gap: a minute at caps of three minutes or more, a quarter of the cap below that. */
+  private gapFor(capMs: number): number {
+    return capMs >= CAP_FULL_LEAD_MINUTES * 60_000 ? CAP_STEER_LEAD_MS - CAP_INTERRUPT_LEAD_MS : capMs / 4;
   }
 
   /**
@@ -1175,53 +1167,27 @@ export class AgentManager {
    * (deferred one tick, so an approval hook can open its dialog first); `agent_settled` warns the idle session. Nothing
    * else releases the hold except `clearCap`.
    */
-  private holdHeadsUp(record: AgentRecord, life: Life, session: AgentSession): void {
-    const timers = this.capTimers.get(record.id);
-    if (!timers) return;
-    let observed = false;
-    const release = (): void => {
-      if (observed) return;
-      observed = true;
-      // pi's emit walks its live listener array: splicing this listener out mid-emit would skip the one after it.
-      queueMicrotask(off);
-    };
-    const off = session.subscribe((event) => {
-      if (observed) return;
-      if (event.type !== "tool_execution_start" && event.type !== "agent_settled") return;
-      // Another message to the child is in flight: the hold stays armed, and the hard stop is the backstop.
-      if (this.waking.has(record.id)) return;
-      // The runner's own idle check (agent-runner.ts): a stale settle from a racing run leaves the hold armed.
-      if (event.type === "agent_settled" && session.agent.state.isStreaming) return;
-      release();
-      if (!this.warnable(record, life, session)) return;
-      if (record.dialog) {
-        this.retryParkedCap(record, life, "headsUp");
-        return;
-      }
-      if (event.type === "agent_settled") this.warnHeadsUp(record, session, false);
-      else setImmediate(() => void this.interruptForHeadsUp(record, life, session));
-    });
-    this.capTimers.set(record.id, { ...timers, hold: release });
-  }
-
   /**
-   * Interrupts the tool in flight so the warning can be delivered: abort, await, re-check, then warn. A steer queued
-   * before the abort is swallowed by the aborted run, so the order is fixed. The deadline's three-way decision runs again
-   * here, because a deferred call can find the tool already finished or the run idle.
+   * The interval's second stage. A report accepted since the steer satisfies the interval; nothing else does. A run
+   * whose tool is in flight is aborted first, because a steer queued before an abort is swallowed by the aborted run:
+   * abort, await, re-check, then the notice that requires the report. Nothing here writes a status, a label or a settle.
    */
-  private async interruptForHeadsUp(record: AgentRecord, life: Life, session: AgentSession): Promise<void> {
-    if (!this.warnable(record, life, session)) return;
-    if (this.waking.has(record.id)) return;
-    if (record.dialog) {
-      this.retryParkedCap(record, life, "headsUp");
+  private async capInterrupt(record: AgentRecord, life: Life, capMs: number, due: number): Promise<void> {
+    if (this.lives.get(record.id) !== life || this.capTimers.get(record.id)?.due !== due) return;
+    const close = () => this.closeInterval(record, life, capMs, due);
+    const again = () => void this.capInterrupt(record, life, capMs, due);
+    // No steer stands (its send failed, or it was never sent): nothing holds the child to a report.
+    if (life.capSteerAt === undefined) return close();
+    // A report since the steer satisfies the interval: nothing is interrupted.
+    if ((life.reportAt ?? 0) >= life.capSteerAt) return close();
+    const session = record.session;
+    if (record.dialog || record.status !== "running" || !session) {
+      this.retryCapEvent(record, life, "interrupt", again);
       return;
     }
-    if (!(session.isStreaming || session.agent.state.isStreaming)) {
-      this.warnHeadsUp(record, session, false);
-      return;
-    }
-    if (session.agent.state.pendingToolCalls.size === 0) {
-      this.holdHeadsUp(record, life, session);
+    if (!(session.isStreaming || session.agent.state.isStreaming) || session.agent.state.pendingToolCalls.size === 0) {
+      // Idle or between steps: the notice alone wakes it, and there is no tool to cut.
+      this.capReportNotice(record, life, session, close, again);
       return;
     }
     // The waking slot is held across the await: flushNested and the held-input wake must not start a run in between.
@@ -1232,105 +1198,85 @@ export class AgentManager {
       await session.abort();
     } catch (error) {
       if (this.lives.get(record.id) === life) this.waking.delete(record.id);
-      console.warn(`[pi-subagents] heads-up interrupt failed for ${record.id}: ${error instanceof Error ? error.message : String(error)}`);
-      return;
+      console.warn(`[pi-subagents] run-cap interrupt failed for ${record.id}: ${error instanceof Error ? error.message : String(error)}`);
+      // The abort may have taken effect before it threw: the notice goes anyway, and the owed-report flag keeps the
+      // run's end from being written as the cap's.
+      if (record.status === "running" && record.session === session) {
+        this.capReportNotice(record, life, session, close, again);
+        return;
+      }
+      return close();
     }
     // finalize has already cleared the slot; a resumed lifecycle may own it now.
     if (this.lives.get(record.id) !== life) return;
-    if (!this.warnable(record, life, session)) {
-      this.waking.delete(record.id);
-      return;
-    }
-    // A dialog that appeared during the abort parks the record: the cap's parked path owns the warning now.
-    if (record.dialog) {
-      this.waking.delete(record.id);
-      this.retryParkedCap(record, life, "headsUp");
-      return;
-    }
+    this.waking.delete(record.id);
+    // A user stop, a TaskStop or a parent's end inside the await wins: no notice, and no new timer (clearCap ran).
+    if (record.status !== "running" || record.session !== session) return;
     this.onCapEvent?.({ kind: "interrupt", id: record.id, at: started, startedAt: record.startedAt, capMinutes: record.capMinutes, pendingTools, abortMs: Date.now() - started });
-    this.warnHeadsUp(record, session, true);
+    this.capReportNotice(record, life, session, close, again);
   }
 
   /**
-   * The heads-up's terminal guards, shared by the deadline, the hold and the interrupt: the lifecycle is current, the run
-   * is not hard-stopped or already forced, and the record still runs on this session.
+   * Sends the notice that requires the report, and keeps `capNoticeOwed` set until the child observes it: the abort cut
+   * this run short, so its end would otherwise be written as "aborted" rather than as the end it would have had. The
+   * interval closes when the notice lands. A send that throws keeps the flag and retries, and `decide` cannot finalize
+   * in between, whatever the clock does.
    */
-  private warnable(record: AgentRecord, life: Life, session: AgentSession): boolean {
-    return this.lives.get(record.id) === life && !life.hardStopped && !record.capForced && record.status === "running" && record.session === session;
+  private capReportNotice(record: AgentRecord, life: Life, session: AgentSession, close: () => void, again: () => void): void {
+    life.capNoticeOwed = true;
+    this.wake(record, session, CAP_REPORT_NOTICE, {
+      delivered: () => {
+        life.capNoticeOwed = false;
+        close();
+      },
+      failed: () => this.retryCapEvent(record, life, "interrupt", again),
+    });
   }
 
   /**
-   * The hard stop. Sets the time limit and ends a streaming run with `session.abort()`, not `abort(id)`, which marks the
-   * record stopped. An idle record, or one queued at the gate with no run streaming, settles through `decide` at once.
+   * Closes an interval and arms the next one: its boundary is one cap after this one, or now when that has passed, so a
+   * long park never produces a burst of back-to-back notices.
    */
-  private hardStop(record: AgentRecord, life: Life): void {
+  private closeInterval(record: AgentRecord, life: Life, capMs: number, due: number): void {
     if (this.lives.get(record.id) !== life) return;
-    // A child waiting for a human is not idle work: skip the cap, re-check later. The cap resumes
-    // when the dialog clears, so a parked child is never killed for waiting to be asked a question.
-    if (record.dialog) {
-      this.retryParkedCap(record, life, "hardStop");
-      return;
-    }
-    // An abort owns the label: abort() marks the record stopped while its run unwinds (from the user, a
-    // parent signal, or an owner's stop), and a cap that fires in that window must not claim the time limit.
-    // Every other terminal status is written by finalize/afterRun, which clear these timers first, so
-    // "stopped" is the only reachable case.
-    if (record.status !== "stopped") {
-      record.limitReason = "time";
-      record.timeLimit = "stopped";
-    }
-    // Still a hard stop for the lifecycle: a record aborted before its run was observed settles only
-    // because this flag lets decide() through (nothing else marks the run finished).
-    life.hardStopped = true;
-    // A run waiting at the pool gate has no request to abort: its FIFO entry goes now, so the gate neither admits it
-    // nor counts it as running.
-    const gate = this.slotFifo.find((entry): entry is GateEntry => entry.kind === "gate" && entry.id === record.id);
-    if (gate) {
-      this.slotFifo = this.slotFifo.filter((entry) => entry !== gate);
-      this.endGate(gate, "aborted");
-    }
-    const session = record.session;
-    this.onCapEvent?.({ kind: "hardStop", id: record.id, at: Date.now(), startedAt: record.startedAt, capMinutes: record.capMinutes, streaming: !!(session?.isStreaming || session?.agent.state.isStreaming), pendingTools: session?.agent.state.pendingToolCalls.size ?? 0 });
-    if (session && (session.isStreaming || session.agent.state.isStreaming)) {
-      void session.abort();
-      return;
-    }
-    // Idle or not yet started: the run's signal goes too, so a prompt that has not begun meets it aborted.
-    record.abortController?.abort();
-    this.decide(record, life);
+    life.capNoticeOwed = false;
+    this.armCapInterval(record, life, capMs, Math.max(due + capMs, Date.now()));
   }
 
-  /** How often a parked record's cap re-checks whether the dialog cleared. */
+  /** How often a cap event this interval skipped re-checks: a parked dialog, a wake in flight, a record with no run. */
   private static readonly PARKED_CAP_RECHECK_MS = 30_000;
 
   /**
-   * Re-arm the cap event a parked record skipped. The other timer keeps its original schedule; this
-   * only replaces the one that fired. A record still parked at the next check repeats.
+   * Re-arms one cap event this interval could not act on. The interval keeps its boundary; only the event that skipped
+   * is replaced, and one that still cannot act at the next check repeats.
    */
-  private retryParkedCap(record: AgentRecord, life: Life, kind: "headsUp" | "hardStop"): void {
+  private retryCapEvent(record: AgentRecord, life: Life, which: "steer" | "interrupt", again: () => void): void {
     const timers = this.capTimers.get(record.id);
     if (!timers) return;
-    const run = (): void => {
+    const timer = setTimeout(() => {
       if (this.lives.get(record.id) !== life) return;
-      if (record.dialog) {
-        this.retryParkedCap(record, life, kind);
-        return;
-      }
-      if (kind === "headsUp") this.headsUp(record, life);
-      else this.hardStop(record, life);
-    };
-    const timer = setTimeout(run, AgentManager.PARKED_CAP_RECHECK_MS);
+      again();
+    }, AgentManager.PARKED_CAP_RECHECK_MS);
     timer.unref();
-    this.capTimers.set(record.id, kind === "headsUp" ? { ...timers, headsUp: timer } : { ...timers, hardStop: timer, due: Date.now() + AgentManager.PARKED_CAP_RECHECK_MS });
+    this.capTimers.set(record.id, which === "steer" ? { ...timers, steer: timer } : { ...timers, interrupt: timer });
   }
 
   private clearCap(id: string): void {
     const timers = this.capTimers.get(id);
     if (!timers) return;
-    timers.hold?.();
-    clearTimeout(timers.headsUp);
-    clearTimeout(timers.hardStop);
+    clearTimeout(timers.steer);
+    if (timers.interrupt) clearTimeout(timers.interrupt);
     this.capTimers.delete(id);
+  }
+
+  /** Counts a SendMessage from `senderAgentId` to its owner as the report the run cap asks for. */
+  noteOwnerReport(senderAgentId: string): void {
+    const life = this.lives.get(senderAgentId);
+    if (!life) return;
+    const at = Date.now();
+    life.reportAt = at;
+    const record = this.agents.get(senderAgentId);
+    this.onCapEvent?.({ kind: "report", id: senderAgentId, at, startedAt: record?.startedAt, capMinutes: record?.capMinutes });
   }
 
   /**
@@ -1840,7 +1786,7 @@ export class AgentManager {
     // Children spawned by this run must not outlive it — they are hidden from
     // every surface and reachable only through this agent, so an orphan would
     // burn tokens unseen. Only a deliberate stop kills them; every other end
-    // (completion, error, turn limit, time limit) pauses them, so the parent
+    // (completion, error, turn limit) pauses them, so the parent
     // alone can continue them. Runs on every settle path, which is what also
     // covers a resumed turn: grandchildren follow transitively, each through its
     // own settle tail.
@@ -2090,7 +2036,6 @@ export class AgentManager {
       lastCheckpoint: record.lastCheckpoint,
       limitReason: record.limitReason,
       timeLimit: record.timeLimit,
-      capForced: record.capForced,
     };
     record.status = "running";
     record.startedAt = Date.now();
@@ -2104,10 +2049,9 @@ export class AgentManager {
     // Run-local too: the prior run's latest checkpoint must not surface as the
     // resumed run's state. The .checkpoints.md history stays cumulative.
     record.lastCheckpoint = undefined;
-    // A fresh lifecycle gets a fresh cap: the prior time-limit settle and heads-up do not carry over.
+    // A fresh lifecycle gets a fresh cap: a time-limit note an older release wrote on the prior settle does not carry over.
     record.limitReason = undefined;
     record.timeLimit = undefined;
-    record.capForced = undefined;
     record.abortController = new AbortController();
     try {
       this.onStart?.(record);
