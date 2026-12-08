@@ -75,7 +75,7 @@ const mockSession = (initial: Partial<MockStats> = {}) => {
   subscribe: () => () => {},
   sessionId: "child-session-id",
   isStreaming: false,
-  agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }),
+  agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: vi.fn((): unknown[] => []) }, clearQueue: () => ({ steering: [], followUp: [] }),
   sendCustomMessage: () => Promise.resolve(),
   sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] },
 } as any);
@@ -1322,7 +1322,7 @@ const liveSession = () => {
     prompt: vi.fn(() => Promise.resolve()),
     steer: vi.fn(() => Promise.resolve()),
     sendCustomMessage: vi.fn(() => Promise.resolve()),
-    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, steer: vi.fn() },
+    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: vi.fn((): unknown[] => []), steer: vi.fn() },
   };
 };
 
@@ -2360,7 +2360,12 @@ describe("AgentManager — finish after a wake steer the aborted run never drain
   /** Starts a streaming run whose prompt never reports. The test ends the loop with `endLoop`. */
   const streamingRun = async () => {
     manager = new AgentManager();
-    const session = { ...liveSession(), messages: [], abort: vi.fn(), prompt: vi.fn(() => new Promise<void>(() => {})) };
+    const session = {
+      ...liveSession(),
+      messages: [],
+      abort: vi.fn(),
+      prompt: vi.fn((_text: string, _options?: { preflightResult?: () => void }) => new Promise<void>(() => {})),
+    };
     vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) => {
       hostChild(opts, session);
       void attachSessionLifecycle(session).prompt("go", { observer: opts.observer, signal: opts.signal });
@@ -2432,6 +2437,87 @@ describe("AgentManager — finish after a wake steer the aborted run never drain
     expect(child.resultDelivered).toBe(true);
     endLoop();
     expect(await settlesWithin(record.promise, 1000)).toBe("settled");
+  });
+
+  // #308: `agent_end` ends one low-level attempt; pi's retry, the settle boundary and a compaction or queued
+  // continuation continue the same run in place, so only `agent_settled` ends it.
+  it("steers a message sent after an attempt ended, while the session still streams", async () => {
+    const { id, record, session } = await streamingRun();
+    session.emit({ type: "agent_end" });
+    expect(record.ending).toBe(true);
+
+    expect(await manager.deliver(id, "late", { from: "main" })).toBe("delivered");
+    expect(record.held).toBeUndefined();
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
+    expect(session.sendCustomMessage).toHaveBeenCalledWith(
+      {
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="main">\nlate\n</cross-session-message>',
+        display: true,
+        details: { from: "main", batch: expect.any(String) },
+      },
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+  });
+
+  it("still holds once the run has stopped streaming, and the settle flushes it", async () => {
+    const { id, record, session, endLoop } = await streamingRun();
+    session.emit({ type: "agent_end" });
+    // pi drops the session's busy flag in `_emitAgentSettled`, and the agent's own on run end, before the settle.
+    session.isStreaming = false;
+    session.agent.state.isStreaming = false;
+
+    expect(await manager.deliver(id, "late")).toBe("held");
+    expect(record.held).toEqual([{ text: "late", from: undefined }]);
+    expect(session.sendCustomMessage).not.toHaveBeenCalled();
+
+    endLoop();
+    await vi.waitFor(() =>
+      expect(session.sendCustomMessage).toHaveBeenCalledWith(
+        { customType: "pi-subagents-wake", content: "late", display: false, details: { batch: expect.any(String) } },
+        { triggerTurn: true, deliverAs: "steer" },
+      ),
+    );
+  });
+
+  it("the incident's chain: two attempts, two messages, nothing held and nothing reported undelivered", async () => {
+    const { id, record, session, endLoop } = await streamingRun();
+    // pi reports a taken steer's disposition through the prompt's `preflightResult`; the finish check waits on it.
+    session.prompt.mockImplementation((_text: string, options?: { preflightResult?: () => void }) => {
+      options?.preflightResult?.();
+      return new Promise<void>(() => {});
+    });
+    session.emit({ type: "agent_end" });
+    expect(await manager.deliver(id, "first", { from: "main" })).toBe("delivered");
+    expect(record.held).toBeUndefined();
+    session.emit({ type: "agent_start" });
+    expect(await manager.deliver(id, "second")).toBe("delivered");
+    expect(session.prompt).toHaveBeenCalledWith("second", expect.objectContaining({ streamingBehavior: "steer" }));
+    expect(record.held).toBeUndefined();
+
+    endLoop();
+    const text = await record.promise;
+    expect(text).not.toContain("Input not delivered");
+    expect(record.held).toBeUndefined();
+  });
+
+  it("names a framed steer the stopped run never read", async () => {
+    const { id, record, session, endLoop } = await streamingRun();
+    session.emit({ type: "agent_end" });
+    expect(await manager.deliver(id, "late", { from: "main" })).toBe("delivered");
+    // A framed steer goes out as a custom message, which sits in the agent's own queue: `clearQueue` never sees it.
+    const [sent] = session.sendCustomMessage.mock.calls.at(-1) as unknown as [
+      { customType: string; content: string; display: boolean; details: unknown },
+    ];
+    session.agent.peekQueuedMessages.mockReturnValue([{ role: "custom", ...sent, timestamp: Date.now() }]);
+
+    manager.abort(id);
+    endLoop();
+    const text = await record.promise;
+    expect(text).toContain(
+      'Input not delivered because the agent finished first: "<cross-session-message from="main">',
+    );
+    expect(record.held).toBeUndefined();
   });
 });
 

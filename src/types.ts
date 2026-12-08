@@ -192,7 +192,9 @@ export interface AgentRecord {
   pendingInput?: QueuedInput[];
   /** Counts runs of the session. Increments at each run start; the finish check's quiet ticks must share one value. */
   runSeq?: number;
-  /** Set at `agent_end`, cleared by the finish check that run scheduled. Input is held while set. */
+  /** Set at `agent_end`, cleared by the finish check that run scheduled. `agent_end` ends a low-level attempt, not
+   *  necessarily the run: pi's retry, the settle boundary and compaction continue the same run in place, so input
+   *  steers into a session that still streams and is held only once it has stopped. */
   ending?: boolean;
   /** Input received in the ending window; handed over by the finish check's wake. Blocks finish until then. */
   held?: QueuedInput[];

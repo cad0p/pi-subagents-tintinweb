@@ -1693,10 +1693,18 @@ export class AgentManager {
    */
   private dropUndelivered(record: AgentRecord, unsent?: string): string {
     const lost = [...(unsent ? [unsent] : []), ...(record.held ?? []).map((input) => input.text), ...(record.pendingSteers ?? []).map((input) => input.text)];
+    // A framed steer goes out through `sendCustomMessage` → `agent.steer`, which never enters the session's own
+    // prompt queue: `clearQueue` cannot report it, so read the agent's queue here, before `clearQueue` empties it.
+    const steered = (record.session?.agent.peekQueuedMessages() ?? []).flatMap((message) =>
+      message.role === "custom" && message.customType === AGENT_MESSAGE_TYPE && typeof message.content === "string"
+        ? [message.content]
+        : [],
+    );
     record.held = undefined;
     record.pendingSteers = undefined;
     const queued = record.session?.clearQueue();
     if (queued) lost.push(...queued.steering, ...queued.followUp);
+    lost.push(...steered);
     if (lost.length === 0) return "";
     const quoted = lost.map((text) => `"${text}"`).join(", ");
     return `Input not delivered because the agent finished first: ${quoted}.`;
@@ -2439,8 +2447,15 @@ export class AgentManager {
       return "held";
     }
     if (record.ending) {
-      record.held = [...(record.held ?? []), { text, from }];
-      return "held";
+      // An attempt pi ended is not the run's end: its retry, the settle boundary and a compaction or queued
+      // continuation all call `agent.continue()` inside the same `_startRun`, and only that run's `agent_settled`
+      // ends it. A session that still streams takes the input as a steer; only one that has stopped holds it for the
+      // settle's flush.
+      const streaming = record.session?.isStreaming === true || record.session?.agent.state.isStreaming === true;
+      if (!(record.status === "running" && streaming)) {
+        record.held = [...(record.held ?? []), { text, from }];
+        return "held";
+      }
     }
     if (record.status === "queued" || (record.status === "running" && !record.session)) {
       record.pendingSteers = [...(record.pendingSteers ?? []), { text, from }];
