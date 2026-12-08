@@ -422,6 +422,90 @@ describe("run cap", () => {
       await quietSettle();
       expect(record).toMatchObject({ status: "completed", result: "report" });
     });
+
+    it("a notice whose send always throws gives up after its budget, and the record settles on its own end", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const child = fakeChild();
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      child.toolStart();
+      vi.advanceTimersByTime(STEER_AT_MS);
+      expect(wakeCount(child)).toBe(1);
+      child.deliver();
+      // The session no longer takes the notice at all: every send throws.
+      child.sendCustomMessage.mockImplementation(() => Promise.reject(new Error("send failed")));
+      vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
+      await settle();
+      expect(child.abort).toHaveBeenCalledTimes(1);
+      expect(wakeCount(child)).toBe(2);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      // Attempts two and three, a re-check apart. While the notice is owed the run's end is not written.
+      vi.advanceTimersByTime(RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(3);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      await quietSettle();
+      expect(record.status).toBe("running");
+      vi.advanceTimersByTime(RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(4);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(false);
+      // Budget spent: the record settles through the normal path, on the end its own run had, and its owner is told.
+      // The cap writes nothing of its own over it: no time limit, no cap label.
+      await quietSettle();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("wake"));
+      expect(record.status).toBe("completed");
+      expect(record.limitReason).toBeUndefined();
+      expect(record.timeLimit).toBeUndefined();
+      expect(completions).toHaveLength(1);
+      const notification = formatTaskNotification(record, { failurePreviewMaxChars: 65536 });
+      expect(notification.split("\n")[0]).toContain("completed");
+      expect(notification).not.toContain("time limit");
+      // And it stops there: no further notice is attempted.
+      vi.advanceTimersByTime(4 * RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(4);
+      expect(completions).toHaveLength(1);
+    });
+
+    it("an interrupt that finds a held batch's waking slot re-checks later and leaves that slot alone", async () => {
+      pending = [bgItem];
+      const child = fakeChild();
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      // The run ends with background work still listed, so the record parks with an idle session.
+      child.end("first");
+      vi.advanceTimersByTime(50);
+      await settle();
+      expect(record.waiting).toBeDefined();
+      vi.advanceTimersByTime(STEER_AT_MS - 50);
+      expect(wakeCount(child)).toBe(1);
+      expect(lastWake(child)?.content).toContain("Time cap:");
+      child.deliver();
+      // Input handed to the idle record opens its own wake: a held batch owns the waking slot, and the child never
+      // acknowledges it, so the slot and the texts it names are still that send's when the interrupt stage runs.
+      record.held = [{ text: "please also check the logs" }];
+      vi.advanceTimersByTime(25);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      const waking = (manager as unknown as { waking: Map<string, string | undefined> }).waking;
+      expect(waking.get(record.id)).toBe("please also check the logs");
+      vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
+      await settle();
+      // The slot is not the interval's to take: nothing is sent over the batch, and its texts stay named.
+      expect(wakeCount(child)).toBe(2);
+      expect(waking.get(record.id)).toBe("please also check the logs");
+      expect(lifeOf(record.id)?.capNoticeOwed).toBeUndefined();
+      // The batch lands; the re-check finds the slot free and the notice goes out after all.
+      child.deliver();
+      vi.advanceTimersByTime(RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(3);
+      expect(lastWake(child)?.content).toContain("The time cap interrupted the command");
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+    });
   });
 
   describe("the interval", () => {
@@ -468,6 +552,40 @@ describe("run cap", () => {
       vi.advanceTimersByTime(RECHECK_MS);
       await settle();
       expect(wakeCount(child)).toBe(1);
+      expect(lastWake(child)?.content).toContain("Time cap:");
+      unsubscribe();
+    });
+
+    it("a park longer than the cap re-anchors the next interval: its steer comes one full lead after the park ends", async () => {
+      const child = fakeChild();
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      const unsubscribe = onChildDialogFlag(record.id, vi.mocked(runAgent).mock.lastCall![3].onChildDialog!);
+      void createChildUIProxy(record.id, { answerable: true }).confirm("Pick one", "the cap waits");
+      await settle();
+      expect(record.dialog).toMatchObject({ title: "Pick one" });
+      // Parked for two caps: every steer the interval tries is skipped and re-checked, so its boundary is long past.
+      vi.advanceTimersByTime(STEER_AT_MS + 6 * RECHECK_MS);
+      expect(wakeCount(child)).toBe(0);
+      answerChildDialog(record.id, true);
+      await settle();
+      // The held-back steer goes out one re-check later, and the interrupt stage a gap after it.
+      vi.advanceTimersByTime(RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(1);
+      expect(lastWake(child)?.content).toContain("Time cap:");
+      child.deliver();
+      vi.advanceTimersByTime(RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      expect(lastWake(child)?.content).toContain("The time cap interrupted the command");
+      child.deliver();
+      // The interval closes past its missed boundary: the next one runs a full cap from here, never a steer at once.
+      vi.advanceTimersByTime(STEER_AT_MS - 1);
+      expect(wakeCount(child)).toBe(2);
+      vi.advanceTimersByTime(1);
+      expect(wakeCount(child)).toBe(3);
       expect(lastWake(child)?.content).toContain("Time cap:");
       unsubscribe();
     });

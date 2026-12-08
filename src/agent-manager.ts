@@ -151,6 +151,8 @@ interface Life {
   /** Set while the report notice is owed: the cap's abort ended this run, so decide must not write its end as a
    *  terminal status. Cleared when the notice is observed, or by the interval close that gives up on it. */
   capNoticeOwed?: boolean;
+  /** Report notices sent this interval. The budget runs out on a send that keeps throwing, and the interval gives up. */
+  capNoticeAttempts?: number;
   tick: ReturnType<typeof setInterval>;
   /** Writes the terminal status and result, and returns the result text. */
   finish(run: RunOutcome, failed: { error: unknown } | undefined): string;
@@ -1079,7 +1081,7 @@ export class AgentManager {
       return;
     }
     // A report the cap asked for, whose notice is still owed: this run's end is the cap's, so it is not a terminal
-    // state. The stop block above still wins, and the interval close clears the flag when it gives up on it.
+    // state. The stop block above still wins, and the flag clears when the notice lands or its budget runs out.
     if (life.capNoticeOwed) {
       life.quiet = undefined;
       return;
@@ -1179,11 +1181,6 @@ export class AgentManager {
   }
 
   /**
-   * A streaming child with no tool in flight. The first of two events decides: `tool_execution_start` interrupts the tool
-   * (deferred one tick, so an approval hook can open its dialog first); `agent_settled` warns the idle session. Nothing
-   * else releases the hold except `clearCap`.
-   */
-  /**
    * The interval's second stage. A report accepted since the steer satisfies the interval; nothing else does. A run
    * whose tool is in flight is aborted first, because a steer queued before an abort is swallowed by the aborted run:
    * abort, await, re-check, then the notice that requires the report. Nothing here writes a status, a label or a settle.
@@ -1197,7 +1194,9 @@ export class AgentManager {
     // A report since the steer satisfies the interval: nothing is interrupted.
     if ((life.reportAt ?? 0) >= life.capSteerAt) return close();
     const session = record.session;
-    if (record.dialog || record.status !== "running" || !session) {
+    // A held batch in flight owns the waking slot and names its texts there; the interval's own steer names nothing, so
+    // the slot's text tells the two apart. The batch's slot is not this interval's to take or clear: re-check instead.
+    if (record.dialog || record.status !== "running" || !session || this.waking.get(record.id) !== undefined) {
       this.retryCapEvent(record, life, "interrupt", again);
       return;
     }
@@ -1236,27 +1235,44 @@ export class AgentManager {
    * Sends the notice that requires the report, and keeps `capNoticeOwed` set until the child observes it: the abort cut
    * this run short, so its end would otherwise be written as "aborted" rather than as the end it would have had. The
    * interval closes when the notice lands. A send that throws keeps the flag and retries, and `decide` cannot finalize
-   * in between, whatever the clock does.
+   * in between, whatever the clock does -- until the budget runs out: a session that no longer takes the notice at all
+   * would otherwise keep the run open forever.
    */
   private capReportNotice(record: AgentRecord, life: Life, session: AgentSession, close: () => void, again: () => void): void {
+    const attempt = (life.capNoticeAttempts ?? 0) + 1;
+    life.capNoticeAttempts = attempt;
     life.capNoticeOwed = true;
     this.wake(record, session, CAP_REPORT_NOTICE, {
       delivered: () => {
         life.capNoticeOwed = false;
         close();
       },
-      failed: () => this.retryCapEvent(record, life, "interrupt", again),
+      failed: () => {
+        if (attempt < AgentManager.CAP_NOTICE_ATTEMPTS) {
+          this.retryCapEvent(record, life, "interrupt", again);
+          return;
+        }
+        // Budget spent: the flag clears so the record settles on its own end, with its own status and its owner told.
+        life.capNoticeOwed = false;
+        close();
+      },
     });
   }
 
+  /** How many times one interval sends its report notice before giving up on a child that no longer takes it. */
+  private static readonly CAP_NOTICE_ATTEMPTS = 3;
+
   /**
-   * Closes an interval and arms the next one: its boundary is one cap after this one, or now when that has passed, so a
-   * long park never produces a burst of back-to-back notices.
+   * Closes an interval and arms the next one: its boundary is one cap after this one. A park that ran past that boundary
+   * re-anchors the next interval here instead, so it runs a full cap from now and its steer a full lead from now, rather
+   * than firing the moment the park ends.
    */
   private closeInterval(record: AgentRecord, life: Life, capMs: number, due: number): void {
     if (this.lives.get(record.id) !== life) return;
     life.capNoticeOwed = false;
-    this.armCapInterval(record, life, capMs, Math.max(due + capMs, Date.now()));
+    life.capNoticeAttempts = undefined;
+    const now = Date.now();
+    this.armCapInterval(record, life, capMs, due + capMs > now ? due + capMs : now + capMs);
   }
 
   /** How often a cap event this interval skipped re-checks: a parked dialog, a wake in flight, a record with no run. */
