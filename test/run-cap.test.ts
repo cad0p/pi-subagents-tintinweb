@@ -597,31 +597,33 @@ describe("run cap", () => {
       expect(completions).toHaveLength(1);
     });
 
-    it("a notice the session queues behind a run that is still streaming is never spent as unread", async () => {
+    it("a notice queued behind a streaming run is never spent as unread", async () => {
       const child = fakeChild();
       runChild(child);
       const record = spawnChild(capDir);
       await settle();
       child.toolStart();
       vi.advanceTimersByTime(STEER_AT_MS);
+      expect(wakeCount(child)).toBe(1);
       child.deliver();
-      // The abort resolves and the run keeps streaming: its tool ignores the cut, so the notice is queued behind that
-      // step and announced only when it drains, as a steer always is.
-      child.abort.mockImplementationOnce(() => Promise.resolve());
+      // The tool ends but the run keeps streaming, which is the only queued state an interrupt can find: `abort()`
+      // returns once the run is idle, so a streaming session here has no tool in flight. The notice is queued behind
+      // the current step and announced at that run's next poll.
+      child.toolEnd();
       vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
       await settle();
-      expect(child.abort).toHaveBeenCalledTimes(1);
+      expect(child.abort).not.toHaveBeenCalled();
       expect(wakeCount(child)).toBe(2);
+      expect(lastWake(child)?.content).toContain("The time cap interrupted the command");
       expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
-      // No deadline of its own: however long the busy step takes, the notice is not retried and never given up on.
+      // No deadline of its own: however long that step takes, the notice is not sent again and never given up on.
       vi.advanceTimersByTime(4 * SEND_DEADLINE_MS + 4 * RECHECK_MS);
       await settle();
       expect(wakeCount(child)).toBe(2);
       expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
       expect(lifeOf(record.id)?.capNote).toBeUndefined();
       expect(completions).toHaveLength(0);
-      // The step drains, the queued notice lands, and the run goes on to its own end.
-      child.toolEnd();
+      // The run's next poll reads the queued notice, and the run keeps its own end.
       child.deliver();
       expect(lifeOf(record.id)?.capNoticeOwed).toBe(false);
       child.end("report");

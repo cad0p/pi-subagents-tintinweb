@@ -111,7 +111,7 @@ const CAP_FULL_LEAD_MINUTES = 3;
  *  another send holds. */
 const CAP_GIVE_UP_ATTEMPTS = 3;
 
-/** How long a cap send that nothing can queue behind may stay unannounced before it counts as failed. */
+/** How long a cap send to an idle session may stay unannounced before it counts as failed. */
 const CAP_SEND_DEADLINE_MS = 30_000;
 
 /** Named in the result when the notice budget runs out. The cap writes no status, so this note carries the cause. */
@@ -1269,7 +1269,7 @@ export class AgentManager {
    * it. The interval closes when the notice lands. A send that fails -- it throws, or the session takes it and never
    * announces it -- keeps the flag and retries, and `decide` cannot finalize in between, whatever the clock does, until
    * the budget runs out: a session that no longer reads the notice would otherwise keep the run open forever. Only a
-   * send nothing can queue behind is timed, so a busy child is never spent as an unread one.
+   * send to an idle session is timed, so a busy child is never spent as an unread one.
    */
   private capReportNotice(record: AgentRecord, life: Life, session: AgentSession, close: () => void, again: () => void): void {
     const attempt = (life.capNoticeAttempts ?? 0) + 1;
@@ -1283,11 +1283,12 @@ export class AgentManager {
       // Budget spent: the flag clears so the record settles on its own end, and the note names what the cap could not do.
       this.giveUpCap(life, CAP_NOTICE_GAVE_UP, close);
     };
-    // A send the session queues behind a running step is announced when that step drains, however long it takes: a
+    // A send to a session that is streaming is queued behind the step it is in -- with or without a tool call, since
+    // `abort()` returns only once the run is idle -- and announced at that run's next poll, however long it takes: a
     // child that is busy is not a child that stopped reading, so it gets no deadline and waits on the interval's own
-    // timers. A send nothing can queue behind gets one, because an accepted send the session never announces would
-    // otherwise leave the owed flag with no timer to retry it.
-    const queuedBehindRun = (session.isStreaming || session.agent.state.isStreaming) && session.agent.state.pendingToolCalls.size > 0;
+    // timers. A send to an idle session starts its run at once, so one the session never announces would leave the owed
+    // flag with no timer to retry it: that send gets a deadline.
+    const queuedBehindRun = session.isStreaming || session.agent.state.isStreaming;
     const deadline = queuedBehindRun
       ? undefined
       : setTimeout(() => {
