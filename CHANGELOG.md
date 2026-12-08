@@ -93,6 +93,7 @@ All notable changes to this project will be documented in this file.
 - *(ui)* Drop the (twin) tag from agent rows (closes #324) ([#325](https://github.com/cad0p/pi-subagents-tintinweb/pull/325))
 - *(cap)* Budget the report notice and re-anchor the interval after a park (closes #321) ([#327](https://github.com/cad0p/pi-subagents-tintinweb/pull/327))
 - *(peers)* Cap accepted connections, sweep a stale temp, keep the local miss (closes #326) ([#329](https://github.com/cad0p/pi-subagents-tintinweb/pull/329))
+- *(cap)* Settle a notice queued behind an ended run and time only an unstarted send (closes #328) ([#330](https://github.com/cad0p/pi-subagents-tintinweb/pull/330))
 
 ### 🚜 Refactor
 
