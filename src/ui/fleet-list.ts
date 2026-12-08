@@ -39,7 +39,6 @@ import {
   formatSessionTokens,
   formatTurns,
   getDisplayName,
-  getPromptModeLabel,
   isQueued,
   type Theme,
 } from "./agent-display.js";
@@ -704,15 +703,13 @@ export class FleetList {
     const { record } = entry;
     const kind = rowKind(record);
     const icon = kind === "finished" || kind === "paused" ? `${finishedStatus(record, theme).icon} ` : "";
-    const modeLabel = getPromptModeLabel(record.type);
-    const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
     const drainTag = this.manager.isDraining(record.id) ? ` ${theme.fg("dim", "(draining)")}` : "";
     const nestTag = entry.nested.length === 0 ? "" : ` ${theme.fg("dim", entry.expanded ? "▾" : `▸ ${entry.nested.length} nested (${countsText(entry.nested)})`)}`;
     // The name is part of the row's one label, not a second column: a named row reads `audit (Agent)`.
     // TUI text, so it names the type by its display name; the model-facing forms print the type id.
     const typeDisplay = toSingleLine(getDisplayName(record.type));
     const label = record.name ? `${record.name} (${typeDisplay})` : typeDisplay;
-    const prefix = `  ${this.bullet(rosterIndex, sel, theme)} ${nestIndent(entry.depth)}${icon}${theme.fg("muted", label)}${modeTag}${drainTag}${nestTag}`;
+    const prefix = `  ${this.bullet(rosterIndex, sel, theme)} ${nestIndent(entry.depth)}${icon}${theme.fg("muted", label)}${drainTag}${nestTag}`;
     const left = `${prefix}  ${toSingleLine(record.description)}`;
     return rightAlign(left, this.rowStats(record, kind, prefix, width, theme), width);
   }

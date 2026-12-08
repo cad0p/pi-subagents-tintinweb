@@ -711,4 +711,22 @@ describe("ConversationViewer", () => {
       expect(out).toContain("list");
     });
   });
+
+  describe("prompt mode in the header (#324)", () => {
+    it("names an append agent's mode in plain words", () => {
+      const viewer = new ConversationViewer(
+        mockTui(30, 120), mockSession(), mockRecord({ type: "general-purpose" }), undefined, ansiTheme(), vi.fn(),
+      );
+      const out = viewer.render(120).join("\n");
+      expect(out).toContain("prompt: inherits parent");
+      expect(out).not.toContain("twin");
+    });
+
+    it("shows nothing for a replace agent", () => {
+      const viewer = new ConversationViewer(
+        mockTui(30, 120), mockSession(), mockRecord({ type: "Explore" }), undefined, ansiTheme(), vi.fn(),
+      );
+      expect(viewer.render(120).join("\n")).not.toContain("prompt:");
+    });
+  });
 });

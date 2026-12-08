@@ -329,6 +329,17 @@ describe("FleetList rendering", () => {
     expect(agentLine).toMatch(/13\.1k token · \d+s/); // "<tokens> · <seconds>s" (timing-agnostic)
   });
 
+  it("carries no prompt-mode tag on a row (#324)", () => {
+    // `append` is the default type's mode, so a "(twin)" tag rode on most rows and
+    // named nothing a reader knows; the row names the agent and its figures only.
+    const appendRow = harness([makeRecord({ description: "append row" })]).render(120).find((l) => l.includes("append row"))!;
+    expect(appendRow).toContain(getDisplayName("general-purpose"));
+    expect(appendRow).not.toContain("twin");
+    expect(appendRow).not.toContain("prompt:");
+    const replaceRow = harness([makeRecord({ type: "Explore", description: "replace row" })]).render(120).find((l) => l.includes("replace row"))!;
+    expect(replaceRow).not.toContain("prompt:");
+  });
+
   it("labels a row with the type's display name, not the id the model passes back", () => {
     const h = harness([makeRecord({ name: "probe", description: "named probe" })]);
     const row = h.render(120).find((l) => l.includes("named probe"))!;
@@ -498,7 +509,9 @@ describe("FleetList row figures", () => {
     const wide = h.render(120).find(l => l.includes("narrow one"));
     expect(wide).toContain("sonnet 4.6");
     expect(wide).toContain("2 tool uses");
-    const narrow = h.render(45).find(l => l.includes("narrow one"));
+    // 39 cols: the tag-free row is narrower, so "too narrow" is too — the same two
+    // figures go, and the description still fits beside the tokens.
+    const narrow = h.render(39).find(l => l.includes("narrow one"));
     expect(narrow).not.toContain("sonnet 4.6");
     expect(narrow).not.toContain("2 tool uses");
     expect(narrow).toContain("13.1k token");
@@ -507,13 +520,14 @@ describe("FleetList row figures", () => {
   it("drops model first, then turns, then tool uses, as the row narrows", () => {
     const rec = makeRecord({ id: "d1", description: "drop one", toolUses: 3, turnCount: 2, effectiveMaxTurns: 5, invocation: { modelName: "sonnet 4.6", thinking: "high" } });
     const h = harness([rec], [], { showModel: () => true });
-    // 80 cols: the full row does not fit, so only the model goes.
-    const modelDropped = h.render(80).find(l => l.includes("◯"));
+    // 60 cols: the tag-free row is narrower, so the full row still does not fit and
+    // only the model goes.
+    const modelDropped = h.render(60).find(l => l.includes("◯"));
     expect(modelDropped).not.toContain("sonnet");
     expect(modelDropped).toContain("↻2≤5");
     expect(modelDropped).toContain("3 tool uses");
-    // 50 cols: model and turns go, tool uses stay.
-    const turnsDropped = h.render(50).find(l => l.includes("◯"));
+    // 45 cols: model and turns go, tool uses stay.
+    const turnsDropped = h.render(45).find(l => l.includes("◯"));
     expect(turnsDropped).not.toContain("↻2≤5");
     expect(turnsDropped).toContain("3 tool uses");
   });

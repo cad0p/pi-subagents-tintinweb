@@ -293,6 +293,27 @@ describe("the read-back reaching the surfaces", () => {
 
     expect(buildInvocationTags(record.invocation).tags).toContain("thinking: low (asked max)");
   });
+
+  it("carries no prompt-mode tag on the Agent result row (#324)", async () => {
+    // `append` is the default type's mode, so a "(twin)" label rode on most rows
+    // and named nothing a reader knows. The row renders the invocation's tags, and
+    // only those: the prompt mode is not one of them.
+    const { tools } = boot();
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
+      options.onSessionCreated?.(reportingSession(CHILD_MODEL, "low"));
+      return { responseText: "done", session: reportingSession(CHILD_MODEL, "low"), aborted: false, steered: false };
+    });
+
+    const result = await tools.get("Agent").execute(
+      "tc-mode",
+      { prompt: "go", description: "mode row", subagent_type: "general-purpose" },
+      undefined,
+      undefined,
+      { ...spawnCtx(cwd), model: PARENT_MODEL },
+    );
+
+    expect((result as { details?: { tags?: string[] } }).details?.tags ?? []).not.toContain("twin");
+  });
 });
 
 describe("the /agents model label", () => {
