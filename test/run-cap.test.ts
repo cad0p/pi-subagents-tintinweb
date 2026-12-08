@@ -177,8 +177,8 @@ const fakeChild = () => {
     toolEnd,
     /**
      * `start-run`: the session marks itself streaming in the same tick as the send and announces the message only once
-     * `_prepareRun` returns, the way pi's `_startRun` does. Unset: the send is taken and starts nothing, the shape of a
-     * send deferred behind the session's `agent_settled` emit.
+     * `_prepareRun` returns, the way pi's `_startRun` does. Unset: the send is taken and never runs (the deferral window,
+     * undrained), the one shape the deadline bounds.
      */
     idleSend: undefined as "start-run" | undefined,
     /** The next abort stays pending until `releaseAbort`, or rejects. */
@@ -602,8 +602,8 @@ describe("run cap", () => {
       child.toolStart();
       vi.advanceTimersByTime(STEER_AT_MS);
       child.deliver();
-      // The notice goes to an idle session and starts no run: accepted, nothing announced, the session idle. That is
-      // the shape of a send deferred behind the session's `agent_settled` emit, and the one send a deadline bounds.
+      // The notice goes to an idle session and starts no run: accepted, nothing announced, the session idle. It models
+      // a send the session takes and never runs (the deferral window, undrained): the one shape the deadline bounds.
       vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
       await settle();
       expect(child.abort).toHaveBeenCalledTimes(1);

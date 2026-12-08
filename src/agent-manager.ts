@@ -1112,7 +1112,7 @@ export class AgentManager {
       // and a notice it queued is then still in the session's queue with the session idle and no timer left to send it
       // again. pi polls that queue at the start of a run, so the drain below starts a run that announces it; the only
       // thing left holding the record open would be the notice's own unnamed waking slot, for a poll that cannot come.
-      // A notice that started a run cannot be here: that run announces it before its first turn.
+      // A notice that started a run cannot be here: that run announces it as its first turn opens, before any model request.
       if (!life.capNoticeQueued || !session?.agent.hasQueuedMessages()) {
         life.quiet = undefined;
         return;
