@@ -175,14 +175,18 @@ export class ConversationViewer implements Component {
     }
     const cost = this.showCost ? formatCost(getLifetimeCost(usage)) : "";
     if (cost) headerParts.push(cost);
-    // Last, so a narrow header cuts the static mode word before the live figures:
-    // `append` is what makes a child follow the parent's rules, "replace" is the
-    // unmarked default.
-    if (getConfig(this.record.type).promptMode === "append") headerParts.push("prompt: inherits parent");
 
-    lines.push(row(
-      `${statusIcon} ${th.bold(name)}  ${th.fg("muted", toSingleLine(this.record.description))} ${th.fg("dim", "·")} ${fgPreservingNestedStyles(th, "dim", headerParts.join(" · "))}`,
-    ));
+    // The mode in plain words, all-or-nothing: drawn only when the whole header fits
+    // with it, because half a phrase ("· prompt: inhe...") says less than nothing and
+    // the room it would take is the live figures'. `append` is what makes a child
+    // follow the parent's rules; `replace` is the unmarked default.
+    const head = `${statusIcon} ${th.bold(name)}  ${th.fg("muted", toSingleLine(this.record.description))} ${th.fg("dim", "·")} `;
+    const promptPart = getConfig(this.record.type).promptMode === "append" ? "prompt: inherits parent" : "";
+    if (promptPart && visibleWidth(head) + visibleWidth([...headerParts, promptPart].join(" · ")) <= innerW) {
+      headerParts.push(promptPart);
+    }
+
+    lines.push(row(`${head}${fgPreservingNestedStyles(th, "dim", headerParts.join(" · "))}`));
     const invocationLine = this.invocationLine();
     if (invocationLine) lines.push(row(invocationLine));
     lines.push(hrMid);

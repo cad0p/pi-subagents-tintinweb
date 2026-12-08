@@ -722,10 +722,8 @@ describe("ConversationViewer", () => {
       expect(out).not.toContain("twin");
     });
 
-    it("cuts the phrase, not the token count or cost, as the header narrows", () => {
-      // At 80 the header has no room for the phrase; the live figures stay. At 90
-      // and 100 everything fits, so the phrase is there too.
-      for (const [width, phrase] of [[80, false], [90, true], [100, true]] as const) {
+    it("draws the phrase whole or not at all, keeping the live figures", () => {
+      const renderAt = (width: number) => {
         const viewer = new ConversationViewer(
           mockTui(30, width),
           mockSession(),
@@ -738,11 +736,27 @@ describe("ConversationViewer", () => {
           undefined,
           true, // showCost
         );
-        const out = viewer.render(width).join("\n");
-        expect(out, `width ${width}`).toContain("13.1k token");
-        expect(out, `width ${width}`).toContain("~$0.01");
-        expect(out.includes("prompt: inherits parent"), `width ${width}: phrase`).toBe(phrase);
+        return viewer.render(width);
+      };
+
+      // All or nothing across the range: a push-then-truncate header draws a stub
+      // ("· prompt: inhe...") that says less than nothing.
+      for (let width = 60; width <= 120; width++) {
+        const header = renderAt(width)[1];
+        expect(header.includes("prompt:") === header.includes("prompt: inherits parent"), `width ${width}: ${header}`).toBe(true);
       }
+
+      // 80 columns: no room for the phrase, and the token count and cost keep theirs.
+      const narrow = renderAt(80)[1];
+      expect(narrow).not.toContain("prompt:");
+      expect(narrow).toContain("13.1k token");
+      expect(narrow).toContain("~$0.01");
+
+      // 100 columns: the phrase fits with margin, beside every figure.
+      const wide = renderAt(100)[1];
+      expect(wide).toContain("prompt: inherits parent");
+      expect(wide).toContain("13.1k token");
+      expect(wide).toContain("~$0.01");
     });
 
     it("shows nothing for a replace agent", () => {
