@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { type Static, Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import type { AgentToolParams } from "../src/agent-tools-text.js";
+import { runInChildSessionContext } from "../src/child-context.js";
 import subagentsExtension from "../src/index.js";
 import { createNestedSubagentTools, type NestedAgentManager } from "../src/nested-tools.js";
 import type { AgentRecord } from "../src/types.js";
@@ -199,6 +200,26 @@ describe("tool parity", () => {
     expectParity(root);
     expect(Object.keys((definitionOf(root, "Agent") as never as { parameters: { properties: Record<string, unknown> } }).parameters.properties))
       .not.toContain("isolation");
+  });
+
+  it("a child activation does not re-freeze the spec: the next spawn spreads the root's", () => {
+    // The root freezes the spec from the settings it reads at registration.
+    const root = setup({ schedulingEnabled: true });
+    const rootProperties = (definitionOf(root, "Agent") as never as { parameters: { properties: Record<string, unknown> } })
+      .parameters.properties;
+    expect(Object.keys(rootProperties)).toContain("schedule");
+
+    // A later settings change: scheduling off and the compact description. The
+    // live session keeps the definition it registered — the spec is startup state.
+    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, toolDescriptionMode: "compact" }));
+
+    // A child session re-runs this factory in the same process, with its own reads.
+    // It must not replace the frozen spec the next spawn spreads.
+    runInChildSessionContext(() => subagentsExtension(makePi().pi));
+
+    const spawned = definitionOf(nestedMap("all"), "Agent");
+    expect(comparable(spawned as never)).toEqual(comparable(definitionOf(root, "Agent") as never));
+    expect(spawned.parameters).toBe(definitionOf(root, "Agent")?.parameters);
   });
 
   it("a child refuses schedule at execute, before anything else", async () => {
