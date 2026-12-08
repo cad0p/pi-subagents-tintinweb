@@ -1573,7 +1573,7 @@ export async function runAgent(
   // `worktree.parentCwd` is that root — agent-manager sets it to the same
   // `baseCwd` it uses for the worktree copy. Without either, `effectiveCwd` is
   // already the agent's cwd. Read `options.nestedRuntime`, not the depth-filtered
-  // `nestedRuntime` local in `resolveChildSettings`: an agent at the cap has no nested tools,
+  // `nestedRuntime` local in `resolveChildSettings`: an agent at the cap has no spawn tool,
   // but its own base still applies.
   const configuredSessionDir = resolveConfiguredSessionDir(
     agentConfig?.sessionDir,

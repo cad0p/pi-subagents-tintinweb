@@ -131,6 +131,86 @@ function textResult(text: string, isError = false) {
 
 /** Build child-safe orchestration tools scoped to one parent agent instance. */
 export function createNestedSubagentTools(context: NestedToolContext): ToolDefinition[] {
+  const listAgentsTool = createListAgentsTool(
+    () => context.root.listAgents(),
+    () => peerRoster(activePeer()?.sessionId),
+  );
+
+  const sendMessageTool = defineTool({
+    name: "SendMessage",
+    label: "SendMessage",
+    description: SEND_MESSAGE_TOOL.description,
+    promptSnippet: SEND_MESSAGE_TOOL.snippet,
+    parameters: SEND_MESSAGE_TOOL.parameters,
+    execute: async (_toolCallId, params) => {
+      const senderRecord = context.manager.getRecord(context.parentAgentId);
+      const from = senderRecord ? agentRef(senderRecord) : shortAgentId(context.parentAgentId);
+      // The run cap asks for a report to this agent's owner: main for a top-level child, its parent agent for a nested
+      // one. Any address that resolves to the owner counts, "@parent" and "main" included; a message to a sibling or to
+      // a grandchild is not the report the cap waits for.
+      const isOwner = (ownerId?: string) =>
+        senderRecord !== undefined &&
+        (ownerId === undefined ? senderRecord.parentAgentId === undefined : senderRecord.parentAgentId === ownerId);
+      const target = await resolveAddress(params.to, {
+        records: context.root.listAgents(),
+        sender: { agentId: context.parentAgentId },
+        senderRecord,
+        peers: await listPeers(),
+        refresh: () => listPeers({ refresh: true }),
+        selfSessionId: activePeer()?.sessionId,
+      });
+      if (target.kind === "refused") return textResult(target.reason, true);
+      if (target.kind === "peer") {
+        // Another pi session, not an agent in this orchestration: the frame names this agent, and the run cap is not
+        // reported to, because a cross-session message is not a report to this agent's owner (#305).
+        const outcome = await sendToPeer(target.peer, params.message, { agent: from });
+        return textResult(outcome.text, !outcome.ok);
+      }
+      if (target.kind === "wildcard") {
+        if (target.targets.length === 0) {
+          return textResult(wildcardNoMatchText(params.to, context.root.listAgents()), true);
+        }
+        // Sequential, in listAgents() order: one refused target does not stop the others, and never reopens one.
+        const results = [];
+        for (const record of target.targets) {
+          const outcome = await context.root.deliver(record.id, params.message, {
+            from,
+            sender: { agentId: context.parentAgentId },
+            allowResume: false,
+          });
+          if (outcome !== false && isOwner(record.id)) context.manager.noteOwnerReport(context.parentAgentId);
+          results.push({ record, outcome, reason: outcome === false ? context.root.refusalOf(record.id) : undefined });
+        }
+        const broadcast = broadcastText(results);
+        return textResult(broadcast.text, broadcast.isError);
+      }
+      if (target.kind === "main") {
+        const text = context.root.sendToMain(context.pi, from, params.message);
+        if (isOwner(undefined)) context.manager.noteOwnerReport(context.parentAgentId);
+        return textResult(text);
+      }
+      const record = target.record;
+      const outcome = await context.root.deliver(record.id, params.message, {
+        from,
+        sender: { agentId: context.parentAgentId },
+      });
+      if (outcome !== false && isOwner(record.id)) context.manager.noteOwnerReport(context.parentAgentId);
+      // pi's restore warning for the reopen this delivery made, read once (#264).
+      const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash"
+        ? context.root.modelFallbackOf(record.id)
+        : undefined;
+      const text = deliveryText(record.id, outcome, context.root.refusalOf(record.id));
+      return textResult(modelFallback ? `${text}\nWarning: ${modelFallback}` : text, outcome === false);
+    },
+  });
+
+  // The leaf and the agent that never opted in get the messaging pair only: no
+  // spawn half, so the names are stripped by the allowlist and the call gate.
+  // From here on the opt-in is required — it is what the spawn pair exists for,
+  // so an undefined one cannot express "no types allowed".
+  const allowedSubagents = context.allowedSubagents;
+  if (allowedSubagents === undefined) return [listAgentsTool, sendMessageTool];
+
   // Agents resolve from a registry built for THIS branch's config root (under
   // worktree isolation, the copy). Never via registerAgents — that is
   // process-global state shared with the main session and every other agent.
@@ -147,9 +227,9 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       loadCustomAgents(context.configCwd, false, { refuseRemovedKeys: isStrictAgentFilesEnabled() }),
     );
   const allowedTypesIn = (registry: Map<string, AgentConfig>): Set<string> | undefined =>
-    context.allowedSubagents === "all"
+    allowedSubagents === "all"
       ? undefined
-      : new Set((context.allowedSubagents ?? []).map(name => resolveTypeIn(registry, name) ?? name));
+      : new Set(allowedSubagents.map(name => resolveTypeIn(registry, name) ?? name));
   const availableIn = (registry: Map<string, AgentConfig>): string[] => {
     const allowed = allowedTypesIn(registry);
     return getAvailableTypesIn(registry).filter(name => allowed === undefined || allowed.has(name));
@@ -329,79 +409,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     },
   });
 
-  const listAgentsTool = createListAgentsTool(
-    () => context.root.listAgents(),
-    () => peerRoster(activePeer()?.sessionId),
-  );
-
-  const sendMessageTool = defineTool({
-    name: "SendMessage",
-    label: "SendMessage",
-    description: SEND_MESSAGE_TOOL.description,
-    promptSnippet: SEND_MESSAGE_TOOL.snippet,
-    parameters: SEND_MESSAGE_TOOL.parameters,
-    execute: async (_toolCallId, params) => {
-      const senderRecord = context.manager.getRecord(context.parentAgentId);
-      const from = senderRecord ? agentRef(senderRecord) : shortAgentId(context.parentAgentId);
-      // The run cap asks for a report to this agent's owner: main for a top-level child, its parent agent for a nested
-      // one. Any address that resolves to the owner counts, "@parent" and "main" included; a message to a sibling or to
-      // a grandchild is not the report the cap waits for.
-      const isOwner = (ownerId?: string) =>
-        senderRecord !== undefined &&
-        (ownerId === undefined ? senderRecord.parentAgentId === undefined : senderRecord.parentAgentId === ownerId);
-      const target = await resolveAddress(params.to, {
-        records: context.root.listAgents(),
-        sender: { agentId: context.parentAgentId },
-        senderRecord,
-        peers: await listPeers(),
-        refresh: () => listPeers({ refresh: true }),
-        selfSessionId: activePeer()?.sessionId,
-      });
-      if (target.kind === "refused") return textResult(target.reason, true);
-      if (target.kind === "peer") {
-        // Another pi session, not an agent in this orchestration: the frame names this agent, and the run cap is not
-        // reported to, because a cross-session message is not a report to this agent's owner (#305).
-        const outcome = await sendToPeer(target.peer, params.message, { agent: from });
-        return textResult(outcome.text, !outcome.ok);
-      }
-      if (target.kind === "wildcard") {
-        if (target.targets.length === 0) {
-          return textResult(wildcardNoMatchText(params.to, context.root.listAgents()), true);
-        }
-        // Sequential, in listAgents() order: one refused target does not stop the others, and never reopens one.
-        const results = [];
-        for (const record of target.targets) {
-          const outcome = await context.root.deliver(record.id, params.message, {
-            from,
-            sender: { agentId: context.parentAgentId },
-            allowResume: false,
-          });
-          if (outcome !== false && isOwner(record.id)) context.manager.noteOwnerReport(context.parentAgentId);
-          results.push({ record, outcome, reason: outcome === false ? context.root.refusalOf(record.id) : undefined });
-        }
-        const broadcast = broadcastText(results);
-        return textResult(broadcast.text, broadcast.isError);
-      }
-      if (target.kind === "main") {
-        const text = context.root.sendToMain(context.pi, from, params.message);
-        if (isOwner(undefined)) context.manager.noteOwnerReport(context.parentAgentId);
-        return textResult(text);
-      }
-      const record = target.record;
-      const outcome = await context.root.deliver(record.id, params.message, {
-        from,
-        sender: { agentId: context.parentAgentId },
-      });
-      if (outcome !== false && isOwner(record.id)) context.manager.noteOwnerReport(context.parentAgentId);
-      // pi's restore warning for the reopen this delivery made, read once (#264).
-      const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash"
-        ? context.root.modelFallbackOf(record.id)
-        : undefined;
-      const text = deliveryText(record.id, outcome, context.root.refusalOf(record.id));
-      return textResult(modelFallback ? `${text}\nWarning: ${modelFallback}` : text, outcome === false);
-    },
-  });
-
   // The model's stop, on the same process-wide records its roster and its SendMessage read: a parent a draining
   // activation still holds reaches the agents a reload created, and the four functions are the ones the main
   // surface passes, so the definition is identical by construction (#303).
@@ -412,8 +419,5 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     stop: (id) => context.root.abort(id),
   });
 
-  // The leaf and the agent that never opted in get the messaging pair only: no
-  // spawn half, so the names are stripped by the allowlist and the call gate.
-  if (context.allowedSubagents === undefined) return [listAgentsTool, sendMessageTool];
   return [agentTool, listAgentsTool, sendMessageTool, taskStopTool];
 }

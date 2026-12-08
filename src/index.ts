@@ -1667,7 +1667,7 @@ export default function (pi: ExtensionAPI) {
     const cwd = record.runCwd && existsSync(record.runCwd) ? record.runCwd : parentCwd;
     // A recovered parent gets its nested tools back, exactly as the live path hands them down. A top-level record
     // is depth 1; a nested entry that recorded no depth predates the field and is treated as at the cap — the
-    // tool-less state it has today, so no old ledger entry gains a capability it never had.
+    // messaging-pair-only state it has today, so no old ledger entry gains a spawn tool it never had.
     const depth = record.depth ?? (record.parentAgentId === undefined ? 1 : Number.POSITIVE_INFINITY);
     const settings = await resolveChildSettings(ctx, record.type, {
       pi,
@@ -1991,6 +1991,10 @@ export default function (pi: ExtensionAPI) {
 
   // The one definition both surfaces use: built here, with this session's mode,
   // type list and the two project gates, then frozen for every child to spread.
+  // Root only, like `registerParentTool` and `setStrictAgentFiles`: a child session
+  // re-runs this factory in this process and would rebuild the spec from its own
+  // reads — its own scheduling flag and description mode — so the next spawn would
+  // spread whatever the last activation wrote. The child reads what the root froze.
   const agentToolSpec: AgentToolSpec = {
     name: SUBAGENT_TOOL_NAMES.AGENT,
     label: "Agent",
@@ -2002,7 +2006,7 @@ export default function (pi: ExtensionAPI) {
       schedule: isSchedulingEnabled(),
     }),
   };
-  setAgentToolSpec(agentToolSpec);
+  if (isRoot) setAgentToolSpec(agentToolSpec);
 
   registerParentTool(defineTool({
     ...agentToolSpec,

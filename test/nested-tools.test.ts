@@ -1,7 +1,7 @@
 /**
  * nested-tools.test.ts — the child-safe delegation tool set: depth gating,
  * the per-agent allowlist, ownership scoping, the shared model scope, usage
- * folding, the result tool, and the checkpoint tool.
+ * folding, and the result tool.
  *
  * The manager is faked so each tool's decision is asserted in isolation; the
  * real-session facts (which definition pi keeps, what the child's registry
