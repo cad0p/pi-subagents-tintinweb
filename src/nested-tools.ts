@@ -24,7 +24,7 @@
 
 import type { Model } from "@earendil-works/pi-ai";
 import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { broadcastText, resolveTarget, wildcardNoMatchText } from "./agent-access.js";
+import { broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { type AgentResolution, shortAgentId } from "./agent-id.js";
 import type { DeliverOptions } from "./agent-manager.js";
 import { agentRef, assertAgentName } from "./agent-name.js";
@@ -38,6 +38,8 @@ import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-c
 import { resolveSpawnModel } from "./model-resolver.js";
 import { modelScopeWarning } from "./model-scope.js";
 import { createOutputFilePath, getOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
+import { resolveAddress } from "./peer-protocol.js";
+import { activePeer, listPeers, peerRoster, sendToPeer } from "./peer-transport.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, IsolationMode, ThinkingLevel } from "./types.js";
 import { isWorktreeIsolationEnabled } from "./worktree.js";
 
@@ -129,7 +131,10 @@ function textResult(text: string, isError = false) {
 
 /** Build child-safe orchestration tools scoped to one parent agent instance. */
 export function createNestedSubagentTools(context: NestedToolContext): ToolDefinition[] {
-  const listAgentsTool = createListAgentsTool(() => context.root.listAgents());
+  const listAgentsTool = createListAgentsTool(
+    () => context.root.listAgents(),
+    () => peerRoster(activePeer()?.sessionId),
+  );
 
   const sendMessageTool = defineTool({
     name: "SendMessage",
@@ -146,12 +151,21 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       const isOwner = (ownerId?: string) =>
         senderRecord !== undefined &&
         (ownerId === undefined ? senderRecord.parentAgentId === undefined : senderRecord.parentAgentId === ownerId);
-      const target = resolveTarget(params.to, {
+      const target = await resolveAddress(params.to, {
         records: context.root.listAgents(),
         sender: { agentId: context.parentAgentId },
         senderRecord,
+        peers: await listPeers(),
+        refresh: () => listPeers({ refresh: true }),
+        selfSessionId: activePeer()?.sessionId,
       });
       if (target.kind === "refused") return textResult(target.reason, true);
+      if (target.kind === "peer") {
+        // Another pi session, not an agent in this orchestration: the frame names this agent, and the run cap is not
+        // reported to, because a cross-session message is not a report to this agent's owner (#305).
+        const outcome = await sendToPeer(target.peer, params.message, { agent: from });
+        return textResult(outcome.text, !outcome.ok);
+      }
       if (target.kind === "wildcard") {
         if (target.targets.length === 0) {
           return textResult(wildcardNoMatchText(params.to, context.root.listAgents()), true);

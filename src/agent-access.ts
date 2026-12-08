@@ -52,12 +52,18 @@ export function notFoundText(query: string): string {
   return `No agent "${query}" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.`;
 }
 
+/**
+ * Why a `to` was refused. Only `not-found` — the plain address miss — may fall
+ * through to the peer sessions; the rest name a decision that was made here.
+ */
+export type RefusalCode = "invalid" | "parent-gone" | "not-found" | "ambiguous" | "self";
+
 /** What a caller's `to` resolved to. `refused` carries the text the surface shows or throws. */
 export type Target =
   | { kind: "agent"; record: AgentRecord }
   | { kind: "main" }
   | { kind: "wildcard"; targets: AgentRecord[] }
-  | { kind: "refused"; reason: string };
+  | { kind: "refused"; code: RefusalCode; reason: string };
 
 /** What a resolution reads: the records, and who asked. */
 export interface TargetContext {
@@ -114,7 +120,7 @@ export function wildcardNoMatchText(pattern: string, records: readonly AgentReco
 export function resolveTarget(to: string, context: TargetContext): Target {
   const query = to.trim();
   if (query.length === 0) {
-    return { kind: "refused", reason: 'The "to" field is empty; name an agent by name, id or wildcard.' };
+    return { kind: "refused", code: "invalid", reason: 'The "to" field is empty; name an agent by name, id or wildcard.' };
   }
   const senderAgentId = context.sender === "main" ? undefined : context.sender.agentId;
   if (query.includes("*")) {
@@ -122,24 +128,24 @@ export function resolveTarget(to: string, context: TargetContext): Target {
   }
   if (query.toLowerCase() === "@parent") {
     if (context.sender === "main") {
-      return { kind: "refused", reason: 'The main session has no parent. Address an agent by name or id, or use "*".' };
+      return { kind: "refused", code: "invalid", reason: 'The main session has no parent. Address an agent by name or id, or use "*".' };
     }
     const parentId = context.senderRecord?.parentAgentId;
     if (parentId === undefined) return { kind: "main" };
     const parent = context.records.find((record) => record.id === parentId);
-    return parent ? { kind: "agent", record: parent } : { kind: "refused", reason: notFoundText(parentId) };
+    return parent ? { kind: "agent", record: parent } : { kind: "refused", code: "parent-gone", reason: notFoundText(parentId) };
   }
   if (query.toLowerCase() === "main") {
     if (context.sender === "main") {
-      return { kind: "refused", reason: 'You are main; the message was not delivered. Address an agent by name or id, or use "*".' };
+      return { kind: "refused", code: "invalid", reason: 'You are main; the message was not delivered. Address an agent by name or id, or use "*".' };
     }
     return { kind: "main" };
   }
   const resolved = resolveAgentRecord(context.records, query);
-  if (!resolved) return { kind: "refused", reason: notFoundText(query) };
-  if ("ambiguous" in resolved) return { kind: "refused", reason: ambiguousAgentIdText(query, resolved.ambiguous) };
+  if (!resolved) return { kind: "refused", code: "not-found", reason: notFoundText(query) };
+  if ("ambiguous" in resolved) return { kind: "refused", code: "ambiguous", reason: ambiguousAgentIdText(query, resolved.ambiguous) };
   if (resolved.record.id === senderAgentId) {
-    return { kind: "refused", reason: `"${agentRef(resolved.record)}" is you; a message to yourself is not delivered.` };
+    return { kind: "refused", code: "self", reason: `"${agentRef(resolved.record)}" is you; a message to yourself is not delivered.` };
   }
   return { kind: "agent", record: resolved.record };
 }

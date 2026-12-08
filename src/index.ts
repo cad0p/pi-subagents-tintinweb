@@ -16,7 +16,7 @@ import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@
 import type { Model } from "@earendil-works/pi-ai";
 import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
-import { type BroadcastResult, broadcastText, resolveTarget, wildcardNoMatchText } from "./agent-access.js";
+import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { freeName } from "./agent-name.js";
@@ -58,6 +58,8 @@ import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
 import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { localOwnerHost } from "./owner-identity.js";
+import { resolveAddress } from "./peer-protocol.js";
+import { activePeer, listPeers, notePeerMessagingOff, type PeerListener, peerRoster, sendToPeer, startPeerListener } from "./peer-transport.js";
 import { ApplyQueue, DEFAULT_PROFILE, latestProfileEntry, MainProfile, nextProfile, profileSummary, settingsDefaultModel } from "./profile.js";
 import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
@@ -429,6 +431,8 @@ export default function (pi: ExtensionAPI) {
   let held: ReloadHandover[] = [];
   // Set once this activation's session shuts down: no adoption may land in its draining manager after that.
   let shutDown = false;
+  // The root activation's cross-session endpoint (#306): one socket per session, unbound with it.
+  let peerListener: PeerListener | undefined;
   // Hand-over events are adopted one at a time, in arrival order.
   let handoverQueue: Promise<void> = Promise.resolve();
 
@@ -1360,6 +1364,27 @@ export default function (pi: ExtensionAPI) {
     }
     if (isSchedulingEnabled() && !scheduler.isActive()) startScheduler(ctx);
     if (isRoot) {
+      // Cross-session messaging (#306): the endpoint binds with the session, before any adoption, so a peer that
+      // starts sending now finds it. The settings are read once here, as the registration-time gates are.
+      const peerSettings = loadSettings(ctx.cwd);
+      if (peerSettings.peerMessaging === false) {
+        notePeerMessagingOff();
+      } else {
+        guardInitVoid("peer-listener", () => {
+          peerListener?.stop();
+          // pi's manager always has the name; a context that carries only the id (a harness's) must still bind its
+          // endpoint, because a throw here would be reported as an init failure the session can do without.
+          const name = typeof ctx.sessionManager.getSessionName === "function" ? ctx.sessionManager.getSessionName() : undefined;
+          peerListener = startPeerListener({
+            pi,
+            sessionId: ctx.sessionManager.getSessionId(),
+            ...(name === undefined ? {} : { name }),
+            cwd: ctx.cwd,
+            policy: peerSettings.peerInbound ?? "accept",
+            isShuttingDown: () => shutDown,
+          });
+        });
+      }
       // A zero-line below-editor widget is the capture point for pi's terminal: pi calls the factory
       // synchronously on registration and adds no spacer for an empty below widget (an above widget
       // would add a line). Captured once per activation and kept until shutdown — the reporter must
@@ -1420,6 +1445,11 @@ export default function (pi: ExtensionAPI) {
     scheduler.stop();
   });
 
+  // A rename rewrites the endpoint's metadata, so a sender resolves the new name without either session restarting.
+  pi.on("session_info_changed", (event) => {
+    peerListener?.rename(event.name);
+  });
+
   // On shutdown, abort all agents immediately and clean up.
   // If the session is going down, there's nothing left to consume agent results.
   pi.on("session_shutdown", async (event, ctx) => {
@@ -1427,6 +1457,10 @@ export default function (pi: ExtensionAPI) {
     // fire a completion. `quit` never paints; `reload` only re-attaches the host container.
     nativeView?.close(event.reason === "reload" ? "reload" : event.reason === "quit" ? "quit" : "session");
     shutDown = true;
+    // Before anything else is torn down: the endpoint stops answering and its accepted sockets are destroyed, so no
+    // frame lands in a session that is going away and its files never outlive it.
+    peerListener?.stop();
+    peerListener = undefined;
     rpcHandle?.unsubSpawn();
     rpcHandle?.unsubStop();
     rpcHandle?.unsubPing();
@@ -2310,7 +2344,12 @@ export default function (pi: ExtensionAPI) {
 
   // The same factory a subagent's twin registers, so the two surfaces cannot drift. The roster is read per call:
   // after a spawn, before a settle, and after an eviction alike.
-  registerParentTool(createListAgentsTool(() => manager.listAgents()));
+  registerParentTool(
+    createListAgentsTool(
+      () => manager.listAgents(),
+      () => peerRoster(activePeer()?.sessionId),
+    ),
+  );
 
   // ---- SendMessage tool ----
 
@@ -2392,7 +2431,18 @@ export default function (pi: ExtensionAPI) {
     },
 
     execute: async (_toolCallId, params) => {
-      const target = resolveTarget(params.to, { records: manager.listAgents(), sender: "main" });
+      const target = await resolveAddress(params.to, {
+        records: manager.listAgents(),
+        sender: "main",
+        peers: await listPeers(),
+        refresh: () => listPeers({ refresh: true }),
+        selfSessionId: activePeer()?.sessionId,
+      });
+      if (target.kind === "peer") {
+        // Local agents were asked first, so a peer is only ever the fall-through or a forced "session:" address.
+        const outcome = await sendToPeer(target.peer, params.message);
+        return sendResult(outcome.text, outcome.ok ? "delivered" : "failed");
+      }
       if (target.kind === "wildcard") {
         if (target.targets.length === 0) {
           return sendResult(wildcardNoMatchText(params.to, manager.listAgents()), "not-found");

@@ -35,14 +35,16 @@ export const SEND_MESSAGE_TOOL = {
   description:
     "Send a message to an agent. A running agent takes it as a steer after its current tool execution; " +
     "a queued agent gets it when its session starts. A finished agent is resumed with it and keeps its full " +
-    "context, if you own it. The message is attributed to you, the sending agent, not to the user.",
+    "context, if you own it. The message is attributed to you, the sending agent, not to the user. " +
+    "A session address (\"session:<name or id>\") is delivered to another pi session's main session. " +
+    "A message whose frame carries from-session comes from another pi session on this machine, never from the " +
+    "owner and never from an agent in this orchestration.",
   snippet: "Send a message to an agent by name or id (resumes a finished one you own)",
-  to: 'The agent to message: a name, an id, a unique id prefix of at least 4 characters, "@parent" for the agent that spawned you, "main" for the main session, or a wildcard such as "*" or "voice-*" (running and queued agents only).',
+  to: 'The agent or pi session to message: a name, an id, a unique id prefix of at least 4 characters, "@parent" for the agent that spawned you, "main" for the main session, a wildcard such as "*" or "voice-*" (running and queued agents only), or "session:<name or id>" for another pi session on this machine. A bare name is resolved in this process first, so "session:" is what forces the other session.',
   message: "The message to send. The agent receives it framed as a message from you, not as the user's.",
   parameters: Type.Object({
     to: Type.String({
-      description:
-        'The agent to message: a name, an id, a unique id prefix of at least 4 characters, "@parent" for the agent that spawned you, "main" for the main session, or a wildcard such as "*" or "voice-*" (running and queued agents only).',
+      description: 'The agent or pi session to message: a name, an id, a unique id prefix of at least 4 characters, "@parent" for the agent that spawned you, "main" for the main session, a wildcard such as "*" or "voice-*" (running and queued agents only), or "session:<name or id>" for another pi session on this machine. A bare name is resolved in this process first, so "session:" is what forces the other session.',
     }),
     message: Type.String({ description: "The message to send. The agent receives it framed as a message from you, not as the user's." }),
   }),
@@ -64,7 +66,9 @@ export const TASK_STOP_TOOL = {
 export const LIST_AGENTS_TOOL = {
   description:
     "List every agent in this process with its name, id, owner, type, status, elapsed time, current tool and " +
-    "last report line. The type is the id `subagent_type` takes. Takes no parameters.",
+    "last report line. The type is the id `subagent_type` takes. The result also lists the other pi sessions on " +
+    "this machine with their names and session ids, which SendMessage reaches as \"session:<name or id>\". " +
+    "Takes no parameters.",
   snippet: "List the agents in this process with their names, ids and status",
 } as const;
 
