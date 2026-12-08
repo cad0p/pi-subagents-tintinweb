@@ -166,35 +166,31 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
     },
   );
 
-  // Only the session's own agents are this RPC's to stop or consume. A nested
-  // child is owned by the agent *waiting on it*, and aborting or silencing it out
-  // from under that owner turns another extension's request into a failed step
-  // here. Defence in depth rather than a live hole: no RPC hands out agent ids, so
-  // a caller has no ordinary way to name one it does not own — but the guard is
-  // cheap and the id may leak some other way.
+  // Resolution shared by the verbs that take an agent id, then an optional filter to
+  // the session's own top-level agents. `consume` filters: its object is a
+  // notification addressed to main, so another owner's child is not its to read.
+  // `stop` and `steer` do not — they act as main, and main may stop or steer any
+  // agent, a nested child included (#303). For a stop that also means an
+  // out-of-process caller no longer needs an id it owns.
   //
-  // `steer` is deliberately the exception: it acts as main, and main may steer any
-  // running agent. Resuming a settled one is still the owner's call, decided inside
-  // `deliver`, so a steer cannot reopen another owner's work. #303 revisits the
-  // pair when it defines subtree stop.
-  //
-  // Resolution comes first, then ownership filters the candidates: a prefix that
-  // matches a nested child and a top-level agent resolves to the top-level one,
-  // and an ambiguous prefix never names another owner's child. Returns the
-  // resolved id, which is what the verb acts on — never the caller's prefix.
-  const assertOwned = (agentId: string): string => {
+  // Resolution comes first, then the filter narrows the candidates: a prefix that
+  // matches a nested child and a top-level agent resolves to the top-level one for
+  // `consume`, and an ambiguous prefix never names another owner's child there.
+  // Returns the resolved id, which is what the verb acts on — never the caller's
+  // prefix.
+  const resolveRpcAgent = (agentId: string, ownedOnly: boolean): string => {
     const resolved = manager.resolveRecord(agentId);
     if (!resolved) throw new Error("Agent not found");
     const candidates = "record" in resolved ? [resolved.record] : resolved.ambiguous;
-    const owned = candidates.filter((record) => !record.parentAgentId);
-    if (owned.length === 0) throw new Error("Agent is owned by another agent");
-    if (owned.length > 1) throw new Error(ambiguousAgentIdText(agentId, owned));
-    return owned[0].id;
+    const accepted = ownedOnly ? candidates.filter((record) => !record.parentAgentId) : candidates;
+    if (accepted.length === 0) throw new Error("Agent is owned by another agent");
+    if (accepted.length > 1) throw new Error(ambiguousAgentIdText(agentId, accepted));
+    return accepted[0].id;
   };
 
   const unsubStop = handleRpc<{ requestId: string; agentId: string }>(
     events, "subagents:rpc:stop", ({ agentId }) => {
-      if (!manager.abort(assertOwned(agentId))) throw new Error("Agent not found");
+      if (!manager.abort(resolveRpcAgent(agentId, false))) throw new Error("Agent not found");
     },
   );
 
@@ -205,7 +201,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
   // handshake: an extension built against protocol v2 simply never calls it.
   const unsubConsume = handleRpc<{ requestId: string; agentId: string }>(
     events, "subagents:rpc:consume", ({ agentId }) => {
-      if (!manager.consumeResult(assertOwned(agentId))) throw new Error("Agent not found or still running");
+      if (!manager.consumeResult(resolveRpcAgent(agentId, true))) throw new Error("Agent not found or still running");
     },
   );
 
