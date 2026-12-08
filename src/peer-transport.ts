@@ -80,6 +80,15 @@ const CACHE_MS = 1_000;
 const MAX_SOCKET_PATH = 100;
 
 /**
+ * The file-name stems `endpointStem` writes, and the only ones a temp file may
+ * be swept by: eight characters of a session id — a uuidv7, so hex — with the pid
+ * or alone, plus the two shortened fallbacks. The protocol alphabet is looser
+ * than this on purpose, and a loose test here would unlink any old dotfile
+ * another writer left in the directory.
+ */
+const ENDPOINT_STEM = /^(?:[0-9a-f]{8}(?:-\d+)?|p\d+|peer)$/;
+
+/**
  * Where every session on this machine agrees to meet: $PI_AGENTS_DIR when set
  * (the test seam), else $XDG_RUNTIME_DIR/pi-agents, else the agent dir so
  * --agent-dir and PI_CODING_AGENT_DIR are honoured. Does not create it.
@@ -358,9 +367,9 @@ function orphanSockets(dir: string, stems: ReadonlySet<string>): { path: string;
 
 /**
  * The `.<stem>.tmp` files a rename left behind, with their mtimes. Nothing here
- * opens them: the file name is the whole claim — a temp this module writes is a
- * dot plus an endpoint stem, and an endpoint stem starts with a session id — and
- * the sweep's gate is what keeps a write that is still in flight out of it.
+ * opens them: the name is the whole claim — the metadata writer only ever writes
+ * a dot, an endpoint stem and `.tmp` — and the sweep's gate is what keeps a write
+ * that is still in flight out of it.
  */
 function orphanTemps(dir: string): { path: string; mtimeMs: number }[] {
   let names: string[];
@@ -372,8 +381,7 @@ function orphanTemps(dir: string): { path: string; mtimeMs: number }[] {
   const temps: { path: string; mtimeMs: number }[] = [];
   for (const fileName of names) {
     if (!fileName.startsWith(".") || !fileName.endsWith(".tmp")) continue;
-    const stem = fileName.slice(1, -".tmp".length);
-    if (!PEER_SESSION_ID.test(stem.split("-")[0])) continue;
+    if (!ENDPOINT_STEM.test(fileName.slice(1, -".tmp".length))) continue;
     const path = join(dir, fileName);
     try {
       const info = statSync(path);
@@ -581,6 +589,10 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
   };
 
   const serve = async (socket: Socket): Promise<void> => {
+    // Every accepted socket carries an error handler before anything is written: a client that resets the connection
+    // first — discovery's own probe does exactly that — raises ECONNRESET on the write, and an unhandled one of those
+    // takes the whole pi session down. A socket that reset has nothing left to say, so it is only dropped.
+    socket.on("error", () => socket.destroy());
     // Every accepted connection counts, so the cap bounds concurrency and not only the bookkeeping. Past it the answer
     // goes out before anything is read: a client that connects and says nothing is refused at once instead of holding
     // a slot for the idle timeout, and the connections within the cap are read on their own.

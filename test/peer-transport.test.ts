@@ -332,21 +332,18 @@ describe("discovery and the sweep", () => {
     expect(existsSync(orphan)).toBe(false);
   });
 
-  it("sweeps the temp file a rename never finished after the gate, and keeps a fresh one", async () => {
+  it("sweeps the temp file a rename never finished after the gate, and keeps a fresh or a foreign one", async () => {
     const stale = join(peerDirectory(), ".01a23d7e-4242.tmp");
     const fresh = join(dir, ".01a23d7e-4343.tmp");
-    // A dotfile whose stem holds no session id was not written here, so nothing here may unlink it.
-    const foreign = join(dir, ".\u001b[2Jdeadbeef-7777.tmp");
+    // Dotfiles this module never wrote, all older than the gate: what another writer left here is not ours to unlink.
+    const foreign = [".gvfs-save.tmp", ".notes-2026.tmp", ".a.b.tmp"].map((name) => join(dir, name));
     writeFileSync(stale, "{}");
-    writeFileSync(fresh, "{}");
-    writeFileSync(foreign, "{}");
+    for (const path of [fresh, ...foreign]) writeFileSync(path, "{}");
     const old = Date.now() / 1000 - 60;
-    utimesSync(stale, old, old);
-    utimesSync(foreign, old, old);
+    for (const path of [stale, ...foreign]) utimesSync(path, old, old);
     await listPeers({ refresh: true });
     expect(existsSync(stale)).toBe(false);
-    expect(existsSync(fresh)).toBe(true);
-    expect(existsSync(foreign)).toBe(true);
+    for (const path of [fresh, ...foreign]) expect(existsSync(path)).toBe(true);
   });
 
   it("lists an unreadable metadata file by its prefix and addresses it as session:<prefix>", async () => {
@@ -556,6 +553,37 @@ describe("sending", () => {
     expect(answer.ok).toBe(false);
     expect(answer.error).toContain("handling 8 inbound connections");
     for (const socket of parked) socket.destroy();
+  });
+
+  it("survives a client that resets before its busy line, and still delivers to a sender", async () => {
+    const { listener: started, sent } = start();
+    const ref = await bound(started);
+    const socketPath = ref.socket as string;
+    // An error that escapes the listener's own socket arm is an uncaught exception, which is what ends a pi session:
+    // the test watches for one here instead of leaving it to the run.
+    const escapes: unknown[] = [];
+    const record = (error: unknown) => escapes.push(error);
+    process.on("uncaughtException", record);
+    try {
+      // Every slot held, so each reset below is accepted onto the cap's arm.
+      const held = Array.from({ length: PEER_MAX_CONNECTIONS }, () => connect(socketPath));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // The shape discovery's own probe uses: connect, then drop the connection before the busy line is written.
+      for (let index = 0; index < 4; index += 1) {
+        const probe = connect(socketPath);
+        probe.once("connect", () => probe.destroy());
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // The listener is still here: the slot a released client frees still takes a frame and delivers it.
+      held[0].destroy();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await message(socketPath, "still here")).ok).toBe(true);
+      expect(sent).toHaveLength(1);
+      for (const socket of held) socket.destroy();
+    } finally {
+      process.off("uncaughtException", record);
+    }
+    expect(escapes).toEqual([]);
   });
 
   it("answers every connection past the cap at once, so silent clients cannot hold the listener", async () => {
