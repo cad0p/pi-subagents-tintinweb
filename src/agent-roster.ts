@@ -8,7 +8,7 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "@sinclair/typebox";
 import { ownerRef } from "./agent-access.js";
 import { LIST_AGENTS_TOOL, SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
-import type { PeerRef, PeerRoster } from "./peer-protocol.js";
+import { type PeerRef, type PeerRoster, peerName } from "./peer-protocol.js";
 import { safeTruncate, toSingleLine } from "./text-safety.js";
 import type { AgentRecord } from "./types.js";
 import { formatDuration, formatMs } from "./ui/agent-display.js";
@@ -90,7 +90,7 @@ function peerLine(peer: PeerRef): string {
   }
   if (peer.supersededBy !== undefined) return `Session: ${peer.short} | Superseded by pid ${peer.supersededBy}.`;
   return [
-    `Name: ${peerField(peer.name)}`,
+    `Name: ${peerName(peer) || "-"}`,
     `Session: ${peer.short}`,
     `Cwd: ${peerField(peer.cwd)}`,
     `Started: ${peer.startedAt === undefined ? "-" : `${formatMs(Date.now() - peer.startedAt)} ago`}`,
@@ -110,7 +110,8 @@ export function renderPeerBlock(roster: PeerRoster): string {
   const address = `session:${roster.peers[0].short}`;
   const first = roster.peers[0];
   // The example carries the same sanitized value the row prints, never the raw metadata.
-  const example = first.name === undefined ? `SendMessage({ to: "${address}" })` : `SendMessage({ to: "${peerField(first.name)}" })`;
+  const firstName = peerName(first);
+  const example = firstName.length === 0 ? `SendMessage({ to: "${address}" })` : `SendMessage({ to: "${firstName}" })`;
   return [
     `Other pi sessions (message one: ${example} or { to: "${address}" }):`,
     ...roster.peers.map(peerLine),

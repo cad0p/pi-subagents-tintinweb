@@ -187,14 +187,37 @@ export function matchPeer(peers: readonly PeerRef[], query: string, self?: strin
   return prefixed.length === 1 ? decide(prefixed[0]) : { ambiguous: prefixed };
 }
 
-/** How one peer is named inside a sentence: its name when it has one, else its prefix. */
-export function peerLabel(peer: PeerRef): string {
-  return peer.name !== undefined ? `${peer.name} (${peer.short})` : peer.short;
+/** Longest peer-written name any text carries. */
+export const PEER_MAX_NAME_CHARS = 160;
+
+/**
+ * A peer's name as any text may print it. The name comes from another process's
+ * metadata or from pi's `/name`, which strips only CR/LF, so it is untrusted
+ * text: control sequences and newlines are removed and the result is capped,
+ * because a forged second line or a live escape sequence in a tool result is
+ * exactly what the roster's own fields are sanitized against.
+ */
+export function peerName(peer: PeerRef): string {
+  return peer.name === undefined ? "" : safeTruncate(toSingleLine(peer.name), PEER_MAX_NAME_CHARS);
 }
 
-/** The refusal for an address neither namespace holds, listing what is live. */
-export function addressNotFoundText(query: string, peers: readonly PeerRef[]): string {
-  const live = addressablePeers(peers).map(peerLabel);
+/** The peer's display name: its sanitized name when it has one, else its prefix. */
+export function peerDisplayName(peer: PeerRef): string {
+  const name = peerName(peer);
+  return name.length > 0 ? name : peer.short;
+}
+
+/** How one peer is named inside a sentence: its sanitized name and prefix, else the prefix alone. */
+export function peerLabel(peer: PeerRef): string {
+  const name = peerName(peer);
+  return name.length > 0 ? `${name} (${peer.short})` : peer.short;
+}
+
+/** The refusal for an address neither namespace holds, listing what is live — never this session itself. */
+export function addressNotFoundText(query: string, peers: readonly PeerRef[], self?: string): string {
+  const live = addressablePeers(peers)
+    .filter((peer) => peer.sessionId !== self)
+    .map(peerLabel);
   const listed = live.length > 0 ? `Live pi sessions: ${live.join(", ")}.` : "No other pi session is reachable on this machine.";
   return `No agent or pi session matches "${query.trim()}". ${listed} Nothing was delivered.`;
 }
@@ -216,7 +239,7 @@ export function notListeningText(target: string, reason: string): string {
 
 /** What a sender is told when the peer accepted the frame. */
 export function peerDeliveredText(peer: PeerRef): string {
-  return `Message delivered to pi session "${peer.name ?? peer.short}" (${peer.short}).`;
+  return `Message delivered to pi session "${peerDisplayName(peer)}" (${peer.short}).`;
 }
 
 /** Longest peer-written refusal the tool text carries: a peer's prose is not allowed to fill this session's context. */
@@ -225,7 +248,7 @@ export const PEER_MAX_REASON_CHARS = 300;
 /** What a sender is told when the listener refused the frame, in the listener's own words — bounded and single-lined. */
 export function peerRefusedText(peer: PeerRef, reason: string): string {
   const said = safeTruncate(toSingleLine(reason), PEER_MAX_REASON_CHARS);
-  return `Nothing was delivered to pi session "${peer.name ?? peer.short}" (${peer.short}): ${said}`;
+  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peer.short}): ${said}`;
 }
 
 /**
@@ -234,17 +257,28 @@ export function peerRefusedText(peer: PeerRef, reason: string): string {
  * claim nothing was delivered, nor invite a blind resend.
  */
 export function peerNoAnswerText(peer: PeerRef): string {
-  return `No answer from pi session "${peer.name ?? peer.short}" (${peer.short}): it did not answer in time and may already have the message. Check that session before sending again.`;
+  return `No answer from pi session "${peerDisplayName(peer)}" (${peer.short}): it did not answer in time and may already have the message. Check that session before sending again.`;
 }
 
 /** What a sender is told when the peer's socket refused the connect. */
 export function peerConnectFailedText(peer: PeerRef): string {
-  return `Nothing was delivered to pi session "${peer.name ?? peer.short}" (${peer.short}): its socket refused the connection, so the session has probably exited. Use ListAgents to see the live sessions.`;
+  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peer.short}): its socket refused the connection, so the session has probably exited. Use ListAgents to see the live sessions.`;
 }
 
 /** What a sender is told when the peer's answer was past the size cap, so it was discarded. */
 export function peerOversizeReplyText(peer: PeerRef): string {
-  return `The answer from pi session "${peer.name ?? peer.short}" (${peer.short}) was larger than ${PEER_MAX_FRAME_BYTES} bytes and was discarded; the message may still have arrived. Check that session before sending again.`;
+  return `The answer from pi session "${peerDisplayName(peer)}" (${peer.short}) was larger than ${PEER_MAX_FRAME_BYTES} bytes and was discarded; the message may still have arrived. Check that session before sending again.`;
+}
+
+/**
+ * What a sender is told when the peer answered something this session could not
+ * read. The peer did receive the frame, so the text must not claim nothing was
+ * delivered — an unreadable answer from another extension version is exactly the
+ * case where a blind resend duplicates the message.
+ */
+export function peerUnreadableAnswerText(peer: PeerRef, reason: string): string {
+  const why = safeTruncate(toSingleLine(reason), PEER_MAX_REASON_CHARS);
+  return `The answer from pi session "${peerDisplayName(peer)}" (${peer.short}) could not be read (${why}); it may already have the message. Check that session before sending again.`;
 }
 
 /** The text for one failed exchange, chosen by what the failure actually was. */
@@ -256,7 +290,7 @@ export function peerFailureText(peer: PeerRef, failure: "connect" | "no-answer" 
 
 /** What a sender is told when the frame is over the cap: refused before any connection. */
 export function peerOversizeText(peer: PeerRef): string {
-  return `Nothing was delivered to pi session "${peer.name ?? peer.short}" (${peer.short}): the message is larger than ${PEER_MAX_FRAME_BYTES} bytes.`;
+  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peer.short}): the message is larger than ${PEER_MAX_FRAME_BYTES} bytes.`;
 }
 
 /** One request or response, as the single line the wire carries. */
@@ -381,8 +415,8 @@ export interface PeerLookup {
 }
 
 /** The address one peer match answers, or the refusal that replaces it. */
-function peerAddress(match: PeerMatch | undefined, query: string, peers: readonly PeerRef[]): Address {
-  if (match === undefined) return { kind: "refused", code: "not-found", reason: addressNotFoundText(query, peers) };
+function peerAddress(match: PeerMatch | undefined, query: string, peers: readonly PeerRef[], self?: string): Address {
+  if (match === undefined) return { kind: "refused", code: "not-found", reason: addressNotFoundText(query, peers, self) };
   if ("self" in match) return { kind: "refused", code: "self", reason: selfPeerText(query) };
   if ("ambiguous" in match) return { kind: "refused", code: "ambiguous", reason: ambiguousPeerText(query, match.ambiguous) };
   return { kind: "peer", peer: match.peer };
@@ -399,12 +433,14 @@ export async function resolveAddress(query: string, context: TargetContext & Pee
   const forced = forcedPeerQuery(query);
   const lookup = async (ref: string): Promise<Address> => {
     const first = matchPeer(context.peers, ref, context.selfSessionId);
-    if (first !== undefined) return peerAddress(first, query, context.peers);
+    if (first !== undefined) return peerAddress(first, query, context.peers, context.selfSessionId);
     const refreshed = context.refresh ? await context.refresh() : context.peers;
-    return peerAddress(matchPeer(refreshed, ref, context.selfSessionId), query, refreshed);
+    return peerAddress(matchPeer(refreshed, ref, context.selfSessionId), query, refreshed, context.selfSessionId);
   };
   if (forced !== undefined) {
-    if (forced.length === 0) return { kind: "refused", code: "invalid", reason: addressNotFoundText(query, context.peers) };
+    if (forced.length === 0) {
+      return { kind: "refused", code: "invalid", reason: addressNotFoundText(query, context.peers, context.selfSessionId) };
+    }
     return lookup(forced);
   }
   const local = resolveTarget(query, context);

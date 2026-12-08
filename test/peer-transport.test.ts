@@ -435,6 +435,26 @@ describe("sending", () => {
     }
   });
 
+  it("tells a sender that an unreadable answer may still have delivered the message", async () => {
+    const { listener: started } = start();
+    await bound(started);
+    const replies = ["not json at all\n"];
+    const server = createServer((socket) => {
+      socket.once("data", () => socket.write(replies.shift() ?? ""));
+    });
+    const peerPath = join(dir, "garbled.sock");
+    await new Promise<void>((resolve) => server.listen(peerPath, resolve));
+    try {
+      const answer = await sendToPeer({ sessionId: OTHER_ID, short: "01a251f9", name: "odd", socket: peerPath }, "hello");
+      expect(answer.ok).toBe(false);
+      expect(answer.text).toContain("could not be read");
+      expect(answer.text).toContain("may already have the message");
+      expect(answer.text).not.toContain("Nothing was delivered");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("refuses an oversize frame before it connects", async () => {
     const { listener: started } = start();
     await bound(started);

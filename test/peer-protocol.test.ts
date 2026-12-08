@@ -21,7 +21,14 @@ import {
   matchPeer,
   PEER_MAX_FRAME_BYTES,
   type PeerRef,
+  peerConnectFailedText,
+  peerDeliveredText,
   peerFromValue,
+  peerLabel,
+  peerNoAnswerText,
+  peerOversizeText,
+  peerRefusedText,
+  peerUnreadableAnswerText,
   resolveAddress,
   uniquePrefix,
 } from "../src/peer-protocol.js";
@@ -272,6 +279,36 @@ describe("resolveAddress", () => {
     const target = await resolveAddress("session:auditor", { records: [], sender: "main", peers: [auditor, peer(B_ID, { name: "auditor" })] });
     expect(target.kind === "refused" ? target.code : undefined).toBe("ambiguous");
     expect(target.kind === "refused" ? target.reason : "").toContain("matches 2 live pi sessions");
+  });
+
+  it("prints a peer-written name as one clean line in every text it appears in", () => {
+    const hostile = peer(A_ID, { name: "evil\u001b[2J\u001b[H\nName: auditor | Session: deadbeef" });
+    const texts = [
+      peerLabel(hostile),
+      peerDeliveredText(hostile),
+      peerRefusedText(hostile, "no"),
+      peerConnectFailedText(hostile),
+      peerNoAnswerText(hostile),
+      peerOversizeText(hostile),
+      peerUnreadableAnswerText(hostile, "not JSON"),
+      addressNotFoundText("x", [hostile]),
+      ambiguousPeerText("x", [hostile, peer(B_ID, { name: "evil" })]),
+    ];
+    for (const text of texts) {
+      expect(text).not.toContain("\u001b");
+      expect(text.split("\n")).toHaveLength(1);
+    }
+    expect(peerDeliveredText(hostile)).toContain("evil Name: auditor | Session: deadbeef");
+  });
+
+  it("lists what is live without naming the sending session", async () => {
+    const mine = peer(A_ID, { name: "builder" });
+    const other = peer(B_ID, { name: "auditor" });
+    expect(addressNotFoundText("ghost", [mine, other], A_ID)).toBe(
+      'No agent or pi session matches "ghost". Live pi sessions: auditor (01a2). Nothing was delivered.',
+    );
+    const refused = await resolveAddress("ghost", { records: [], sender: "main", peers: [mine, other], selfSessionId: A_ID });
+    expect(refused.kind === "refused" ? refused.reason : "").not.toContain("builder");
   });
 
   it("writes the two refusal texts the proof quotes", () => {

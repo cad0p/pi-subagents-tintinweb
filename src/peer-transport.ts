@@ -41,11 +41,12 @@ import {
   type PeerRoster,
   peerConnectFailedText,
   peerDeliveredText,
+  peerDisplayName,
   peerFailureText,
   peerFromValue,
-  peerNoAnswerText,
   peerOversizeText,
   peerRefusedText,
+  peerUnreadableAnswerText,
   uniquePrefix,
 } from "./peer-protocol.js";
 
@@ -414,7 +415,6 @@ export interface PeerListenerHost {
 
 /** One root session's endpoint. */
 export interface PeerListener {
-  readonly enabled: boolean;
   /** The endpoint as a sender sees it, once the socket answers. */
   ref(): PeerRef | undefined;
   /** Rewrite the metadata after /name, so a sender resolves the new name without a restart. */
@@ -432,7 +432,7 @@ function endpointStem(dir: string, sessionId: string): string {
 /** A listener that bound nothing, with the reason recorded for the roster and the refusal. */
 function disabledListener(state: SessionState): PeerListener {
   sessionState = state;
-  return { enabled: false, ref: () => undefined, rename: () => {}, stop: () => {} };
+  return { ref: () => undefined, rename: () => {}, stop: () => {} };
 }
 
 
@@ -649,7 +649,6 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
   })();
 
   return {
-    enabled: true,
     ref: () => current,
     rename: (next) => {
       name = next;
@@ -759,7 +758,7 @@ export async function sendToPeer(
 ): Promise<{ text: string; ok: boolean }> {
   if (process.platform === "win32") return { text: PEER_UNSUPPORTED_TEXT, ok: false };
   const me = active;
-  if (me === undefined) return { text: notListeningText(peer.name ?? peer.short, notListeningReason()), ok: false };
+  if (me === undefined) return { text: notListeningText(peerDisplayName(peer), notListeningReason()), ok: false };
   if (peer.socket === undefined) return { text: peerConnectFailedText(peer), ok: false };
   const request: PeerRequest = {
     v: 1,
@@ -780,7 +779,8 @@ export async function sendToPeer(
     return { text: peerFailureText(peer, exchanged.failure ?? "no-answer"), ok: false };
   }
   const decoded = decodePeerResponse(exchanged.answer);
-  if ("error" in decoded) return { text: peerRefusedText(peer, decoded.error), ok: false };
+  // The peer answered, so it has the frame; only a decoded refusal may claim nothing was delivered.
+  if ("error" in decoded) return { text: peerUnreadableAnswerText(peer, decoded.error), ok: false };
   if (!decoded.response.ok) return { text: peerRefusedText(peer, decoded.response.error), ok: false };
   return { text: peerDeliveredText(peer), ok: true };
 }
