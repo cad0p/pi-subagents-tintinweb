@@ -182,4 +182,36 @@ describe("forkPreflight", () => {
     expect(result.refusal).toContain("in a different order");
     expect(result.warning).toBeUndefined();
   });
+
+  // #267 §5/Q5: a pinned fork runs on its own model and pays the cache miss knowingly. A provider
+  // keys its cache per model, so a prompt or tool difference on another model would protect nothing
+  // and must not refuse the spawn.
+  it("skips both checks on another model, and keeps them on the same one", () => {
+    // The proof's pair: the parent on Anthropic, the pinned fork on another provider.
+    const parentModel = { provider: "anthropic", modelId: "claude-haiku-5-5" };
+    const pin = { provider: "opencode-go", id: "deepseek-v4.1-flash" };
+    // A dropped section and a reordered tool block are no reason to refuse the pin.
+    const pinned = subject({
+      messages: [system({ preamble: "P", rules: "R" }), task],
+      systemPrompt: "P",
+      getActiveToolNames: () => ["bash", "read"],
+      model: pin,
+    });
+    expect(forkPreflight(pinned, fork, { parentModel })).toEqual({});
+
+    // The child on the parent's model again: the same differences refuse.
+    const sameModel = subject({
+      messages: [system({ preamble: "P", rules: "R" }), task],
+      systemPrompt: "P",
+      model: { provider: "opencode-go", id: "deepseek-v4.1-flash" },
+    });
+    // A model without mid-conversation system messages rewrites the head with the patch: refused.
+    expect(forkPreflight(sameModel, fork, { parentModel: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" } }).refusal)
+      .toContain("the child's system prompt would differ from yours (section: rules)");
+    // A tool difference is refused too on the same model, whatever the prompt.
+    expect(forkPreflight(pinned, fork, { parentModel: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" } }).refusal)
+      .toContain("in a different order");
+    // An unknown parent model (a fork with no copied file, an older branch) keeps today's checks.
+    expect(forkPreflight(sameModel, fork).refusal).toContain("section: rules");
+  });
 });

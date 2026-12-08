@@ -286,6 +286,27 @@ describe("an inherit_context child is a fork of the parent (#267)", () => {
     expect(after.filter((entry) => entry.type === "thinking_level_change")).toEqual([]);
   });
 
+  it("(4) a pinned fork on another model spawns although its rebuilt prompt differs, and records the pin", async () => {
+    // The parent's prompt carries an override the child's loader cannot rebuild. On a different
+    // model that cannot buy a cache hit, so the pin forks anyway (§5/Q5) and pi patches or
+    // collapses the head; the copied messages are still the fork's.
+    const { parentLastRequest, captured, childSession, failure } = await runForkSpawn({ model: "faux/faux-2", customParentPrompt: "PARENT-CUSTOM-PROMPT" });
+    expect(failure).toBeUndefined();
+    const childFirst = captured.at(-1);
+    if (!parentLastRequest || !childFirst) throw new Error("both requests were not captured");
+    expect(childFirst.model).toBe("faux-2");
+    expect(childSession?.model?.id).toBe("faux-2");
+    // Everything but the head is byte-identical: the parent's bash call and result are the fork's.
+    const withoutSystem = (messages: Message[]) => json(messages.filter((message) => message.role !== "system"));
+    expect(withoutSystem(childFirst.messages).slice(0, withoutSystem(parentLastRequest.messages).length)).toEqual(withoutSystem(parentLastRequest.messages));
+    expect(JSON.stringify(childFirst.messages)).toContain(BASH_CALL_ID);
+    expect(JSON.stringify(childFirst.messages)).not.toContain(SPAWN_CALL_ID);
+    // The pin is recorded after the fork marker, so the file, footer and a resume name it.
+    const after = entriesAfterMarker(childSession?.sessionManager.getEntries() ?? []);
+    expect(after.filter((entry) => entry.type === "model_change")).toHaveLength(1);
+    expect(after.find((entry) => entry.type === "model_change")).toMatchObject({ provider: "faux", modelId: "faux-2" });
+  });
+
   it("(4) a thinking: pin changes the level only, and records no model_change", async () => {
     const { parent, captured, childSession, failure } = await runForkSpawn({ thinking: "high" });
     expect(failure).toBeUndefined();

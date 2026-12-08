@@ -1643,8 +1643,8 @@ export interface ForkPreflightSubject {
   systemPrompt: string;
   /** The tools pi declares to the model, in order. */
   getActiveToolNames(): string[];
-  /** The model the child will call; only its mid-conversation system-message support is read. */
-  model?: { compat?: unknown };
+  /** The model the child will call: its identity, and its mid-conversation system-message support. */
+  model?: { provider?: string; id?: string; compat?: unknown };
 }
 
 /** What a fork's spawn takes from the parent's session file. */
@@ -1736,7 +1736,24 @@ export function resumeForkSettings(
  * The tool comparison is ordered, because order is part of the prefix: the last tool definition is
  * the one Anthropic marks as a cache breakpoint.
  */
-export function forkPreflight(session: ForkPreflightSubject, fork: ForkSettings): { refusal?: string; warning?: string } {
+export function forkPreflight(
+  session: ForkPreflightSubject,
+  fork: ForkSettings,
+  options: { parentModel?: { provider: string; modelId: string } | null } = {},
+): { refusal?: string; warning?: string } {
+  // A fork on another model cannot hit the parent's cache whatever the prompt: a provider keys its
+  // cache per model, so the checks below would protect nothing and would refuse the pinned fork the
+  // design allows (§5/Q5 — a pin forks and pays the miss knowingly). pi patches or collapses the
+  // head for this child as for any session; the copied messages are still the fork's.
+  const child = session.model;
+  const parent = options.parentModel;
+  if (
+    parent !== undefined && parent !== null &&
+    child?.provider !== undefined && child.id !== undefined &&
+    (child.provider !== parent.provider || child.id !== parent.modelId)
+  ) {
+    return {};
+  }
   const messages = session.messages;
   const mismatch = forkPrefixMismatch({
     replayPrompt: getCurrentSystemPrompt(messages),
@@ -1843,7 +1860,9 @@ export async function runAgent(
   if (settings.fork && settings.pinSelection) appendForkSelection(sessionManager, session, forkTarget?.copiedSelection);
 
   if (settings.fork) {
-    const preflight = forkPreflight(session, settings.fork);
+    // The parent's model comes from the copied branch, so a pin that changes it can skip the
+    // cache pre-flight: a different model cannot hit the parent's cache anyway (#267 §5).
+    const preflight = forkPreflight(session, settings.fork, { parentModel: forkTarget?.copiedSelection.model });
     if (preflight.warning !== undefined) {
       options.onToolActivity?.({ type: "end", toolName: `fork-warning:${preflight.warning}` });
     }
