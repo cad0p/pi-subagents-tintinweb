@@ -42,6 +42,8 @@ describe("names and addressing (faux provider, real sessions)", () => {
       (m.content as Array<{ text?: string }>).map((block) => block.text ?? "").join("");
     const results = toolResults(run.parentSession, "Agent").map(textOf);
     expect(results[0]).toContain("Agent started in background");
+    // The caller's own name comes back on the main surface, as the nested twin's result already echoes it.
+    expect(results[0]).toContain("Name: audit");
     expect(results[1]).toContain('Agent name "audit" is already used by agent audit (Agent)');
 
     const roster = toolResults(run.parentSession, "ListAgents").map(textOf).join("");

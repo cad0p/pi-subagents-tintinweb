@@ -2318,6 +2318,7 @@ export default function (pi: ExtensionAPI) {
         return textResult(
           `${fallbackNote}Agent ${isQueued ? "queued" : "started"} in background.\n` +
           `Agent ID: ${id}\n` +
+          (record?.name ? `Name: ${record.name}\n` : "") +
           `Type: ${displayName}\n` +
           `Description: ${params.description}\n` +
           (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
