@@ -68,7 +68,28 @@ function makeManager(): NestedAgentManager {
     sendToMain: vi.fn(() => "Message handed to the main session."),
     getRecord: (id: string) => records.get(id),
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord([...records.values()], idOrPrefix),
+    isDraining: () => false,
     listAgents: () => [...records.values()],
+  };
+}
+
+/**
+ * The live root's manager while this parent drains: it lists what the reload created, owns delivery, and never
+ * spawns — a nested spawn stays with the manager that owns its parent.
+ */
+function makeRoot(listed: AgentRecord[]): NestedAgentManager {
+  return {
+    spawn: () => {
+      throw new Error("a nested spawn must stay with the manager that owns its parent");
+    },
+    deliver: vi.fn(async () => "delivered" as const),
+    refusalOf: () => undefined,
+    modelFallbackOf: () => undefined,
+    sendToMain: vi.fn(() => "Message handed to the main session."),
+    getRecord: (id: string) => listed.find((record) => record.id === id),
+    resolveRecord: (idOrPrefix: string) => resolveAgentRecord(listed, idOrPrefix),
+    isDraining: () => false,
+    listAgents: () => listed,
   };
 }
 
@@ -84,6 +105,7 @@ function ctx() {
 function tools(opts: { allowed?: "all" | string[]; depth?: number; maxSubagentDepth?: number; configCwd?: string } = {}) {
   return createNestedSubagentTools({
     manager,
+    root: manager,
     pi: {} as never,
     parentAgentId: "parent-1",
     depth: opts.depth ?? 1,
@@ -260,6 +282,7 @@ describe("nested Agent tool", () => {
     try {
       const tool = createNestedSubagentTools({
         manager,
+        root: manager,
         pi: {} as never,
         parentAgentId: "parent-1",
         depth: 1,
@@ -551,6 +574,7 @@ describe("nested roster / steer / checkpoint tools", () => {
     records.set("child-9", { id: "child-9", status: "running", parentAgentId: ownerId } as AgentRecord);
     const scoped = createNestedSubagentTools({
       manager,
+      root: manager,
       pi: {} as never,
       parentAgentId: ownerId,
       depth: 1,
@@ -563,6 +587,39 @@ describe("nested roster / steer / checkpoint tools", () => {
       from: "parent-0",
       sender: { agentId: ownerId },
     });
+  });
+
+  it("reads the roster and delivers through the live root while this parent drains", async () => {
+    // A draining activation still holds this parent, so its own manager cannot see what the reload created. The
+    // roster and every delivery go to the live root, which lists the draining pools and forwards delivery to them.
+    records.set("parent-1", { id: "parent-1", name: "lead", status: "running" } as AgentRecord);
+    const fresh = { id: "fresh-1", name: "fresh", status: "running", type: "scout", description: "post reload" } as AgentRecord;
+    const root = makeRoot([fresh]);
+    const draining = createNestedSubagentTools({
+      manager,
+      root,
+      pi: {} as never,
+      parentAgentId: "parent-1",
+      depth: 1,
+      maxSubagentDepth: 2,
+      allowedSubagents: "all",
+      configCwd: cwd,
+    });
+
+    const roster = textOf(await draining[1].execute("call-1", {}, undefined, undefined, ctx() as never));
+    expect(roster).toContain("Name: fresh");
+    expect(roster).not.toContain("Name: lead");
+
+    const sent = textOf(await draining[2].execute("call-1", { to: "fresh", message: "go" }, undefined, undefined, ctx() as never));
+    expect(sent).toBe("Message sent to agent fresh-1.");
+    expect(root.deliver).toHaveBeenCalledWith("fresh-1", "go", { from: "lead", sender: { agentId: "parent-1" } });
+    expect(manager.deliver).not.toHaveBeenCalled();
+
+    // The spawn stays with the manager that owns the parent, so the child is paused, stopped and resumed with it.
+    const spawned = textOf(
+      await draining[0].execute("call-1", { subagent_type: "scout", description: "d", prompt: "p" }, undefined, undefined, ctx() as never),
+    );
+    expect(spawned).toContain("Agent ID: child-1");
   });
 
   it("checkpoint writes the child's own record and history file", async () => {

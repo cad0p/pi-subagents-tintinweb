@@ -101,7 +101,17 @@ export interface NestedAgentManager {
 }
 
 export interface NestedToolContext {
+  /**
+   * The manager that owns this parent: every spawn, and the records of the children it started. A parent that a
+   * draining activation still holds keeps its own, so its children are aborted, moved and resumed with it.
+   */
   manager: NestedAgentManager;
+  /**
+   * The live root's manager: the process-wide roster and every delivery go through it, so a parent a draining
+   * activation holds still reaches the agents a reload created — the root lists the draining pools and forwards
+   * delivery to them.
+   */
+  root: NestedAgentManager;
   pi: ExtensionAPI;
   /** The agent this set belongs to — the ownership key for every call. */
   parentAgentId: string;
@@ -337,7 +347,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     },
   });
 
-  const listAgentsTool = createListAgentsTool(() => context.manager.listAgents());
+  const listAgentsTool = createListAgentsTool(() => context.root.listAgents());
 
   const sendMessageTool = defineTool({
     name: "SendMessage",
@@ -352,41 +362,41 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       const senderRecord = context.manager.getRecord(context.parentAgentId);
       const from = senderRecord ? agentRef(senderRecord) : shortAgentId(context.parentAgentId);
       const target = resolveTarget(params.to, {
-        records: context.manager.listAgents(),
+        records: context.root.listAgents(),
         sender: { agentId: context.parentAgentId },
         senderRecord,
       });
       if (target.kind === "refused") return textResult(target.reason, true);
       if (target.kind === "wildcard") {
         if (target.targets.length === 0) {
-          return textResult(wildcardNoMatchText(params.to, context.manager.listAgents()), true);
+          return textResult(wildcardNoMatchText(params.to, context.root.listAgents()), true);
         }
         // Sequential, in listAgents() order: one refused target does not stop the others, and never reopens one.
         const results = [];
         for (const record of target.targets) {
-          const outcome = await context.manager.deliver(record.id, params.message, {
+          const outcome = await context.root.deliver(record.id, params.message, {
             from,
             sender: { agentId: context.parentAgentId },
             allowResume: false,
           });
-          results.push({ record, outcome, reason: outcome === false ? context.manager.refusalOf(record.id) : undefined });
+          results.push({ record, outcome, reason: outcome === false ? context.root.refusalOf(record.id) : undefined });
         }
         const broadcast = broadcastText(results);
         return textResult(broadcast.text, broadcast.isError);
       }
       if (target.kind === "main") {
-        return textResult(context.manager.sendToMain(context.pi, from, params.message));
+        return textResult(context.root.sendToMain(context.pi, from, params.message));
       }
       const record = target.record;
-      const outcome = await context.manager.deliver(record.id, params.message, {
+      const outcome = await context.root.deliver(record.id, params.message, {
         from,
         sender: { agentId: context.parentAgentId },
       });
       // pi's restore warning for the reopen this delivery made, read once (#264).
       const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash"
-        ? context.manager.modelFallbackOf(record.id)
+        ? context.root.modelFallbackOf(record.id)
         : undefined;
-      const text = deliveryText(record.id, outcome, context.manager.refusalOf(record.id));
+      const text = deliveryText(record.id, outcome, context.root.refusalOf(record.id));
       return textResult(modelFallback ? `${text}\nWarning: ${modelFallback}` : text, outcome === false);
     },
   });

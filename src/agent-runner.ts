@@ -1457,9 +1457,15 @@ export async function resolveChildSettings(
   const nestedTools = agentConfig?.allowedSubagents && nestedRuntime
     ? createNestedSubagentTools({
         // Getters: a child reloaded by the new code keeps these closures, so the live root is read per call.
-        // A parent still held by a draining pool keeps its nested calls on that pool's manager.
+        // A spawn stays with the manager that owns this parent — a parent a draining activation still holds keeps
+        // its spawns in that pool, so its children go with it — while the roster, addressing and every delivery
+        // reach the live root, which lists the draining pools and forwards to them: a draining parent still sees
+        // and reaches the agents a reload created.
         get manager() {
           return routedManagerFor({ manager: nestedRuntime.manager, pi: options.pi }, nestedRuntime.parentAgentId);
+        },
+        get root() {
+          return routedRoot({ manager: nestedRuntime.manager, pi: options.pi }).manager;
         },
         get pi() {
           return routedRoot({ manager: nestedRuntime.manager, pi: options.pi }).pi;

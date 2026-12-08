@@ -396,6 +396,7 @@ async function harness(): Promise<Harness> {
     sendFromParent: (parentId, to, message) => {
       const tool = createNestedSubagentTools({
         manager: rootManager(),
+        root: rootManager(),
         pi,
         parentAgentId: parentId,
         depth: 1,

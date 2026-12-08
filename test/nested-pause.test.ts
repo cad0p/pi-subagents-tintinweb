@@ -189,6 +189,7 @@ describe("nested pause — continuing a paused child", () => {
     vi.mocked(resumeAgent).mockImplementation(() => new Promise(() => {}) as never);
     const tools = createNestedSubagentTools({
       manager,
+      root: manager,
       pi: mockPi,
       parentAgentId: manager.getRecord(child)!.parentAgentId!,
       depth: 1,

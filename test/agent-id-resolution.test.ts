@@ -151,6 +151,7 @@ function nestedTool(records: AgentRecord[], parentAgentId: string, name: string)
   const manager = nestedManager(records);
   const tool = createNestedSubagentTools({
     manager,
+    root: manager,
     pi: {} as never,
     parentAgentId,
     depth: 1,

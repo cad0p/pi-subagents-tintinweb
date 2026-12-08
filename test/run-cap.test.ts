@@ -1247,6 +1247,7 @@ describe("run cap", () => {
     vi.mocked(resumeAgent).mockImplementationOnce(async () => ({ text: "DONE" }) as never);
     const send = createNestedSubagentTools({
       manager,
+      root: manager,
       pi,
       parentAgentId: parent.id,
       depth: 1,
