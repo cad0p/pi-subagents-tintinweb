@@ -99,7 +99,8 @@ function launch(role: "peer" | "sender", sessionId: string, name: string): Sessi
           resolve(queued);
           return;
         }
-        const timer = setTimeout(() => reject(new Error(role + " printed no line in 20 s: " + stderr)), 20_000);
+        // Generous: the child boots node, strips types and loads the transport, which a loaded host stretches.
+        const timer = setTimeout(() => reject(new Error(role + " printed no line in 120 s: " + stderr)), 120_000);
         waiting.push((line) => {
           clearTimeout(timer);
           resolve(line);
@@ -163,5 +164,5 @@ describe("a message between two pi sessions in two processes", () => {
 
     // One endpoint per session, unbound with it: nothing of either is left in the directory.
     expect(readdirSync(dir).filter((name) => name.endsWith(".json") || name.endsWith(".sock"))).toEqual([]);
-  }, 60_000);
+  }, 180_000);
 });

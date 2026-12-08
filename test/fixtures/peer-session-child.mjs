@@ -31,8 +31,13 @@ const pi = {
 
 const { listPeers, sendToPeer, startPeerListener } = await import("../../src/peer-transport.js");
 
-/** Wait for a condition, or fail loudly: a silent hang is not a test result. */
-async function until(label, predicate, timeoutMs = 10_000) {
+/**
+ * Wait for a condition, or fail loudly: a silent hang is not a test result. The
+ * deadlines are generous on purpose — a loaded host can take seconds to start
+ * node and strip this repo's types, and a child that gives up first turns a slow
+ * machine into a red suite. Nothing here sleeps for a fixed time.
+ */
+async function until(label, predicate, timeoutMs = 120_000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (await predicate()) return;
@@ -53,7 +58,7 @@ const listener = startPeerListener({
   isShuttingDown: () => false,
 });
 
-await until("the endpoint to bind", () => listener.ref() !== undefined, 5_000);
+await until("the endpoint to bind", () => listener.ref() !== undefined, 60_000);
 process.stdout.write(JSON.stringify({ role, ref: listener.ref() }) + "\n");
 
 if (role === "sender") {
@@ -65,12 +70,12 @@ if (role === "sender") {
       peer = rows.find((row) => row.sessionId !== sessionId);
       return peer !== undefined;
     },
-    10_000,
+    120_000,
   );
   const result = await sendToPeer(peer, "hello across processes");
   process.stdout.write(JSON.stringify({ role, result }) + "\n");
 } else {
-  await until("a frame to arrive", () => existsSync(out) && readFileSync(out, "utf8").trim().length > 0, 10_000);
+  await until("a frame to arrive", () => existsSync(out) && readFileSync(out, "utf8").trim().length > 0, 120_000);
 }
 
 listener.stop();
