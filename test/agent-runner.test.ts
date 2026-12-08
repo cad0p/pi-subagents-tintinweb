@@ -3131,3 +3131,64 @@ describe("agent-runner child ui context", () => {
     expect(flags).toHaveLength(seen);
   });
 });
+
+describe("nested tool set split (#304)", () => {
+  /** The snippets the runner handed retargetToolsSection: one tools-block line per name. */
+  function toolLinesPassed(): Record<string, string> {
+    return vi.mocked(retargetToolsSection).mock.calls.at(-1)?.[2] ?? {};
+  }
+
+  it("a leaf at the cap gets the messaging pair, never the spawn pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({ allowedSubagents: "all" }));
+    createAgentSession.mockResolvedValue({ session: createSession("LEAF").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "leaf-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "leaf-0001", depth: 2, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toContain("ListAgents");
+    expect(tools).toContain("SendMessage");
+    expect(tools).not.toContain("Agent");
+    expect(tools).not.toContain("TaskStop");
+    // The child is told about both in its own tools block, and about neither spawn tool.
+    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["ListAgents", "SendMessage"]));
+    expect(toolLinesPassed()).not.toHaveProperty("Agent");
+    expect(toolLinesPassed()).not.toHaveProperty("TaskStop");
+  });
+
+  it("a child that never opted into nesting still gets the messaging pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("NO-OPT-IN").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "plain-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "plain-0001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toContain("ListAgents");
+    expect(tools).toContain("SendMessage");
+    expect(tools).not.toContain("Agent");
+    expect(tools).not.toContain("TaskStop");
+    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["ListAgents", "SendMessage"]));
+  });
+
+  it("an opted-in child below the cap gets all four, so the split is not an always-pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({ allowedSubagents: "all" }));
+    createAgentSession.mockResolvedValue({ session: createSession("SPAWNER").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "spawner-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "spawner-0001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
+    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
+  });
+});
