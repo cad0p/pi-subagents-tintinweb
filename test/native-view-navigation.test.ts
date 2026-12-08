@@ -218,6 +218,7 @@ async function harness(): Promise<Harness> {
     extensionRunner: { getEntryRenderer: () => undefined },
     sessionManager: {
       getSessionId: () => "host-sid",
+      getSessionName: () => undefined,
       getCwd: () => "/host",
       getEntries: () => [],
       buildContextEntries: () => [],

@@ -8,9 +8,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { createListAgentsTool, lastReportLine, renderPeerBlock, renderRoster } from "../src/agent-roster.js";
-import type { PeerRef } from "../src/peer-protocol.js";
 import { EXCLUDED_TOOL_NAMES } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
+import type { PeerRef } from "../src/peer-protocol.js";
 import type { AgentRecord } from "../src/types.js";
 import { formatMs } from "../src/ui/agent-display.js";
 

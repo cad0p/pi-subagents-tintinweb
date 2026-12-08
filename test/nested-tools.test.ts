@@ -10,16 +10,16 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentRecord } from "../src/agent-id.js";
 import { TASK_STOP_TOOL } from "../src/agent-tools-text.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents, setStrictAgentFiles } from "../src/custom-agents.js";
 import { ISOLATED_REMOVED } from "../src/invocation-config.js";
 import { setScopeModelsEnabled } from "../src/model-scope.js";
-import { startPeerListener } from "../src/peer-transport.js";
 import { createNestedSubagentTools, type NestedAgentManager, type NestedSpawnOptions } from "../src/nested-tools.js";
+import { startPeerListener } from "../src/peer-transport.js";
 import { loadSettings } from "../src/settings.js";
 import type { AgentRecord } from "../src/types.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";

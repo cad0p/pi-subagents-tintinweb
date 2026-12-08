@@ -8,7 +8,6 @@
  * prefix that is unique among the addressable peers.
  */
 import { describe, expect, it } from "vitest";
-import type { AgentRecord } from "../src/types.js";
 import { crossSessionFrame, MAIN_SENDER } from "../src/message-frame.js";
 import {
   addressNotFoundText,
@@ -18,14 +17,15 @@ import {
   decodePeerResponse,
   encodePeerLine,
   forcedPeerQuery,
+  peerFromValue as fromValue,
   matchPeer,
   PEER_MAX_FRAME_BYTES,
   type PeerRef,
   peerFromValue,
-  peerFromValue as fromValue,
   resolveAddress,
   uniquePrefix,
 } from "../src/peer-protocol.js";
+import type { AgentRecord } from "../src/types.js";
 
 /** Two ids whose first eight characters are the same time bucket: the case a clock cannot separate. */
 const A_ID = "01a23d7e-1111-7111-8111-000000000001";

@@ -8,7 +8,7 @@
  * two-pi-process case is the manual proof's, because the suite's sessions are
  * built in-process and need no provider.
  */
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderPeerBlock } from "../src/agent-roster.js";
 import type { PeerInbound, PeerRef, PeerRoster } from "../src/peer-protocol.js";
-import { activePeer, listPeers, sendToPeer, startPeerListener, type PeerListener } from "../src/peer-transport.js";
+import { activePeer, listPeers, type PeerListener, sendToPeer, startPeerListener } from "../src/peer-transport.js";
 
 const SESSION_ID = "01a23d7e-1111-7111-8111-000000000001";
 /** A different time bucket, so the two endpoints' file-name handles differ: one process, two sessions, in tests only. */

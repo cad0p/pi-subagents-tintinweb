@@ -1372,10 +1372,13 @@ export default function (pi: ExtensionAPI) {
       } else {
         guardInitVoid("peer-listener", () => {
           peerListener?.stop();
+          // pi's manager always has the name; a context that carries only the id (a harness's) must still bind its
+          // endpoint, because a throw here would be reported as an init failure the session can do without.
+          const name = typeof ctx.sessionManager.getSessionName === "function" ? ctx.sessionManager.getSessionName() : undefined;
           peerListener = startPeerListener({
             pi,
             sessionId: ctx.sessionManager.getSessionId(),
-            name: ctx.sessionManager.getSessionName(),
+            ...(name === undefined ? {} : { name }),
             cwd: ctx.cwd,
             policy: peerSettings.peerInbound ?? "accept",
             isShuttingDown: () => shutDown,

@@ -96,7 +96,7 @@ export function agentIdOf(spawn: any): string {
  *  suites pin the child's session ID on the record directly. */
 export function childCtx(sessionId: string) {
   return {
-    sessionManager: { getSessionId: vi.fn(() => sessionId) },
+    sessionManager: { getSessionId: vi.fn(() => sessionId), getSessionName: vi.fn(() => undefined) },
   } as any;
 }
 

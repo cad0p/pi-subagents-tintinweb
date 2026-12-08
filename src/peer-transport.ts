@@ -86,7 +86,11 @@ export function resolvePeerDirectory(): { dir: string } | { error: string } {
   if (explicit) return { dir: explicit };
   const runtime = process.env.XDG_RUNTIME_DIR?.trim();
   if (runtime) return { dir: join(runtime, "pi-agents") };
-  return { dir: join(getAgentDir(), "peers") };
+  try {
+    return { dir: join(getAgentDir(), "peers") };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** The directory, created 0700, or why this session may not use it. */
@@ -416,6 +420,17 @@ function disabledListener(state: SessionState): PeerListener {
  * here would cost every tool the activation registers.
  */
 export function startPeerListener(host: PeerListenerHost): PeerListener {
+  // Nothing here may throw: this runs inside the activation's init guard, and a throw would be reported as an init
+  // failure for a feature the session can simply do without.
+  try {
+    return bindPeerListener(host);
+  } catch (error) {
+    return disabledListener({ kind: "error", reason: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** The bind itself; its synchronous part is what never escapes. */
+function bindPeerListener(host: PeerListenerHost): PeerListener {
   if (process.platform === "win32") return disabledListener({ kind: "unsupported" });
   const resolved = ensurePeerDirectory();
   if ("error" in resolved) return disabledListener({ kind: "error", reason: resolved.error });
