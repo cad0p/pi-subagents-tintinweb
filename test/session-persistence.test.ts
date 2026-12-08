@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { createAgentSession } = vi.hoisted(() => ({ createAgentSession: vi.fn() }));
@@ -43,6 +43,7 @@ function fakeSession(sessionManager: SessionManager, onPrompt: () => void) {
     sessionManager,
     getActiveToolNames: () => [] as string[],
     setActiveToolsByName: () => {},
+    setSessionName: () => {},
     bindExtensions: async () => {},
     subscribe: () => () => {},
     abort: () => {},
@@ -185,6 +186,32 @@ describe("subagent session persistence (real SessionManager)", () => {
     const header = headerOf(sessionManager.getSessionFile()!);
     expect(header.type).toBe("session");
     expect(header.parentSession).toBe(parentSessionFile);
+  });
+
+  // #310 — the role entry is in the session before the first message, and pi's lazy persist
+  // writes it as the first entry after the header without creating the file any earlier.
+  it("records the child's role entry before its first message, as the first entry on disk", async () => {
+    registerAgent();
+    let sessionManager!: SessionManager;
+    let atCreation: { entries: SessionEntry[]; fileExists: boolean } | undefined;
+    createAgentSession.mockImplementation(async (options: { sessionManager: SessionManager }) => {
+      sessionManager = options.sessionManager;
+      const file = sessionManager.getSessionFile()!;
+      atCreation = { entries: sessionManager.getEntries(), fileExists: existsSync(file) };
+      return { session: fakeSession(sessionManager, () => {}) };
+    });
+
+    await runAgent(ctx(), "persisted", "go", { pi, agentId: "a1b2c3d4e5f6", sessionName: "probe" });
+
+    expect(atCreation?.fileExists).toBe(false);
+    expect(atCreation?.entries).toEqual([expect.objectContaining({ type: "custom", customType: "subagents:role" })]);
+    const entries = readFileSync(sessionManager.getSessionFile()!, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(entries[0].type).toBe("session");
+    expect(entries[1]).toMatchObject({
+      type: "custom",
+      customType: "subagents:role",
+      data: { v: 1, role: "subagent", id: "a1b2c3d4e5f6", name: "probe", type: "persisted", depth: 1 },
+    });
   });
 
   it("follows the parent's custom session dir when session_dir is omitted, not PI_CODING_AGENT_SESSION_DIR", async () => {
@@ -334,5 +361,7 @@ describe("subagent session persistence (real SessionManager)", () => {
     expect(sessionManager.isPersisted()).toBe(false);
     expect(sessionManager.getSessionFile()).toBeUndefined();
     expect(childFiles()).toEqual([]);
+    // It still records its role: an in-memory child holds the entry, it just has no file to put it in.
+    expect(sessionManager.getEntries().filter((entry) => entry.type === "custom" && entry.customType === "subagents:role")).toHaveLength(1);
   });
 });

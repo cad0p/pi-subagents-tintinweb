@@ -425,6 +425,10 @@ describe("crash recovery — startup report", () => {
     const resumed = vi.mocked(resumeAgent).mock.calls[0][0] as AgentSession;
     expect(resumed.sessionManager.getSessionFile()).toBe(join(tmpDir, "stop.jsonl"));
     expect(resumed.sessionManager.getEntries().some((e) => e.type === "custom" && e.customType === "before-quit")).toBe(true);
+    // #310: the resume marks the session as a subagent's, once, in a file that predates the entry.
+    const roleEntries = resumed.sessionManager.getEntries().filter((e) => e.type === "custom" && e.customType === "subagents:role");
+    expect(roleEntries).toHaveLength(1);
+    expect((roleEntries[0] as { data: unknown }).data).toMatchObject({ v: 1, role: "subagent", id, type: "general-purpose", depth: 1 });
   });
 
   it("a reopen after the recovery was delivered reports the shutdown stop no more", async () => {

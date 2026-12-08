@@ -3407,6 +3407,132 @@ describe("AgentManager — settled selection (#264)", () => {
   });
 });
 
+// #310 — a child session records its own role once, in a `subagents:role` custom entry, so an
+// extension can tell a subagent from a top-level session without inferring it from its host.
+describe("AgentManager — session role entry (#310)", () => {
+  let manager: AgentManager;
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "pi-subagents-role-entry-"));
+    manager = new AgentManager();
+  });
+
+  afterEach(() => {
+    manager?.dispose();
+    rmSync(root, { recursive: true, force: true });
+    vi.mocked(runAgent).mockReset();
+    vi.mocked(createChildSession).mockReset();
+  });
+
+  /** The `subagents:role` entries a session file holds. */
+  const roleEntriesOf = (file: string) =>
+    SessionManager.open(file).getEntries().filter((entry) => entry.type === "custom" && entry.customType === "subagents:role");
+
+  /** A settled record whose child wrote a real session file with one user message in it. */
+  async function settledChild(options: { name?: string; parentAgentId?: string; depth?: number } = {}) {
+    const sessionManager = SessionManager.create(root, join(root, "sessions"));
+    sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.now() });
+    const session = { ...mockSession(), sessionManager };
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      hostChild(opts, session);
+      return { responseText: "done", session, aborted: false, steered: false } as any;
+    });
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "p", { description: "d", ...options });
+    await manager.getRecord(id)!.promise;
+    return { id, file: sessionManager.getSessionFile()! };
+  }
+
+  it("writes one entry naming the record when a resume reopens its file", async () => {
+    const { id, file } = await settledChild({ name: "probe" });
+    expect(roleEntriesOf(file)).toHaveLength(0);
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    await manager.restoreSession(id);
+
+    expect(roleEntriesOf(file)).toHaveLength(1);
+    expect((roleEntriesOf(file)[0] as { data: unknown }).data).toEqual({
+      v: 1,
+      role: "subagent",
+      id,
+      name: "probe",
+      type: "general-purpose",
+      depth: 1,
+    });
+  });
+
+  it("records a nested child's own depth and its spawning agent", async () => {
+    const { id, file } = await settledChild({ parentAgentId: "parent-1", depth: 2 });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    await manager.restoreSession(id);
+
+    expect((roleEntriesOf(file)[0] as { data: unknown }).data).toEqual({
+      v: 1,
+      role: "subagent",
+      id,
+      type: "general-purpose",
+      depth: 2,
+      parentAgentId: "parent-1",
+    });
+  });
+
+  it("adds nothing on a second reopen, so a resumed child keeps the one it has", async () => {
+    const { id, file } = await settledChild({ name: "probe" });
+    vi.mocked(createChildSession).mockResolvedValue(mockSession());
+    await manager.restoreSession(id);
+    // A second resume of the same settled record: the manager has no live session to hand back.
+    manager.getRecord(id)!.session = undefined;
+
+    await manager.restoreSession(id);
+
+    expect(roleEntriesOf(file)).toHaveLength(1);
+  });
+
+  it("appends once for two concurrent reopens of one record", async () => {
+    const { id, file } = await settledChild();
+    vi.mocked(createChildSession).mockResolvedValue(mockSession());
+
+    await Promise.all([manager.restoreSession(id), manager.restoreSession(id)]);
+
+    expect(roleEntriesOf(file)).toHaveLength(1);
+  });
+
+  it("keeps a file that already holds the entry at one", async () => {
+    const { id, file } = await settledChild();
+    SessionManager.open(file).appendCustomEntry("subagents:role", { v: 1, role: "subagent", id, type: "general-purpose", depth: 1 });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    await manager.restoreSession(id);
+
+    expect(roleEntriesOf(file)).toHaveLength(1);
+  });
+
+  it("keeps an in-memory child's entry through the reopen, without a second copy", async () => {
+    const sessionManager = SessionManager.inMemory(root);
+    sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.now() });
+    const session = { ...mockSession(), sessionManager };
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      hostChild(opts, session);
+      return { responseText: "done", session, aborted: false, steered: false } as any;
+    });
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "p", { description: "d", name: "probe" });
+    await manager.getRecord(id)!.promise;
+    const record = manager.getRecord(id)!;
+    vi.mocked(createChildSession).mockResolvedValue(mockSession());
+
+    await manager.restoreSession(id);
+
+    // The captured array is the manager's storage, so the entry lands in it and survives the next reopen.
+    expect(record.memoryEntries?.filter((entry) => entry.type === "custom" && entry.customType === "subagents:role")).toHaveLength(1);
+    record.session = undefined;
+
+    await manager.restoreSession(id);
+
+    expect(record.memoryEntries?.filter((entry) => entry.type === "custom" && entry.customType === "subagents:role")).toHaveLength(1);
+  });
+});
+
 // Nested delegation lifecycle: a nested child is reachable only through the
 // agent that spawned it (its owning parent's scoped tools), so one that outlives
 // its parent burns tokens nobody can see or stop. And it must not take a
