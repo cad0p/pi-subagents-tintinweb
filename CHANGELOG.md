@@ -81,6 +81,7 @@ All notable changes to this project will be documented in this file.
 - *(scope)* ScopeModels resolves enabledModels like pi (closes #289) ([#291](https://github.com/cad0p/pi-subagents-tintinweb/pull/291))
 - *(spawn)* A queued spawn and inherit_context take the parent's values at spawn (closes #287)
 - *(recovery)* A paused nested child is not a crash victim (closes #298)
+- *(sendmessage)* A clipped preview keeps the tool row's background (closes #313) ([#314](https://github.com/cad0p/pi-subagents-tintinweb/pull/314))
 
 ### 🚜 Refactor
 
