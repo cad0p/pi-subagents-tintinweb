@@ -38,7 +38,7 @@ import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, mode
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import { buildAgentPrompt, type PromptExtras, retargetToolsSection } from "./prompts.js";
-import { ROLE_VERSION, writeRoleEntry } from "./session-role.js";
+import { writeRoleEntry } from "./session-role.js";
 import { preloadSkills } from "./skill-loader.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
@@ -1605,8 +1605,6 @@ export async function runAgent(
   // in a child extension reads `getEntries()` and must already see it (#310). A `custom` entry
   // yields no context message, so the child's request stays byte-identical to the main session's.
   writeRoleEntry(sessionManager, {
-    v: ROLE_VERSION,
-    role: "subagent",
     id: options.agentId,
     name: options.sessionName,
     type,

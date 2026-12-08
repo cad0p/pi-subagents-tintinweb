@@ -59,7 +59,7 @@ import {
   toDto,
   toSpawnData,
 } from "./reload-handover.js";
-import { ROLE_VERSION, writeRoleEntry } from "./session-role.js";
+import { writeRoleEntry } from "./session-role.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, QueuedInput, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
@@ -2239,8 +2239,6 @@ export class AgentManager {
           // A resumed file keeps the entry it has; a child written by an older build gains one here,
           // before `createChildSession` binds the child's extensions (#310).
           writeRoleEntry(sessionManager, {
-            v: ROLE_VERSION,
-            role: "subagent",
             id: record.id,
             name: record.name,
             type: record.type,

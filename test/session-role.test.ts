@@ -1,10 +1,8 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { ROLE_ENTRY_TYPE, ROLE_VERSION, type SessionRole, writeRoleEntry } from "../src/session-role.js";
+import { ROLE_ENTRY_TYPE, type SessionRole, writeRoleEntry } from "../src/session-role.js";
 
 const role = (over: Partial<SessionRole> = {}): SessionRole => ({
-  v: ROLE_VERSION,
-  role: "subagent",
   id: "a1b2c3d4e5f6",
   name: "probe",
   type: "Explore",
@@ -67,6 +65,17 @@ describe("the subagents:role entry (#310)", () => {
     const sessionManager = sessionManagerOf();
 
     writeRoleEntry(sessionManager, role());
+    writeRoleEntry(sessionManager, role());
+
+    expect(roleEntries(sessionManager)).toHaveLength(1);
+  });
+
+  it("finds this agent's entry anywhere in the file, not only as the last entry", () => {
+    const sessionManager = sessionManagerOf();
+    writeRoleEntry(sessionManager, role());
+    sessionManager.appendCustomEntry("someone-else", { note: "after it" });
+    sessionManager.appendSessionInfo("named after it");
+
     writeRoleEntry(sessionManager, role());
 
     expect(roleEntries(sessionManager)).toHaveLength(1);
