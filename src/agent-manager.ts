@@ -1693,8 +1693,13 @@ export class AgentManager {
    */
   private dropUndelivered(record: AgentRecord, unsent?: string): string {
     const lost = [...(unsent ? [unsent] : []), ...(record.held ?? []).map((input) => input.text), ...(record.pendingSteers ?? []).map((input) => input.text)];
+    // A framed steer never enters the session's own prompt queue, so `clearQueue` cannot report it: `sentFramed` holds
+    // every one pi has not started, which is why the report does not read the agent's queue preview — that preview is
+    // one message long on pi's default one-at-a-time steering mode.
+    lost.push(...(record.sentFramed ?? []).map((sent) => sent.content));
     record.held = undefined;
     record.pendingSteers = undefined;
+    record.sentFramed = undefined;
     const queued = record.session?.clearQueue();
     if (queued) lost.push(...queued.steering, ...queued.followUp);
     if (lost.length === 0) return "";
@@ -2439,8 +2444,16 @@ export class AgentManager {
       return "held";
     }
     if (record.ending) {
-      record.held = [...(record.held ?? []), { text, from }];
-      return "held";
+      // An attempt pi ended is not the run's end: its retry, the settle boundary and a compaction or queued
+      // continuation all call `agent.continue()` inside the same `_startRun`, and only that run's `agent_settled`
+      // ends it. A session that still streams takes the input as a steer; only one that has stopped holds it for the
+      // settle's flush.
+      const session = record.session;
+      const busy = session !== undefined && (session.isStreaming || session.agent.state.isStreaming);
+      if (record.status !== "running" || !busy) {
+        record.held = [...(record.held ?? []), { text, from }];
+        return "held";
+      }
     }
     if (record.status === "queued" || (record.status === "running" && !record.session)) {
       record.pendingSteers = [...(record.pendingSteers ?? []), { text, from }];
@@ -2594,18 +2607,26 @@ export class AgentManager {
     const release = this.countPreflight(record, id);
     const batch = `${id}:${randomUUID()}`;
     const streaming = session.isStreaming || session.agent.state.isStreaming;
+    // Until pi announces this message, nothing else can name it: it is not in the session's prompt queue. Keep the frame
+    // here so a finish that stops the run before pi starts it reports the text instead of dropping it silently.
+    const sent = { batch, content: crossSessionFrame(from, text) };
+    record.sentFramed = [...(record.sentFramed ?? []), sent];
+    const started = () => {
+      record.sentFramed = record.sentFramed?.filter((entry) => entry !== sent);
+    };
     let observed = false;
     const off = session.subscribe((event) => {
       if (observed || event.type !== "message_start" || event.message.role !== "custom") return;
       if (event.message.customType !== AGENT_MESSAGE_TYPE || batchOf(event.message.details) !== batch) return;
       observed = true;
+      started();
       // pi's emit walks its live listener array: splicing this listener out mid-emit would skip the one after it.
       queueMicrotask(off);
       release();
     });
     session
       .sendCustomMessage(
-        { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text), display: true, details: { from, batch } },
+        { customType: AGENT_MESSAGE_TYPE, content: sent.content, display: true, details: { from, batch } },
         { triggerTurn: true, deliverAs: "steer" },
       )
       .then(() => {
@@ -2614,6 +2635,8 @@ export class AgentManager {
       .catch((err: unknown) => {
         off();
         release();
+        // A rejected send starts nothing: the text is lost as logged below, or parks in `held` where the report reads it.
+        started();
         const message = err instanceof Error ? err.message : String(err);
         if (message.includes("already processing")) {
           record.held = [...(record.held ?? []), { text, from }];
