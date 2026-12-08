@@ -8,7 +8,18 @@
  * two-pi-process case is the manual proof's, because the suite's sessions are
  * built in-process and need no provider.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +71,11 @@ afterEach(() => {
   for (const started of boundListeners.splice(0)) started.stop();
   rmSync(root, { recursive: true, force: true });
 });
+
+/** This process's open descriptors, where the platform exposes them: the cap's descriptor half is counted here. */
+function openDescriptors(): number {
+  return readdirSync("/proc/self/fd").length;
+}
 
 /** The directory, made here for the cases that build the state a listener would have left behind. */
 function peerDirectory(): string {
@@ -586,7 +602,7 @@ describe("sending", () => {
     expect(escapes).toEqual([]);
   });
 
-  it("answers every connection past the cap at once, so silent clients cannot hold the listener", async () => {
+  it("answers a connection past the cap before anything is read", async () => {
     const { listener: started, sent } = start();
     const ref = await bound(started);
     const socketPath = ref.socket as string;
@@ -606,6 +622,48 @@ describe("sending", () => {
     expect(refused.error).toContain("handling " + PEER_MAX_CONNECTIONS + " inbound connections");
     expect(sent).toEqual([]);
     for (const socket of held) socket.destroy();
+  });
+
+  it("serves a sender once a slot frees, though more than the cap of refused clients never read", async () => {
+    const { listener: started, sent } = start();
+    const ref = await bound(started);
+    const socketPath = ref.socket as string;
+    const held = Array.from({ length: PEER_MAX_CONNECTIONS }, () => connect(socketPath));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Past the cap and never reading: such a client never processes its busy line, so nothing closes its own half.
+    const refused = Array.from({ length: PEER_MAX_CONNECTIONS + 1 }, () => connect(socketPath));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // A refused connection is not served, so it holds no slot: with the held clients gone a sender is delivered to.
+    for (const socket of held) socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await message(socketPath, "still here")).ok).toBe(true);
+    expect(sent).toHaveLength(1);
+    for (const socket of refused) socket.destroy();
+  });
+
+  it.skipIf(!existsSync("/proc/self/fd"))("gives back the descriptor of a refused connection whose client never reads", async () => {
+    const { listener: started } = start();
+    const ref = await bound(started);
+    const socketPath = ref.socket as string;
+    const baseline = openDescriptors();
+    const held = Array.from({ length: PEER_MAX_CONNECTIONS }, () => connect(socketPath));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // These never read: a paused socket never processes the busy line, so only the listener can drop its half.
+    const refused = Array.from({ length: PEER_MAX_CONNECTIONS + 1 }, () => connect(socketPath));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Two descriptors per served connection and one per refusal's client end once the deadline has passed, so the
+    // refused half has to be gone for the count to come back: without it each keeps one for the session's lifetime.
+    const allowed = baseline + 2 * PEER_MAX_CONNECTIONS + refused.length;
+    let settled = openDescriptors();
+    for (let attempt = 0; attempt < 40 && settled > allowed; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      settled = openDescriptors();
+    }
+    expect(settled).toBeLessThanOrEqual(allowed);
+    for (const socket of refused) socket.destroy();
+    for (const socket of held) socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(openDescriptors()).toBeLessThanOrEqual(baseline);
   });
 
   it("rate limits a sender's 31st frame in a minute", async () => {

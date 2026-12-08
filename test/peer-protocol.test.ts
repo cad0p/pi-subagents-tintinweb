@@ -261,6 +261,12 @@ describe("resolveAddress", () => {
     expect(target.kind).toBe("wildcard");
   });
 
+  it("answers a peer-less session: miss in its own namespace, not as a missing agent", async () => {
+    const target = await resolveAddress("session:auditor", { records: [], sender: "main", peers: [] });
+    expect(target.kind === "refused" ? target.code : undefined).toBe("not-found");
+    expect(target.kind === "refused" ? target.reason : "").toBe('No pi session matches "session:auditor". Nothing was delivered.');
+  });
+
   it("answers a session: miss with the not-found text, naming what is live", async () => {
     const target = await resolveAddress("session:auditor", { records: [], sender: "main", peers: [builder] });
     expect(target.kind === "refused" ? target.reason : "").toContain('No agent or pi session matches "session:auditor".');

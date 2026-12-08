@@ -76,6 +76,14 @@ const SWEEP_GRACE_MS = 5_000;
 /** How long one discovery snapshot is reused. */
 const CACHE_MS = 1_000;
 
+/**
+ * How long a connection refused at the cap may keep its descriptor, whatever its
+ * client does. A client that never reads never sends its own FIN either, so the
+ * half-closed socket would otherwise stay open for as long as the session lives —
+ * and the descriptor with it.
+ */
+const REFUSED_LINGER_MS = 1_000;
+
 /** The longest socket path an endpoint may take, leaving room for the platform's sun_path (108 bytes on Linux). */
 const MAX_SOCKET_PATH = 100;
 
@@ -593,15 +601,18 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     // first — discovery's own probe does exactly that — raises ECONNRESET on the write, and an unhandled one of those
     // takes the whole pi session down. A socket that reset has nothing left to say, so it is only dropped.
     socket.on("error", () => socket.destroy());
-    // Every accepted connection counts, so the cap bounds concurrency and not only the bookkeeping. Past it the answer
-    // goes out before anything is read: a client that connects and says nothing is refused at once instead of holding
-    // a slot for the idle timeout, and the connections within the cap are read on their own.
-    connections.add(socket);
-    socket.once("close", () => connections.delete(socket));
-    if (connections.size > PEER_MAX_CONNECTIONS) {
+    // A connection past the cap is refused, never served, and so holds no slot: counting it would let nine refused
+    // clients that never read wedge the cap for good. The busy line goes out before anything is read, and the
+    // descriptor is dropped on a deadline, because such a client never closes its own half of the connection.
+    if (connections.size >= PEER_MAX_CONNECTIONS) {
       answer(socket, { v: 1, ok: false, error: PEER_BUSY_ERROR });
+      const linger = setTimeout(() => socket.destroy(), REFUSED_LINGER_MS);
+      socket.once("close", () => clearTimeout(linger));
       return;
     }
+    // Served connections are what the cap counts, and each is read on its own.
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
     const read = await readLine(socket, PEER_IDLE_TIMEOUT_MS);
     if (read.line === undefined) {
       // A probe that sends nothing is not a message; an over-long line is one named refusal.

@@ -226,14 +226,17 @@ export function peerLabel(peer: PeerRef): string {
 /**
  * The refusal for an address neither namespace holds. A peer sentence is only
  * worth carrying when there is a live session to name — never this session
- * itself — so with nothing live it is the local miss, next step included.
+ * itself. With nothing live, a bare address is the local miss it was before
+ * peers existed, next step included, while a `session:` address keeps its own
+ * namespace instead of reading as an agent this process never had.
  */
 export function addressNotFoundText(query: string, peers: readonly PeerRef[], self?: string): string {
   const live = addressablePeers(peers)
     .filter((peer) => peer.sessionId !== self)
     .map(peerLabel);
-  if (live.length === 0) return notFoundText(query.trim());
-  return `No agent or pi session matches "${query.trim()}". Live pi sessions: ${live.join(", ")}. Nothing was delivered.`;
+  if (live.length > 0) return `No agent or pi session matches "${query.trim()}". Live pi sessions: ${live.join(", ")}. Nothing was delivered.`;
+  if (forcedPeerQuery(query) !== undefined) return `No pi session matches "${query.trim()}". Nothing was delivered.`;
+  return notFoundText(query.trim());
 }
 
 /** The refusal for a name or prefix two live sessions hold. */
