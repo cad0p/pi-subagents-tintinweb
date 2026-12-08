@@ -38,6 +38,13 @@ export interface AgentConfig {
   displayName?: string;
   description: string;
   builtinToolNames?: string[];
+  /**
+   * The file's `tools:` asked for every built-in tool — it was omitted, or named only `*`/`all` —
+   * so `builtinToolNames` holds the default materialised by the parser rather than a declaration.
+   * The `inherit_context` gate reads this instead of the list (#267); a config built by code, with
+   * no such flag, still counts as declaring the tools it sets.
+   */
+  toolsUnrestricted?: true;
   /** Raw `ext:` selector entries from the `tools:` CSV, e.g. ["ext:foo", "ext:bar/x"].
    * Presence of any entry flips extension tools to an explicit allowlist. */
   extSelectors?: string[];
@@ -80,6 +87,12 @@ export interface AgentConfig {
   maxSubagentDepth?: number;
   systemPrompt: string;
   promptMode: "replace" | "append";
+  /**
+   * Whether the file set `prompt_mode:`. Omitted, it parses to the documented default `replace`
+   * without the author declaring an own prompt, which is what the `inherit_context` gate reads
+   * (#267). Undefined on a config built by code, where `replace` is a declaration.
+   */
+  promptModeDeclared?: boolean;
   /** Default for spawn: fork parent conversation. undefined = caller decides. */
   inheritContext?: boolean;
   /** Persistent memory scope — agents with memory get a persistent directory and MEMORY.md */

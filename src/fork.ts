@@ -67,7 +67,10 @@ export interface ForkSettings {
 /** The knobs a config sets to demand its own tools. */
 function ownToolKnobs(agent: AgentConfig): string[] {
   const knobs: string[] = [];
-  if (agent.builtinToolNames !== undefined) knobs.push("tools:");
+  // A file that omits `tools:` or names only `*` gets every built-in materialised by the parser:
+  // it asked for them all, which is no difference from the parent (#267). A config that sets the
+  // list itself — a built-in default, an SDK caller — declares exactly those tools.
+  if (agent.builtinToolNames !== undefined && agent.toolsUnrestricted !== true) knobs.push("tools:");
   if (agent.extSelectors?.length) knobs.push("tools: ext:");
   if (agent.disallowedTools?.length) knobs.push("disallowed_tools:");
   if (agent.extensions !== true) knobs.push("extensions:");
@@ -78,7 +81,10 @@ function ownToolKnobs(agent: AgentConfig): string[] {
 /** The knobs a config sets to demand its own system prompt. */
 function ownPromptKnobs(agent: AgentConfig): string[] {
   const knobs: string[] = [];
-  if (agent.promptMode === "replace") knobs.push("prompt_mode: replace");
+  // `prompt_mode` defaults to `replace`; a file that never set it declared no prompt of its own, and
+  // one without a body has none to lose. A built-in default or SDK caller that sets `replace` without
+  // the parser's flag still counts as a declaration.
+  if (agent.promptMode === "replace" && agent.promptModeDeclared !== false) knobs.push("prompt_mode: replace");
   if (agent.systemPrompt.trim()) knobs.push("systemPrompt");
   if (agent.memory) knobs.push("memory");
   if (Array.isArray(agent.skills) && agent.skills.length > 0) knobs.push("skills:");

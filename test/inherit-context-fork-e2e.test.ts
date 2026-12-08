@@ -14,7 +14,7 @@
  * tool declarations are the parent's in the parent's order, and the spawn call's own result is
  * not in it. AC2 is the bash `toolResult` with the parent's `toolCallId`.
  */
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -35,8 +35,9 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ParentHandles, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
+import { loadCustomAgents } from "../src/custom-agents.js";
 import { FORK_ENTRY_TYPE } from "../src/session-role.js";
-import type { AgentConfig, ThinkingLevel } from "../src/types.js";
+import type { ThinkingLevel } from "../src/types.js";
 import { createFauxModelRuntime } from "./helpers/faux-runtime.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
@@ -56,10 +57,16 @@ interface Captured {
 
 const dirs: string[] = [];
 const fauxes: Array<{ unregister(): void }> = [];
+const prevAgentDirs: Array<string | undefined> = [];
 
 afterEach(() => {
   for (const faux of fauxes.splice(0)) faux.unregister();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  while (prevAgentDirs.length > 0) {
+    const prev = prevAgentDirs.pop();
+    if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prev;
+  }
 });
 
 /** The leading system message's declared tool names: declaration order is part of the prefix. */
@@ -94,6 +101,9 @@ interface SpawnOptions {
 async function runForkSpawn(options: SpawnOptions = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "inherit-fork-e2e-"));
   dirs.push(cwd);
+  prevAgentDirs.push(process.env.PI_CODING_AGENT_DIR);
+  // Hermetic agent dir: the file under test is the only agent the loader can see.
+  process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
   writeFileSync(join(cwd, "value.txt"), `${PARENT_VALUE}\n`);
 
   const faux = registerFauxProvider({
@@ -189,17 +199,20 @@ async function runForkSpawn(options: SpawnOptions = {}) {
   expect(sections?.skills).toBeUndefined();
   expect(sections?.project_context).toBeUndefined();
 
-  const cfg: AgentConfig = {
-    name: "fork-probe",
-    description: "a fork",
-    systemPrompt: "",
-    promptMode: "append",
-    extensions: true,
-    skills: false,
-    ...(options.model === undefined ? {} : { model: options.model }),
-    ...(options.thinking === undefined ? {} : { thinking: options.thinking }),
-  };
-  registerAgents(new Map([["fork-probe", cfg]]));
+  // The agent is a real FILE, loaded the way the Agent tool loads one. Omitted `tools:` and
+  // `prompt_mode:` are exactly the shape the gate used to refuse (#267 visual proof).
+  const agentsDir = join(cwd, ".pi", "agents");
+  mkdirSync(agentsDir, { recursive: true });
+  writeFileSync(join(agentsDir, "fork-probe.md"), [
+    "---",
+    "description: a fork",
+    "inherit_context: true",
+    ...(options.model === undefined ? [] : [`model: ${options.model}`]),
+    ...(options.thinking === undefined ? [] : [`thinking: ${options.thinking}`]),
+    "---",
+    "",
+  ].join("\n"));
+  registerAgents(loadCustomAgents(cwd));
 
   let childSession: Awaited<ReturnType<typeof runAgent>>["session"] | undefined;
   let failure: unknown;
