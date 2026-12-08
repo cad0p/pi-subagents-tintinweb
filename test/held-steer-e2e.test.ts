@@ -30,12 +30,20 @@ const FIXTURE = fileURLToPath(new URL("./fixtures/e2e-before-settle-ext.mjs", im
 /** Must match the key the fixture writes. */
 const HOOK = Symbol.for("pi-subagents.test:beforesettle");
 
-/** What the fixture publishes: the held boundary, its release, the continued turn's tool, and what the child received. */
+/** One thing the child's session started, in arrival order. */
+interface ChildEvent {
+  kind: string;
+  customType?: string;
+  content?: unknown;
+  toolName?: string;
+}
+
+/** What the fixture publishes: the held boundary, its release, the continued turn's tool, and what the child started. */
 interface BeforeSettleHook {
   holding: boolean;
   release: (() => void) | undefined;
   toolStarted: boolean;
-  customs: Array<{ customType: string; content: unknown }>;
+  events: ChildEvent[];
 }
 
 function hook(): BeforeSettleHook | undefined {
@@ -57,18 +65,17 @@ function liveRecord(description: string) {
   return manager()?.listAgents().find((r) => r.description === description);
 }
 
-/** The framed steer a sender's text renders as, as the child's request carries it (JSON-escaped). */
+/** The framed steer a sender's text renders as, as the child's session carries it. */
 function framed(text: string): string {
-  return JSON.stringify(`<cross-session-message from="main">\n${text}\n</cross-session-message>`).slice(1, -1);
+  return `<cross-session-message from="main">\n${text}\n</cross-session-message>`;
 }
 
 /**
  * The child's first turn answers FIRST; the continued turn, which now carries a framed steer, parks in a slow `bash`
- * call; the turn after the tool result answers DONE. Every child context is recorded into `seen`.
+ * call; the turn after the tool result answers DONE.
  */
-function continuedChild(seen: string[]): (context: Context) => FauxReply {
+function continuedChild(): (context: Context) => FauxReply {
   return (context) => {
-    seen.push(JSON.stringify(context.messages));
     if (context.messages.some((m) => m.role === "toolResult")) return "DONE";
     if (JSON.stringify(context.messages).includes("cross-session-message")) {
       return fauxToolCall("bash", { command: "sleep 1" });
@@ -98,7 +105,6 @@ describe("held steer — full stack (#308)", () => {
   });
 
   it("steers a message sent during the boundary hold and one sent in the continued turn", async () => {
-    const seen: string[] = [];
     const pending = runPrintMode({
       prompt: "Delegate.",
       cwd,
@@ -106,7 +112,7 @@ describe("held steer — full stack (#308)", () => {
       respond: routeBySession({
         parentInitial: agentCall({ description: "held", prompt: "Work.", subagent_type: "held" }),
         parentFinal: "parent done",
-        subagent: continuedChild(seen),
+        subagent: continuedChild(),
       }),
     });
     try {
@@ -128,10 +134,34 @@ describe("held steer — full stack (#308)", () => {
       run = await pending;
     }
 
-    // Each send reached the child's next request as the framed custom message, never as a flushed wake.
-    expect(seen.some((c) => c.includes(framed("ACK one")))).toBe(true);
-    expect(seen.some((c) => c.includes(framed("ACK two")))).toBe(true);
-    expect(hook()?.customs.filter((message) => message.customType === "pi-subagents-wake")).toEqual([]);
+    // Each send became one framed custom message the child started, inside the run: a settle-time flush would name the
+    // same text as another `pi-subagents-message` (`flushHeld` renders a framed item the same way) and land after the
+    // run's last turn, so counting the entries and their positions is what tells a steer from a flush.
+    const events = hook()?.events ?? [];
+    const framedAt = (text: string) =>
+      events.findIndex(
+        (event) =>
+          event.kind === "custom" &&
+          event.customType === "pi-subagents-message" &&
+          String(event.content).includes(framed(text)),
+      );
+    expect(events.filter((event) => event.kind === "custom" && event.customType === "pi-subagents-message")).toHaveLength(2);
+    expect(framedAt("ACK one")).toBeGreaterThan(-1);
+    expect(framedAt("ACK two")).toBeGreaterThan(-1);
+    const toolEnd = events.findIndex((event) => event.kind === "tool_end");
+    expect(toolEnd).toBeGreaterThan(-1);
+    const afterTool = events.findIndex((event, index) => index > toolEnd && event.kind === "assistant");
+    expect(afterTool).toBeGreaterThan(toolEnd);
+    // The first frame opened the continued turn, before its bash call; the second was read in the turn after that
+    // call's result — sent while the call ran, started at the next turn, which is what a steer is.
+    expect(framedAt("ACK one")).toBeLessThan(toolEnd);
+    expect(framedAt("ACK two")).toBeGreaterThan(toolEnd);
+    expect(framedAt("ACK two")).toBeLessThan(afterTool);
+    // The first frame was read inside the run that was streaming when it was sent: the run's own settle comes later.
+    const settledAt = events.findIndex((event) => event.kind === "settled");
+    expect(settledAt).toBeGreaterThan(-1);
+    expect(framedAt("ACK one")).toBeLessThan(settledAt);
+    expect(events.slice(afterTool).filter((event) => event.kind === "custom")).toEqual([]);
     expect(JSON.stringify(run?.parentSession.messages)).not.toContain("Input not delivered");
   });
 });

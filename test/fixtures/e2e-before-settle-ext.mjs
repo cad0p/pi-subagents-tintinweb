@@ -5,7 +5,7 @@
  * model and continue, which is how one `_startRun` came to contain several attempts. On release the handler returns
  * the custom-message draft that makes the boundary continuable plus `continue: true`, so the run goes on in place.
  * The continued turn's `bash` call is published on `toolStarted`, so the test can send while that turn streams, and
- * `customs` records every custom message the child's session actually starts — a `pi-subagents-wake` batch included.
+ * `events` records what the child's session started, in order: a settle-time flush lands after the run's last turn.
  *
  * Plain ESM (.mjs) so pi's extension loader imports it without a transform step.
  */
@@ -17,8 +17,9 @@ export default function (pi) {
     holding: false,
     release: undefined,
     toolStarted: false,
-    customs: [],
+    events: [],
   };
+  const record = (kind, extra) => hook.events.push({ kind, ...extra });
   globalThis[HOOK] = hook;
 
   pi.on("agent_before_settle", async () => {
@@ -37,11 +38,18 @@ export default function (pi) {
 
   pi.on("tool_execution_start", (event) => {
     if (event.toolName === "bash") hook.toolStarted = true;
+    record("tool_start", { toolName: event.toolName });
   });
+
+  pi.on("tool_execution_end", (event) => record("tool_end", { toolName: event.toolName }));
+
+  pi.on("agent_settled", () => record("settled"));
 
   pi.on("message_start", (event) => {
     if (event.message.role === "custom") {
-      hook.customs.push({ customType: event.message.customType, content: event.message.content });
+      record("custom", { customType: event.message.customType, content: event.message.content });
+      return;
     }
+    record(event.message.role);
   });
 }
