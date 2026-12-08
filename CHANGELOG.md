@@ -90,6 +90,7 @@ All notable changes to this project will be documented in this file.
 - *(roster)* Model-facing text names an agent's type by its id (closes #311) ([#315](https://github.com/cad0p/pi-subagents-tintinweb/pull/315))
 - *(sendmessage)* A message to a run that continues is steered, not held (closes #308) ([#317](https://github.com/cad0p/pi-subagents-tintinweb/pull/317))
 - *(tools)* Only the main session freezes the shared Agent spec (closes #319) ([#322](https://github.com/cad0p/pi-subagents-tintinweb/pull/322))
+- *(ui)* Drop the (twin) tag from agent rows (closes #324) ([#325](https://github.com/cad0p/pi-subagents-tintinweb/pull/325))
 
 ### 🚜 Refactor
 
