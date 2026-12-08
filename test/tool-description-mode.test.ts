@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AGENT_TOOL_GUIDELINES, LIST_AGENTS_TOOL, SEND_MESSAGE_TOOL } from "../src/agent-tools-text.js";
+import { EXCLUDED_TOOL_NAMES } from "../src/agent-runner.js";
+import { AGENT_TOOL_GUIDELINES, LIST_AGENTS_TOOL, SEND_MESSAGE_TOOL, TASK_STOP_TOOL } from "../src/agent-tools-text.js";
 import subagentsExtension from "../src/index.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 
@@ -205,6 +206,24 @@ describe("toolDescriptionMode", () => {
       expect(message).toBe(SEND_MESSAGE_TOOL.message);
       expect(message).not.toContain("appears as a user message");
     }
+  });
+
+  it("TaskStop carries the shared definition and its task_id contract (#303)", () => {
+    const tools = setup();
+    const tool = tools.get("TaskStop");
+    expect(tool.label).toBe("TaskStop");
+    expect(tool.description).toBe(TASK_STOP_TOOL.description);
+    expect(tool.promptSnippet).toBe(TASK_STOP_TOOL.snippet);
+    expect(Object.keys(tool.parameters.properties)).toEqual(["task_id"]);
+    expect(tool.parameters.properties.task_id.description).toBe(TASK_STOP_TOOL.taskId);
+  });
+
+  it("the root activation registers the four model-facing tools", () => {
+    expect([...setup().keys()].sort()).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+  });
+
+  it("TaskStop is in the child exclusion list, so only a spawn-capable child keeps it", () => {
+    expect(EXCLUDED_TOOL_NAMES).toContain("TaskStop");
   });
 
   it("SendMessage replaces steer_subagent and the Agent tool has no resume parameter", () => {

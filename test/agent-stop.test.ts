@@ -1,0 +1,174 @@
+/**
+ * agent-stop.test.ts — `TaskStop`'s resolution, its refusals and its two results (#303).
+ *
+ * The subtree walk is private, so every branch — child, grandchild, sibling, parent
+ * and a missing chain link — is asserted through `resolveStopTarget`. The tool's
+ * execute body is five lines over these texts, so the two results are pinned byte for
+ * byte here.
+ */
+import { describe, expect, it, vi } from "vitest";
+import { createTaskStopTool, resolveStopTarget } from "../src/agent-stop.js";
+import type { AgentRecord } from "../src/types.js";
+
+function record(overrides: Partial<AgentRecord> & { id: string }): AgentRecord {
+  return {
+    type: "general-purpose",
+    description: "d",
+    status: "running",
+    toolUses: 0,
+    startedAt: Date.now(),
+    turnCount: 0,
+    ...overrides,
+  } as AgentRecord;
+}
+
+const lead = record({ id: "22222222-lead", name: "lead", type: "scout" });
+const leaf = record({ id: "33333333-leaf", name: "leaf", parentAgentId: lead.id });
+const grandchild = record({ id: "12121212-grand", name: "grandchild", status: "queued", parentAgentId: leaf.id });
+const sibling = record({ id: "44444444-sib", name: "sibling" });
+const twinA = record({ id: "abcdef01-a" });
+const twinB = record({ id: "abcdef02-b" });
+const settled = record({ id: "55555555-done", name: "done", status: "completed", completedAt: Date.now() });
+const orphan = record({ id: "66666666-orphan", name: "orphan", parentAgentId: "gone-parent" });
+
+const records = [lead, leaf, grandchild, sibling, twinA, twinB, settled, orphan];
+const noAdopting = () => [];
+
+describe("resolveStopTarget", () => {
+  it("resolves one agent by name, exact id and a four-character prefix", () => {
+    expect(resolveStopTarget("lead", records, "main", noAdopting)).toEqual({ kind: "stop", record: lead });
+    expect(resolveStopTarget(lead.id, records, "main", noAdopting)).toEqual({ kind: "stop", record: lead });
+    expect(resolveStopTarget("2222", records, "main", noAdopting)).toEqual({ kind: "stop", record: lead });
+  });
+
+  it("refuses an empty task_id", () => {
+    expect(resolveStopTarget("  ", records, "main", noAdopting)).toEqual({
+      kind: "refused",
+      reason: 'The "task_id" field is empty; name an agent by name or id.',
+    });
+  });
+
+  it("refuses a wildcard, main and @parent before the resolver", () => {
+    for (const query of ["*", "voice-*"]) {
+      expect(resolveStopTarget(query, records, "main", noAdopting)).toEqual({
+        kind: "refused",
+        reason:
+          "A wildcard does not stop anything: name one agent by name or id, or call TaskStop once per agent. Nothing was stopped.",
+      });
+    }
+    for (const query of ["main", "MAIN", "@parent"]) {
+      expect(resolveStopTarget(query, records, "main", noAdopting)).toEqual({
+        kind: "refused",
+        reason: `"${query}" names no agent you can stop: TaskStop takes one agent in your subtree, by name or id. Nothing was stopped.`,
+      });
+    }
+  });
+
+  it("refuses an ambiguous prefix with the ambiguous-agent text", () => {
+    const resolved = resolveStopTarget("abcdef", records, "main", noAdopting);
+    expect(resolved.kind).toBe("refused");
+    expect(resolved.kind === "refused" && resolved.reason).toContain('Agent id "abcdef" matches 2 agents');
+  });
+
+  it("refuses the caller itself", () => {
+    expect(resolveStopTarget("lead", records, { agentId: lead.id }, noAdopting)).toEqual({
+      kind: "refused",
+      reason: '"lead" is you; TaskStop does not stop the caller. Nothing was stopped.',
+    });
+  });
+
+  it("accepts a direct child and a grandchild, and refuses a sibling naming its owner", () => {
+    const asLead = { agentId: lead.id };
+    expect(resolveStopTarget("leaf", records, asLead, noAdopting)).toEqual({ kind: "stop", record: leaf });
+    expect(resolveStopTarget("grandchild", records, asLead, noAdopting)).toEqual({ kind: "stop", record: grandchild });
+    expect(resolveStopTarget("sibling", records, asLead, noAdopting)).toEqual({
+      kind: "refused",
+      reason:
+        'Agent "sibling (general-purpose)" (id 44444444-sib) is not in your subtree: its owner is main. Nothing was stopped. Stop an agent you spawned, or one of its descendants.',
+    });
+  });
+
+  it("lets main stop every record, including a nested grandchild", () => {
+    for (const target of [lead, leaf, grandchild, sibling, twinA, settled]) {
+      expect(resolveStopTarget(target.id, records, "main", noAdopting)).toEqual({ kind: "stop", record: target });
+    }
+  });
+
+  it("names a gone parent by its raw id when the chain link is missing", () => {
+    expect(resolveStopTarget("orphan", records, { agentId: lead.id }, noAdopting)).toEqual({
+      kind: "refused",
+      reason:
+        'Agent "orphan (general-purpose)" (id 66666666-orphan) is not in your subtree: its owner is gone-parent. Nothing was stopped. Stop an agent you spawned, or one of its descendants.',
+    });
+  });
+
+  it("answers the hand-over text for one id and for a prefix that matches two", () => {
+    const adopting = () => ["77777777-hand", "77777788-hand"];
+    expect(resolveStopTarget("7777", records, "main", adopting)).toEqual({
+      kind: "refused",
+      reason:
+        'Agent id "7777" is handing over after a reload and has no record to stop yet: try again in a moment. Nothing was stopped.',
+    });
+  });
+
+  it("lists the caller's running and queued subtree on a miss, and never a settled record or the caller", () => {
+    const miss = resolveStopTarget("nope", records, { agentId: lead.id }, noAdopting);
+    expect(miss.kind === "refused" && miss.reason).toBe(
+      'No agent "nope" exists in this process: it was evicted, or the process that owned it exited. Nothing was stopped. Agents you can stop: leaf, grandchild.',
+    );
+    const empty = resolveStopTarget("nope", records, { agentId: grandchild.id }, noAdopting);
+    expect(empty.kind === "refused" && empty.reason).toContain("Nothing in your subtree is running or queued.");
+    const settledIsNotListed = resolveStopTarget("nope", records, "main", noAdopting);
+    expect(settledIsNotListed.kind === "refused" && settledIsNotListed.reason).not.toContain("done");
+  });
+});
+
+function toolWith(overrides: { stop?: (id: string) => boolean; caller?: () => "main" | { agentId: string } }) {
+  return createTaskStopTool({
+    records: () => records,
+    caller: overrides.caller ?? (() => "main"),
+    adopting: noAdopting,
+    stop: overrides.stop ?? (() => true),
+  });
+}
+
+describe("TaskStop tool", () => {
+  it("stops the resolved id and reports the stop as accepted, naming the owner", async () => {
+    const stop = vi.fn(() => true);
+    const tool = toolWith({ stop, caller: () => ({ agentId: lead.id }) });
+    const result = await tool.execute("tc", { task_id: "leaf" }, undefined, undefined, undefined as never);
+
+    expect(stop).toHaveBeenCalledWith(leaf.id);
+    expect(result.content[0]).toEqual({
+      type: "text",
+      text: 'Stopped "leaf (general-purpose)" (id 33333333-leaf): the stop was accepted; it unwinds now and its owner, lead, is notified.',
+    });
+    expect(result.isError).toBeFalsy();
+  });
+
+  it("answers the not-running line when abort did not take the stop, as a FAILED result", async () => {
+    const tool = toolWith({ stop: () => false });
+    const result = await tool.execute("tc", { task_id: "done" }, undefined, undefined, undefined as never);
+
+    expect(result.content[0]).toEqual({
+      type: "text",
+      text: 'Agent "done (general-purpose)" (id 55555555-done) is not running (status: completed). Nothing was stopped.',
+    });
+    expect(result.isError).toBe(true);
+  });
+
+  it("returns a refusal as a FAILED result, so codemode cannot read it as success", async () => {
+    const tool = toolWith({});
+    const result = await tool.execute("tc", { task_id: "*" }, undefined, undefined, undefined as never);
+
+    expect((result.content[0] as { text: string }).text).toContain("A wildcard does not stop anything");
+    expect(result.isError).toBe(true);
+  });
+
+  it("carries the shared definition", () => {
+    const tool = toolWith({});
+    expect(tool.name).toBe("TaskStop");
+    expect(tool.label).toBe("TaskStop");
+    expect(tool.parameters).toBeDefined();
+  });
+});
