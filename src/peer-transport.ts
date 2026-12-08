@@ -144,20 +144,33 @@ function notListeningReason(): string {
   return "no endpoint is bound";
 }
 
-/** Connect and close at once: a probe is answered or it is not. */
-function probeSocket(socketPath: string, timeoutMs = PEER_PROBE_TIMEOUT_MS): Promise<boolean> {
+/**
+ * What one probe learned: the endpoint answered, it is certainly gone, or the
+ * probe itself failed and nothing may be concluded. Only a refused connect or a
+ * missing path means the peer exited — ECONNREFUSED and ENOENT are the two
+ * answers a dead endpoint gives. A timeout or any other errno (running out of
+ * descriptors, a permission check, a transient kernel failure) is the probing
+ * process's problem, so such an endpoint is not listed as reachable and its
+ * files are never swept.
+ */
+type ProbeResult = "alive" | "dead" | "unknown";
+
+/** Connect and close at once: an endpoint answers, or it says why it cannot. */
+function probeSocket(socketPath: string, timeoutMs = PEER_PROBE_TIMEOUT_MS): Promise<ProbeResult> {
   return new Promise((resolve) => {
     const socket = connect(socketPath);
     let settled = false;
-    const finish = (answer: boolean) => {
+    const finish = (answer: ProbeResult) => {
       if (settled) return;
       settled = true;
       socket.destroy();
       resolve(answer);
     };
-    socket.setTimeout(timeoutMs, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
+    socket.setTimeout(timeoutMs, () => finish("unknown"));
+    socket.once("connect", () => finish("alive"));
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      finish(error.code === "ECONNREFUSED" || error.code === "ENOENT" ? "dead" : "unknown");
+    });
   });
 }
 
@@ -219,26 +232,31 @@ function insideDirectory(dir: string, candidate: string): boolean {
   return dirname(resolvePath(candidate)) === resolvePath(dir);
 }
 
-/** One entry's row, or undefined when its socket did not answer. */
-async function rowFor(dir: string, entry: SnapshotEntry): Promise<PeerRef | undefined> {
+/** One entry's row and what its probe said: a row exists only when the endpoint answered. */
+async function rowFor(dir: string, entry: SnapshotEntry): Promise<{ row?: PeerRef; probe: ProbeResult }> {
   if (entry.metadata === undefined) {
     // The metadata never parsed, so the file-name prefix is all that is known: a handle, not an id.
     const prefix = entry.stem.split("-")[0];
     const socketPath = join(dir, entry.stem + ".sock");
-    if (!(await probeSocket(socketPath))) return undefined;
-    return { sessionId: prefix, short: prefix, socket: socketPath, metadataUnreadable: true };
+    const probe = await probeSocket(socketPath);
+    if (probe !== "alive") return { probe };
+    return { probe, row: { sessionId: prefix, short: prefix, socket: socketPath, metadataUnreadable: true } };
   }
   const metadata = entry.metadata;
-  if (!(await probeSocket(metadata.socket))) return undefined;
+  const probe = await probeSocket(metadata.socket);
+  if (probe !== "alive") return { probe };
   const name = metadata.name !== undefined && metadata.name.toLowerCase() !== MAIN_SENDER ? metadata.name : undefined;
   return {
-    sessionId: metadata.sessionId,
-    short: metadata.sessionId.slice(0, 8),
-    ...(name === undefined ? {} : { name }),
-    cwd: metadata.cwd,
-    pid: metadata.pid,
-    startedAt: metadata.startedAt,
-    socket: metadata.socket,
+    probe,
+    row: {
+      sessionId: metadata.sessionId,
+      short: metadata.sessionId.slice(0, 8),
+      ...(name === undefined ? {} : { name }),
+      cwd: metadata.cwd,
+      pid: metadata.pid,
+      startedAt: metadata.startedAt,
+      socket: metadata.socket,
+    },
   };
 }
 
@@ -334,13 +352,14 @@ async function readSnapshot(): Promise<PeerRef[]> {
   if ("error" in resolved) return [];
   const dir = resolved.dir;
   const entries = readEntries(dir);
-  const resolvedEntries = await Promise.all(entries.map(async (entry) => ({ entry, row: await rowFor(dir, entry) })));
+  const resolvedEntries = await Promise.all(entries.map(async (entry) => ({ entry, ...(await rowFor(dir, entry)) })));
   const rows = resolvedEntries.flatMap((result) => (result.row === undefined ? [] : [result.row]));
-  const dead = resolvedEntries.filter((result) => result.row === undefined).map((result) => result.entry);
+  // Only a probe that named the peer gone puts its files up for removal; "unknown" leaves them alone.
+  const dead = resolvedEntries.filter((result) => result.probe === "dead").map((result) => result.entry);
   const stems = new Set(entries.map((entry) => entry.stem));
   const orphans: { path: string; mtimeMs: number }[] = [];
   for (const orphan of orphanSockets(dir, stems)) {
-    if (!(await probeSocket(orphan.path))) orphans.push(orphan);
+    if ((await probeSocket(orphan.path)) === "dead") orphans.push(orphan);
   }
   sweep(dir, dead, orphans);
   return dedupeRows(rows);
@@ -552,7 +571,9 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     // listen answers EADDRINUSE over any existing path, listener or not: a crash plus PID reuse, or a reload whose
     // unlink lost a race, would otherwise leave this session with no endpoint for good. Probe it exactly as
     // discovery probes a peer, and take it over when nothing answers.
-    if (await probeSocket(socketPath)) {
+    // Only an answering endpoint owns this path; a probe that could not tell is ours to take over, because the
+    // name is this session's own.
+    if ((await probeSocket(socketPath)) === "alive") {
       fail("another endpoint answers on " + socketPath);
       return;
     }

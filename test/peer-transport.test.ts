@@ -8,7 +8,7 @@
  * two-pi-process case is the manual proof's, because the suite's sessions are
  * built in-process and need no provider.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -259,6 +259,21 @@ describe("discovery and the sweep", () => {
     expect(existsSync(escaping.metadataPath)).toBe(false);
     expect(existsSync(outside)).toBe(true);
     rmSync(outside, { force: true });
+  });
+
+  it.skipIf(process.getuid?.() === 0)("keeps a live peer's files when the probe fails for any reason but a refusal", async () => {
+    const { listener: started } = start({ name: "auditor" });
+    const ref = await bound(started);
+    const metadataPath = join(dir, SESSION_ID.slice(0, 8) + "-" + process.pid + ".json");
+    const old = Date.now() / 1000 - 60;
+    utimesSync(metadataPath, old, old);
+    // connect answers EACCES on a socket this user cannot write to: not the peer's absence, only the prober's problem.
+    chmodSync(ref.socket as string, 0o000);
+    expect(await listPeers({ refresh: true })).toEqual([]);
+    expect(existsSync(metadataPath)).toBe(true);
+    expect(existsSync(ref.socket as string)).toBe(true);
+    chmodSync(ref.socket as string, 0o600);
+    expect((await listPeers({ refresh: true })).map((row) => row.name)).toEqual(["auditor"]);
   });
 
   it("sweeps an orphan socket that has no metadata beside it", async () => {
