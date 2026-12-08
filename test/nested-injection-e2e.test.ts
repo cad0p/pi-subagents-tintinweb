@@ -196,13 +196,23 @@ describe("nested tool injection into a real child session", () => {
     expect(spawns[0]).toMatchObject({ type: "scout", options: { depth: 2, parentAgentId: "parent-1", maxSubagentDepth: 2 } });
   });
 
-  it("injects no Agent tool at all once the branch is at its cap", async () => {
-    const { session } = await childSession({ extensions: [FIXTURE] }, { depth: 2, maxSubagentDepth: 2 });
+  it("at the cap, declares the messaging pair and no spawn tool", async () => {
+    const { session } = await childSession(
+      { extensions: [FIXTURE], allowedSubagents: "all" },
+      { depth: 2, maxSubagentDepth: 2 },
+    );
 
     // Nothing to bypass: the extension's own registration is root-only, and the
-    // fixture's copy is stripped by the subagent allowlist.
+    // fixture's copy is stripped by the subagent allowlist. The messaging pair is
+    // declared at every depth (#304).
     expect(definitionsNamed(session, "Agent")).toHaveLength(0);
     expect(session.getActiveToolNames()).not.toContain("Agent");
+    expect(session.getActiveToolNames()).not.toContain("TaskStop");
+    const declared = session.getActiveToolNames();
+    for (const name of ["ListAgents", "SendMessage"]) {
+      expect(definitionsNamed(session, name)).toHaveLength(1);
+      expect(declared).toContain(name);
+    }
   });
 
   it("a per-agent max_subagent_depth only tightens the inherited cap", async () => {
@@ -216,13 +226,20 @@ describe("nested tool injection into a real child session", () => {
     expect(definitionsNamed(raised.session, "Agent")).toHaveLength(0);
   });
 
-  it("injects nothing when the agent did not opt in", async () => {
+  it("declares the messaging pair, and no spawn tool, when the agent did not opt in", async () => {
     const { session } = await childSession(
       { extensions: [FIXTURE], allowedSubagents: undefined },
       { depth: 1, maxSubagentDepth: 2 },
     );
 
     expect(definitionsNamed(session, "Agent")).toHaveLength(0);
-    expect(session.getActiveToolNames()).not.toContain("get_subagent_result");
+    expect(definitionsNamed(session, "TaskStop")).toHaveLength(0);
+    const declared = session.getActiveToolNames();
+    expect(declared).not.toContain("Agent");
+    expect(declared).not.toContain("TaskStop");
+    for (const name of ["ListAgents", "SendMessage"]) {
+      expect(definitionsNamed(session, name)).toHaveLength(1);
+      expect(declared).toContain(name);
+    }
   });
 });

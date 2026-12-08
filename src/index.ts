@@ -16,7 +16,6 @@ import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@
 import type { Model } from "@earendil-works/pi-ai";
 import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
-import { Type } from "@sinclair/typebox";
 import { type BroadcastResult, broadcastText, resolveTarget, wildcardNoMatchText } from "./agent-access.js";
 import { shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
@@ -25,8 +24,10 @@ import { createListAgentsTool } from "./agent-roster.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
 import { createTaskStopTool } from "./agent-stop.js";
 import {
-  AGENT_NAME_PARAM,
+  AGENT_PROMPT_SNIPPET,
   AGENT_TOOL_GUIDELINES,
+  type AgentToolSpec,
+  agentToolParameters,
   buildAgentToolDescription,
   buildCompactTypeListText,
   buildTypeListText,
@@ -36,11 +37,11 @@ import {
   SEND_MESSAGE_TOOL,
   SUBAGENT_TOOL_NAMES,
   scheduleGuidelineText,
+  setAgentToolSpec,
   setToolDescriptionMode,
 } from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
-import { saveCheckpoint } from "./checkpoint.js";
 import { inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
 import { type RpcHandle, registerRpcHandlers, type SpawnOutcome } from "./cross-extension-rpc.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from "./custom-agents.js";
@@ -49,7 +50,7 @@ import { deliveryText } from "./delivery-text.js";
 import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-keys.js";
 import { publishImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
-import { isolatedParamError, isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
+import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, ownEntries, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
@@ -1153,8 +1154,8 @@ export default function (pi: ExtensionAPI) {
     waitForAll: () => manager.waitForAll(),
     hasRunning: () => manager.hasRunning(),
     spawn: spawnTopLevel,
-    // `listAgents` stays unfiltered on purpose: the subagent-facing `checkpoint`
-    // tool resolves its own nested record through it by session id.
+    // `listAgents` stays unfiltered on purpose: the roster lists every agent in the
+    // process, parents included, so an owner can be named.
     getRecord: (id: string) => {
       const record = manager.getRecord(id);
       return record?.parentAgentId ? undefined : record;
@@ -1917,25 +1918,6 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Agent tool ----
 
-  // Schedule param + its guideline are gated on `schedulingEnabled` (read once
-  // at registration; flipping the setting later requires next pi session for
-  // the schema to update). Defining the shape once and spreading it via Partial
-  // preserves Type.Object's inference when present and produces a
-  // `schedule`-free schema when absent — zero LLM-context cost in disabled mode.
-  const scheduleParamShape = {
-    schedule: Type.Optional(
-      Type.String({
-        description:
-          'Opt-in only — fire later instead of now. Omit to run immediately (the default, almost always correct). ' +
-          'Formats: 6-field cron ("0 0 9 * * 1" = 9am Mon), interval ("5m"/"1h"), one-shot ("+10m" or ISO). ' +
-          'Interval delays are capped by the JS timer ceiling (~24.8 days); one-shot dates further out stay scheduled and arm at a later session start once closer. ' +
-          'Incompatible with inherit_context. Returns job ID.',
-      }),
-    ),
-  };
-  const scheduleParam: Partial<typeof scheduleParamShape> =
-    isSchedulingEnabled() ? scheduleParamShape : {};
-
   // `toolDescriptionMode: "custom"`: the user's own description, rendered by the
   // shared builder with this session's live parts. Project file wins over global;
   // missing or empty falls back to "full" (a stale fallback beats a blank tool
@@ -1973,37 +1955,23 @@ export default function (pi: ExtensionAPI) {
     customTemplate: loadCustomToolDescription(),
   });
 
-  registerParentTool(defineTool({
+  // The one definition both surfaces use: built here, with this session's mode,
+  // type list and the two project gates, then frozen for every child to spread.
+  const agentToolSpec: AgentToolSpec = {
     name: SUBAGENT_TOOL_NAMES.AGENT,
     label: "Agent",
     description: agentToolDescription,
-    promptSnippet: "Launch autonomous sub-agents for complex multi-step tasks",
+    promptSnippet: AGENT_PROMPT_SNIPPET,
     promptGuidelines: AGENT_TOOL_GUIDELINES,
-    parameters: Type.Object({
-      prompt: Type.String({
-        description: "The task for the agent to perform.",
-      }),
-      description: Type.String({
-        description: "A short (3-5 word) description of the task (shown in UI).",
-      }),
-      name: AGENT_NAME_PARAM,
-      subagent_type: Type.String({
-        description: `The type of specialized agent to use. Available types: ${getAvailableTypes().join(", ")}. Custom agents from .pi/agents/*.md (project) or ${getAgentDir()}/agents/*.md (global) are also available.`,
-      }),
-      max_turns: Type.Optional(
-        Type.Number({
-          description: "Maximum number of agentic turns before stopping. Omit for unlimited (default).",
-          minimum: 1,
-        }),
-      ),
-      inherit_context: Type.Optional(
-        Type.Boolean({
-          description: "If true, fork parent conversation into the agent. Default: false (fresh context).",
-        }),
-      ),
-      ...isolationParam(isWorktreeIsolationEnabled()),
-      ...scheduleParam,
+    parameters: agentToolParameters({
+      isolation: isWorktreeIsolationEnabled(),
+      schedule: isSchedulingEnabled(),
     }),
+  };
+  setAgentToolSpec(agentToolSpec);
+
+  registerParentTool(defineTool({
+    ...agentToolSpec,
 
     // ---- Custom rendering: Claude Code style ----
 
@@ -2340,19 +2308,6 @@ export default function (pi: ExtensionAPI) {
   // after a spawn, before a settle, and after an eviction alike.
   registerParentTool(createListAgentsTool(() => manager.listAgents()));
 
-  // ---- TaskStop tool ----
-
-  // The same factory a subagent's twin registers: the definition is identical by construction, and only the caller
-  // differs. Records are read per call, so a stop sees the roster at the moment the model asks.
-  registerParentTool(
-    createTaskStopTool({
-      records: () => manager.listAgents(),
-      caller: () => "main",
-      adopting: (query) => manager.adoptingIdsFor(query),
-      stop: (id) => manager.abort(id),
-    }),
-  );
-
   // ---- SendMessage tool ----
 
   type SendOutcome = Exclude<DeliverOutcome, false> | "not-found" | "failed";
@@ -2369,10 +2324,7 @@ export default function (pi: ExtensionAPI) {
     label: "SendMessage",
     description: SEND_MESSAGE_TOOL.description,
     promptSnippet: SEND_MESSAGE_TOOL.snippet,
-    parameters: Type.Object({
-      to: Type.String({ description: SEND_MESSAGE_TOOL.to }),
-      message: Type.String({ description: SEND_MESSAGE_TOOL.message }),
-    }),
+    parameters: SEND_MESSAGE_TOOL.parameters,
 
     renderCall(args, theme, context) {
       const a = (args ?? {}) as { to?: unknown; message?: unknown };
@@ -2497,40 +2449,19 @@ export default function (pi: ExtensionAPI) {
     },
   }));
 
-  // ---- checkpoint tool (subagent-facing) ----
+  // ---- TaskStop tool ----
 
-  // Register only in child (subagent-session) activations: the first
-  // in-process activation is the root (main) session, where the main agent
-  // must not see this tool.
-  if (!isRoot) {
-    pi.registerTool(defineTool({
-      name: "checkpoint",
-      label: "Checkpoint",
-      description:
-        "Save a progress checkpoint for the parent. Call at milestones — when you " +
-        "finish a phase, hit a dead end, or change approach. Include what you just " +
-        "did and what you're doing next.",
-      promptSnippet: "Save a progress checkpoint for the parent",
-      parameters: Type.Object({
-        summary: Type.String({
-          description: "1-2 sentences: what you just did, what you're doing next",
-        }),
-      }),
-      execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
-        const sessionId = ctx.sessionManager.getSessionId();
-        // Records live in the root manager (spawns happen there) — reach it via
-        // the registry; a child activation's local `manager` is empty.
-        const handle = (globalThis as Record<symbol, { listAgents?: () => AgentRecord[] } | undefined>)[MANAGER_KEY];
-        const record = handle?.listAgents?.().find((r) => r.sessionId === sessionId);
-        if (!record) {
-          // Nothing was saved, so this is a refused call, not a saved one: pi paints the row and writes the
-          // transcript's `isError` from the returned result (#231).
-          return refusal("Checkpoint failed: agent record not found.");
-        }
-        return textResult(saveCheckpoint(record, params.summary));
-      },
-    }));
-  }
+  // The same factory a subagent's twin registers: the definition is identical by construction, and only the caller
+  // differs. Declared after SendMessage so the four orchestration tools keep the same relative order on both
+  // surfaces.
+  registerParentTool(
+    createTaskStopTool({
+      records: () => manager.listAgents(),
+      caller: () => "main",
+      adopting: (query) => manager.adoptingIdsFor(query),
+      stop: (id) => manager.abort(id),
+    }),
+  );
 
   // ---- /agents interactive menu ----
 
@@ -2979,7 +2910,7 @@ prompt_mode: <"replace" (body IS the full system prompt) or "append" (body is ap
 extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
 disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
-inherit_context: <true to fork parent conversation into agent so it sees chat history. Default: false>
+inherit_context: <true to fork the parent conversation into the agent so it sees the chat history. Default: false. Only for a child that would get the parent's tools and prompt: it is refused for a child at the depth cap, an agent with its own tools: or prompt, and a worktree or different cwd.>
 output_transcript: <false to write no transcript file or path for this agent. Independent of persist_session. Default: true>
 memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
@@ -3001,7 +2932,7 @@ Guidelines for choosing settings:
 - For code modification tasks: include edit, write
 - Use prompt_mode: append if the agent should keep the default system prompt and add specialization on top
 - Use prompt_mode: replace for fully custom agents with their own personality/instructions
-- Set inherit_context: true if the agent needs to know what was discussed in the parent conversation
+- Set inherit_context: true only if the agent needs what was discussed in the parent conversation and would keep the parent's tools and prompt; a restricted tools: list or its own prompt makes the call refused
 - To keep an agent hermetic (no MCP/extension tools, no skills), set extensions: false and skills: false, and omit allowed_subagents
 - Set output_transcript: false to skip writing this agent's transcript; it doesn't keep the run off disk — every run writes a pi session file while it runs (kept after it settles only with persist_session: true), and isolation: worktree commits and memory still write
 - Only include frontmatter fields that differ from defaults — omit fields where the default is fine

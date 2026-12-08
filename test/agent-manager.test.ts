@@ -250,6 +250,60 @@ describe("AgentManager — completion callbacks", () => {
   });
 });
 
+describe("AgentManager — inherit_context gate (#304)", () => {
+  let manager: AgentManager;
+  afterEach(() => {
+    manager?.dispose();
+  });
+
+  it("throws the refusal before any record exists, and leaves the roster unchanged", () => {
+    manager = new AgentManager();
+    const before = manager.listAgents().length;
+
+    expect(() =>
+      manager.spawn(mockPi, mockCtx, "Explore", "go", {
+        description: "restricted tools",
+        inheritContext: true,
+        agentConfig: {
+          name: "Explore",
+          description: "read-only",
+          builtinToolNames: ["read"],
+          extensions: true,
+          skills: true,
+          systemPrompt: "",
+          promptMode: "append",
+        } as never,
+        depth: 1,
+        maxSubagentDepth: 2,
+      }),
+    ).toThrow(/^Cannot use inherit_context: agent "Explore" declares its own tool set \(tools:\)/);
+    // No id, no name reservation, no queue entry: the roster is exactly as it was.
+    expect(manager.listAgents()).toHaveLength(before);
+  });
+
+  it("admits a child that would keep the parent's tools and prompt", () => {
+    manager = new AgentManager();
+    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", {
+      description: "unrestricted",
+      inheritContext: true,
+      agentConfig: {
+        name: "general-purpose",
+        description: "general",
+        extensions: true,
+        skills: true,
+        systemPrompt: "",
+        promptMode: "append",
+      } as never,
+      depth: 1,
+      maxSubagentDepth: 2,
+    });
+    expect(id).toBeTruthy();
+    expect(manager.listAgents().map((record) => record.id)).toContain(id);
+  });
+});
+
 describe("AgentManager — record.sessionId set at session creation", () => {
   let manager: AgentManager;
   afterEach(() => {
@@ -272,8 +326,8 @@ describe("AgentManager — record.sessionId set at session creation", () => {
     const record = manager.getRecord(id)!;
     await record.promise;
 
-    // session.sessionId is surfaced onto the record at onSessionCreated, so the
-    // checkpoint tool can find this record via ctx.sessionManager.getSessionId().
+    // session.sessionId is surfaced onto the record at onSessionCreated, so a roster
+    // read and a transcript lookup agree on which session a record owns.
     expect(record.sessionId).toBe("child-session-id");
   });
 
@@ -301,8 +355,7 @@ describe("AgentManager — record.sessionId set at session creation", () => {
     // through manager.spawn. Normalizing here — rather than trusting callers —
     // makes the field's 'effective, normalized max turns' contract hold
     // universally. A `max_turns: 0` (unlimited) caller value maps to
-    // `undefined` instead of leaking through as `turn N/0` in the running
-    // header and checkpoint confirmation.
+    // `undefined` instead of leaking through as `turn N/0` in the running header.
     manager = new AgentManager();
     vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
 
@@ -322,8 +375,8 @@ describe("AgentManager — record.sessionId set at session creation", () => {
     // agent-config or settings default is set. The construction site must
     // resolve the full chain (caller → agent-config → settings default) so
     // `effectiveMaxTurns` matches the value `runAgent` actually enforces —
-    // otherwise the running header and checkpoint render `turn N` (unlimited
-    // style) for a run that is actually bounded.
+    // otherwise the running header renders `turn N` (unlimited style) for a run
+    // that is actually bounded.
     setDefaultMaxTurns(10);
     manager = new AgentManager();
     vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));

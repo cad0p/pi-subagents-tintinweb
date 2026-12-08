@@ -1,7 +1,7 @@
 /**
  * subagents-harness.ts — shared test helpers for the subagents suites:
- * checkpoint-tool, get-subagent-result, checkpoint-e2e, background-lifecycle,
- * turn-gated-notification, status-note-wiring, and instruction-rendering.
+ * background-lifecycle, turn-gated-notification, status-note-wiring, and
+ * instruction-rendering.
  *
  * `makePi` builds the mock `ExtensionAPI` each suite registers the extension
  * against and captures what registration produced: `tools` (registerTool),
@@ -64,9 +64,9 @@ export function makePi() {
  *  activation runs first and claims the manager registry (its manager owns
  *  the agent records and the parent-facing tools), then a subagent session's
  *  activation runs with the registry already claimed — the child branch that
- *  registers the subagent-facing `checkpoint` tool. `checkpoint` resolves its
- *  record against the root manager via the global registry, exactly as in
- *  production — a single-activation harness would mask a regression there. */
+ *  registers no tool of its own and reaches the root's records through the
+ *  global registry, exactly as in production. A single-activation harness
+ *  would mask a regression there. */
 export function makeRootAndChild() {
   const root = makePi();
   subagentsExtension(root.pi);
@@ -91,9 +91,9 @@ export function agentIdOf(spawn: any): string {
   return id;
 }
 
-/** Build the `ExtensionContext` a child subagent passes to the `checkpoint`
- *  tool — only `sessionManager.getSessionId()` is read, and the suites pin
- *  the child's session ID on the record directly. */
+/** Build the `ExtensionContext` a child subagent passes to a tool that reads
+ *  its own session — only `sessionManager.getSessionId()` is read, and the
+ *  suites pin the child's session ID on the record directly. */
 export function childCtx(sessionId: string) {
   return {
     sessionManager: { getSessionId: vi.fn(() => sessionId) },

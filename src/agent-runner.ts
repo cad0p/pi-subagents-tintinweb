@@ -35,7 +35,7 @@ import { detectEnv } from "./env.js";
 import { routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
-import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
+import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import { buildAgentPrompt, type PromptExtras, retargetToolsSection } from "./prompts.js";
 import { writeRoleEntry } from "./session-role.js";
@@ -1429,46 +1429,47 @@ export async function resolveChildSettings(
   // Still pass noSkills: true since we don't need the skill loader to load them again.
   const noSkills = skills === false || Array.isArray(skills);
 
-  // Nested delegation tools (opt-in, ownership-scoped). Empty unless the agent
-  // set `allowed_subagents`, the manager handed down a nestedRuntime, and this
-  // agent sits below the branch cap. Their names collide with EXCLUDED_TOOL_NAMES
-  // by design, so the scoping below re-admits them explicitly.
+  // Nested delegation tools. The messaging pair is unconditional for a
+  // manager-spawned child; the spawn pair needs the agent's `allowed_subagents`
+  // and depth left on the branch. Their names collide with EXCLUDED_TOOL_NAMES by
+  // design, so the scoping below re-admits them explicitly.
   const inheritedMaxDepth = options.nestedRuntime?.maxSubagentDepth ?? getMaxSubagentDepth();
   // A per-agent cap may only tighten the inherited one — an agent can never
   // grant itself more nesting room than the project allows.
   const effectiveMaxDepth = agentConfig?.maxSubagentDepth === undefined
     ? inheritedMaxDepth
     : Math.min(inheritedMaxDepth, agentConfig.maxSubagentDepth);
-  // At (or past) the cap this agent can never spawn, so it can never own a child
-  // to fetch from or steer either — inject nothing rather than five tools whose
-  // every call is an error. This is also what makes maxSubagentDepth 0/1 mean
-  // "nesting off" instead of "nesting always fails".
-  const nestedRuntime = options.nestedRuntime && options.nestedRuntime.depth < effectiveMaxDepth
-    ? options.nestedRuntime
-    : undefined;
-  const nestedTools = agentConfig?.allowedSubagents && nestedRuntime
-    ? createNestedSubagentTools({
+  // At (or past) the cap this agent can never spawn, so it gets no `Agent` and no
+  // `TaskStop` — that is what makes maxSubagentDepth 0/1 mean "nesting off"
+  // instead of "nesting always fails" — but it keeps the messaging pair: a leaf
+  // still reports to its parent and still sees the roster.
+  const runtime = options.nestedRuntime;
+  const spawner = agentConfig?.allowedSubagents;
+  const spawnable = spawner !== undefined && runtime !== undefined && runtime.depth < effectiveMaxDepth;
+  const nestedContext: NestedToolContext | undefined = runtime === undefined
+    ? undefined
+    : {
         // Getters: a child reloaded by the new code keeps these closures, so the live root is read per call.
         // A spawn stays with the manager that owns this parent — a parent a draining activation still holds keeps
         // its spawns in that pool, so its children go with it — while the roster, addressing and every delivery
         // reach the live root, which lists the draining pools and forwards to them: a draining parent still sees
         // and reaches the agents a reload created.
         get manager() {
-          return routedManagerFor({ manager: nestedRuntime.manager, pi: options.pi }, nestedRuntime.parentAgentId);
+          return routedManagerFor({ manager: runtime.manager, pi: options.pi }, runtime.parentAgentId);
         },
         get root() {
-          return routedRoot({ manager: nestedRuntime.manager, pi: options.pi }).manager;
+          return routedRoot({ manager: runtime.manager, pi: options.pi }).manager;
         },
         get pi() {
-          return routedRoot({ manager: nestedRuntime.manager, pi: options.pi }).pi;
+          return routedRoot({ manager: runtime.manager, pi: options.pi }).pi;
         },
-        parentAgentId: nestedRuntime.parentAgentId,
-        depth: nestedRuntime.depth,
+        parentAgentId: runtime.parentAgentId,
+        depth: runtime.depth,
         maxSubagentDepth: effectiveMaxDepth,
-        allowedSubagents: agentConfig.allowedSubagents,
+        ...(spawnable && spawner !== undefined ? { allowedSubagents: spawner } : {}),
         configCwd,
-      })
-    : [];
+      };
+  const nestedTools = nestedContext === undefined ? [] : createNestedSubagentTools(nestedContext);
   // pi's settings, merged exactly as the child session's own manager merges
   // them — but deliberately a throwaway reader. It is not stored in the frozen
   // ChildSessionSettings, which freeze the scope and the tools, not the selection: a resume

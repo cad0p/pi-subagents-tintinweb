@@ -1,11 +1,14 @@
 /**
- * nested-tools.ts — the child-safe delegation tools a subagent gets when it
- * opts into nesting (`allowed_subagents`) and the branch still has depth left.
+ * nested-tools.ts — the child-safe delegation tools every manager-spawned
+ * subagent gets: `ListAgents` and `SendMessage` always, `Agent` and `TaskStop`
+ * only when the agent opts into nesting (`allowed_subagents`) and the branch
+ * still has depth left.
  *
  * These are injected as the child session's `customTools`, so the main session's
- * tool spec cost stays zero: an agent that never opts in never pays for them,
- * and an agent at the depth cap gets nothing at all (which is what makes
- * `maxSubagentDepth` 0/1 mean "nesting off" rather than "nesting always fails").
+ * tool spec cost stays zero. The split is structural, not a refusal: a leaf, or
+ * an agent that never opted in, is given the messaging pair and no spawn tool
+ * (which is what makes `maxSubagentDepth` 0/1 mean "nesting off" rather than
+ * "nesting always fails").
  *
  * The spawn tool resolves agent types from a registry built for the branch's own
  * config root instead of the process-global one. Addressing is the process-wide
@@ -20,30 +23,18 @@
  */
 
 import type { Model } from "@earendil-works/pi-ai";
-import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
+import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { broadcastText, resolveTarget, wildcardNoMatchText } from "./agent-access.js";
 import { type AgentResolution, shortAgentId } from "./agent-id.js";
 import type { DeliverOptions } from "./agent-manager.js";
 import { agentRef, assertAgentName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
 import { createTaskStopTool } from "./agent-stop.js";
-import {
-  AGENT_NAME_PARAM,
-  AGENT_TOOL_GUIDELINES,
-  buildAgentToolDescription,
-  buildCompactTypeListText,
-  buildTypeListText,
-  getToolDescriptionMode,
-  isolationCompactGuidelineText,
-  isolationGuidelineText,
-  SEND_MESSAGE_TOOL,
-} from "./agent-tools-text.js";
+import { getOrBuildAgentToolSpec, SEND_MESSAGE_TOOL } from "./agent-tools-text.js";
 import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn, isValidTypeIn, resolveTypeIn } from "./agent-types.js";
-import { saveCheckpoint } from "./checkpoint.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents } from "./custom-agents.js";
 import { deliveryText } from "./delivery-text.js";
-import { isolatedParamError, isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
+import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { resolveSpawnModel } from "./model-resolver.js";
 import { modelScopeWarning } from "./model-scope.js";
 import { createOutputFilePath, getOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
@@ -123,8 +114,9 @@ export interface NestedToolContext {
   /** This agent's own depth; children spawn at depth + 1. */
   depth: number;
   maxSubagentDepth: number;
-  /** "all" = any enabled agent; string[] = only those types. Never empty. */
-  allowedSubagents: "all" | string[];
+  /** "all" = any enabled agent; string[] = only those types. Never empty. Absent = no spawn half; the
+   *  messaging pair is unconditional. */
+  allowedSubagents?: "all" | string[];
   /** Root used for agent/config discovery; may differ from the agent's working directory. */
   configCwd: string;
 }
@@ -153,53 +145,27 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
   const allowedTypesIn = (registry: Map<string, AgentConfig>): Set<string> | undefined =>
     context.allowedSubagents === "all"
       ? undefined
-      : new Set(context.allowedSubagents.map(name => resolveTypeIn(registry, name) ?? name));
+      : new Set((context.allowedSubagents ?? []).map(name => resolveTypeIn(registry, name) ?? name));
   const availableIn = (registry: Map<string, AgentConfig>): string[] => {
     const allowed = allowedTypesIn(registry);
     return getAvailableTypesIn(registry).filter(name => allowed === undefined || allowed.has(name));
   };
 
-  // The definition both surfaces share, with this branch's type list: the only
-  // argument that differs from the main session's Agent tool is which agents it
-  // may launch. Read at tool-build time, as a tool spec is registered once.
-  const buildRegistry = loadRegistry();
-  const buildTypes = availableIn(buildRegistry);
-  const configOf = (name: string) => getAgentConfigIn(buildRegistry, name);
-
   const agentTool = defineTool({
-    name: "Agent",
-    label: "Agent",
-    description: buildAgentToolDescription({
-      mode: getToolDescriptionMode(),
-      typeList: buildTypeListText(buildTypes, configOf),
-      compactTypeList: buildCompactTypeListText(buildTypes, configOf),
-      agentDir: getAgentDir(),
-      isolationGuideline: isolationGuidelineText(isWorktreeIsolationEnabled()),
-      isolationCompactGuideline: isolationCompactGuidelineText(isWorktreeIsolationEnabled()),
-      // A nested spawn has no schedule parameter: scheduling is a main-session power.
-      scheduleGuideline: "",
-    }),
-    promptSnippet: "Launch a nested subagent for bounded delegated work",
-    promptGuidelines: AGENT_TOOL_GUIDELINES,
-    parameters: Type.Object({
-      prompt: Type.String({ description: "Self-contained task for the nested agent." }),
-      description: Type.String({ description: "Short 3-5 word task description." }),
-      subagent_type: Type.String({
-        description: `Allowed nested agent type. Available: ${buildTypes.join(", ") || "none"}.`,
-      }),
-      name: AGENT_NAME_PARAM,
-      max_turns: Type.Optional(
-        Type.Number({ description: "Maximum number of agentic turns before stopping. Omit for the agent's own limit.", minimum: 1 }),
-      ),
-      inherit_context: Type.Optional(
-        Type.Boolean({ description: "If true, fork this agent's conversation into the nested agent." }),
-      ),
-      // Same shape as the top-level tool: the parameter disappears entirely when
-      // worktree isolation is switched off, so a model filling every optional
-      // field cannot select a mode the project refuses.
-      ...isolationParam(isWorktreeIsolationEnabled()),
-    }),
+    // The root's frozen spec: the same name, label, description, snippet,
+    // guidelines and schema the main session declares. Which types may launch,
+    // how deep the branch sits and that scheduling is main-only are refused
+    // inside `execute`, never by a different definition.
+    ...getOrBuildAgentToolSpec(),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+      // Scheduling is a main-session surface (#304): the field is declared above
+      // for parity, and a child that fills it is told so here.
+      if (params.schedule !== undefined) {
+        return textResult(
+          'Scheduling is available only from the main session: a subagent cannot register a scheduled job. Omit "schedule" to start this agent now.',
+          true,
+        );
+      }
       const isolatedError = isolatedParamError(params);
       if (isolatedError) return textResult(isolatedError, true);
 
@@ -215,7 +181,10 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       const rawType = params.subagent_type;
       const resolvedType = resolveTypeIn(registry, rawType);
       if (!resolvedType || !isValidTypeIn(registry, resolvedType)) {
-        return textResult(`Unknown or disabled nested agent type: "${rawType}".`, true);
+        return textResult(
+          `Unknown or disabled nested agent type: "${rawType}". Available: ${availableIn(registry).join(", ") || "none"}.`,
+          true,
+        );
       }
       const allowed = allowedTypesIn(registry);
       if (allowed !== undefined && !allowed.has(resolvedType)) {
@@ -360,13 +329,10 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 
   const sendMessageTool = defineTool({
     name: "SendMessage",
-    label: "Send Message",
+    label: "SendMessage",
     description: SEND_MESSAGE_TOOL.description,
     promptSnippet: SEND_MESSAGE_TOOL.snippet,
-    parameters: Type.Object({
-      to: Type.String({ description: SEND_MESSAGE_TOOL.to }),
-      message: Type.String({ description: SEND_MESSAGE_TOOL.message }),
-    }),
+    parameters: SEND_MESSAGE_TOOL.parameters,
     execute: async (_toolCallId, params) => {
       const senderRecord = context.manager.getRecord(context.parentAgentId);
       const from = senderRecord ? agentRef(senderRecord) : shortAgentId(context.parentAgentId);
@@ -410,28 +376,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     },
   });
 
-  const checkpointTool = defineTool({
-    name: "checkpoint",
-    label: "Checkpoint",
-    description:
-      "Save a progress checkpoint for the parent. Call at milestones — when you finish a phase, hit a dead end, " +
-      "or change approach. Include what you just did and what you're doing next.",
-    promptSnippet: "Save a progress checkpoint for the parent",
-    parameters: Type.Object({
-      summary: Type.String({ description: "1-2 sentences: what you just did, what you're doing next" }),
-    }),
-    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
-      // Records live in the manager that spawned this session — resolve by the
-      // child's own session id rather than by ownership, exactly as the
-      // top-level registration does.
-      const sessionId = ctx.sessionManager.getSessionId();
-      const record = context.manager.listAgents().find(r => r.sessionId === sessionId);
-      // Nothing was saved: a failed result, so the calling child's model and transcript see the refusal (#231).
-      if (!record) return textResult("Checkpoint failed: agent record not found.", true);
-      return textResult(saveCheckpoint(record, params.summary));
-    },
-  });
-
   // The model's stop, on the same process-wide records its roster and its SendMessage read: a parent a draining
   // activation still holds reaches the agents a reload created, and the four functions are the ones the main
   // surface passes, so the definition is identical by construction (#303).
@@ -442,5 +386,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     stop: (id) => context.root.abort(id),
   });
 
-  return [agentTool, listAgentsTool, sendMessageTool, taskStopTool, checkpointTool];
+  // The leaf and the agent that never opted in get the messaging pair only: no
+  // spawn half, so the names are stripped by the allowlist and the call gate.
+  if (context.allowedSubagents === undefined) return [listAgentsTool, sendMessageTool];
+  return [agentTool, listAgentsTool, sendMessageTool, taskStopTool];
 }
