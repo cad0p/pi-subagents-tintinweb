@@ -41,6 +41,7 @@ All notable changes to this project will be documented in this file.
 - *(sendmessage)* A message from another agent arrives framed with its sender (closes #301) ([#307](https://github.com/cad0p/pi-subagents-tintinweb/pull/307))
 - *(names)* Readable agent names, any-to-any addressing and a ListAgents roster (closes #302) ([#309](https://github.com/cad0p/pi-subagents-tintinweb/pull/309))
 - *(session)* A child session records its own role (closes #310) ([#312](https://github.com/cad0p/pi-subagents-tintinweb/pull/312))
+- *(agents)* TaskStop stops an agent by name or id (closes #303) ([#316](https://github.com/cad0p/pi-subagents-tintinweb/pull/316))
 
 ### 🐛 Bug Fixes
 
