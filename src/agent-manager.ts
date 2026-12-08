@@ -107,6 +107,19 @@ const CAP_STEER_LEAD_MS = 120_000;
 const CAP_INTERRUPT_LEAD_MS = 60_000;
 const CAP_FULL_LEAD_MINUTES = 3;
 
+/** Attempts one interval gets before it gives up on a cap event: report notices sent, and re-checks of a waking slot
+ *  another send holds. */
+const CAP_GIVE_UP_ATTEMPTS = 3;
+
+/** How long one cap send may stay unannounced before it counts as failed: the session took it and never reads it. */
+const CAP_SEND_DEADLINE_MS = 30_000;
+
+/** Named in the result when the notice budget runs out. The cap writes no status, so this note carries the cause. */
+const CAP_NOTICE_GAVE_UP = `The time cap cut this run and its report notice could not be delivered after ${CAP_GIVE_UP_ATTEMPTS} attempts.`;
+
+/** Named in the result when a waking slot another send holds never clears and the interrupt stage gives up on it. */
+const CAP_INTERRUPT_GAVE_UP = `The time cap could not interrupt this run: a message another send held was never read after ${CAP_GIVE_UP_ATTEMPTS} re-checks.`;
+
 /** Distinct background-work policy warnings already logged, so a warning is shown once per process. */
 const policyWarnings = new Set<string>();
 
@@ -148,11 +161,15 @@ interface Life {
   capSteerAt?: number;
   /** The last accepted report to this run's owner, compared against capSteerAt. */
   reportAt?: number;
-  /** Set while the report notice is owed: the cap's abort ended this run, so decide must not write its end as a
-   *  terminal status. Cleared when the notice is observed, or by the interval close that gives up on it. */
+  /** Set while the report notice is owed: the notice opens the report turn the record must stay open for, so decide
+   *  must not finish it first. Cleared when the notice is observed, or by the interval close that gives up on it. */
   capNoticeOwed?: boolean;
-  /** Report notices sent this interval. The budget runs out on a send that keeps throwing, and the interval gives up. */
+  /** Report notices sent this interval. The budget runs out on a send that keeps failing, and the interval gives up. */
   capNoticeAttempts?: number;
+  /** Re-checks the interrupt stage spent on a waking slot another send holds. A slot that never clears reaches give-up. */
+  capSlotChecks?: number;
+  /** Why this interval gave up on its cap event, named in the result: the cap writes no status of its own. */
+  capNote?: string;
   tick: ReturnType<typeof setInterval>;
   /** Writes the terminal status and result, and returns the result text. */
   finish(run: RunOutcome, failed: { error: unknown } | undefined): string;
@@ -544,7 +561,10 @@ export class AgentManager {
   /** Consecutive failed nested sends per parent. Reset by an observed send and when the parent finishes. */
   private nestedSendFailures = new Map<string, number>();
   /** Run-cap timers per record: one interval's steer and the interrupt that follows it. Cleared at the final settle, teardown and dispose. */
-  private capTimers = new Map<string, { steer: ReturnType<typeof setTimeout>; interrupt?: ReturnType<typeof setTimeout>; due: number }>();
+  private capTimers = new Map<
+    string,
+    { steer: ReturnType<typeof setTimeout>; interrupt?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout>; due: number }
+  >();
   /** Pools of older activations whose runs still count against `maxConcurrent`. */
   private drainingPools: DrainingPool[] = [];
   /** Ids whose hand-over item is being adopted: input for them is parked here until `endAdoption`. */
@@ -1080,8 +1100,9 @@ export class AgentManager {
       this.finalize(record, life);
       return;
     }
-    // A report the cap asked for, whose notice is still owed: this run's end is the cap's, so it is not a terminal
-    // state. The stop block above still wins, and the flag clears when the notice lands or its budget runs out.
+    // A report the cap asked for, whose notice is still owed: the record stays open across the report turn the notice
+    // starts, which this check would otherwise finish before the child reads it. The stop block above still wins, and
+    // the flag clears when the notice lands or its budget runs out.
     if (life.capNoticeOwed) {
       life.quiet = undefined;
       return;
@@ -1194,10 +1215,20 @@ export class AgentManager {
     // A report since the steer satisfies the interval: nothing is interrupted.
     if ((life.reportAt ?? 0) >= life.capSteerAt) return close();
     const session = record.session;
-    // A held batch in flight owns the waking slot and names its texts there; the interval's own steer names nothing, so
-    // the slot's text tells the two apart. The batch's slot is not this interval's to take or clear: re-check instead.
-    if (record.dialog || record.status !== "running" || !session || this.waking.get(record.id) !== undefined) {
+    if (record.dialog || record.status !== "running" || !session) {
       this.retryCapEvent(record, life, "interrupt", again);
+      return;
+    }
+    // A held batch names its texts in the waking slot, while on this path the only send that can hold an unnamed one is
+    // this interval's own steer, so the slot's text separates the two. A batch's slot is not the interval's to take or
+    // clear: it re-checks, and a slot that never clears reaches the give-up instead of re-checking forever.
+    if (this.waking.get(record.id) !== undefined) {
+      life.capSlotChecks = (life.capSlotChecks ?? 0) + 1;
+      if (life.capSlotChecks < CAP_GIVE_UP_ATTEMPTS) {
+        this.retryCapEvent(record, life, "interrupt", again);
+        return;
+      }
+      this.giveUpCap(life, CAP_INTERRUPT_GAVE_UP, close);
       return;
     }
     if (!(session.isStreaming || session.agent.state.isStreaming) || session.agent.state.pendingToolCalls.size === 0) {
@@ -1215,7 +1246,7 @@ export class AgentManager {
       if (this.lives.get(record.id) === life) this.waking.delete(record.id);
       console.warn(`[pi-subagents] run-cap interrupt failed for ${record.id}: ${error instanceof Error ? error.message : String(error)}`);
       // The abort may have taken effect before it threw: the notice goes anyway, and the owed-report flag keeps the
-      // run's end from being written as the cap's.
+      // record open across the report turn it starts.
       if (record.status === "running" && record.session === session) {
         this.capReportNotice(record, life, session, close, again);
         return;
@@ -1232,35 +1263,56 @@ export class AgentManager {
   }
 
   /**
-   * Sends the notice that requires the report, and keeps `capNoticeOwed` set until the child observes it: the abort cut
-   * this run short, so its end would otherwise be written as "aborted" rather than as the end it would have had. The
-   * interval closes when the notice lands. A send that throws keeps the flag and retries, and `decide` cannot finalize
-   * in between, whatever the clock does -- until the budget runs out: a session that no longer takes the notice at all
-   * would otherwise keep the run open forever.
+   * Sends the notice that requires the report, and keeps `capNoticeOwed` set until the child observes it: the notice
+   * opens the report turn the record must stay open for, which `decide` would otherwise finish before the child reads
+   * it. The interval closes when the notice lands. A send that fails -- it throws, or the session takes it and never
+   * announces it -- keeps the flag and retries, and `decide` cannot finalize in between, whatever the clock does, until
+   * the budget runs out: a session that no longer reads the notice would otherwise keep the run open forever.
    */
   private capReportNotice(record: AgentRecord, life: Life, session: AgentSession, close: () => void, again: () => void): void {
     const attempt = (life.capNoticeAttempts ?? 0) + 1;
     life.capNoticeAttempts = attempt;
     life.capNoticeOwed = true;
+    const failed = () => {
+      if (attempt < CAP_GIVE_UP_ATTEMPTS) {
+        this.retryCapEvent(record, life, "interrupt", again);
+        return;
+      }
+      // Budget spent: the flag clears so the record settles on its own end, and the note names what the cap could not do.
+      this.giveUpCap(life, CAP_NOTICE_GAVE_UP, close);
+    };
+    // An accepted send the session never announces is a failed send too, and without this deadline nothing would ever
+    // say so: the send resolves, no timer is left, and the owed flag holds the record open with nothing to retry it.
+    const deadline = setTimeout(() => {
+      if (this.lives.get(record.id) !== life || this.capTimers.get(record.id)?.deadline !== deadline) return;
+      this.waking.delete(record.id);
+      failed();
+    }, CAP_SEND_DEADLINE_MS);
+    deadline.unref();
+    const timers = this.capTimers.get(record.id);
+    if (timers) this.capTimers.set(record.id, { ...timers, deadline });
     this.wake(record, session, CAP_REPORT_NOTICE, {
       delivered: () => {
+        clearTimeout(deadline);
         life.capNoticeOwed = false;
         close();
       },
       failed: () => {
-        if (attempt < AgentManager.CAP_NOTICE_ATTEMPTS) {
-          this.retryCapEvent(record, life, "interrupt", again);
-          return;
-        }
-        // Budget spent: the flag clears so the record settles on its own end, with its own status and its owner told.
-        life.capNoticeOwed = false;
-        close();
+        clearTimeout(deadline);
+        failed();
       },
     });
   }
 
-  /** How many times one interval sends its report notice before giving up on a child that no longer takes it. */
-  private static readonly CAP_NOTICE_ATTEMPTS = 3;
+  /**
+   * Ends this interval's cap event for good: the record settles on its own end, and `capNote` names the cause in its
+   * result. The cap writes no status and no label, so the note is the only thing that tells the owner what happened.
+   */
+  private giveUpCap(life: Life, note: string, close: () => void): void {
+    life.capNote = note;
+    life.capNoticeOwed = false;
+    close();
+  }
 
   /**
    * Closes an interval and arms the next one: its boundary is one cap after this one. A park that ran past that boundary
@@ -1271,6 +1323,7 @@ export class AgentManager {
     if (this.lives.get(record.id) !== life) return;
     life.capNoticeOwed = false;
     life.capNoticeAttempts = undefined;
+    life.capSlotChecks = undefined;
     const now = Date.now();
     this.armCapInterval(record, life, capMs, due + capMs > now ? due + capMs : now + capMs);
   }
@@ -1298,6 +1351,7 @@ export class AgentManager {
     if (!timers) return;
     clearTimeout(timers.steer);
     if (timers.interrupt) clearTimeout(timers.interrupt);
+    if (timers.deadline) clearTimeout(timers.deadline);
     this.capTimers.delete(id);
   }
 
@@ -1629,7 +1683,7 @@ export class AgentManager {
     this.waking.delete(record.id);
     this.acceptedWakes.delete(record.id);
     this.nestedSendFailures.delete(record.id);
-    const notes = [this.dropUndelivered(record, unsent), this.nameUnobservedNested(record.id)].filter(Boolean);
+    const notes = [this.dropUndelivered(record, unsent), this.nameUnobservedNested(record.id), life.capNote ?? ""].filter(Boolean);
     const finished = life.finish(life.lastRun ?? { text: "", aborted: false, steered: false }, life.failed);
     this.onCapEvent?.({ kind: "settle", id: record.id, at: Date.now(), startedAt: record.startedAt, capMinutes: record.capMinutes, status: record.status, limitReason: record.limitReason, timeLimit: record.timeLimit });
     const text = notes.length > 0 ? [finished, ...notes].join("\n\n") : finished;

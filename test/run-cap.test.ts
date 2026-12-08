@@ -33,6 +33,8 @@ const STEER_AT_MS = 60_000;
 const INTERRUPT_AT_MS = 90_000;
 /** The interval's re-check for an event it could not act on (a parked dialog, a wake in flight). */
 const RECHECK_MS = 30_000;
+/** How long a cap send may stay unannounced before it counts as failed (the manager's CAP_SEND_DEADLINE_MS). */
+const SEND_DEADLINE_MS = 30_000;
 const pi = { appendEntry: vi.fn(), sendMessage: vi.fn() } as unknown as ExtensionAPI;
 const ctx = { cwd: "/tmp", sessionManager: { getSessionId: () => "parent-session" } } as unknown as ExtensionContext;
 const dirs: string[] = [];
@@ -208,7 +210,11 @@ const wakeCount = (child: FakeChild) => child.sendCustomMessage.mock.calls.lengt
 
 /** One record's open run lifecycle, as the cap's own bookkeeping sees it. */
 const lifeOf = (id: string) =>
-  (manager as unknown as { lives: Map<string, { reportAt?: number; capSteerAt?: number; capNoticeOwed?: boolean }> }).lives.get(id);
+  (
+    manager as unknown as {
+      lives: Map<string, { reportAt?: number; capSteerAt?: number; capNoticeOwed?: boolean; capSlotChecks?: number; capNote?: string }>;
+    }
+  ).lives.get(id);
 
 /** The nested tools one agent gets, built the way a child session builds them. */
 const childTools = (parentAgentId: string, depth: number, maxSubagentDepth = 3) =>
@@ -459,8 +465,10 @@ describe("run cap", () => {
       expect(record.limitReason).toBeUndefined();
       expect(record.timeLimit).toBeUndefined();
       expect(completions).toHaveLength(1);
+      expect(record.result).toContain("The time cap cut this run and its report notice could not be delivered after 3 attempts.");
       const notification = formatTaskNotification(record, { failurePreviewMaxChars: 65536 });
       expect(notification.split("\n")[0]).toContain("completed");
+      expect(notification).toContain("its report notice could not be delivered after 3 attempts");
       expect(notification).not.toContain("time limit");
       // And it stops there: no further notice is attempted.
       vi.advanceTimersByTime(4 * RECHECK_MS);
@@ -505,6 +513,88 @@ describe("run cap", () => {
       expect(wakeCount(child)).toBe(3);
       expect(lastWake(child)?.content).toContain("The time cap interrupted the command");
       expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+    });
+
+    it("a waking slot that never clears gives up after its budget, while the batch keeps its texts", async () => {
+      pending = [bgItem];
+      const child = fakeChild();
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      child.end("first");
+      vi.advanceTimersByTime(50);
+      await settle();
+      expect(record.waiting).toBeDefined();
+      vi.advanceTimersByTime(STEER_AT_MS - 50);
+      expect(wakeCount(child)).toBe(1);
+      child.deliver();
+      record.held = [{ text: "please also check the logs" }];
+      vi.advanceTimersByTime(25);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      const waking = (manager as unknown as { waking: Map<string, string | undefined> }).waking;
+      expect(waking.get(record.id)).toBe("please also check the logs");
+      // The slot never clears: the stage re-checks it, and after its budget it gives up rather than waiting forever.
+      vi.advanceTimersByTime(3 * RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      expect(child.abort).not.toHaveBeenCalled();
+      expect(waking.get(record.id)).toBe("please also check the logs");
+      expect(lifeOf(record.id)?.capNote).toContain("The time cap could not interrupt this run");
+      // Giving up closes the interval, whose next boundary is one cap after the missed one: the next steer lands one
+      // full lead from here, where a re-check of the stage would have sent the notice it just gave up on.
+      child.deliver();
+      expect(waking.has(record.id)).toBe(false);
+      vi.advanceTimersByTime(RECHECK_MS);
+      expect(wakeCount(child)).toBe(3);
+      expect(lastWake(child)?.content).toContain("Time cap:");
+      expect(lastWake(child)?.content).not.toContain("interrupted");
+      // The record settles on its own end once the batch has landed, and its result names the cause.
+      pending = [];
+      child.deliver();
+      await quietSettle();
+      expect(record.status).toBe("completed");
+      expect(record.result?.startsWith("first")).toBe(true);
+      expect(record.result).toContain("a message another send held was never read after 3 re-checks");
+      expect(completions).toHaveLength(1);
+    });
+
+    it("a notice the session accepts but never announces spends its budget and closes", async () => {
+      const child = fakeChild();
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      child.toolStart();
+      vi.advanceTimersByTime(STEER_AT_MS);
+      child.deliver();
+      // The session takes the notice and never announces it: the send resolves, and no message_start follows.
+      vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
+      await settle();
+      expect(child.abort).toHaveBeenCalledTimes(1);
+      expect(wakeCount(child)).toBe(2);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      // Its deadline counts it as failed: attempts two and three follow, a deadline and a re-check each.
+      vi.advanceTimersByTime(SEND_DEADLINE_MS + RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(3);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      vi.advanceTimersByTime(SEND_DEADLINE_MS + RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(4);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      vi.advanceTimersByTime(SEND_DEADLINE_MS);
+      await settle();
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(false);
+      // Budget spent: the record settles on its own end and its owner is told why the cap gave up.
+      await quietSettle();
+      expect(record.status).toBe("completed");
+      expect(completions).toHaveLength(1);
+      expect(record.result).toContain("The time cap cut this run and its report notice could not be delivered after 3 attempts.");
+      // And it stops there: no further notice is attempted.
+      vi.advanceTimersByTime(4 * RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(4);
+      expect(completions).toHaveLength(1);
     });
   });
 
@@ -556,7 +646,7 @@ describe("run cap", () => {
       unsubscribe();
     });
 
-    it("a park longer than the cap re-anchors the next interval: its steer comes one full lead after the park ends", async () => {
+    it("a park longer than the cap re-anchors the next interval: its steer comes one full lead after the close", async () => {
       const child = fakeChild();
       runChild(child);
       const record = spawnChild(capDir);
