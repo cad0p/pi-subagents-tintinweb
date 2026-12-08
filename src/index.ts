@@ -1732,7 +1732,9 @@ export default function (pi: ExtensionAPI) {
       console.warn(`[pi-subagents] ${parent.id}: session file ${parent.sessionFile} cannot be read; its nested runs are not listed`);
       return;
     }
-    const children = replayLedger(childSessions.getEntries(), options);
+    // A fork's copied ledger belongs to its source, exactly as it does one level up: only the source
+    // recovers those runs, or two parents resume one child transcript (#267 D9).
+    const children = replayLedger(ownEntries(childSessions.getHeader(), childSessions.getEntries()), options);
     const spawnerSessionId = sessionKey(childSessions);
     for (const child of children) child.spawnerSessionId = spawnerSessionId;
     for (const child of manager.adoptInterrupted(children)) {

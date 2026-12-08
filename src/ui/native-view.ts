@@ -40,6 +40,7 @@ import {
 import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type MarkdownTheme, matchesKey, type SlashCommand, Spacer, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { type AgentManager, adoptSessionModel } from "../agent-manager.js";
 import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../fleet-keys.js";
+import { ownEntries } from "../ledger.js";
 import { describeModel, type ModelRegistry, noApiKeyMessage } from "../model-resolver.js";
 import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, nothingApplied, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
 import { toSingleLine } from "../text-safety.js";
@@ -1927,7 +1928,9 @@ export class NativeTranscriptView {
     }
     const model = child?.model;
     addSessionInfo(state.childContainer, ctx.ui.theme, {
-      entries: sessionManager.getEntries(),
+      // A fork's file holds its parent's prefix, so /session reads what this child itself wrote (#267):
+      // the same boundary its spend is booked at.
+      entries: ownEntries(sessionManager.getHeader(), sessionManager.getEntries()),
       sessionFile: sessionManager.getSessionFile(),
       sessionId: sessionManager.getSessionId(),
       sessionName: sessionManager.getSessionName(),

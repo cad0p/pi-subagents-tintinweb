@@ -15,7 +15,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, readAccounted, type SpawnedLedgerEntry, spawnsOf } from "../src/ledger.js";
 import { type LifetimeUsage, sessionFileUsage } from "../src/usage.js";
-import { isLegacyUsageFile, legacySeeds, walkUsageTotals } from "../src/usage-recovery.js";
+import { type ChildEntriesReader, isLegacyUsageFile, legacySeeds, walkUsageTotals } from "../src/usage-recovery.js";
 
 const totals = (input: number, output = 0): LifetimeUsage => ({ input, output, cacheWrite: 0, cacheRead: 0, cost: 0 });
 
@@ -59,6 +59,14 @@ function accounted(claims: Record<string, AccountedTotal>, v = ACCOUNTED_VERSION
   return custom(ACCOUNTED_ENTRY, { v, agents: claims });
 }
 
+/** A reader over in-memory entries: a file the map does not hold reads as missing. */
+function reader(files: Map<string, SessionEntry[]>): ChildEntriesReader {
+  return (file) => {
+    const entries = files.get(file);
+    return entries ? { header: null, entries } : undefined;
+  };
+}
+
 describe("usage recovery", () => {
   let dir: string;
 
@@ -73,7 +81,7 @@ describe("usage recovery", () => {
       writeFileSync(childFile, "");
       const entries = new Map([[childFile, [assistant({ input: 100, output: 50 })]]]);
 
-      const walked = walkUsageTotals(spawnsOf([spawn("a", childFile)]), (file) => entries.get(file));
+      const walked = walkUsageTotals(spawnsOf([spawn("a", childFile)]), reader(entries));
 
       expect(flat(walked.get("a")!)).toEqual(totals(100, 50));
       // The walk carries the per-account split of that same file (#247), so recovery books the gap
@@ -92,7 +100,7 @@ describe("usage recovery", () => {
         [childFile, [assistant({ input: 5, output: 0 })]],
       ]);
 
-      const walked = walkUsageTotals(spawnsOf([spawn("outer", parentFile)]), (file) => entries.get(file));
+      const walked = walkUsageTotals(spawnsOf([spawn("outer", parentFile)]), reader(entries));
 
       expect(walked.get("outer")?.input).toBe(10);
       expect(walked.get("nested")?.input).toBe(5);
@@ -112,7 +120,7 @@ describe("usage recovery", () => {
         [cFile, [assistant({ input: 10, output: 1 })]],
       ]);
 
-      const walked = walkUsageTotals(spawnsOf([spawn("a", aFile)]), (file) => entries.get(file));
+      const walked = walkUsageTotals(spawnsOf([spawn("a", aFile)]), reader(entries));
       const seeds = legacySeeds(walked);
 
       expect([...walked.keys()]).toEqual(["a", "b", "c"]);

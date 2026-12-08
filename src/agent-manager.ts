@@ -318,11 +318,20 @@ function bindSession(record: AgentRecord, session: AgentSession, lifecycle: Sess
   }
 }
 
-/** Frozen stats of a settled session, so readers never hold the live session after settle. */
+/**
+ * Frozen stats of a settled session, so readers never hold the live session after settle.
+ *
+ * The entries and the header ride along because a fork's spend is its own entries (#267): the frozen
+ * read applies the same boundary the live one took, so the footer, the fleet row and a ledger claim
+ * all count what the child itself spent.
+ */
 function snapshotSession(session: AgentSession): SessionLike | undefined {
   try {
     const stats = session.getSessionStats();
-    return { getSessionStats: () => stats };
+    const sessionManager = session.sessionManager;
+    const entries = sessionManager.getEntries();
+    const header = sessionManager.getHeader();
+    return { getSessionStats: () => stats, sessionManager: { getEntries: () => entries, getHeader: () => header } };
   } catch {
     return undefined;
   }

@@ -248,7 +248,10 @@ function formatWarmingStatus(status: CacheWarmingStatus, now = Date.now()): stri
 }
 
 export interface ChildSessionInfo {
-  /** The session's whole file, as `sessionManager.getEntries()` returns it — the same walk pi's stats take. */
+  /**
+   * The entries this session itself wrote, as `sessionManager.getEntries()` returns them with a fork's
+   * copied prefix removed (#267): every number and count below is the child's own.
+   */
   entries: readonly SessionEntry[];
   sessionFile: string | undefined;
   sessionId: string;
