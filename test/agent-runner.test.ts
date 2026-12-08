@@ -198,7 +198,6 @@ import {
   attachSessionLifecycle,
   type ChildSessionSettings,
   createChildSession,
-  EXCLUDED_TOOL_NAMES,
   extensionCanonicalName,
   extensionCanonicalNames,
   isDiagnosticActivity,
@@ -210,7 +209,6 @@ import {
   type SessionLifecycle,
   teardownChildSession,
 } from "../src/agent-runner.js";
-import { SUBAGENT_TOOL_NAMES } from "../src/agent-tools-text.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
