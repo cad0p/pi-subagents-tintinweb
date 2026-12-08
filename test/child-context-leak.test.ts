@@ -55,12 +55,15 @@ describe("child-session context", () => {
   it("a root activation from that timer registers the parent tools", async () => {
     const root = makePi();
     await fromTimerArmedDuringConstruction(() => subagentsExtension(root.pi));
-    expect([...root.tools.keys()]).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage"]));
+    expect([...root.tools.keys()]).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
   });
 
-  it("a child activation still skips the parent tools", async () => {
+  it("a child activation registers no tool at all", async () => {
     const child = makePi();
     await runInChildSessionContext(async () => subagentsExtension(child.pi));
     expect(child.tools.has("Agent")).toBe(false);
+    // One definition per tool: the four come from the nested set (#304), and the
+    // checkpoint tool that used to live here is gone.
+    expect(child.tools.size).toBe(0);
   });
 });

@@ -145,13 +145,14 @@ describe("subagent session persistence (real SessionManager)", () => {
 
   /** What the manager hands a nested spawn: the branch's root cwd is the project. */
   const nestedRuntime = (rootCwd: string) => ({
-    // The agent registered below names no `allowed_subagents`, so only the parent-record
-    // lookup of the child prompt's attribution sentence reads this.
+    // The agent registered below names no `allowed_subagents`, so it gets the messaging
+    // pair only; the manager is read for the parent-record lookup of the child prompt's
+    // attribution sentence.
     manager: { getRecord: () => undefined } as unknown as NestedAgentManager,
     parentAgentId: "parent-agent",
     depth: 2,
-    // The product's default cap. This agent has no nested tools of its own, and
-    // its own session_dir base still applies — the issue's ordinary case.
+    // The product's default cap. This agent at depth 2 is a leaf, so it has no spawn
+    // tools, and its own session_dir base still applies — the issue's ordinary case.
     maxSubagentDepth: 2,
     rootCwd,
   });

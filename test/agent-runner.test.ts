@@ -121,12 +121,17 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
     }
   },
   getAgentDir,
+  // The nested tool set is built for every manager-spawned child now, so the runner's
+  // tests need the identity wrapper the real module exports.
+  defineTool: (definition: unknown) => definition,
   SessionManager: { inMemory: sessionManagerInMemory, create: sessionManagerCreate },
   SettingsManager: { create: settingsManagerCreate },
 }));
 
 vi.mock("../src/agent-types.js", () => ({
   BUILTIN_TOOL_NAMES: ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  // The lazy Agent spec reads the process registry when no root froze one.
+  getAvailableTypes: () => ["general-purpose"],
   getConfig: vi.fn(() => ({
     displayName: "Explore",
     description: "Explore",
@@ -193,7 +198,6 @@ import {
   attachSessionLifecycle,
   type ChildSessionSettings,
   createChildSession,
-  EXCLUDED_TOOL_NAMES,
   extensionCanonicalName,
   extensionCanonicalNames,
   isDiagnosticActivity,
@@ -205,7 +209,6 @@ import {
   type SessionLifecycle,
   teardownChildSession,
 } from "../src/agent-runner.js";
-import { SUBAGENT_TOOL_NAMES } from "../src/agent-tools-text.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
@@ -1337,13 +1340,6 @@ describe("agent-runner master tool allowlist", () => {
     expect(tools).not.toContain("ListAgents");
     expect(tools).not.toContain("SendMessage");
     expect(tools).toContain("ok_ext");
-  });
-
-  it("checkpoint is not in EXCLUDED_TOOL_NAMES or SUBAGENT_TOOL_NAMES (regression guard)", () => {
-    // A regression adding `checkpoint` to either set would silently drop it
-    // from the subagent allowlist — these pin that it never happens.
-    expect(EXCLUDED_TOOL_NAMES).not.toContain("checkpoint");
-    expect(Object.values(SUBAGENT_TOOL_NAMES)).not.toContain("checkpoint");
   });
 
   it("extensions: false with disallowedTools — denylist applies to built-ins", async () => {
@@ -3133,5 +3129,66 @@ describe("agent-runner child ui context", () => {
     // A dialog queued after the teardown must not reach the retired record's hook.
     void createChildUIProxy("answerable-dialogs", { answerable: true }).confirm("Late?", "the record is gone");
     expect(flags).toHaveLength(seen);
+  });
+});
+
+describe("nested tool set split (#304)", () => {
+  /** The snippets the runner handed retargetToolsSection: one tools-block line per name. */
+  function toolLinesPassed(): Record<string, string> {
+    return vi.mocked(retargetToolsSection).mock.calls.at(-1)?.[2] ?? {};
+  }
+
+  it("a leaf at the cap gets the messaging pair, never the spawn pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({ allowedSubagents: "all" }));
+    createAgentSession.mockResolvedValue({ session: createSession("LEAF").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "leaf-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "leaf-0001", depth: 2, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toContain("ListAgents");
+    expect(tools).toContain("SendMessage");
+    expect(tools).not.toContain("Agent");
+    expect(tools).not.toContain("TaskStop");
+    // The child is told about both in its own tools block, and about neither spawn tool.
+    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["ListAgents", "SendMessage"]));
+    expect(toolLinesPassed()).not.toHaveProperty("Agent");
+    expect(toolLinesPassed()).not.toHaveProperty("TaskStop");
+  });
+
+  it("a child that never opted into nesting still gets the messaging pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("NO-OPT-IN").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "plain-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "plain-0001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toContain("ListAgents");
+    expect(tools).toContain("SendMessage");
+    expect(tools).not.toContain("Agent");
+    expect(tools).not.toContain("TaskStop");
+    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["ListAgents", "SendMessage"]));
+  });
+
+  it("an opted-in child below the cap gets all four, so the split is not an always-pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({ allowedSubagents: "all" }));
+    createAgentSession.mockResolvedValue({ session: createSession("SPAWNER").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "spawner-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "spawner-0001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
+    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
   });
 });

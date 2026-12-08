@@ -121,8 +121,7 @@ describe("lastReportLine", () => {
     expect(lastReportLine(record(A_ID, { status: "error", result: "partial answer", error: "cut" }))).toBe("partial answer");
   });
 
-  it("falls back to the latest checkpoint, then the description", () => {
-    expect(lastReportLine(record(A_ID, { lastCheckpoint: { turn: 2, summary: "halfway there" } }))).toBe("halfway there");
+  it("falls back to the description when the run said nothing", () => {
     expect(lastReportLine(record(A_ID, { description: "audit the docs" }))).toBe("audit the docs");
   });
 

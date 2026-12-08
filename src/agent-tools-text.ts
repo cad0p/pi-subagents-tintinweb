@@ -5,15 +5,18 @@
  * hand-kept copies drift: one surface keeps a sentence the other lost. The four
  * definitions that must read identically are built here, and the Agent tool's
  * description is rendered by one builder, so a change to the prose cannot land on
- * one surface only. The one argument that still differs is the type list each
- * surface may launch.
+ * one surface only. The Agent tool goes further: the root builds one frozen
+ * spec (description included) and a child spreads the same object.
  */
 
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { BUILTIN_TOOL_NAMES } from "./agent-types.js";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getAvailableTypes } from "./agent-types.js";
+import { isolationParam } from "./invocation-config.js";
 import type { ToolDescriptionMode } from "./settings.js";
 import type { AgentConfig } from "./types.js";
 import { shortModelLabel } from "./ui/agent-display.js";
+import { isWorktreeIsolationEnabled } from "./worktree.js";
 
 /**
  * Tool names registered by this extension: one source for the registrations (the main session's and a nested
@@ -36,6 +39,13 @@ export const SEND_MESSAGE_TOOL = {
   snippet: "Send a message to an agent by name or id (resumes a finished one you own)",
   to: 'The agent to message: a name, an id, a unique id prefix of at least 4 characters, "@parent" for the agent that spawned you, "main" for the main session, or a wildcard such as "*" or "voice-*" (running and queued agents only).',
   message: "The message to send. The agent receives it framed as a message from you, not as the user's.",
+  parameters: Type.Object({
+    to: Type.String({
+      description:
+        'The agent to message: a name, an id, a unique id prefix of at least 4 characters, "@parent" for the agent that spawned you, "main" for the main session, or a wildcard such as "*" or "voice-*" (running and queued agents only).',
+    }),
+    message: Type.String({ description: "The message to send. The agent receives it framed as a message from you, not as the user's." }),
+  }),
 } as const;
 
 /** `TaskStop`'s description, snippet and parameter texts. */
@@ -77,6 +87,107 @@ export const AGENT_TOOL_GUIDELINES: string[] = [
   "Trust but verify: an agent's summary describes intent, not outcome. When an agent writes or edits code, check the actual changes before reporting work as done.",
   "Never delegate understanding — hand over the exact task, files, and what you already know.",
 ];
+
+/** The Agent tool's snippet, the same line in both sessions' `<tools>` block. */
+export const AGENT_PROMPT_SNIPPET = "Launch autonomous sub-agents for complex multi-step tasks";
+
+/**
+ * The `schedule` field, spread into the Agent schema only when the project
+ * enables scheduling: disabled mode declares no field, so no model is taught
+ * a parameter it cannot use.
+ */
+export const scheduleParamShape = {
+  schedule: Type.Optional(
+    Type.String({
+      description:
+        'Opt-in only — fire later instead of now. Omit to run immediately (the default, almost always correct). ' +
+        'Formats: 6-field cron ("0 0 9 * * 1" = 9am Mon), interval ("5m"/"1h"), one-shot ("+10m" or ISO). ' +
+        'Interval delays are capped by the JS timer ceiling (~24.8 days); one-shot dates further out stay scheduled and arm at a later session start once closer. ' +
+        'Incompatible with inherit_context. Returns job ID.',
+    }),
+  ),
+};
+
+/**
+ * The Agent tool's parameters. `isolation` and `schedule` are the project's
+ * two gates: a refused parameter is absent from the schema, so a model filling
+ * every optional field cannot select a mode the project refuses.
+ */
+export function agentToolParameters(args: { isolation: boolean; schedule: boolean }) {
+  return Type.Object({
+    prompt: Type.String({ description: "The task for the agent to perform." }),
+    description: Type.String({ description: "A short (3-5 word) description of the task (shown in UI)." }),
+    name: AGENT_NAME_PARAM,
+    subagent_type: Type.String({
+      description: `The type of specialized agent to use. Custom agents from .pi/agents/<name>.md (project) or ${getAgentDir()}/agents/<name>.md (global) are also available.`,
+    }),
+    max_turns: Type.Optional(
+      Type.Number({
+        description: "Maximum number of agentic turns before stopping. Omit for the agent's own limit.",
+        minimum: 1,
+      }),
+    ),
+    inherit_context: Type.Optional(
+      Type.Boolean({
+        description:
+          "If true, fork the parent conversation into the agent. Default: false (fresh context). Refused when the child would get different tools or a different system prompt.",
+      }),
+    ),
+    ...isolationParam(args.isolation),
+    ...(args.schedule ? scheduleParamShape : {}),
+  });
+}
+
+/** The Agent tool's parameters as `execute` sees them, kept inferred from the factory. */
+export type AgentToolParams = ReturnType<typeof agentToolParameters>;
+
+/** The Agent tool's definition, one object both surfaces register. */
+export interface AgentToolSpec {
+  name: string;
+  label: string;
+  description: string;
+  promptSnippet: string;
+  promptGuidelines: string[];
+  parameters: AgentToolParams;
+}
+
+/**
+ * The frozen spec: the root activation writes it at registration, every child
+ * spreads it. A `/reload` replaces it; an already-built child keeps the tools
+ * it was given.
+ */
+let agentToolSpec: AgentToolSpec | undefined;
+
+/** Freeze the spec. Root registration only. */
+export function setAgentToolSpec(spec: AgentToolSpec): void {
+  agentToolSpec = spec;
+}
+
+/**
+ * The frozen spec, or one built from the process registry when no root has
+ * registered: a direct `runAgent` caller, or a unit test of the nested set.
+ * The fallback declares `schedule` because the scheduler's flag is
+ * activation-local and defaults on, and a child refuses the field at execute.
+ */
+export function getOrBuildAgentToolSpec(): AgentToolSpec {
+  if (agentToolSpec) return agentToolSpec;
+  return {
+    name: SUBAGENT_TOOL_NAMES.AGENT,
+    label: "Agent",
+    description: buildAgentToolDescription({
+      mode: getToolDescriptionMode(),
+      typeList: buildTypeListText(getAvailableTypes(), getAgentConfig),
+      compactTypeList: buildCompactTypeListText(getAvailableTypes(), getAgentConfig),
+      agentDir: getAgentDir(),
+      isolationGuideline: isolationGuidelineText(isWorktreeIsolationEnabled()),
+      isolationCompactGuideline: isolationCompactGuidelineText(isWorktreeIsolationEnabled()),
+      scheduleGuideline: scheduleGuidelineText(true),
+    }),
+    promptSnippet: AGENT_PROMPT_SNIPPET,
+    promptGuidelines: AGENT_TOOL_GUIDELINES,
+    parameters: agentToolParameters({ isolation: isWorktreeIsolationEnabled(), schedule: true }),
+  };
+}
 
 /** The mode the Agent tool's description is built in, shared by both surfaces so neither can drift. */
 let toolDescriptionMode: ToolDescriptionMode = "full";

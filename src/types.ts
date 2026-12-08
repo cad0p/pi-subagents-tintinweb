@@ -278,28 +278,10 @@ export interface AgentRecord {
    *  tool's execute closure (the closure-local `AgentActivity.turnCount` used
    *  for the live FleetView row), which is unreachable from a surface that reads
    *  the record — hence the record needs its own field. `ListAgents` reads it
-   *  through the roster line's status and the `checkpoint` tool reads it as the
-   *  turn label. */
+   *  through the roster line's status. */
   turnCount?: number;
-  /** Latest checkpoint written by the subagent's `checkpoint` tool call.
-   *  Undefined until the subagent calls the tool. The full history lives in
-   *  the `.checkpoints.md` file; this field holds only the latest, which
-   *  `ListAgents` falls back to for a run that reported nothing else. */
-  lastCheckpoint?: {
-    turn: number;
-    summary: string;
-  };
-  /** Whether at least one `.checkpoints.md` write succeeded for this agent.
-   *  Latching-true: set to true on the first successful write and never reset
-   *  to false. Nothing surfaces the `Checkpoint history:` path from this flag
-   *  any more; a failed first write leaves `lastCheckpoint` set
-   *  (the in-memory display is still useful) but must not advertise a file
-   *  that doesn't exist. A later failure after earlier successes returns the
-   *  soft warning but leaves the flag true so the parent can still read the
-   *  file's prior content. */
-  checkpointsFileOk?: boolean;
-  /** The child session's ID, set at spawn. The `checkpoint` tool reads
-   *  ctx.sessionManager.getSessionId() to find its own record. */
+  /** The child session's ID, set at spawn: the key a child's own record is
+   *  found by, and the session its transcript is filed under. */
   sessionId?: string;
   /** Session key of the session that spawned this record, captured once in `AgentManager.spawn()`: the
    *  parent record's `sessionId` for a nested record, otherwise the main session's id from the spawning
@@ -330,10 +312,9 @@ export interface AgentRecord {
   rootCwd?: string;
   /** Effective max turns applied to the agent's run — caller-supplied value,
    *  then the agent-config value, then the settings default
-   *  (`getDefaultMaxTurns()`), then normalized. Captured at spawn so the
-   *  `checkpoint` tool reads the same value the FleetView row displays (the
-   *  activity tracker is closure-local and unreachable from a surface that reads
-   *  the record). Resolved in `manager.spawn`
+   *  (`getDefaultMaxTurns()`), then normalized. Captured at spawn so a surface
+   *  that reads the record sees the same value the FleetView row displays (the
+   *  activity tracker is closure-local and unreachable from it). Resolved in `manager.spawn`
    *  so every spawn path (Agent tool, scheduler, RPC) agrees on the value. */
   effectiveMaxTurns?: number;
 }

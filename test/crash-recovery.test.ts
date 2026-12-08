@@ -926,7 +926,7 @@ describe("crash recovery — resume", () => {
 });
 
 /** The five nested tools a delegating agent gets, sorted: the names `resolveChildSettings` builds. */
-const NESTED_TOOL_NAMES = ["Agent", "ListAgents", "SendMessage", "TaskStop", "checkpoint"];
+const NESTED_TOOL_NAMES = ["Agent", "ListAgents", "SendMessage", "TaskStop"];
 
 /** The extension's manager handle: `getRecord` hides nested records, `listAgents` does not. */
 function handle() {
@@ -980,13 +980,13 @@ describe("crash recovery — recovered nesting", () => {
     await startup(made, file);
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
 
-    // Below the cap: the five tools. At it: none.
+    // Below the cap: the four. At it: the messaging pair, never the spawn pair.
     expect((await resolvedNestedTools(made, "depth-one")).map((tool) => tool.name).sort()).toEqual(NESTED_TOOL_NAMES);
-    expect(await resolvedNestedTools(made, "depth-two")).toEqual([]);
+    expect((await resolvedNestedTools(made, "depth-two")).map((tool) => tool.name).sort()).toEqual(["ListAgents", "SendMessage"]);
     expect((await resolvedNestedTools(made, "no-depth")).map((tool) => tool.name).sort()).toEqual(NESTED_TOOL_NAMES);
   });
 
-  it("a nested entry that recorded no depth resumes without nested tools", async () => {
+  it("a nested entry that recorded no depth resumes with the messaging pair only", async () => {
     writeNester();
     // The lead's own ledger holds its crashed child, which recorded no depth: nested, so the cap, not 1.
     const leadFile = join(tmpDir, "lead.jsonl");
@@ -1006,7 +1006,8 @@ describe("crash recovery — recovered nesting", () => {
 
     const child = handle().listAgents().find((record) => record.id === "legacy-child");
     expect(child?.status).toBe("running");
-    expect(child?.childSettings?.nestedTools).toEqual([]);
+    // A crashed child with no recorded depth resumes at the cap: the messaging pair, no spawn tool.
+    expect(child?.childSettings?.nestedTools.map((tool) => tool.name).sort()).toEqual(["ListAgents", "SendMessage"]);
     // #310: the resume marks the session as a subagent's without inventing the depth its ledger never kept.
     const roleEntries = SessionManager.open(join(tmpDir, "legacy-child.jsonl"))
       .getEntries()

@@ -7,7 +7,7 @@
  * real-session facts (which definition pi keeps, what the child's registry
  * holds) live in nested-injection-e2e.test.ts.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -561,7 +561,7 @@ describe("nested Agent tool", () => {
   });
 });
 
-describe("nested roster / steer / checkpoint tools", () => {
+describe("nested roster / steer / stop tools", () => {
   it("SendMessage hands the message to manager.deliver and reports the outcome", async () => {
     records.set("ready", { id: "ready", status: "running", parentAgentId: "parent-1" } as AgentRecord);
     records.set("pending", { id: "pending", status: "queued", parentAgentId: "parent-1" } as AgentRecord);
@@ -670,45 +670,11 @@ describe("nested roster / steer / checkpoint tools", () => {
     expect(spawns).toHaveLength(0);
   });
 
-  it("checkpoint writes the child's own record and history file", async () => {
-    const outputFile = join(cwd, "child.output");
-    writeFileSync(outputFile, "");
-    records.set("child-1", {
-      id: "child-1",
-      type: "scout",
-      description: "d",
-      status: "running",
-      toolUses: 0,
-      startedAt: Date.now(),
-      sessionId: "child-session",
-      outputFile,
-      turnCount: 3,
-      lifetimeUsage: { input: 0, output: 0, cacheWrite: 0 },
-      compactionCount: 0,
-      parentAgentId: "parent-1",
-    } as AgentRecord);
-
-    const result = await run(4, { summary: "halfway" });
-
-    expect(textOf(result)).toContain("Checkpoint saved (turn 3");
-    // The refusal's counterpart: a saved checkpoint stays a successful call.
-    expect((result as { isError?: boolean }).isError).toBeFalsy();
-    expect(records.get("child-1")!.lastCheckpoint).toEqual({ turn: 3, summary: "halfway" });
-    expect(readFileSync(`${outputFile}.checkpoints.md`, "utf-8")).toContain("halfway");
-  });
-
-  it("checkpoint reports a missing record as a FAILED result instead of throwing", async () => {
-    const result = await run(4, { summary: "x" });
-    expect(textOf(result)).toContain("record not found");
-    // Nothing was saved: the result must be a failed one so the child's transcript and
-    // row show a failure (#231).
-    expect((result as { isError?: boolean }).isError).toBe(true);
-  });
 });
 
 describe("nested tool set shape", () => {
   it("exposes exactly the child-safe tools, TaskStop included", () => {
-    expect(tools().map((t) => t.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop", "checkpoint"]);
+    expect(tools().map((t) => t.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
   });
 
   it("TaskStop stops through the live root and refuses a record outside the caller's subtree", async () => {
@@ -750,7 +716,7 @@ describe("nested tool set shape", () => {
   it("offers no model, thinking, or run_in_background parameter", () => {
     const schema = tools()[0].parameters as unknown as { properties: Record<string, unknown> };
     expect(Object.keys(schema.properties).sort()).toEqual(
-      ["description", "inherit_context", "isolation", "max_turns", "name", "prompt", "subagent_type"],
+      ["description", "inherit_context", "isolation", "max_turns", "name", "prompt", "schedule", "subagent_type"],
     );
   });
 
