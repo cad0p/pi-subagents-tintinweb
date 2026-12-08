@@ -192,6 +192,13 @@ describe("the peers block", () => {
     expect(block).toContain('SendMessage({ to: "red line" })');
   });
 
+  it("reduces an id outside pi's alphabet to one clean line too", () => {
+    const block = renderPeerBlock({ kind: "ok", peers: [peer({ name: "clean", short: "\u001b[2Jdeadbeef" })] });
+    expect(block.split("\n")).toHaveLength(2);
+    expect(block).not.toContain("\u001b");
+    expect(block).toContain("Session: deadbeef");
+  });
+
   it("keeps the agent lines and appends the block after a blank line", async () => {
     const tool = createListAgentsTool(
       () => [record(A_ID, { name: "audit" })],

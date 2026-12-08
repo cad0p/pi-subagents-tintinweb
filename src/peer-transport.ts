@@ -32,6 +32,7 @@ import {
   PEER_PROBE_TIMEOUT_MS,
   PEER_REFUSED_ERROR,
   PEER_RESPONSE_TIMEOUT_MS,
+  PEER_SESSION_ID,
   PEER_SHUTDOWN_ERROR,
   PEER_UNSUPPORTED_TEXT,
   type PeerInbound,
@@ -185,6 +186,9 @@ function parseMetadata(metadataPath: string): PeerMetadata | undefined {
     const record = parsed as Record<string, unknown>;
     if (record.v !== 1) return undefined;
     if (typeof record.sessionId !== "string" || typeof record.socket !== "string") return undefined;
+    // A row's id is printed by the roster and by every send-result text: an id outside pi's alphabet is not an id,
+    // so the file is treated as unreadable and only its validated file-name prefix can be shown.
+    if (!PEER_SESSION_ID.test(record.sessionId)) return undefined;
     if (typeof record.pid !== "number") return undefined;
     return {
       v: 1,
@@ -238,8 +242,10 @@ function insideDirectory(dir: string, candidate: string): boolean {
 /** One entry's row and what its probe said: a row exists only when the endpoint answered. */
 async function rowFor(dir: string, entry: SnapshotEntry): Promise<{ row?: PeerRef; probe: ProbeResult }> {
   if (entry.metadata === undefined) {
-    // The metadata never parsed, so the file-name prefix is all that is known: a handle, not an id.
+    // The metadata never parsed, so the file-name prefix is all that is known: a handle, not an id — and a file name
+    // is another process's text, so a prefix outside the id alphabet leaves the row unlisted rather than echoed.
     const prefix = entry.stem.split("-")[0];
+    if (!PEER_SESSION_ID.test(prefix)) return { probe: "unknown" };
     const socketPath = join(dir, entry.stem + ".sock");
     const probe = await probeSocket(socketPath);
     if (probe !== "alive") return { probe };

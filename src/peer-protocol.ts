@@ -109,8 +109,13 @@ export const PEER_REFUSED_ERROR = "refused: this session's inbound policy is ref
 /** What a `session:` address answers on a platform with no endpoint. */
 export const PEER_UNSUPPORTED_TEXT = "Cross-session messaging needs a Unix socket; this platform is unsupported.";
 
-/** The session-id alphabet pi validates a caller-supplied id against. */
-const SESSION_ID = /^[A-Za-z0-9._-]{1,64}$/;
+/**
+ * The session-id alphabet: pi validates a caller-supplied id against it, and it is
+ * what every id this transport prints is checked against. A session id is a
+ * protocol field, not prose — an id outside this shape is not an id any session
+ * could have, so nothing is echoed from it.
+ */
+export const PEER_SESSION_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
 /** The address prefix that forces the peer namespace. */
 const FORCED_PREFIX = /^session:(.*)$/is;
@@ -201,16 +206,21 @@ export function peerName(peer: PeerRef): string {
   return peer.name === undefined ? "" : safeTruncate(toSingleLine(peer.name), PEER_MAX_NAME_CHARS);
 }
 
+/** A peer's id as any text may print it: the row builder validates the alphabet, and this reduces it once more. */
+function peerId(peer: PeerRef): string {
+  return safeTruncate(toSingleLine(peer.short), 64);
+}
+
 /** The peer's display name: its sanitized name when it has one, else its prefix. */
 export function peerDisplayName(peer: PeerRef): string {
   const name = peerName(peer);
-  return name.length > 0 ? name : peer.short;
+  return name.length > 0 ? name : peerId(peer);
 }
 
 /** How one peer is named inside a sentence: its sanitized name and prefix, else the prefix alone. */
 export function peerLabel(peer: PeerRef): string {
   const name = peerName(peer);
-  return name.length > 0 ? `${name} (${peer.short})` : peer.short;
+  return name.length > 0 ? `${name} (${peerId(peer)})` : peerId(peer);
 }
 
 /** The refusal for an address neither namespace holds, listing what is live — never this session itself. */
@@ -239,7 +249,7 @@ export function notListeningText(target: string, reason: string): string {
 
 /** What a sender is told when the peer accepted the frame. */
 export function peerDeliveredText(peer: PeerRef): string {
-  return `Message delivered to pi session "${peerDisplayName(peer)}" (${peer.short}).`;
+  return `Message delivered to pi session "${peerDisplayName(peer)}" (${peerId(peer)}).`;
 }
 
 /** Longest peer-written refusal the tool text carries: a peer's prose is not allowed to fill this session's context. */
@@ -248,7 +258,7 @@ export const PEER_MAX_REASON_CHARS = 300;
 /** What a sender is told when the listener refused the frame, in the listener's own words — bounded and single-lined. */
 export function peerRefusedText(peer: PeerRef, reason: string): string {
   const said = safeTruncate(toSingleLine(reason), PEER_MAX_REASON_CHARS);
-  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peer.short}): ${said}`;
+  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peerId(peer)}): ${said}`;
 }
 
 /**
@@ -257,17 +267,17 @@ export function peerRefusedText(peer: PeerRef, reason: string): string {
  * claim nothing was delivered, nor invite a blind resend.
  */
 export function peerNoAnswerText(peer: PeerRef): string {
-  return `No answer from pi session "${peerDisplayName(peer)}" (${peer.short}): it did not answer in time and may already have the message. Check that session before sending again.`;
+  return `No answer from pi session "${peerDisplayName(peer)}" (${peerId(peer)}): it did not answer in time and may already have the message. Check that session before sending again.`;
 }
 
 /** What a sender is told when the peer's socket refused the connect. */
 export function peerConnectFailedText(peer: PeerRef): string {
-  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peer.short}): its socket refused the connection, so the session has probably exited. Use ListAgents to see the live sessions.`;
+  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peerId(peer)}): its socket refused the connection, so the session has probably exited. Use ListAgents to see the live sessions.`;
 }
 
 /** What a sender is told when the peer's answer was past the size cap, so it was discarded. */
 export function peerOversizeReplyText(peer: PeerRef): string {
-  return `The answer from pi session "${peerDisplayName(peer)}" (${peer.short}) was larger than ${PEER_MAX_FRAME_BYTES} bytes and was discarded; the message may still have arrived. Check that session before sending again.`;
+  return `The answer from pi session "${peerDisplayName(peer)}" (${peerId(peer)}) was larger than ${PEER_MAX_FRAME_BYTES} bytes and was discarded; the message may still have arrived. Check that session before sending again.`;
 }
 
 /**
@@ -278,7 +288,7 @@ export function peerOversizeReplyText(peer: PeerRef): string {
  */
 export function peerUnreadableAnswerText(peer: PeerRef, reason: string): string {
   const why = safeTruncate(toSingleLine(reason), PEER_MAX_REASON_CHARS);
-  return `The answer from pi session "${peerDisplayName(peer)}" (${peer.short}) could not be read (${why}); it may already have the message. Check that session before sending again.`;
+  return `The answer from pi session "${peerDisplayName(peer)}" (${peerId(peer)}) could not be read (${why}); it may already have the message. Check that session before sending again.`;
 }
 
 /** The text for one failed exchange, chosen by what the failure actually was. */
@@ -290,7 +300,7 @@ export function peerFailureText(peer: PeerRef, failure: "connect" | "no-answer" 
 
 /** What a sender is told when the frame is over the cap: refused before any connection. */
 export function peerOversizeText(peer: PeerRef): string {
-  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peer.short}): the message is larger than ${PEER_MAX_FRAME_BYTES} bytes.`;
+  return `Nothing was delivered to pi session "${peerDisplayName(peer)}" (${peerId(peer)}): the message is larger than ${PEER_MAX_FRAME_BYTES} bytes.`;
 }
 
 /** One request or response, as the single line the wire carries. */
@@ -334,7 +344,7 @@ export function decodePeerRequest(line: string, ownSessionId: string): { request
   }
   if (typeof parsed.text !== "string") return { error: "bad request: text is not a string." };
   const from = parsed.from;
-  if (!isRecord(from) || typeof from.session !== "string" || !SESSION_ID.test(from.session)) {
+  if (!isRecord(from) || typeof from.session !== "string" || !PEER_SESSION_ID.test(from.session)) {
     return { error: "bad request: the sender session is not a session id." };
   }
   const name = typeof from.name === "string" && from.name.trim().length > 0 ? from.name : undefined;

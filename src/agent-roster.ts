@@ -85,13 +85,15 @@ function peerField(value: string | undefined): string {
  * parsed — carries no name.
  */
 function peerLine(peer: PeerRef): string {
+  // The id is validated where the row is built; reducing it here as well keeps this surface safe on its own.
+  const id = peerField(peer.short);
   if (peer.metadataUnreadable === true) {
-    return `Session: ${peer.short} | Metadata unreadable; address it as session:${peer.short}.`;
+    return `Session: ${id} | Metadata unreadable; address it as session:${id}.`;
   }
-  if (peer.supersededBy !== undefined) return `Session: ${peer.short} | Superseded by pid ${peer.supersededBy}.`;
+  if (peer.supersededBy !== undefined) return `Session: ${id} | Superseded by pid ${peer.supersededBy}.`;
   return [
     `Name: ${peerName(peer) || "-"}`,
-    `Session: ${peer.short}`,
+    `Session: ${id}`,
     `Cwd: ${peerField(peer.cwd)}`,
     `Started: ${peer.startedAt === undefined ? "-" : `${formatMs(Date.now() - peer.startedAt)} ago`}`,
   ].join(" | ");
@@ -107,7 +109,7 @@ export function renderPeerBlock(roster: PeerRoster): string {
   if (roster.kind === "unsupported") return "Peer messaging is unsupported on this platform.";
   if (roster.kind === "error") return `Peer messaging could not start: ${roster.reason}.`;
   if (roster.peers.length === 0) return "No other pi session is reachable on this machine.";
-  const address = `session:${roster.peers[0].short}`;
+  const address = `session:${peerField(roster.peers[0].short)}`;
   const first = roster.peers[0];
   // The example carries the same sanitized value the row prints, never the raw metadata.
   const firstName = peerName(first);

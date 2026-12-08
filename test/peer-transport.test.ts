@@ -341,6 +341,32 @@ describe("discovery and the sweep", () => {
     expect(first.sent).toHaveLength(1);
   });
 
+  it("never echoes a session id or a file name outside pi's alphabet", async () => {
+    // A metadata file whose id is not an id: the row falls back to its validated file-name prefix, never that value.
+    const hostile = writeRow({ stem: "01a23d7e-5555", sessionId: "\u001b[2J\u001b]0;pwned\u0007evil" });
+    const first = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => first.listen(hostile.socketPath, resolve));
+    // A file name whose prefix is not an id either: there is nothing safe to print, so the row is not listed.
+    const prefixPath = join(dir, "\u001b[2Jdeadbeef-7777.json");
+    const livePath = join(dir, "live2.sock");
+    const second = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => second.listen(livePath, resolve));
+    // Its metadata does not parse, so the only handle is the file-name prefix — and that prefix is not an id.
+    writeFileSync(prefixPath, "{ not json");
+    try {
+      const rows = await listPeers({ refresh: true });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ sessionId: "01a23d7e", short: "01a23d7e", metadataUnreadable: true });
+      const roster = renderPeerBlock({ kind: "ok", peers: rows });
+      expect(roster).not.toContain("\u001b");
+      expect(roster).not.toContain("deadbeef");
+      expect(roster.split("\n")).toHaveLength(2);
+    } finally {
+      await new Promise<void>((resolve) => first.close(() => resolve()));
+      await new Promise<void>((resolve) => second.close(() => resolve()));
+    }
+  });
+
   it("dedupes two endpoints on one session id to the newest and lists the older as superseded", async () => {
     const { listener: started } = start();
     const ref = await bound(started);

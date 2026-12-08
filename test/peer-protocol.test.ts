@@ -299,6 +299,12 @@ describe("resolveAddress", () => {
       expect(text.split("\n")).toHaveLength(1);
     }
     expect(peerDeliveredText(hostile)).toContain("evil Name: auditor | Session: deadbeef");
+    // The row's id is validated where it is built; these texts reduce it once more, so no surface is the last line.
+    const hostileId = peer(A_ID, { short: "\u001b[2Jdeadbeef" });
+    for (const text of [peerLabel(hostileId), peerDeliveredText(hostileId), peerRefusedText(hostileId, "no")]) {
+      expect(text).not.toContain("\u001b");
+      expect(text.split("\n")).toHaveLength(1);
+    }
   });
 
   it("lists what is live without naming the sending session", async () => {
