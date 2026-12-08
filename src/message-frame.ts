@@ -40,6 +40,12 @@ export function sendToMain(pi: ExtensionAPI, from: string, text: string, trigger
   );
 }
 
+/** Every character a session id may not keep: pi's own id alphabet, and only that. */
+const DISALLOWED_SESSION_CHARS = /[^A-Za-z0-9._-]/gu;
+
+/** Longest session id the attribute carries. */
+const MAX_SESSION = 64;
+
 /**
  * Render one agent message: the sender in an attribute, the body untouched
  * between one newline on each side. The sender is reduced to
@@ -47,10 +53,19 @@ export function sendToMain(pi: ExtensionAPI, from: string, text: string, trigger
  * close the attribute nor forge a second one; a value that reduces to nothing
  * reads `unknown` rather than an empty attribute. A body that contains the
  * frame's own tag has its `<` escaped, so it cannot open or close a frame.
+ *
+ * A cross-process frame adds `from-session` (the sender's full session id, which
+ * is stable across renames and unique by construction) and, when a subagent sent
+ * it, `from-agent`. In-process frames pass no sender and stay byte-identical.
  */
-export function crossSessionFrame(from: string, text: string): string {
+export function crossSessionFrame(from: string, text: string, sender?: { session: string; agent?: string }): string {
   const normalised = safeTruncate(toSingleLine(from).replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
   const value = normalised.length > 0 ? normalised : "unknown";
+  const session = sender === undefined ? "" : safeTruncate(sender.session.replace(DISALLOWED_SESSION_CHARS, "-"), MAX_SESSION);
+  const agent = sender?.agent === undefined ? "" : safeTruncate(sender.agent.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
+  const attributes =
+    (session.length > 0 ? ` from-session="${session}"` : "") +
+    (agent.length > 0 ? ` from-agent="${agent}"` : "");
   const body = text.replace(FRAME_TAG, (tag) => `&lt;${tag.slice(1)}`);
-  return `<cross-session-message from="${value}">\n${body}\n</cross-session-message>`;
+  return `<cross-session-message from="${value}"${attributes}>\n${body}\n</cross-session-message>`;
 }

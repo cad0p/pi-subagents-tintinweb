@@ -8,6 +8,7 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "@sinclair/typebox";
 import { ownerRef } from "./agent-access.js";
 import { LIST_AGENTS_TOOL, SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
+import type { PeerRef, PeerRoster } from "./peer-protocol.js";
 import { safeTruncate, toSingleLine } from "./text-safety.js";
 import type { AgentRecord } from "./types.js";
 import { formatDuration, formatMs } from "./ui/agent-display.js";
@@ -68,11 +69,51 @@ export function renderRoster(records: readonly AgentRecord[]): string {
 }
 
 /**
+ * One peer's line. The id is the prefix that is unique among the addressable
+ * peers, never a fixed eight: a session id's first characters are a time bucket.
+ * A row that cannot answer — a shadowed endpoint, a metadata file that never
+ * parsed — carries no name.
+ */
+function peerLine(peer: PeerRef): string {
+  if (peer.metadataUnreadable === true) {
+    return `Session: ${peer.short} | Metadata unreadable; address it as session:${peer.short}.`;
+  }
+  if (peer.supersededBy !== undefined) return `Session: ${peer.short} | Superseded by pid ${peer.supersededBy}.`;
+  return [
+    `Name: ${peer.name ?? "-"}`,
+    `Session: ${peer.short}`,
+    `Cwd: ${peer.cwd ?? "-"}`,
+    `Started: ${peer.startedAt === undefined ? "-" : `${formatMs(Date.now() - peer.startedAt)} ago`}`,
+  ].join(" | ");
+}
+
+/**
+ * The peers block a roster ends with, or the one line that says why it has none.
+ * The address to copy is a name or `session:<id>`; the prefix is a convenience.
+ */
+export function renderPeerBlock(roster: PeerRoster): string {
+  if (roster.kind === "off") return "Peer messaging is off in this session (peerMessaging).";
+  if (roster.kind === "unsupported") return "Peer messaging is unsupported on this platform.";
+  if (roster.kind === "error") return `Peer messaging could not start: ${roster.reason}.`;
+  if (roster.peers.length === 0) return "No other pi session is reachable on this machine.";
+  const address = `session:${roster.peers[0].short}`;
+  const example = roster.peers[0].name === undefined ? `SendMessage({ to: "${address}" })` : `SendMessage({ to: "${roster.peers[0].name}" })`;
+  return [
+    `Other pi sessions (message one: ${example} or { to: "${address}" }):`,
+    ...roster.peers.map(peerLine),
+  ].join("\n");
+}
+
+/**
  * The `ListAgents` tool. `list` is read per call, so the roster reflects the
  * manager at the moment the model asks — after a spawn, before a settle, and
- * after an eviction alike.
+ * after an eviction alike. `peers` is the transport's provider: the factory takes
+ * it instead of importing the transport, so roster tests need no filesystem.
  */
-export function createListAgentsTool(list: () => AgentRecord[]): ToolDefinition {
+export function createListAgentsTool(
+  list: () => AgentRecord[],
+  peers?: () => PeerRoster | Promise<PeerRoster>,
+): ToolDefinition {
   return defineTool({
     name: SUBAGENT_TOOL_NAMES.LIST_AGENTS,
     label: "List Agents",
@@ -81,7 +122,9 @@ export function createListAgentsTool(list: () => AgentRecord[]): ToolDefinition 
     parameters: Type.Object({}),
     execute: async () => {
       const records = list();
-      return { content: [{ type: "text" as const, text: renderRoster(records) }], details: undefined };
+      const roster = peers === undefined ? undefined : await peers();
+      const text = roster === undefined ? renderRoster(records) : [renderRoster(records), renderPeerBlock(roster)].join("\n\n");
+      return { content: [{ type: "text" as const, text }], details: undefined };
     },
   });
 }
