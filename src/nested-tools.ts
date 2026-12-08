@@ -25,7 +25,7 @@ import { Type } from "@sinclair/typebox";
 import { broadcastText, resolveTarget, wildcardNoMatchText } from "./agent-access.js";
 import { type AgentResolution, shortAgentId } from "./agent-id.js";
 import type { DeliverOptions } from "./agent-manager.js";
-import { agentRef } from "./agent-name.js";
+import { agentRef, assertAgentName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
 import {
   AGENT_NAME_PARAM,
@@ -318,6 +318,10 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // Agent tool does, instead of letting it escape into the child's turn.
       let id: string;
       try {
+        // A draining activation's manager lists only its own pool, so it cannot see a name the live activation has
+        // already reserved. The root lists the draining pools too, so its roster is the process-wide superset;
+        // `spawn` keeps checking its own list, which is what the main surface relies on.
+        if (params.name !== undefined) assertAgentName(params.name, context.root.listAgents());
         id = context.manager.spawn(context.pi, ctx, resolvedType, params.prompt, options);
       } catch (err) {
         return textResult(err instanceof Error ? err.message : String(err), true);

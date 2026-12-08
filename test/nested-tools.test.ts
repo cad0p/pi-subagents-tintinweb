@@ -622,6 +622,37 @@ describe("nested roster / steer / checkpoint tools", () => {
     expect(spawned).toContain("Agent ID: child-1");
   });
 
+  it("refuses a nested name the live root already holds, which this draining manager cannot see", async () => {
+    // A draining activation's pool holds this parent, so its manager lists no record the reload created — and
+    // cannot see a name that activation reserved. The root lists both, and is where the name is checked.
+    records.set("parent-1", { id: "parent-1", name: "lead", status: "running" } as AgentRecord);
+    const holder = { id: "holder-1", type: "scout", name: "audit", description: "the first audit", status: "running" } as AgentRecord;
+    const draining = createNestedSubagentTools({
+      manager,
+      root: makeRoot([records.get("parent-1")!, holder]),
+      pi: {} as never,
+      parentAgentId: "parent-1",
+      depth: 1,
+      maxSubagentDepth: 2,
+      allowedSubagents: "all",
+      configCwd: cwd,
+    });
+
+    const refused = await draining[0].execute(
+      "call-1",
+      { subagent_type: "scout", description: "d", prompt: "p", name: "audit" },
+      undefined,
+      undefined,
+      ctx() as never,
+    );
+
+    expect((refused as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(refused)).toContain('Agent name "audit" is already used by agent audit');
+    expect(textOf(refused)).toContain("holder-1");
+    // Refused before the spawn: no second holder.
+    expect(spawns).toHaveLength(0);
+  });
+
   it("checkpoint writes the child's own record and history file", async () => {
     const outputFile = join(cwd, "child.output");
     writeFileSync(outputFile, "");
