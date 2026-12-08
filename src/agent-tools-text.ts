@@ -134,7 +134,7 @@ export function agentToolParameters(args: { isolation: boolean; schedule: boolea
     inherit_context: Type.Optional(
       Type.Boolean({
         description:
-          "If true, fork the parent conversation into the agent. Default: false (fresh context). Refused when the child would get different tools or a different system prompt.",
+          "If true, fork this conversation into the agent: the child's session is pi's own fork of this one at the spawn call, so its first request repeats this session's system prompt and messages (tool calls and results included) and the provider cache hits. Default: false (fresh context). Unpinned, the child runs this session's live model and thinking level; an agent's model: or thinking: pin runs the pin, and a different model pays the cache miss. Refused when the child would get different tools or a different system prompt.",
       }),
     ),
     ...isolationParam(args.isolation),
