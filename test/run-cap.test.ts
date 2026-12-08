@@ -596,6 +596,40 @@ describe("run cap", () => {
       expect(wakeCount(child)).toBe(4);
       expect(completions).toHaveLength(1);
     });
+
+    it("a notice the session queues behind a run that is still streaming is never spent as unread", async () => {
+      const child = fakeChild();
+      runChild(child);
+      const record = spawnChild(capDir);
+      await settle();
+      child.toolStart();
+      vi.advanceTimersByTime(STEER_AT_MS);
+      child.deliver();
+      // The abort resolves and the run keeps streaming: its tool ignores the cut, so the notice is queued behind that
+      // step and announced only when it drains, as a steer always is.
+      child.abort.mockImplementationOnce(() => Promise.resolve());
+      vi.advanceTimersByTime(INTERRUPT_AT_MS - STEER_AT_MS);
+      await settle();
+      expect(child.abort).toHaveBeenCalledTimes(1);
+      expect(wakeCount(child)).toBe(2);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      // No deadline of its own: however long the busy step takes, the notice is not retried and never given up on.
+      vi.advanceTimersByTime(4 * SEND_DEADLINE_MS + 4 * RECHECK_MS);
+      await settle();
+      expect(wakeCount(child)).toBe(2);
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(true);
+      expect(lifeOf(record.id)?.capNote).toBeUndefined();
+      expect(completions).toHaveLength(0);
+      // The step drains, the queued notice lands, and the run goes on to its own end.
+      child.toolEnd();
+      child.deliver();
+      expect(lifeOf(record.id)?.capNoticeOwed).toBe(false);
+      child.end("report");
+      await quietSettle();
+      expect(record).toMatchObject({ status: "completed", result: "report" });
+      expect(record.limitReason).toBeUndefined();
+      expect(completions).toHaveLength(1);
+    });
   });
 
   describe("the interval", () => {

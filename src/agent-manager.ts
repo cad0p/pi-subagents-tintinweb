@@ -111,7 +111,7 @@ const CAP_FULL_LEAD_MINUTES = 3;
  *  another send holds. */
 const CAP_GIVE_UP_ATTEMPTS = 3;
 
-/** How long one cap send may stay unannounced before it counts as failed: the session took it and never reads it. */
+/** How long a cap send that nothing can queue behind may stay unannounced before it counts as failed. */
 const CAP_SEND_DEADLINE_MS = 30_000;
 
 /** Named in the result when the notice budget runs out. The cap writes no status, so this note carries the cause. */
@@ -1268,7 +1268,8 @@ export class AgentManager {
    * opens the report turn the record must stay open for, which `decide` would otherwise finish before the child reads
    * it. The interval closes when the notice lands. A send that fails -- it throws, or the session takes it and never
    * announces it -- keeps the flag and retries, and `decide` cannot finalize in between, whatever the clock does, until
-   * the budget runs out: a session that no longer reads the notice would otherwise keep the run open forever.
+   * the budget runs out: a session that no longer reads the notice would otherwise keep the run open forever. Only a
+   * send nothing can queue behind is timed, so a busy child is never spent as an unread one.
    */
   private capReportNotice(record: AgentRecord, life: Life, session: AgentSession, close: () => void, again: () => void): void {
     const attempt = (life.capNoticeAttempts ?? 0) + 1;
@@ -1282,24 +1283,30 @@ export class AgentManager {
       // Budget spent: the flag clears so the record settles on its own end, and the note names what the cap could not do.
       this.giveUpCap(life, CAP_NOTICE_GAVE_UP, close);
     };
-    // An accepted send the session never announces is a failed send too, and without this deadline nothing would ever
-    // say so: the send resolves, no timer is left, and the owed flag holds the record open with nothing to retry it.
-    const deadline = setTimeout(() => {
-      if (this.lives.get(record.id) !== life || this.capTimers.get(record.id)?.deadline !== deadline) return;
-      this.waking.delete(record.id);
-      failed();
-    }, CAP_SEND_DEADLINE_MS);
-    deadline.unref();
-    const timers = this.capTimers.get(record.id);
-    if (timers) this.capTimers.set(record.id, { ...timers, deadline });
+    // A send the session queues behind a running step is announced when that step drains, however long it takes: a
+    // child that is busy is not a child that stopped reading, so it gets no deadline and waits on the interval's own
+    // timers. A send nothing can queue behind gets one, because an accepted send the session never announces would
+    // otherwise leave the owed flag with no timer to retry it.
+    const queuedBehindRun = (session.isStreaming || session.agent.state.isStreaming) && session.agent.state.pendingToolCalls.size > 0;
+    const deadline = queuedBehindRun
+      ? undefined
+      : setTimeout(() => {
+          if (this.lives.get(record.id) !== life || this.capTimers.get(record.id)?.deadline !== deadline) return;
+          this.waking.delete(record.id);
+          failed();
+        }, CAP_SEND_DEADLINE_MS);
+    if (deadline) {
+      deadline.unref();
+      this.capTimers.set(record.id, { ...this.capTimers.get(record.id)!, deadline });
+    }
     this.wake(record, session, CAP_REPORT_NOTICE, {
       delivered: () => {
-        clearTimeout(deadline);
+        if (deadline) clearTimeout(deadline);
         life.capNoticeOwed = false;
         close();
       },
       failed: () => {
-        clearTimeout(deadline);
+        if (deadline) clearTimeout(deadline);
         failed();
       },
     });
