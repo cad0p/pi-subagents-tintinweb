@@ -50,6 +50,19 @@ describe("the subagents:role entry (#310)", () => {
     expect(Object.keys((roleEntries(sessionManager)[0] as { data: object }).data)).toEqual(["v", "role", "type", "depth"]);
   });
 
+  it("reads an absent depth as top level, and writes nothing it does not know for a nested one", () => {
+    const topLevel = sessionManagerOf();
+    const nested = sessionManagerOf();
+
+    writeRoleEntry(topLevel, role({ depth: undefined }));
+    writeRoleEntry(nested, role({ depth: undefined, parentAgentId: "parent-uuid-0001" }));
+
+    const dataOf = (sessionManager: SessionManager) => (roleEntries(sessionManager)[0] as { data: Record<string, unknown> }).data;
+    expect(dataOf(topLevel).depth).toBe(1);
+    // Nested, but no depth was recorded: the entry says nothing rather than contradict its own spawner.
+    expect(dataOf(nested)).toEqual({ v: 1, role: "subagent", id: "a1b2c3d4e5f6", name: "probe", type: "Explore", parentAgentId: "parent-uuid-0001" });
+  });
+
   it("appends once per agent id, so a resume cannot write a second copy", () => {
     const sessionManager = sessionManagerOf();
 

@@ -2244,7 +2244,7 @@ export class AgentManager {
             id: record.id,
             name: record.name,
             type: record.type,
-            depth: record.depth ?? 1,
+            depth: record.depth,
             parentAgentId: record.parentAgentId,
           });
           // Checked inside the shared promise so a session reopened for an evicted record is torn down once.

@@ -1007,6 +1007,18 @@ describe("crash recovery — recovered nesting", () => {
     const child = handle().listAgents().find((record) => record.id === "legacy-child");
     expect(child?.status).toBe("running");
     expect(child?.childSettings?.nestedTools).toEqual([]);
+    // #310: the resume marks the session as a subagent's without inventing the depth its ledger never kept.
+    const roleEntries = SessionManager.open(join(tmpDir, "legacy-child.jsonl"))
+      .getEntries()
+      .filter((entry) => entry.type === "custom" && entry.customType === "subagents:role");
+    expect(roleEntries).toHaveLength(1);
+    expect((roleEntries[0] as { data: unknown }).data).toEqual({
+      v: 1,
+      role: "subagent",
+      id: "legacy-child",
+      type: "nester",
+      parentAgentId: "lead",
+    });
   });
 });
 

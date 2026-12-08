@@ -1610,8 +1610,9 @@ export async function runAgent(
     id: options.agentId,
     name: options.sessionName,
     type,
-    // This agent's own depth, which the manager sets on every spawn; `?? 1` covers a direct call.
-    depth: options.nestedRuntime?.depth ?? 1,
+    // This agent's own depth, which the manager sets on every spawn; `writeRoleEntry` reads an
+    // absent one as top level unless a `parentAgentId` says otherwise.
+    depth: options.nestedRuntime?.depth,
     parentAgentId: options.parentAgentId,
   });
   options.onChildSettings?.(settings);

@@ -28,8 +28,12 @@ export interface SessionRole {
   /** The readable name (#302). Absent on an unnamed agent and on one recovered from a ledger entry that predates names. */
   name?: string;
   type: string;
-  /** The agent's own depth: 1 top-level, 2 for a child of a child. */
-  depth: number;
+  /**
+   * The agent's own depth: 1 top-level, 2 for a child of a child, and absent when a nested run's depth is
+   * unknown — a record recovered from a ledger written before the field, which recovery treats as at the
+   * branch cap (`recoveredSettings`) because that is its tool-gate policy, not a depth anyone knows.
+   */
+  depth?: number;
   /** The spawning agent's id; absent at the top level. An agent id, never a session: the parent's conversation is the header's `parentSession`. */
   parentAgentId?: string;
 }
@@ -48,13 +52,16 @@ export function writeRoleEntry(sessionManager: SessionManager, role: SessionRole
     // caller without one starts on a manager this write is the first entry of.
     if (role.id !== undefined && entry.data?.id === role.id) return;
   }
+  // A top-level agent is depth 1 by definition; a nested one whose depth is unknown says nothing rather
+  // than invent 1, which the presence of `parentAgentId` would contradict (README, Session Persistence).
+  const depth = role.depth ?? (role.parentAgentId === undefined ? 1 : undefined);
   sessionManager.appendCustomEntry(ROLE_ENTRY_TYPE, {
     v: role.v,
     role: role.role,
     ...(role.id === undefined ? {} : { id: role.id }),
     ...(role.name === undefined ? {} : { name: role.name }),
     type: role.type,
-    depth: role.depth,
+    ...(depth === undefined ? {} : { depth }),
     ...(role.parentAgentId === undefined ? {} : { parentAgentId: role.parentAgentId }),
   });
 }

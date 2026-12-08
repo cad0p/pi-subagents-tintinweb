@@ -3477,6 +3477,34 @@ describe("AgentManager — session role entry (#310)", () => {
     });
   });
 
+  it("omits a depth nobody knows, keeping the spawner a recovered nested record still names", async () => {
+    const { id, file } = await settledChild({ parentAgentId: "parent-1", depth: 2 });
+    // A ledger entry written before the field: nested, and its depth was never recorded.
+    manager.getRecord(id)!.depth = undefined;
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    await manager.restoreSession(id);
+
+    expect((roleEntriesOf(file)[0] as { data: unknown }).data).toEqual({
+      v: 1,
+      role: "subagent",
+      id,
+      type: "general-purpose",
+      parentAgentId: "parent-1",
+    });
+  });
+
+  it("records a top-level record recovered without a depth as depth 1", async () => {
+    const { id, file } = await settledChild();
+    manager.getRecord(id)!.depth = undefined;
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    await manager.restoreSession(id);
+
+    expect((roleEntriesOf(file)[0] as { data: unknown }).data).toMatchObject({ id, depth: 1 });
+    expect(Object.keys((roleEntriesOf(file)[0] as { data: object }).data)).not.toContain("parentAgentId");
+  });
+
   it("adds nothing on a second reopen, so a resumed child keeps the one it has", async () => {
     const { id, file } = await settledChild({ name: "probe" });
     vi.mocked(createChildSession).mockResolvedValue(mockSession());
