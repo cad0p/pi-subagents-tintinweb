@@ -241,6 +241,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/**
+ * Whether a request is addressed to this session. The full id always is, and so
+ * is any prefix of it that a caller could have been given: a peer whose metadata
+ * never parsed is listed, and addressable, by its file-name prefix only, and the
+ * roster prints that form. A prefix shorter than an address is not one.
+ */
+function isOwnAddress(to: unknown, ownSessionId: string): boolean {
+  if (typeof to !== "string") return false;
+  const wanted = to.trim().toLowerCase();
+  const own = ownSessionId.toLowerCase();
+  if (wanted === own) return true;
+  return wanted.length >= PEER_MIN_PREFIX && own.startsWith(wanted);
+}
+
 /** A request the listener may act on, or the refusal text that answers it. */
 export function decodePeerRequest(line: string, ownSessionId: string): { request: PeerRequest } | { error: string } {
   let parsed: unknown;
@@ -252,7 +266,10 @@ export function decodePeerRequest(line: string, ownSessionId: string): { request
   if (!isRecord(parsed)) return { error: "bad request: the line is not a JSON object." };
   if (parsed.v !== 1) return { error: "bad request: unsupported protocol version." };
   if (parsed.kind !== "message") return { error: 'bad request: the only verb is "message".' };
-  if (parsed.to !== ownSessionId) return { error: "bad request: the message is addressed to another session." };
+  const to = typeof parsed.to === "string" ? parsed.to : undefined;
+  if (to === undefined || !isOwnAddress(to, ownSessionId)) {
+    return { error: "bad request: the message is addressed to another session." };
+  }
   if (typeof parsed.text !== "string") return { error: "bad request: text is not a string." };
   const from = parsed.from;
   if (!isRecord(from) || typeof from.session !== "string" || !SESSION_ID.test(from.session)) {
@@ -265,7 +282,7 @@ export function decodePeerRequest(line: string, ownSessionId: string): { request
     request: {
       v: 1,
       kind: "message",
-      to: parsed.to,
+      to,
       text: parsed.text,
       from: { session: from.session, ...(name === undefined ? {} : { name }), ...(agent === undefined ? {} : { agent }) },
       sentAt: typeof parsed.sentAt === "number" ? parsed.sentAt : Date.now(),

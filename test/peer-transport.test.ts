@@ -298,6 +298,24 @@ describe("discovery and the sweep", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
+  it("delivers to a peer whose metadata is unreadable, by the prefix the roster prints", async () => {
+    const peer = start({ name: "auditor" });
+    const peerRef = await bound(peer.listener);
+    // The sender binds second, so activePeer() is this process's own endpoint.
+    const sender = start({ sessionId: OTHER_ID });
+    await bound(sender.listener);
+    writeFileSync(join(dir, SESSION_ID.slice(0, 8) + "-" + process.pid + ".json"), "{ not json");
+    const rows = await listPeers({ refresh: true });
+    const unreadable = rows.find((row) => row.metadataUnreadable === true);
+    expect(unreadable?.short).toBe(SESSION_ID.slice(0, 8));
+    const answer = await sendToPeer(unreadable as PeerRef, "hello by prefix");
+    expect(answer.ok).toBe(true);
+    expect(answer.text).toContain("Message delivered");
+    expect(peer.sent).toHaveLength(1);
+    expect(peer.sent[0].content).toContain("hello by prefix");
+    expect(peerRef.socket).toBe(unreadable?.socket);
+  });
+
   it("dedupes two endpoints on one session id to the newest and lists the older as superseded", async () => {
     const { listener: started } = start();
     const ref = await bound(started);

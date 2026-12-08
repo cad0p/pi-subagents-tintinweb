@@ -164,6 +164,14 @@ describe("the wire", () => {
     expect(decodePeerRequest(JSON.stringify({ ...request, from: { session: "bad id" } }), A_ID)).toHaveProperty("error");
   });
 
+  it("accepts its own id and any prefix of it long enough to be an address", () => {
+    const prefixed = decodePeerRequest(JSON.stringify({ ...request, to: A_ID.slice(0, 8) }), A_ID);
+    if (!("request" in prefixed)) throw new Error("expected the prefix to be accepted");
+    expect(prefixed.request.to).toBe(A_ID.slice(0, 8));
+    expect(decodePeerRequest(JSON.stringify({ ...request, to: A_ID.slice(0, 3) }), A_ID)).toHaveProperty("error");
+    expect(decodePeerRequest(JSON.stringify({ ...request, to: "01a23d7e-zz" }), A_ID)).toHaveProperty("error");
+  });
+
   it("reads both answers and refuses anything else", () => {
     expect(decodePeerResponse(encodePeerLine({ v: 1, ok: true }).trimEnd())).toEqual({ response: { v: 1, ok: true } });
     expect(decodePeerResponse(encodePeerLine({ v: 1, ok: false, error: "nope" }).trimEnd())).toEqual({
