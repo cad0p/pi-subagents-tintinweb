@@ -196,8 +196,9 @@ import {
   teardownChildSession,
 } from "../src/agent-runner.js";
 import { SUBAGENT_TOOL_NAMES } from "../src/agent-tools-text.js";
-import { retargetToolsSection } from "../src/prompts.js";
-import type { AgentConfig } from "../src/types.js";
+import type { NestedAgentManager } from "../src/nested-tools.js";
+import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
+import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { answerChildDialog, childUIState, clearChildUI, createChildUIProxy, pendingChildDialogs } from "../src/ui/child-ui.js";
 
 function createSession(finalText: string) {
@@ -426,6 +427,42 @@ describe("agent-runner final output capture", () => {
     await resumeAgent(session as any, "Continue", { sessionName: "audit" });
 
     expect(session.setSessionName).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent-runner prompt attribution", () => {
+  const parent = { id: "parent-uuid-0001", name: "recon" } as AgentRecord;
+  const manager = { getRecord: (id: string) => (id === parent.id ? parent : undefined) } as unknown as NestedAgentManager;
+
+  /** The extras the run handed the prompt builder. */
+  function extrasOfRun(): { parentRef?: string } | undefined {
+    return vi.mocked(buildAgentPrompt).mock.calls.at(-1)?.[4];
+  }
+
+  it("names the parent that started a nested child, never the child itself", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("NESTED").session });
+
+    // The manager hands the child its own id in nestedRuntime.parentAgentId, and its real parent in parentAgentId.
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "child-uuid-00001",
+      parentAgentId: parent.id,
+      nestedRuntime: { manager, parentAgentId: "child-uuid-00001", depth: 2 },
+    });
+
+    expect(extrasOfRun()?.parentRef).toBe("recon");
+  });
+
+  it("leaves a top-level child's sentence naming main alone", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("TOP").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "child-uuid-00002",
+      nestedRuntime: { manager, parentAgentId: "child-uuid-00002", depth: 1 },
+    });
+
+    expect(extrasOfRun()?.parentRef).toBeUndefined();
   });
 });
 

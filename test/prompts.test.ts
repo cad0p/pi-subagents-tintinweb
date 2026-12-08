@@ -194,10 +194,11 @@ describe("buildAgentPrompt", () => {
       parentRef: "audit",
     });
     expect(prompt).toContain("every framed message from `main` or from the agent that started you (`audit`) come from your orchestrator");
-    // The run without an address keeps the pinned sentence, byte for byte.
-    expect(buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, "Parent prompt.")).not.toContain(
-      "the agent that started you (`",
-    );
+    // The run without an address — every top-level child, whose starter is the main session — keeps the pinned
+    // sentence, byte for byte, and the sentence names main.
+    const unaddressed = buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, "Parent prompt.");
+    expect(unaddressed).toContain("every framed message from `main` or from the agent that started you come from your orchestrator");
+    expect(unaddressed).not.toContain("the agent that started you (`");
   });
 
   it("keeps append mode's inherited prompt as a byte-identical prefix", () => {

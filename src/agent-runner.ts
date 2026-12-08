@@ -1369,12 +1369,14 @@ export async function resolveChildSettings(
   const env = await detectEnv(options.pi, effectiveCwd);
 
   // Build prompt extras (memory, skill preloading). A nested child is told the address of the agent that started
-  // it; a top-level child is not, so its attribution sentence stays byte-identical to every child's before this.
-  const nestedParent = options.nestedRuntime;
-  const parentRecord = nestedParent ? nestedParent.manager.getRecord(nestedParent.parentAgentId) : undefined;
-  const parentRef = nestedParent
-    ? parentRecord ? agentRef(parentRecord) : shortAgentId(nestedParent.parentAgentId)
-    : undefined;
+  // it; a top-level child is not, so its attribution sentence keeps naming the main session alone. The address
+  // comes from the run's real parent (parentAgentId, undefined for a top-level agent) — never from
+  // nestedRuntime.parentAgentId, which is this child's own id.
+  const parentId = options.parentAgentId;
+  const parentRecord = parentId === undefined ? undefined : options.nestedRuntime?.manager.getRecord(parentId);
+  const parentRef = parentId === undefined
+    ? undefined
+    : parentRecord ? agentRef(parentRecord) : shortAgentId(parentId);
   const extras: PromptExtras = { worktree: options.worktree, ...(parentRef ? { parentRef } : {}) };
 
   const { extensions, excludeExtensions, skills } = config;
