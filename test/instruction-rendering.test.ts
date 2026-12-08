@@ -608,9 +608,10 @@ describe("instruction rendering", () => {
 
       const missing = await steer.execute("tc", { to: "nope", message: "x" }, undefined, undefined, spawnCtx(cwd));
       expect(missing.details.sendOutcome).toBe("not-found");
-      // The answer states what happened: the id is unknown here, nothing was delivered, and the work needs a new Agent.
+      // No peer is live, so this is the local miss it was before peers existed: nothing was delivered, and the work
+      // needs a new Agent. The peer sentence appears only while another session is there to name.
       expect(missing.content[0].text).toBe(
-        'No agent or pi session matches "nope". No other pi session is reachable on this machine. Nothing was delivered.',
+        'No agent "nope" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.',
       );
       expect(missing.content[0].text).not.toContain("may have been cleaned up");
       // A refusal must fail the tool call: from codemode a non-error result resolves and the script ends clean.

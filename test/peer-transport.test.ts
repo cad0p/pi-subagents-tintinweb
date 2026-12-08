@@ -8,14 +8,14 @@
  * two-pi-process case is the manual proof's, because the suite's sessions are
  * built in-process and need no provider.
  */
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { connect, createServer } from "node:net";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderPeerBlock } from "../src/agent-roster.js";
-import { PEER_MAX_FRAME_BYTES, type PeerInbound, type PeerRef, type PeerRoster } from "../src/peer-protocol.js";
+import { PEER_MAX_CONNECTIONS, PEER_MAX_FRAME_BYTES, type PeerInbound, type PeerRef, type PeerRoster } from "../src/peer-protocol.js";
 import { activePeer, listPeers, type PeerListener, peerRoster, sendToPeer, startPeerListener } from "../src/peer-transport.js";
 
 const SESSION_ID = "01a23d7e-1111-7111-8111-000000000001";
@@ -45,18 +45,27 @@ function fakePi(): { pi: ExtensionAPI; sent: Sent[] } {
   return { pi, sent };
 }
 
+let root = "";
+/** The peer directory: a path nothing has created yet, so the listener is what creates it, at its own mode. */
 let dir = "";
 const boundListeners: PeerListener[] = [];
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "pi-peers-test-"));
+  root = mkdtempSync(join(tmpdir(), "pi-peers-test-"));
+  dir = join(root, "pi-agents");
   process.env.PI_AGENTS_DIR = dir;
 });
 
 afterEach(() => {
   for (const started of boundListeners.splice(0)) started.stop();
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true });
 });
+
+/** The directory, made here for the cases that build the state a listener would have left behind. */
+function peerDirectory(): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
 
 /** The endpoint, once the socket answers: binding is asynchronous by construction. */
 async function bound(target: PeerListener): Promise<PeerRef> {
@@ -107,6 +116,26 @@ function exchange(socketPath: string, request: unknown): Promise<string> {
   });
 }
 
+/** The one line a client receives without sending anything: only a refusal at the cap arrives unprompted. */
+function unsolicitedLine(socket: Socket, timeoutMs = 2_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let buffer = "";
+    socket.setTimeout(timeoutMs, () => {
+      socket.destroy();
+      reject(new Error("no answer"));
+    });
+    socket.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline >= 0) {
+        socket.destroy();
+        resolve(buffer.slice(0, newline));
+      }
+    });
+    socket.once("error", reject);
+  });
+}
+
 function message(socketPath: string, text: string, fromSession = OTHER_ID, to = SESSION_ID): Promise<{ ok: boolean; error?: string }> {
   return exchange(socketPath, {
     v: 1,
@@ -120,6 +149,7 @@ function message(socketPath: string, text: string, fromSession = OTHER_ID, to = 
 
 /** A metadata row written by hand: the sweep, dedupe and unreadable cases build their state with it. */
 function writeRow(over: Record<string, unknown> = {}): { metadataPath: string; socketPath: string } {
+  peerDirectory();
   const stem = typeof over.stem === "string" ? over.stem : "01a23d7e-9999";
   const socketPath = join(dir, stem + ".sock");
   const metadataPath = join(dir, stem + ".json");
@@ -146,11 +176,21 @@ describe("one endpoint per session", () => {
     expect(metadata.name).toBe("auditor");
     expect(metadata.pid).toBe(process.pid);
     if (process.getuid?.() !== 0) {
+      // The path did not exist until the listener bound: this mode is ensurePeerDirectory's, not mkdtemp's.
       expect(statSync(dir).mode & 0o777).toBe(0o700);
       expect(statSync(socketPath).mode & 0o777).toBe(0o600);
       expect(statSync(metadataPath).mode & 0o777).toBe(0o600);
     }
     expect((await listPeers({ refresh: true })).map((row) => row.sessionId)).toEqual([SESSION_ID]);
+  });
+
+  it("refuses a directory another user can reach, with the error roster line and no listener", async () => {
+    peerDirectory();
+    chmodSync(dir, 0o755);
+    const { listener: started } = start();
+    expect(await peerRoster()).toEqual({ kind: "error", reason: dir + " is accessible by other users" });
+    expect(started.ref()).toBeUndefined();
+    expect(activePeer()).toBeUndefined();
   });
 
   it("drops the row at once when the probe fails, while both files are still on disk", async () => {
@@ -242,7 +282,7 @@ describe("discovery and the sweep", () => {
   });
 
   it("probes, unlinks and binds over a stale file at its own path", async () => {
-    const ownPath = join(dir, SESSION_ID.slice(0, 8) + "-" + process.pid + ".sock");
+    const ownPath = join(peerDirectory(), SESSION_ID.slice(0, 8) + "-" + process.pid + ".sock");
     writeFileSync(ownPath, "");
     const { listener: started } = start();
     const ref = await bound(started);
@@ -284,7 +324,7 @@ describe("discovery and the sweep", () => {
   });
 
   it("sweeps an orphan socket that has no metadata beside it", async () => {
-    const orphan = join(dir, "01a23d7e-6666.sock");
+    const orphan = join(peerDirectory(), "01a23d7e-6666.sock");
     writeFileSync(orphan, "");
     const old = Date.now() / 1000 - 60;
     utimesSync(orphan, old, old);
@@ -292,8 +332,25 @@ describe("discovery and the sweep", () => {
     expect(existsSync(orphan)).toBe(false);
   });
 
+  it("sweeps the temp file a rename never finished after the gate, and keeps a fresh one", async () => {
+    const stale = join(peerDirectory(), ".01a23d7e-4242.tmp");
+    const fresh = join(dir, ".01a23d7e-4343.tmp");
+    // A dotfile whose stem holds no session id was not written here, so nothing here may unlink it.
+    const foreign = join(dir, ".\u001b[2Jdeadbeef-7777.tmp");
+    writeFileSync(stale, "{}");
+    writeFileSync(fresh, "{}");
+    writeFileSync(foreign, "{}");
+    const old = Date.now() / 1000 - 60;
+    utimesSync(stale, old, old);
+    utimesSync(foreign, old, old);
+    await listPeers({ refresh: true });
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
+    expect(existsSync(foreign)).toBe(true);
+  });
+
   it("lists an unreadable metadata file by its prefix and addresses it as session:<prefix>", async () => {
-    writeFileSync(join(dir, "01a23d7e-7777.json"), "{ not json");
+    writeFileSync(join(peerDirectory(), "01a23d7e-7777.json"), "{ not json");
     const socketPath = join(dir, "01a23d7e-7777.sock");
     const server = createServer((socket) => socket.destroy());
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
@@ -499,6 +556,28 @@ describe("sending", () => {
     expect(answer.ok).toBe(false);
     expect(answer.error).toContain("handling 8 inbound connections");
     for (const socket of parked) socket.destroy();
+  });
+
+  it("answers every connection past the cap at once, so silent clients cannot hold the listener", async () => {
+    const { listener: started, sent } = start();
+    const ref = await bound(started);
+    const socketPath = ref.socket as string;
+    // At the cap: read, and answered only once a line arrives. None of these sends one.
+    const held = Array.from({ length: PEER_MAX_CONNECTIONS }, () => connect(socketPath));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Past the cap: answered busy and ended before anything is read, so silence cannot hold a slot either.
+    const overflow = Array.from({ length: PEER_MAX_CONNECTIONS }, () => unsolicitedLine(connect(socketPath)));
+    for (const line of await Promise.all(overflow)) {
+      const answer = JSON.parse(line) as { ok: boolean; error?: string };
+      expect(answer.ok).toBe(false);
+      expect(answer.error).toContain("handling " + PEER_MAX_CONNECTIONS + " inbound connections");
+    }
+    // The legitimate sender is answered at once as well: with every slot held it reads busy, never a silent timeout.
+    const refused = await message(socketPath, "hello");
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain("handling " + PEER_MAX_CONNECTIONS + " inbound connections");
+    expect(sent).toEqual([]);
+    for (const socket of held) socket.destroy();
   });
 
   it("rate limits a sender's 31st frame in a minute", async () => {

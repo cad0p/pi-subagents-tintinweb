@@ -312,9 +312,10 @@ function dedupeRows(rows: readonly PeerRef[]): PeerRef[] {
 /**
  * Remove what a dead endpoint left behind, and only that: the metadata file, the
  * path recorded in it when that path is inside our own directory and is the
- * metadata's sibling socket, and an orphan socket whose metadata is gone. The
- * mtime gate keeps a peer that is still starting up out of it, and nothing
- * outside the directory is ever unlinked.
+ * metadata's sibling socket, an orphan socket whose metadata is gone, and the
+ * `.<stem>.tmp` file a rename between the two never finished. The mtime gate
+ * keeps a peer that is still starting up out of it — a healthy write renames in
+ * the same tick — and nothing outside the directory is ever unlinked.
  */
 function sweep(dir: string, dead: readonly SnapshotEntry[], orphans: readonly { path: string; mtimeMs: number }[]): void {
   const now = Date.now();
@@ -355,6 +356,35 @@ function orphanSockets(dir: string, stems: ReadonlySet<string>): { path: string;
   return sockets;
 }
 
+/**
+ * The `.<stem>.tmp` files a rename left behind, with their mtimes. Nothing here
+ * opens them: the file name is the whole claim — a temp this module writes is a
+ * dot plus an endpoint stem, and an endpoint stem starts with a session id — and
+ * the sweep's gate is what keeps a write that is still in flight out of it.
+ */
+function orphanTemps(dir: string): { path: string; mtimeMs: number }[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const temps: { path: string; mtimeMs: number }[] = [];
+  for (const fileName of names) {
+    if (!fileName.startsWith(".") || !fileName.endsWith(".tmp")) continue;
+    const stem = fileName.slice(1, -".tmp".length);
+    if (!PEER_SESSION_ID.test(stem.split("-")[0])) continue;
+    const path = join(dir, fileName);
+    try {
+      const info = statSync(path);
+      if (!info.isFile() || !ownedByThisUser(info)) continue;
+      temps.push({ path, mtimeMs: info.mtimeMs });
+    } catch {
+    }
+  }
+  return temps;
+}
+
 /** One directory read, one probe per endpoint, one restricted sweep. */
 async function readSnapshot(): Promise<PeerRef[]> {
   const resolved = resolvePeerDirectory();
@@ -370,6 +400,8 @@ async function readSnapshot(): Promise<PeerRef[]> {
   for (const orphan of orphanSockets(dir, stems)) {
     if ((await probeSocket(orphan.path)) === "dead") orphans.push(orphan);
   }
+  // A temp file has no socket to probe: its name and the gate alone say it is nobody's.
+  orphans.push(...orphanTemps(dir));
   sweep(dir, dead, orphans);
   return dedupeRows(rows);
 }
@@ -549,9 +581,15 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
   };
 
   const serve = async (socket: Socket): Promise<void> => {
-    const overflow = connections.size >= PEER_MAX_CONNECTIONS;
-    if (!overflow) connections.add(socket);
+    // Every accepted connection counts, so the cap bounds concurrency and not only the bookkeeping. Past it the answer
+    // goes out before anything is read: a client that connects and says nothing is refused at once instead of holding
+    // a slot for the idle timeout, and the connections within the cap are read on their own.
+    connections.add(socket);
     socket.once("close", () => connections.delete(socket));
+    if (connections.size > PEER_MAX_CONNECTIONS) {
+      answer(socket, { v: 1, ok: false, error: PEER_BUSY_ERROR });
+      return;
+    }
     const read = await readLine(socket, PEER_IDLE_TIMEOUT_MS);
     if (read.line === undefined) {
       // A probe that sends nothing is not a message; an over-long line is one named refusal.
@@ -573,10 +611,6 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     }
     if (policy === "refuse") {
       answer(socket, { v: 1, ok: false, error: PEER_REFUSED_ERROR });
-      return;
-    }
-    if (overflow) {
-      answer(socket, { v: 1, ok: false, error: PEER_BUSY_ERROR });
       return;
     }
     const decision = limiter.take(decoded.request.from.session);
