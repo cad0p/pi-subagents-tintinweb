@@ -111,7 +111,7 @@ const fakeChild = () => {
     sessionId: "child-session-id",
     isStreaming: false,
     messages,
-    agent: { state: { isStreaming: false, pendingToolCalls: new Set<string>() }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] },
+    agent: { state: { isStreaming: false, pendingToolCalls: new Set<string>() }, hasQueuedMessages: () => false },
     clearQueue: () => ({ steering: [], followUp: [] }),
     subscribe: (listen: (event: AgentSessionEvent) => void) => {
       listeners.add(listen);

@@ -2494,6 +2494,8 @@ describe("AgentManager — finish after a wake steer the aborted run never drain
     expect(await manager.deliver(id, "second")).toBe("delivered");
     expect(session.prompt).toHaveBeenCalledWith("second", expect.objectContaining({ streamingBehavior: "steer" }));
     expect(record.held).toBeUndefined();
+    // pi started the steer: the run read it, so the finish has nothing to report as undelivered.
+    observeLastCustom(session);
 
     endLoop();
     const text = await record.promise;
@@ -2501,23 +2503,84 @@ describe("AgentManager — finish after a wake steer the aborted run never drain
     expect(record.held).toBeUndefined();
   });
 
-  it("names a framed steer the stopped run never read", async () => {
+  /** The loss line's rendering of a framed steer, as `dropUndelivered` quotes it. */
+  const framed = (text: string) => `<cross-session-message from="main">\n${text}\n</cross-session-message>`;
+
+  it("names every framed steer the stopped run never read, on pi's one-at-a-time steering mode", async () => {
     const { id, record, session, endLoop } = await streamingRun();
     session.emit({ type: "agent_end" });
-    expect(await manager.deliver(id, "late", { from: "main" })).toBe("delivered");
-    // A framed steer goes out as a custom message, which sits in the agent's own queue: `clearQueue` never sees it.
-    const [sent] = session.sendCustomMessage.mock.calls.at(-1) as unknown as [
-      { customType: string; content: string; display: boolean; details: unknown },
+    expect(await manager.deliver(id, "one", { from: "main" })).toBe("delivered");
+    expect(await manager.deliver(id, "two", { from: "main" })).toBe("delivered");
+    // pi's default steering mode previews one message: only the queue head is readable, never both.
+    const [[head]] = session.sendCustomMessage.mock.calls as unknown as [
+      [{ customType: string; content: string; display: boolean; details: unknown }],
     ];
-    session.agent.peekQueuedMessages.mockReturnValue([{ role: "custom", ...sent, timestamp: Date.now() }]);
+    session.agent.peekQueuedMessages.mockReturnValue([{ role: "custom", ...head, timestamp: Date.now() }]);
 
     manager.abort(id);
     endLoop();
     const text = await record.promise;
-    expect(text).toContain(
-      'Input not delivered because the agent finished first: "<cross-session-message from="main">',
-    );
-    expect(record.held).toBeUndefined();
+    expect(text).toContain(framed("one"));
+    expect(text).toContain(framed("two"));
+    expect(record.sentFramed).toBeUndefined();
+  });
+
+  it("names a framed steer queued behind the owner's own steer", async () => {
+    const { id, record, session, endLoop } = await streamingRun();
+    session.prompt.mockImplementation((_text: string, options?: { preflightResult?: () => void }) => {
+      options?.preflightResult?.();
+      return new Promise<void>(() => {});
+    });
+    session.emit({ type: "agent_end" });
+    expect(await manager.deliver(id, "owner text")).toBe("delivered");
+    expect(await manager.deliver(id, "late", { from: "main" })).toBe("delivered");
+    // The owner's text is a user message ahead of the frame in the same queue, so the preview shows only it.
+    session.agent.peekQueuedMessages.mockReturnValue([
+      { role: "user", content: [{ type: "text", text: "owner text" }], timestamp: Date.now() },
+    ]);
+
+    manager.abort(id);
+    endLoop();
+    const text = await record.promise;
+    expect(text).toContain(framed("late"));
+  });
+
+  it("leaves out a framed steer the run already started", async () => {
+    const { id, record, session, endLoop } = await streamingRun();
+    session.emit({ type: "agent_end" });
+    expect(await manager.deliver(id, "read", { from: "main" })).toBe("delivered");
+    observeLastCustom(session);
+    expect(record.sentFramed).toEqual([]);
+
+    manager.abort(id);
+    endLoop();
+    const text = await record.promise;
+    expect(text).not.toContain("Input not delivered");
+  });
+
+  it("names a steered frame once, ahead of the texts the session queue still holds", async () => {
+    const { id, record, session, endLoop } = await streamingRun();
+    session.clearQueue = vi.fn(() => ({ steering: ["queued steer"], followUp: [] }));
+    session.emit({ type: "agent_end" });
+    expect(await manager.deliver(id, "late", { from: "main" })).toBe("delivered");
+
+    manager.abort(id);
+    endLoop();
+    const text = await record.promise;
+    const steered = text.indexOf(framed("late"));
+    expect(steered).toBeGreaterThan(-1);
+    expect(text.indexOf('"queued steer"')).toBeGreaterThan(steered);
+    expect(text.split(framed("late"))).toHaveLength(2);
+    expect(text.split('"queued steer"')).toHaveLength(2);
+  });
+
+  it("holds for a stopped record whose session is still streaming", async () => {
+    const { id, record, session } = await streamingRun();
+    session.emit({ type: "agent_end" });
+    record.status = "stopped";
+
+    expect(await manager.deliver(id, "late", { from: "main" })).toBe("held");
+    expect(record.held).toEqual([{ text: "late", from: "main" }]);
   });
 });
 

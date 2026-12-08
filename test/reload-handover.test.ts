@@ -64,7 +64,7 @@ const mockCtx = {
 type FakeStats = { input: number; output: number; cacheWrite: number; cacheRead: number; cost: number };
 
 const fakeSession = (stats: FakeStats = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 }) =>
-  ({ getSessionStats: () => ({ tokens: { input: stats.input, output: stats.output, cacheRead: stats.cacheRead, cacheWrite: stats.cacheWrite, total: stats.input + stats.output + stats.cacheRead + stats.cacheWrite }, cost: stats.cost }), dispose: vi.fn(), subscribe: () => () => {}, sessionId: "child", agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } }) as unknown as AgentSession;
+  ({ getSessionStats: () => ({ tokens: { input: stats.input, output: stats.output, cacheRead: stats.cacheRead, cacheWrite: stats.cacheWrite, total: stats.input + stats.output + stats.cacheRead + stats.cacheWrite }, cost: stats.cost }), dispose: vi.fn(), subscribe: () => () => {}, sessionId: "child", agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } }) as unknown as AgentSession;
 
 const finishedRun = (text: string, session = fakeSession()): RunResult =>
   ({ responseText: text, session, aborted: false, steered: false }) as unknown as RunResult;
@@ -685,7 +685,7 @@ describe("AgentManager hand-over", () => {
       extensionRunner: { emit },
       dispose,
       getSessionStats: () => ({}),
-      agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => header, getEntries: () => [entry] },
+      agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => header, getEntries: () => [entry] },
     };
     const next = track(new AgentManager());
     const adopted = next.adopt({ dto: dtoOf("late"), session: session as unknown as AgentSession }, false, { appendEntry: () => undefined });

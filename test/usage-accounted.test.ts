@@ -408,7 +408,7 @@ describe("durable usage accounting", () => {
           isStreaming: false,
           abort: vi.fn(),
           steer: vi.fn(),
-          agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] },
+          agent: { state: { isStreaming: false }, hasQueuedMessages: () => false },
           clearQueue: () => ({ steering: [], followUp: [] }),
           sessionManager: { getSessionId: () => "child", getSessionFile: () => file, getHeader: () => ({ type: "session" }), getEntries: () => [] },
         };

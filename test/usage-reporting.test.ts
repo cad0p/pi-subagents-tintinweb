@@ -54,7 +54,7 @@ function fakeSession(
     isStreaming: false,
     abort: vi.fn(),
     steer: vi.fn(),
-    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] }, clearQueue: () => ({ steering: [], followUp: [] }),
+    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }),
     sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => entries },
   } as unknown as AgentSession & { stats: FakeStats; entries: SessionEntry[] };
 }

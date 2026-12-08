@@ -198,6 +198,9 @@ export interface AgentRecord {
   ending?: boolean;
   /** Input received in the ending window; handed over by the finish check's wake. Blocks finish until then. */
   held?: QueuedInput[];
+  /** Framed steers sent into the record's session that pi has not started yet, by batch. A custom message never
+   *  enters the session's prompt queue, so `clearQueue` cannot report it: the finish's loss report names what is left. */
+  sentFramed?: Array<{ batch: string; content: string }>;
   /** Deliveries whose `prompt()` has not reported yet (preflight). Blocks finish until they do. */
   preflight?: number;
   /** Set while the run waits at the slot gate for a pool slot. Cleared when the slot is granted or the wait ends. */

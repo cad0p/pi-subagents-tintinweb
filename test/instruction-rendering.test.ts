@@ -647,7 +647,7 @@ describe("instruction rendering", () => {
       const { id, record } = await spawnBackground(tools);
 
       const sendCustomMessage = vi.fn(async () => {});
-      record.session = { isStreaming: false, sendCustomMessage, subscribe: () => () => {}, agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as any;
+      record.session = { isStreaming: false, sendCustomMessage, subscribe: () => () => {}, agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as any;
       const sent = await steer.execute("tc", { to: id, message: "go left" }, undefined, undefined, spawnCtx(cwd));
       expect(sent.details.sendOutcome).toBe("delivered");
       expect((sent as { isError?: boolean }).isError).toBe(false);

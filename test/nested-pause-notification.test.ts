@@ -57,7 +57,7 @@ function sessionStub(): AgentSession & { sendCustomMessage: Mock } {
     sessionId: "child-session",
     isStreaming: false,
     sendCustomMessage: vi.fn(() => Promise.resolve()),
-    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false, peekQueuedMessages: () => [] },
+    agent: { state: { isStreaming: false }, hasQueuedMessages: () => false },
     clearQueue: () => ({ steering: [], followUp: [] }),
     sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] },
   }) as unknown as AgentSession & { sendCustomMessage: Mock };
