@@ -38,6 +38,7 @@ import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, mode
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import { buildAgentPrompt, type PromptExtras, retargetToolsSection } from "./prompts.js";
+import { ROLE_VERSION, writeRoleEntry } from "./session-role.js";
 import { preloadSkills } from "./skill-loader.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
@@ -1600,6 +1601,19 @@ export async function runAgent(
         configuredSessionDir ?? parentSessionDir,
         { parentSession },
       );
+  // The child records its own role before anything binds to the session: a `session_start` handler
+  // in a child extension reads `getEntries()` and must already see it (#310). A `custom` entry
+  // yields no context message, so the child's request stays byte-identical to the main session's.
+  writeRoleEntry(sessionManager, {
+    v: ROLE_VERSION,
+    role: "subagent",
+    id: options.agentId,
+    name: options.sessionName,
+    type,
+    // This agent's own depth, which the manager sets on every spawn; `?? 1` covers a direct call.
+    depth: options.nestedRuntime?.depth ?? 1,
+    parentAgentId: options.parentAgentId,
+  });
   options.onChildSettings?.(settings);
   const session = await createChildSession(settings, sessionManager, options);
   // Before the lifecycle and onSessionCreated: a hook that paints the child already reads the name, and the

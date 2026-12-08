@@ -59,6 +59,7 @@ import {
   toDto,
   toSpawnData,
 } from "./reload-handover.js";
+import { ROLE_VERSION, writeRoleEntry } from "./session-role.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, QueuedInput, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
@@ -2235,6 +2236,17 @@ export class AgentManager {
             ? openChildSession(sessionFile, childSettings.effectiveCwd)
             : SessionManager.inMemory(childSettings.effectiveCwd, undefined, memoryEntries);
           if (!sessionManager) throw new Error(`Cannot resume ${id}: its session file ${sessionFile} is missing or unreadable.`);
+          // A resumed file keeps the entry it has; a child written by an older build gains one here,
+          // before `createChildSession` binds the child's extensions (#310).
+          writeRoleEntry(sessionManager, {
+            v: ROLE_VERSION,
+            role: "subagent",
+            id: record.id,
+            name: record.name,
+            type: record.type,
+            depth: record.depth ?? 1,
+            parentAgentId: record.parentAgentId,
+          });
           // Checked inside the shared promise so a session reopened for an evicted record is torn down once.
           return createChildSession(childSettings, sessionManager, {
             agentId: id,

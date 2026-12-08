@@ -1,0 +1,60 @@
+/**
+ * session-role.ts — the one entry that tells a consumer a session is a subagent (#310).
+ *
+ * The runner knows what a child is, but nothing about it reached the child's own session: the header's
+ * `parentSession` is written by /fork and /clone too, and a reader that infers the role from its host
+ * (`ctx.mode`, an argv scan) reads a host mode, not a role. So every child records itself once, as a
+ * plain `custom` entry — pi keeps those out of the model's context, which is what keeps a child's
+ * request byte-identical to the main session's (#304). Nothing here is shown, announced or prompted.
+ */
+
+import type { SessionManager } from "@earendil-works/pi-coding-agent";
+
+/** The customType a subagent session records itself under. A consumer in another extension matches this string. */
+export const ROLE_ENTRY_TYPE = "subagents:role";
+/** The payload's version, like the ledger's: a later shape is `v: 2`, not a new customType. */
+export const ROLE_VERSION = 1;
+
+/**
+ * What a child session records about itself. `role` is a value of its own so a later kind of session (a
+ * main-session marker) is a new role, not a new customType. Readers take the LAST entry: a fork copies
+ * its parent's entry into the child, the child's own follows, and last wins names the child.
+ */
+export interface SessionRole {
+  v: typeof ROLE_VERSION;
+  role: "subagent";
+  /** The agent id. Absent on a direct `runAgent` call that passes none (a test, an SDK host). */
+  id?: string;
+  /** The readable name (#302). Absent on an unnamed agent and on one recovered from a ledger entry that predates names. */
+  name?: string;
+  type: string;
+  /** The agent's own depth: 1 top-level, 2 for a child of a child. */
+  depth: number;
+  /** The spawning agent's id; absent at the top level. An agent id, never a session: the parent's conversation is the header's `parentSession`. */
+  parentAgentId?: string;
+}
+
+/**
+ * Appends the role entry unless this agent's is already in the session: one per spawn, one per resumed
+ * file. The walk is a no-op on a fresh spawn and finds the entry on a resumed one, and it keys on the
+ * agent's own id so #267's fork — which copies its parent's entry, then appends its own — stays correct.
+ */
+export function writeRoleEntry(sessionManager: SessionManager, role: SessionRole): void {
+  const entries = sessionManager.getEntries();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i] as { type?: unknown; customType?: unknown; data?: { id?: unknown } } | undefined;
+    if (entry?.type !== "custom" || entry.customType !== ROLE_ENTRY_TYPE) continue;
+    // An id-less entry never satisfies an id-carrying write, and an absent id never matches: the only
+    // caller without one starts on a manager this write is the first entry of.
+    if (role.id !== undefined && entry.data?.id === role.id) return;
+  }
+  sessionManager.appendCustomEntry(ROLE_ENTRY_TYPE, {
+    v: role.v,
+    role: role.role,
+    ...(role.id === undefined ? {} : { id: role.id }),
+    ...(role.name === undefined ? {} : { name: role.name }),
+    type: role.type,
+    depth: role.depth,
+    ...(role.parentAgentId === undefined ? {} : { parentAgentId: role.parentAgentId }),
+  });
+}
