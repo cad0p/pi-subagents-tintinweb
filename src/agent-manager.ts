@@ -2082,7 +2082,6 @@ export class AgentManager {
       resultConsumed: record.resultConsumed,
       abortController: record.abortController,
       turnCount: record.turnCount,
-      lastCheckpoint: record.lastCheckpoint,
       limitReason: record.limitReason,
       timeLimit: record.timeLimit,
       capForced: record.capForced,
@@ -2096,9 +2095,6 @@ export class AgentManager {
     // Run-local, mirroring a fresh spawn's initial turn count.
     record.turnCount = 1;
     record.currentTool = undefined;
-    // Run-local too: the prior run's latest checkpoint must not surface as the
-    // resumed run's state. The .checkpoints.md history stays cumulative.
-    record.lastCheckpoint = undefined;
     // A fresh lifecycle gets a fresh cap: the prior time-limit settle and heads-up do not carry over.
     record.limitReason = undefined;
     record.timeLimit = undefined;

@@ -30,13 +30,12 @@ function lastLine(text: string | undefined): string {
 
 /**
  * What the agent said last: its result line with the worktree tail stripped, else
- * its error line, else its latest checkpoint, else what it was asked to do.
+ * its error line, else what it was asked to do.
  */
 export function lastReportLine(record: AgentRecord): string {
   const said =
     lastLine((record.result ?? "").replace(WORKTREE_TAIL, "")) ||
     lastLine(record.error) ||
-    toSingleLine(record.lastCheckpoint?.summary ?? "") ||
     toSingleLine(record.description);
   return safeTruncate(said, MAX_REPORT_LINE);
 }
