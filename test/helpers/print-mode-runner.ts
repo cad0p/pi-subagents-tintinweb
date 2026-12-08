@@ -221,6 +221,11 @@ export function agentCall(
   return fauxToolCall("Agent", { subagent_type: "general-purpose", ...args }, opts);
 }
 
+/** A TaskStop call for an agent by name, id or prefix (#303). */
+export function taskStopCall(args: { task_id: string }, opts?: { id?: string }): ToolCall {
+  return fauxToolCall("TaskStop", args, opts);
+}
+
 /** A SendMessage call that continues a subagent by its id. */
 export function sendMessageCall(args: { to: string; message: string }, opts?: { id?: string }): ToolCall {
   return fauxToolCall("SendMessage", args, opts);
