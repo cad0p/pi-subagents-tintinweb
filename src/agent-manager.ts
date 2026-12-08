@@ -560,7 +560,8 @@ export class AgentManager {
   private acceptedWakes = new Set<string>();
   /** Consecutive failed nested sends per parent. Reset by an observed send and when the parent finishes. */
   private nestedSendFailures = new Map<string, number>();
-  /** Run-cap timers per record: one interval's steer and the interrupt that follows it. Cleared at the final settle, teardown and dispose. */
+  /** Run-cap timers per record: one interval's steer, the interrupt that follows it, and the deadline of a send it waits
+   *  on. Cleared at the final settle, teardown and dispose. */
   private capTimers = new Map<
     string,
     { steer: ReturnType<typeof setTimeout>; interrupt?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout>; due: number }
