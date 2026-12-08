@@ -250,6 +250,60 @@ describe("AgentManager — completion callbacks", () => {
   });
 });
 
+describe("AgentManager — inherit_context gate (#304)", () => {
+  let manager: AgentManager;
+  afterEach(() => {
+    manager?.dispose();
+  });
+
+  it("throws the refusal before any record exists, and leaves the roster unchanged", () => {
+    manager = new AgentManager();
+    const before = manager.listAgents().length;
+
+    expect(() =>
+      manager.spawn(mockPi, mockCtx, "Explore", "go", {
+        description: "restricted tools",
+        inheritContext: true,
+        agentConfig: {
+          name: "Explore",
+          description: "read-only",
+          builtinToolNames: ["read"],
+          extensions: true,
+          skills: true,
+          systemPrompt: "",
+          promptMode: "append",
+        } as never,
+        depth: 1,
+        maxSubagentDepth: 2,
+      }),
+    ).toThrow(/^Cannot use inherit_context: agent "Explore" declares its own tool set \(tools:\)/);
+    // No id, no name reservation, no queue entry: the roster is exactly as it was.
+    expect(manager.listAgents()).toHaveLength(before);
+  });
+
+  it("admits a child that would keep the parent's tools and prompt", () => {
+    manager = new AgentManager();
+    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", {
+      description: "unrestricted",
+      inheritContext: true,
+      agentConfig: {
+        name: "general-purpose",
+        description: "general",
+        extensions: true,
+        skills: true,
+        systemPrompt: "",
+        promptMode: "append",
+      } as never,
+      depth: 1,
+      maxSubagentDepth: 2,
+    });
+    expect(id).toBeTruthy();
+    expect(manager.listAgents().map((record) => record.id)).toContain(id);
+  });
+});
+
 describe("AgentManager — record.sessionId set at session creation", () => {
   let manager: AgentManager;
   afterEach(() => {
