@@ -218,14 +218,15 @@ export interface AgentRecord {
   turnBudget?: TurnBudget;
   /** The working directory the run started in. The run cap reads its background-work policy here, at spawn and at resume. */
   cwd?: string;
-  /** Set when the run ended at the wall-time cap. The status stays `completed`; the label and notification read this. */
+  /**
+   * Read-only legacy: an older release ended the run at the wall-time cap. Nothing writes it now, the cap itself no
+   * longer ends a run, and it survives only while such a record is in memory — the ledger persists neither field.
+   */
   limitReason?: "time";
-  /** Which cap event ended the run: `wrapped` after the heads-up's wrap-up settle, `stopped` at the hard stop. Unset on a record from an older release, which reads the plain time-limit label. */
+  /** Read-only legacy, with `limitReason`: which cap event ended the run — `wrapped`, or `stopped` at the hard stop. */
   timeLimit?: "wrapped" | "stopped";
-  /** The run cap in minutes, stored when the cap is armed, so the notification can name it. */
+  /** The run cap in minutes, stored when the interval is armed. A run the cap no longer ends keeps it; it is not an outcome. */
   capMinutes?: number;
-  /** Set when the cap's heads-up reached the run. The next settle that finds no pending input ends the lifecycle. */
-  capForced?: boolean;
   /** Set when the owning parent settled and aborted this nested child. Input is refused: nobody can read the answer. */
   ownerAborted?: boolean;
   /** How this run ended when it was not its own finish: `stop` = a deliberate stop (user, RPC, `TaskStop`, parent

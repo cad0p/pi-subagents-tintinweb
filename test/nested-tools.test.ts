@@ -67,6 +67,7 @@ function makeManager(): NestedAgentManager {
     // pi's restore warning for a reopen (#264): no test here observes one.
     modelFallbackOf: () => undefined,
     sendToMain: vi.fn(() => "Message handed to the main session."),
+    noteOwnerReport: vi.fn(),
     getRecord: (id: string) => records.get(id),
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord([...records.values()], idOrPrefix),
     isDraining: () => false,
@@ -89,6 +90,7 @@ function makeRoot(listed: AgentRecord[]): NestedAgentManager {
     refusalOf: () => undefined,
     modelFallbackOf: () => undefined,
     sendToMain: vi.fn(() => "Message handed to the main session."),
+    noteOwnerReport: vi.fn(),
     getRecord: (id: string) => listed.find((record) => record.id === id),
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord(listed, idOrPrefix),
     isDraining: () => false,

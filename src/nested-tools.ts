@@ -94,6 +94,8 @@ export interface NestedAgentManager {
   adoptingIdsFor(idOrPrefix: string): string[];
   /** Hand a message to the main session, waking it when it is idle. Returns the tool text. */
   sendToMain(pi: ExtensionAPI, from: string, text: string): string;
+  /** Count a message this agent sent to its owner as the report the run cap asks for. */
+  noteOwnerReport(senderAgentId: string): void;
 }
 
 export interface NestedToolContext {
@@ -336,6 +338,12 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     execute: async (_toolCallId, params) => {
       const senderRecord = context.manager.getRecord(context.parentAgentId);
       const from = senderRecord ? agentRef(senderRecord) : shortAgentId(context.parentAgentId);
+      // The run cap asks for a report to this agent's owner: main for a top-level child, its parent agent for a nested
+      // one. Any address that resolves to the owner counts, "@parent" and "main" included; a message to a sibling or to
+      // a grandchild is not the report the cap waits for.
+      const isOwner = (ownerId?: string) =>
+        senderRecord !== undefined &&
+        (ownerId === undefined ? senderRecord.parentAgentId === undefined : senderRecord.parentAgentId === ownerId);
       const target = resolveTarget(params.to, {
         records: context.root.listAgents(),
         sender: { agentId: context.parentAgentId },
@@ -354,19 +362,23 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
             sender: { agentId: context.parentAgentId },
             allowResume: false,
           });
+          if (outcome !== false && isOwner(record.id)) context.manager.noteOwnerReport(context.parentAgentId);
           results.push({ record, outcome, reason: outcome === false ? context.root.refusalOf(record.id) : undefined });
         }
         const broadcast = broadcastText(results);
         return textResult(broadcast.text, broadcast.isError);
       }
       if (target.kind === "main") {
-        return textResult(context.root.sendToMain(context.pi, from, params.message));
+        const text = context.root.sendToMain(context.pi, from, params.message);
+        if (isOwner(undefined)) context.manager.noteOwnerReport(context.parentAgentId);
+        return textResult(text);
       }
       const record = target.record;
       const outcome = await context.root.deliver(record.id, params.message, {
         from,
         sender: { agentId: context.parentAgentId },
       });
+      if (outcome !== false && isOwner(record.id)) context.manager.noteOwnerReport(context.parentAgentId);
       // pi's restore warning for the reopen this delivery made, read once (#264).
       const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash"
         ? context.root.modelFallbackOf(record.id)
