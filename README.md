@@ -580,7 +580,7 @@ Agent lifecycle events are emitted via `pi.events.emit()` so other extensions ca
 | `subagents:compacted` | Agent's session successfully compacted | `id`, `type`, `description`, `reason` (`"manual"` / `"threshold"` / `"overflow"`), `tokensBefore`, `compactionCount` |
 | `subagents:usage` | An agent's session grew: a reading of pi's own session totals, nested included, and the same delta booked as usage entries | `id`, `type`, `description`, `depth`, `usage` (a pi `Usage`), `byModel` (the same reading split per `<provider>/<model>`, each a pi `Usage`), `model`, `thinking`, `requestedThinking`, `parentAgentId` |
 | `subagents:disposed` | Root session shut down; no further `subagents:usage` comes from that session. On any reason but `quit` the process lives on and the next session emits `subagents:usage` again; only on `reload` does a run still draining move to the next activation and keep emitting on the same bus | `reason` |
-| `subagents:debug` | Cap diagnostics, only with `PI_SUBAGENTS_DEBUG` set | `{ kind: "headsUp" \| "interrupt" \| "hardStop" \| "settle", … }` |
+| `subagents:debug` | Cap diagnostics, only with `PI_SUBAGENTS_DEBUG` set | `{ kind: "headsUp" \| "interrupt" \| "report" \| "settle", … }` |
 | `subagents:scheduled` | Schedule lifecycle change | `{ type: "added" \| "removed" \| "updated" \| "fired" \| "error", … }` (job/agentId/error fields per type) |
 | `subagents:scheduler_ready` | Scheduler bound to session, enabled jobs armed | `sessionId`, `jobCount` |
 | `subagents:ready` | RPC handlers registered and armed — fired on session start; not emitted in a session that excludes pi-subagents | — |
