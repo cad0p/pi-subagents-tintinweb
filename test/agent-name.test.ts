@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.js";
-import { assertAgentName, freeName } from "../src/agent-name.js";
+import { agentLabel, assertAgentName, freeName } from "../src/agent-name.js";
 import type { DrainingPool } from "../src/reload-handover.js";
 import type { AgentRecord } from "../src/types.js";
 
@@ -90,6 +90,17 @@ describe("assertAgentName validation", () => {
 
   it("returns the trimmed form", () => {
     expect(assertAgentName("  audit  ", [])).toBe("audit");
+  });
+});
+
+describe("agentLabel", () => {
+  it("names the type by the id subagent_type takes, not its display name", () => {
+    const labelled = agentLabel(record(A_ID, { name: "audit", type: "general-purpose" }));
+    expect(labelled).toBe("audit (general-purpose)");
+  });
+
+  it("is the bare type id for an unnamed record", () => {
+    expect(agentLabel(record(A_ID, { type: "general-purpose" }))).toBe("general-purpose");
   });
 });
 

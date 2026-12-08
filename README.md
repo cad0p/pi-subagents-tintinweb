@@ -323,7 +323,7 @@ Press ctrl+o to show the initial prompt in the tool row (the collapsed row shows
 
 ### `ListAgents`
 
-List every agent in this process with its name, id, owner, type, status, elapsed time, current tool and last report line. Takes no parameters. The roster covers nested children too, names each owner by the address a caller can copy into `SendMessage`, and orders records newest-launched first. An empty roster reads `No agents in this process.` One line per agent:
+List every agent in this process with its name, id, owner, type, status, elapsed time, current tool and last report line. Takes no parameters. The `Type` field is the type id a caller passes back as `subagent_type`, not the type's display name. The roster covers nested children too, names each owner by the address a caller can copy into `SendMessage`, and orders records newest-launched first. An empty roster reads `No agents in this process.` One line per agent:
 
 ```
 Name: audit | Id: 1a2b3c4d-5e6f-789a-bcde-000000000001 | Owner: main | Type: proof-idle | Status: running | Elapsed: 12.3s (running) | Tool: bash | Last: reading src/index.ts

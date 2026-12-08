@@ -41,7 +41,7 @@ export const SEND_MESSAGE_TOOL = {
 export const LIST_AGENTS_TOOL = {
   description:
     "List every agent in this process with its name, id, owner, type, status, elapsed time, current tool and " +
-    "last report line. Takes no parameters.",
+    "last report line. The type is the id `subagent_type` takes. Takes no parameters.",
   snippet: "List the agents in this process with their names, ids and status",
 } as const;
 
