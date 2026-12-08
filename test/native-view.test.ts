@@ -23,6 +23,7 @@ vi.mock("@earendil-works/pi-coding-agent", async () => {
 import type { AgentManager } from "../src/agent-manager.js";
 import type { ChildSessionSettings } from "../src/agent-runner.js";
 import { type FleetKeys, resolveFleetKeys } from "../src/fleet-keys.js";
+import { FORK_ENTRY_TYPE, ROLE_ENTRY_TYPE } from "../src/session-role.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { LATER_COMMANDS } from "../src/ui/child-commands.js";
 import { childUIState, clearChildUI, createChildUIProxy, dropChildDialogs, onChildDialogFlag, pendingChildDialogs } from "../src/ui/child-ui.js";
@@ -136,6 +137,7 @@ function childSession(over: Record<string, unknown> = {}): any {
       getEntries: () => [],
       getEntryCount: () => 0,
       buildSessionContext: () => ({ messages: [] }),
+      getHeader: () => null,
     },
     // A live session has these too, and pi's render reaches two of them through `this.session`.
     settingsManager: {
@@ -1562,6 +1564,7 @@ describe("child view slash commands (#252)", () => {
       buildContextEntries: () => [message("user", "SETTLED TEXT")],
       buildSessionContext: () => ({ messages: [] }),
       getEntries: () => [assistantEntry(3, 2, 0)],
+      getHeader: () => null,
       getCwd: () => "/settled",
       getSessionFile: () => "/settled/session.jsonl",
       getSessionId: () => "settled-sid",
@@ -3276,3 +3279,40 @@ describe("child view agent profile (#265)", () => {
   });
 });
 
+
+// #331 F3: the fork line names what the parent contributed. The marker is written right after the
+// child's own role entry, so a count of everything before the marker added one to every fork.
+describe("the child view's fork line (#267)", () => {
+  const marker = { type: "custom", customType: FORK_ENTRY_TYPE, data: { v: 1, parentSession: "/parent/session.jsonl", forkPointId: "p1" }, timestamp: Date.now() };
+  const ownRole = { type: "custom", customType: ROLE_ENTRY_TYPE, data: { v: 1, role: "subagent", id: "child-1", type: "general-purpose" }, timestamp: Date.now() };
+
+  function openedWith(entries: any[]) {
+    const h = harness();
+    (h.record.session as any).sessionManager.buildContextEntries = () => entries;
+    h.openChild();
+    return h.documentContainer.render(120).join("\n");
+  }
+
+  it("counts the copied entries only, not the child's own role entry", () => {
+    const rendered = openedWith([message("user", "COPIED ONE"), message("assistant", "COPIED TWO"), ownRole, marker, message("user", "OWN PROMPT")]);
+    expect(rendered).toContain("inherited 2 entries from the parent session");
+    expect(rendered).toContain("OWN PROMPT");
+  });
+
+  it("keeps its parent's role entry inside the count, which a fork of a fork copies", () => {
+    // The copied prefix carries the PARENT's role entry and marker; the child's own role entry and
+    // marker follow. Only the child's own role entry is excluded, so the number is the copied prefix.
+    const parentRole = { ...ownRole, data: { ...(ownRole.data as object), id: "parent-1" } };
+    const parentMarker = { ...marker, data: { v: 1, parentSession: "/grandparent/session.jsonl", forkPointId: "g1" } };
+    const rendered = openedWith([
+      message("user", "GRAND ONE"),
+      parentRole,
+      parentMarker,
+      message("assistant", "GRAND TWO"),
+      ownRole,
+      marker,
+      message("user", "OWN PROMPT"),
+    ]);
+    expect(rendered).toContain("inherited 4 entries from the parent session");
+  });
+});

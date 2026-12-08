@@ -1023,6 +1023,30 @@ describe("crash recovery — recovered nesting", () => {
   });
 });
 
+describe("crash recovery — a fork child (#267)", () => {
+  it("reopens a fork without allowed_subagents with the parent's spawn pair, so its tool block still matches", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("fk", DEAD_PID)]);
+    // The child's own file is the fork: its role entry, the boundary the spawn recorded, and the turns it
+    // copied. general-purpose never set allowed_subagents, so the pair can only come from the marker.
+    writeSession(join(tmpDir, "fk.jsonl"), [
+      custom("subagents:role", { v: 1, role: "subagent", id: "fk", type: "general-purpose", depth: 1 }),
+      custom("subagents:fork", { v: 1, parentSession: join(tmpDir, "grandparent.jsonl"), forkPointId: "p1" }),
+      messageEntry("m1", "user"),
+      messageEntry("m2", "assistant"),
+    ]);
+    const made = boot(file);
+    await startup(made, file);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+
+    expect((await resolvedNestedTools(made, "fk")).map((tool) => tool.name).sort()).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+
+    // Fork mode is back with it: the reopen keeps the prompt the spawn copied instead of an append prompt.
+    const settings = vi.mocked(createChildSession).mock.calls.at(-1)?.[0] as ChildSessionSettings;
+    expect(settings.fork).toBeDefined();
+  });
+});
+
 describe("crash recovery — a recovered parent's nested transcript", () => {
   /** A parent entry written the way the ledger writes it: the field under test is the one `spawnedEntry` emits. */
   function parentEntry(id: string, extra: Partial<AgentRecord> = {}) {

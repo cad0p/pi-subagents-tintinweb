@@ -42,6 +42,7 @@ import { type AgentManager, adoptSessionModel } from "../agent-manager.js";
 import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../fleet-keys.js";
 import { describeModel, type ModelRegistry, noApiKeyMessage } from "../model-resolver.js";
 import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, nothingApplied, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
+import { FORK_ENTRY_TYPE, ownEntries, ROLE_ENTRY_TYPE } from "../session-role.js";
 import { toSingleLine } from "../text-safety.js";
 import { type AgentConfig, type AgentRecord, DEFAULT_THINKING_LEVEL, type EffectiveThinkingLevel, THINKING_LEVELS } from "../types.js";
 import {
@@ -936,7 +937,30 @@ export class NativeTranscriptView {
     const sessionManager = childSession?.sessionManager ?? this.options.manager.settledSessionManager(state.id);
     if (!sessionManager) return; // no transcript to read: a queued record
     state.childContainer.clear();
-    const entries = sessionManager.buildContextEntries();
+    // A fork's entries start with the parent's copied prefix, which is not this child's transcript:
+    // the view opens at its own first turn, under one line naming the fork (#267). The child's OWN
+    // marker is the last one: a fork of a fork copies its parent's marker into the prefix and appends
+    // its own, and only the child's own boundary starts its transcript (#331 F3).
+    const context = sessionManager.buildContextEntries();
+    const fromEnd = [...context].reverse().findIndex((entry) => entry.type === "custom" && entry.customType === FORK_ENTRY_TYPE);
+    const forkAt = fromEnd < 0 ? -1 : context.length - 1 - fromEnd;
+    const entries = forkAt < 0 ? context : context.slice(forkAt + 1);
+    if (forkAt >= 0) {
+      // The marker is written right after the child's own role entry, which is not part of the copy: the
+      // line counts what the parent contributed — its copied turns, its role entry and its own marker on
+      // a fork of a fork — so only the entry immediately before the marker is excluded (#331 F3).
+      const beforeMarker = context[forkAt - 1];
+      const inherited = beforeMarker?.type === "custom" && beforeMarker.customType === ROLE_ENTRY_TYPE
+        ? forkAt - 1
+        : forkAt;
+      state.childContainer.addChild(
+        new ThemedText(
+          () => this.options.getContext()?.ui.theme.fg("dim", `  ⎇ inherited ${inherited} entries from the parent session`) ?? "",
+          1,
+          0,
+        ),
+      );
+    }
     if (childSession) {
       this.withChildRuntime(im, state, childSession, sessionManager, () => {
         im.renderSessionEntries(entries, { updateFooter: false, populateHistory: options.populateHistory });
@@ -1927,7 +1951,9 @@ export class NativeTranscriptView {
     }
     const model = child?.model;
     addSessionInfo(state.childContainer, ctx.ui.theme, {
-      entries: sessionManager.getEntries(),
+      // A fork's file holds its parent's prefix, so /session reads what this child itself wrote (#267):
+      // the same boundary its spend is booked at.
+      entries: ownEntries(sessionManager.getHeader(), sessionManager.getEntries()),
       sessionFile: sessionManager.getSessionFile(),
       sessionId: sessionManager.getSessionId(),
       sessionName: sessionManager.getSessionName(),

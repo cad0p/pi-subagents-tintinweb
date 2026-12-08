@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, rmSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { type BackgroundWorkPolicy, listBackgroundWorkProviders, readBackgroundWorkPolicy, sessionIdentityForms, sessionKey } from "@cad0p/pi-background-work";
-import type { Model } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, type Model } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
   type ExtensionAPI,
@@ -38,13 +38,14 @@ import {
   type RunObserver,
   type RunOutcome,
   resumeAgent,
+  resumeForkSettings,
   runAgent,
   type SessionLifecycle,
   type ToolActivity,
   teardownChildSession,
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
-import { inheritContextRefusal } from "./fork.js";
+import { type ForkAnchor, inheritContextRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, type LedgerWriter, openChildSession, resumedEntry, spawnedEntry } from "./ledger.js";
 import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
@@ -61,7 +62,7 @@ import {
   toDto,
   toSpawnData,
 } from "./reload-handover.js";
-import { writeRoleEntry } from "./session-role.js";
+import { readForkEntry, writeRoleEntry } from "./session-role.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, QueuedInput, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
@@ -318,11 +319,20 @@ function bindSession(record: AgentRecord, session: AgentSession, lifecycle: Sess
   }
 }
 
-/** Frozen stats of a settled session, so readers never hold the live session after settle. */
+/**
+ * Frozen stats of a settled session, so readers never hold the live session after settle.
+ *
+ * The entries and the header ride along because a fork's spend is its own entries (#267): the frozen
+ * read applies the same boundary the live one took, so the footer, the fleet row and a ledger claim
+ * all count what the child itself spent.
+ */
 function snapshotSession(session: AgentSession): SessionLike | undefined {
   try {
     const stats = session.getSessionStats();
-    return { getSessionStats: () => stats };
+    const sessionManager = session.sessionManager;
+    const entries = sessionManager.getEntries();
+    const header = sessionManager.getHeader();
+    return { getSessionStats: () => stats, sessionManager: { getEntries: () => entries, getHeader: () => header } };
   } catch {
     return undefined;
   }
@@ -348,6 +358,12 @@ export interface SpawnOptions {
   model?: Model<any>;
   maxTurns?: number;
   inheritContext?: boolean;
+  /**
+   * The fork point of an `inherit_context` spawn, captured by the calling tool before it awaits
+   * anything (#267): the parent's leaf and the spawn's own tool call. Undefined for a caller that
+   * has no live session, which a fork refuses rather than guessing a cut.
+   */
+  forkAnchor?: ForkAnchor;
   thinkingLevel?: ThinkingLevel;
   /**
    * Skip the maxConcurrent queue check for this spawn — start immediately even
@@ -893,6 +909,7 @@ export class AgentManager {
       model: options.model,
       maxTurns: options.maxTurns,
       inheritContext: options.inheritContext,
+      forkAnchor: options.forkAnchor,
       thinkingLevel: options.thinkingLevel,
       // Resolved by the caller's own registry (a nested spawn reads its branch's
       // config root), so the run does not re-resolve it against the global one.
@@ -947,6 +964,10 @@ export class AgentManager {
       onChildSettings: (settings) => {
         record.childSettings = settings;
       },
+      // Shown, not buffered: the fork pre-flight's warning — and a spawn pi could not put on the model the
+      // fork copied — reaches the owner while it runs, and no tool text asks for it later. The buffer
+      // `noteModelFallback` fills is the SendMessage result's, which only a reopen has (#331 F8).
+      onModelFallback: (message) => this.onModelFallback?.(record, message),
       onSessionCreated: (session, lifecycle) => {
         // The lifecycle settled before its session existed (a stop during createChildSession). Nothing
         // else retires this session, so it is torn down here instead of bound to the settled record.
@@ -2299,6 +2320,12 @@ export class AgentManager {
             ? openChildSession(sessionFile, childSettings.effectiveCwd)
             : SessionManager.inMemory(childSettings.effectiveCwd, undefined, memoryEntries);
           if (!sessionManager) throw new Error(`Cannot resume ${id}: its session file ${sessionFile} is missing or unreadable.`);
+          // A fork keeps its own prompt, tools and selection on a reopen: the marker it recorded says the
+          // file's prefix was copied, so the append-mode override and the spawn's allowlist stay out (#267 §6).
+          const forkMarker = readForkEntry(sessionManager.getEntries());
+          const settingsForSession = forkMarker
+            ? resumeForkSettings(childSettings, getCurrentSystemMessage(sessionManager.buildSessionContext().messages)?.sections)
+            : childSettings;
           // A resumed file keeps the entry it has; a child written by an older build gains one here,
           // before `createChildSession` binds the child's extensions (#310).
           writeRoleEntry(sessionManager, {
@@ -2309,7 +2336,7 @@ export class AgentManager {
             parentAgentId: record.parentAgentId,
           });
           // Checked inside the shared promise so a session reopened for an evicted record is torn down once.
-          return createChildSession(childSettings, sessionManager, {
+          return createChildSession(settingsForSession, sessionManager, {
             agentId: id,
             parentAgentId: record.parentAgentId,
             uiTheme: this.uiTheme?.(),

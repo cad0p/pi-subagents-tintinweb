@@ -7,14 +7,24 @@
  * module only decides which totals exist, and whether the file predates the stamp at all.
  */
 
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
 import { type AccountedTotal, openChildSession, type SpawnedLedgerEntry, spawnsOf } from "./ledger.js";
+import { ownEntries } from "./session-role.js";
 import { type LifetimeUsage, sessionFileUsage } from "./usage.js";
 
-/** Opens a child's session entries by file; a missing or unreadable file returns undefined. */
-export type ChildEntriesReader = (sessionFile: string) => readonly SessionEntry[] | undefined;
+/** A child's session as the walk reads it: its header, which tells a fork from a session of its own. */
+export interface ChildSessionEntries {
+  header: SessionHeader | null;
+  entries: readonly SessionEntry[];
+}
 
-const readChildEntries: ChildEntriesReader = (sessionFile) => openChildSession(sessionFile)?.getEntries();
+/** Opens a child's session by file; a missing or unreadable file returns undefined. */
+export type ChildEntriesReader = (sessionFile: string) => ChildSessionEntries | undefined;
+
+const readChildEntries: ChildEntriesReader = (sessionFile) => {
+  const manager = openChildSession(sessionFile);
+  return manager ? { header: manager.getHeader(), entries: manager.getEntries() } : undefined;
+};
 
 /**
  * Every surviving child's own cumulative total, found by following each spawn's session file.
@@ -23,6 +33,10 @@ const readChildEntries: ChildEntriesReader = (sessionFile) => openChildSession(s
  * a removal only unlinks a file whose run's spend was already booked as usage entries. A child's own
  * spawn entries are followed too, so a nested run is recovered from its own file rather than from
  * its parent's total.
+ *
+ * A fork's file holds its source's prefix (#267), so both the total and the spawns it contributes
+ * come from its own entries: a crashed fork child must not adopt its parent's sibling runs, and the
+ * history it copied must not be booked a second time through it.
  */
 export function walkUsageTotals(
   spawns: ReadonlyMap<string, SpawnedLedgerEntry>,
@@ -35,10 +49,11 @@ export function walkUsageTotals(
     const spawn = queue.shift();
     if (!spawn || visited.has(spawn.id)) continue;
     visited.add(spawn.id);
-    const entries = readEntries(spawn.sessionFile);
-    if (!entries) continue;
-    totals.set(spawn.id, sessionFileUsage(entries));
-    queue.push(...spawnsOf(entries).values());
+    const child = readEntries(spawn.sessionFile);
+    if (!child) continue;
+    const own = ownEntries(child.header, child.entries);
+    totals.set(spawn.id, sessionFileUsage(own));
+    queue.push(...spawnsOf(own).values());
   }
   return totals;
 }

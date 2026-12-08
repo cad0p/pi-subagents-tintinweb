@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { getAgentConfig, registerAgents } from "../src/agent-types.js";
-import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
+import { buildAgentPrompt, forkIdentity, retargetToolsSection } from "../src/prompts.js";
 import type { AgentConfig, EnvInfo } from "../src/types.js";
 
 const env: EnvInfo = {
@@ -432,6 +432,33 @@ describe("buildAgentPrompt", () => {
         expect(tagIndex).toBeLessThan(envIndex);
       }
     });
+  });
+});
+
+describe("forkIdentity", () => {
+  /** The bridge block: what has to read the same whether the child was forked or appended. */
+  const bridgeOf = (text: string): string => /<sub_agent_context>[\s\S]*?<\/sub_agent_context>/.exec(text)?.[0] ?? "";
+
+  it("opens with the bridge, then the agent tag, then the environment block", () => {
+    const identity = forkIdentity("forker", "/workspace", env, undefined);
+    const bridge = identity.indexOf("<sub_agent_context>");
+    const tag = identity.indexOf('<active_agent name="forker"/>');
+    const environment = identity.indexOf("# Environment");
+    expect(bridge).toBe(0);
+    expect(bridge).toBeLessThan(tag);
+    expect(tag).toBeLessThan(environment);
+    expect(identity.endsWith("Platform: darwin")).toBe(true);
+  });
+
+  it("carries the same <sub_agent_context> bytes an append-mode child gets", () => {
+    // The property the fork relies on: its identity block moves into the first user message, so the task
+    // must read what an append-mode child reads, parent address included or not.
+    for (const parentRef of [undefined, "audit"]) {
+      const identity = forkIdentity("forker", "/workspace", env, parentRef);
+      const append = buildAgentPrompt(getDefaultConfig("general-purpose"), "/workspace", env, "Parent prompt.", parentRef === undefined ? {} : { parentRef });
+      expect(bridgeOf(identity)).not.toBe("");
+      expect(bridgeOf(identity)).toBe(bridgeOf(append));
+    }
   });
 });
 

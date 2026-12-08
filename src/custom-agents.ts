@@ -94,13 +94,14 @@ function loadFromDir(
     for (const [key, migration] of removed) warnIfNew(removedKeyMessage(path, key, migration));
     warnUnknownKeys(path, fm);
 
-    const { builtinToolNames, extSelectors } = parseToolsField(fm.tools);
+    const { builtinToolNames, extSelectors, toolsUnrestricted } = parseToolsField(fm.tools);
 
     agents.set(name, {
       name,
       displayName: str(fm.display_name),
       description: str(fm.description) ?? name,
       builtinToolNames,
+      ...(toolsUnrestricted ? { toolsUnrestricted } : {}),
       extSelectors,
       disallowedTools: csvListOptional(fm.disallowed_tools),
       extensions: inheritField(fm.extensions ?? fm.inherit_extensions),
@@ -117,6 +118,7 @@ function loadFromDir(
       maxSubagentDepth: nonNegativeInt(fm.max_subagent_depth),
       systemPrompt: body.trim(),
       promptMode: fm.prompt_mode === "append" ? "append" : "replace",
+      promptModeDeclared: fm.prompt_mode !== undefined,
       inheritContext: fm.inherit_context != null ? fm.inherit_context === true : undefined,
       memory: parseMemory(fm.memory),
       isolation: parseIsolation(fm.isolation),
@@ -338,8 +340,13 @@ function csvList(val: unknown, defaults: string[]): string[] {
  * built-ins; plain entries are built-in names; `ext:` entries are extension-tool
  * selectors parsed later by the runner. omitted → all built-ins, no selectors.
  * `tools:` present with only `ext:` entries → zero built-ins (use `*`).
+ *
+ * The list is always materialised, because the runner spreads it, so an omission and a
+ * wildcard also carry `toolsUnrestricted`: they asked for every tool rather than limiting
+ * the set, which is what the `inherit_context` gate needs to tell apart (#267).
  */
-function parseToolsField(val: unknown): { builtinToolNames: string[]; extSelectors: string[] | undefined } {
+function parseToolsField(val: unknown): { builtinToolNames: string[]; extSelectors: string[] | undefined; toolsUnrestricted?: true } {
+  const omitted = val === undefined || val === null;
   const entries = csvList(val, BUILTIN_TOOL_NAMES);
   const isWildcard = (e: string) => e === "*" || e.toLowerCase() === "all";
   const hasWildcard = entries.some(isWildcard);
@@ -348,6 +355,7 @@ function parseToolsField(val: unknown): { builtinToolNames: string[]; extSelecto
   return {
     builtinToolNames: hasWildcard ? [...new Set([...BUILTIN_TOOL_NAMES, ...plain])] : plain,
     extSelectors: extEntries.length > 0 ? extEntries : undefined,
+    ...(omitted || hasWildcard ? { toolsUnrestricted: true as const } : {}),
   };
 }
 

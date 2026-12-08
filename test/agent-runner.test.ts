@@ -180,6 +180,8 @@ vi.mock("../src/env.js", () => ({
 
 vi.mock("../src/prompts.js", () => ({
   buildAgentPrompt: vi.fn(() => "system prompt"),
+  // The identity block a fork's first prompt opens with; its text is unit-tested in prompts.test.ts.
+  forkIdentity: vi.fn(() => "fork identity"),
   // Identity: the retargeting itself is unit-tested against the real module
   // (prompts.test.ts); here we assert what the runner asks it to list.
   retargetToolsSection: vi.fn((prompt: string) => prompt),
@@ -194,6 +196,13 @@ vi.mock("../src/skill-loader.js", () => ({
   preloadSkills: vi.fn(() => []),
 }));
 
+// The real fork projection, spied so one row can stand in a fake parent manager: `vi.fn(actual)` keeps
+// every other row's behaviour, the refusals that read the file included (#267 F7).
+vi.mock("../src/fork.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/fork.js")>();
+  return { ...actual, forkProjection: vi.fn(actual.forkProjection) };
+});
+
 import {
   attachSessionLifecycle,
   type ChildSessionSettings,
@@ -203,12 +212,16 @@ import {
   isDiagnosticActivity,
   parseExtensionsSpec,
   parseExtSelectors,
+  resolveChildSettings,
   resolveScopedModels,
   resumeAgent,
+  resumeForkSettings,
   runAgent,
   type SessionLifecycle,
   teardownChildSession,
 } from "../src/agent-runner.js";
+import type { ForkSettings } from "../src/fork.js";
+import { forkProjection } from "../src/fork.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
@@ -2011,24 +2024,17 @@ describe("agent-runner extension allowlist", () => {
 });
 
 
-// #287 — inherit_context formats the parent's branch for the child's prompt. Done after the child session
-// exists (the old place), that read lands in the window where the parent's run may have ended and its
-// session been retired: pi's ctx getters throw and a spawn the manager accepted dies instead of running.
-// The preamble is a value, so it is taken with the rest of the parent's handles, at spawn.
-describe("agent-runner inherit_context preamble (#287)", () => {
-  /** A parent ctx that goes stale the moment the child session is being built, as a settled parent's does. */
-  const parentGoingStale = () => {
+// #287 / #267 — an inherit_context spawn forks the parent's session file. The parent values it needs are
+// taken with the rest of the handles, at spawn: a queued spawn starts after its parent's run may have ended
+// and that ctx throws by then.
+describe("agent-runner inherit_context fork (#267)", () => {
+  /** A parent ctx whose every getter throws once the parent ends, as a settled parent's does. */
+  const parentGoingStale = (options: { file?: string } = {}) => {
     let stale = false;
     const live = <T>(value: T): T => {
       if (stale) throw new Error("This extension ctx is stale after session replacement or reload.");
       return value;
     };
-    const branch = [
-      {
-        type: "message", id: "e1", parentId: null, timestamp: new Date(0).toISOString(),
-        message: { role: "user", content: "investigate the queue drain" },
-      },
-    ];
     return {
       ctx: {
         get cwd() { return live("/tmp"); },
@@ -2038,8 +2044,10 @@ describe("agent-runner inherit_context preamble (#287)", () => {
         getSystemPrompt: () => live("parent prompt"),
         isProjectTrusted: () => live(true),
         sessionManager: {
-          getBranch: vi.fn(() => live(branch)),
-          getSessionFile: () => live(undefined as string | undefined),
+          getBranch: vi.fn(() => live([])),
+          // The parent's prompt sections, which a fork's loader flags follow.
+          buildSessionProjection: () => live({ messages: [] as unknown[] }),
+          getSessionFile: () => live(options.file),
           getSessionDir: () => live("/sessions"),
         },
       } as any,
@@ -2047,23 +2055,71 @@ describe("agent-runner inherit_context preamble (#287)", () => {
     };
   };
 
-  it("builds the inherited conversation at spawn, so a parent that ends while the child loads still runs", async () => {
-    const { ctx: parent, goStale } = parentGoingStale();
-    const { session } = createSession("INHERITED");
-    // The parent's run ends inside the window: the flip happens while the child session is being created,
-    // which is exactly where the old code read ctx.sessionManager.getBranch().
-    createAgentSession.mockImplementation(async () => {
-      goStale();
-      return { session };
+  it("refuses a parent with no session file, so nothing is invented to fork", async () => {
+    const { ctx: parent } = parentGoingStale();
+    const { session } = createSession("NEVER");
+    createAgentSession.mockResolvedValue({ session });
+
+    await expect(runAgent(parent, "Explore", "do the work", { pi, inheritContext: true })).rejects.toThrow(
+      "Cannot use inherit_context: your session has no file to fork. Start it without inherit_context, or spawn a child with your tools and prompt.",
+    );
+    expect(createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses a spawn with no captured fork point rather than guessing a cut", async () => {
+    const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
+    const { session } = createSession("NEVER");
+    createAgentSession.mockResolvedValue({ session });
+
+    await expect(runAgent(parent, "Explore", "do the work", { pi, inheritContext: true })).rejects.toThrow(
+      "Cannot use inherit_context: your session has no message to fork from, only the call being made now.",
+    );
+    expect(createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("reports the pre-flight warning to the owner's warning sink, where the rebuild differs on a lenient model", async () => {
+    // The pre-flight's warning is only useful if it reaches the UI: `onModelFallback` is that sink — the
+    // manager shows it as a warning notification. The tool-activity channel has no surface for a message.
+    const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
+    vi.mocked(forkProjection).mockReturnValueOnce({
+      manager: {
+        buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        getEntries: () => [],
+        appendCustomEntry: vi.fn(),
+        getSessionFile: () => undefined,
+      } as never,
+      forkPointId: "p1",
+    });
+    const { session } = createSession("WARNED");
+    // The copied head replays as "PARENT"; the child's rebuild differs, and its model keeps
+    // mid-conversation system messages, so the patch lands after the prefix instead of a refusal.
+    session.messages = [
+      { role: "system", content: "PARENT", sections: { preamble: "PARENT" }, timestamp: 0 } as never,
+      { role: "user", content: "task" } as never,
+    ];
+    session.systemPrompt = "REBUILT";
+    session.getActiveToolNames = vi.fn(() => ["read"]);
+    session.model = { provider: "faux", id: "m1", compat: { supportsMidConvoSystemMessages: true } };
+    createAgentSession.mockResolvedValue({ session });
+
+    const onModelFallback = vi.fn();
+    const toolNames: string[] = [];
+    await runAgent(parent, "Explore", "go", {
+      pi: { getActiveTools: () => ["read"] } as never,
+      inheritContext: true,
+      forkAnchor: { leafId: "leaf-1", toolCallId: "call-1" },
+      onToolActivity: (activity) => toolNames.push(activity.toolName),
+      onModelFallback,
     });
 
-    const result = await runAgent(parent, "Explore", "do the work", { pi, inheritContext: true });
-
-    expect(result.responseText).toBe("INHERITED");
-    const prompt = session.prompt.mock.calls[0][0] as string;
-    expect(prompt).toContain("# Parent Conversation Context");
-    expect(prompt).toContain("[User]: investigate the queue drain");
-    expect(prompt.endsWith("do the work")).toBe(true);
+    expect(onModelFallback).toHaveBeenCalledTimes(1);
+    const [warning] = onModelFallback.mock.calls[0];
+    expect(warning).toContain("the child's system prompt would differ from yours (section: preamble)");
+    expect(warning).toContain("the copied prefix stays byte-identical");
+    // Nothing rides the tool-activity channel here: it counts tool uses and paints a tool name, never a message.
+    expect(toolNames).toEqual([]);
+    // It forked: the prompt went out.
+    expect(session.prompt).toHaveBeenCalled();
   });
 
   it("a spawn that does not inherit never reads the branch", async () => {
@@ -2075,6 +2131,78 @@ describe("agent-runner inherit_context preamble (#287)", () => {
 
     expect(session.prompt.mock.calls[0][0]).toBe("plain");
     expect(parent.sessionManager.getBranch).not.toHaveBeenCalled();
+  });
+});
+
+
+// #267 §6 — a fork child's reopen. The marker in its file is what keeps fork mode: without it the
+// rebuilt settings would put back the append-mode override and the agent's allowlist, and the first
+// post-resume request would no longer start with the bytes the spawn sent.
+describe("agent-runner fork child session (#267)", () => {
+  const forkSettings: ForkSettings = { noSkills: true, noContextFiles: true, tools: ["read", "bash"], identity: "IDENTITY" };
+
+  function settings(overrides: Partial<ChildSessionSettings> = {}): ChildSessionSettings {
+    return {
+      type: "Explore",
+      agentConfig: undefined,
+      effectiveCwd: "/tmp",
+      configCwd: "/tmp",
+      projectTrusted: true,
+      extensions: true,
+      excludeExtensions: undefined,
+      extSelectors: [],
+      noSkills: false,
+      systemPrompt: "",
+      toolNames: ["read", "bash", "edit"],
+      parentActiveTools: new Set(["read", "bash"]),
+      nestedTools: [],
+      model: undefined,
+      thinkingLevel: undefined,
+      scopedModels: [],
+      parentModelRuntime: undefined,
+      ...overrides,
+    };
+  }
+
+  const manager = () => ({
+    buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+    getEntries: () => [],
+    appendCustomEntry: vi.fn(),
+  }) as any;
+
+  it("takes its prompt from the copied transcript and declares the parent's tools in its order", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+
+    await createChildSession(settings({ fork: forkSettings }), manager(), {});
+
+    const loaderOpts = lastLoaderOpts();
+    // No override at all: pi rebuilds the prompt the copied entry carries, and the child's identity
+    // arrives in its first user message instead.
+    expect(loaderOpts).not.toHaveProperty("systemPromptOverride");
+    expect(loaderOpts).not.toHaveProperty("appendSystemPromptOverride");
+    // The loader flags follow the parent's own sections.
+    expect(loaderOpts).toMatchObject({ noSkills: true, noContextFiles: true });
+    // Exactly the parent's list, in the parent's order.
+    expect(lastToolsPassed()).toEqual(["read", "bash"]);
+  });
+
+  it("passes no tools on a reopen, so pi restores the loadout from the transcript", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+
+    // What the marker's reopen builds: the flags follow the copied prompt's sections, and nothing is
+    // passed for the tools or the selection (pi restores both).
+    const resumed = resumeForkSettings(
+      settings({ fork: forkSettings, model: undefined, thinkingLevel: "high", pinSelection: true }),
+      { preamble: "P", project_context: "CTX" },
+    );
+
+    await createChildSession(resumed, manager(), {});
+
+    expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("tools");
+    expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("thinkingLevel");
+    expect(resumed.fork).toEqual({ noSkills: true, noContextFiles: false });
   });
 });
 
@@ -3175,6 +3303,62 @@ describe("nested tool set split (#304)", () => {
     expect(tools).not.toContain("Agent");
     expect(tools).not.toContain("TaskStop");
     expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["ListAgents", "SendMessage"]));
+  });
+
+  it("a fork declares the parent's spawn pair although its agent never opted in (#267)", async () => {
+    // A spawning parent always carries the four, so a fork has to declare them too or its tool block
+    // — and the cache prefix — differs. The pair is a declaration: the call is refused at execute.
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("FORKED").session });
+    const parentTools = ["read", "bash", "Agent", "ListAgents", "SendMessage", "TaskStop"];
+
+    const settings = await resolveChildSettings(undefined, "Explore", {
+      pi: { getActiveTools: () => parentTools } as never,
+      inheritContext: true,
+      parent: {
+        cwd: "/tmp",
+        systemPrompt: "parent prompt",
+        projectTrusted: true,
+        modelRegistry: { find: vi.fn(), getAvailable: () => [] } as never,
+        activeTools: parentTools,
+        session: { file: "/sessions/parent.jsonl", dir: "/sessions" },
+      },
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "fork-00001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    expect(settings.nestedTools.map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+    await createChildSession(settings, {
+      buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+      getEntries: () => [],
+      appendCustomEntry: vi.fn(),
+    } as never, {});
+    // Exactly the parent's list, in the parent's order: the spawn pair included.
+    expect(lastToolsPassed()).toEqual(parentTools);
+  });
+
+  it("a fork's reopen rebuilds the parent's spawn pair too, so a recovered child keeps its block", async () => {
+    // A crash-recovered record re-derives its settings off the ledger (#267 §6). Its marker says the prefix
+    // was copied, so the tool set the spawn declared has to come back with it (#267 F1).
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("REOPENED").session });
+
+    const settings = await resolveChildSettings(undefined, "Explore", {
+      pi: {} as never,
+      forkedSession: true,
+      forResume: true,
+      parent: {
+        cwd: "/tmp",
+        systemPrompt: "parent prompt",
+        projectTrusted: true,
+        modelRegistry: { find: vi.fn(), getAvailable: () => [] } as never,
+        session: { file: "/sessions/forked.jsonl", dir: "/sessions" },
+      },
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "fork-00002", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    expect(settings.nestedTools.map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+    // Nothing is forked here: the reopen is what supplies the prompt and the loadout.
+    expect(settings.fork).toBeUndefined();
   });
 
   it("an opted-in child below the cap gets all four, so the split is not an always-pair", async () => {

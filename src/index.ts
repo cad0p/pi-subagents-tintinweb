@@ -51,7 +51,7 @@ import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-k
 import { publishImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
-import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, ownEntries, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
+import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
@@ -65,6 +65,7 @@ import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
+import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
@@ -984,8 +985,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   manager.resolveSettings = recoveredSettings;
-  // pi's "Could not restore model …" from a reopen, shown on the child as pi shows it on main:
-  // a warning in the TUI whether or not the child's view is open (#264).
+  // The warning sink every child owns, live or reopened: pi's "Could not restore model …" from a reopen
+  // (#264) and a fork's pre-flight warning at spawn (#267), shown as pi shows its own on main — a TUI
+  // warning whether or not the child's view is open.
   manager.onModelFallback = (record, message) => {
     // The display copy is one line: the message embeds provider/model ids read from the session
     // file. The SendMessage result stays raw, as the model-facing copy.
@@ -1665,6 +1667,10 @@ export default function (pi: ExtensionAPI) {
     }
     const parentCwd = record.cwd ?? ctx.cwd;
     const cwd = record.runCwd && existsSync(record.runCwd) ? record.runCwd : parentCwd;
+    // A fork's tool set survives the crash with its file: the marker is what says the prefix was copied, so
+    // the rebuild carries the parent's spawn pair exactly as the spawn did (#267 F1, §6).
+    const forkedSession = record.sessionFile !== undefined &&
+      readForkEntry(openChildSession(record.sessionFile, cwd)?.getEntries() ?? []) !== undefined;
     // A recovered parent gets its nested tools back, exactly as the live path hands them down. A top-level record
     // is depth 1; a nested entry that recorded no depth predates the field and is treated as at the cap — the
     // messaging-pair-only state it has today, so no old ledger entry gains a spawn tool it never had.
@@ -1684,6 +1690,7 @@ export default function (pi: ExtensionAPI) {
       configCwd: record.configCwd && existsSync(record.configCwd) ? record.configCwd : cwd,
       worktree: record.worktree && existsSync(record.worktree.path) ? { path: record.worktree.path, parentCwd } : undefined,
       forResume: true,
+      ...(forkedSession ? { forkedSession: true } : {}),
     });
     return settings;
   }
@@ -1732,7 +1739,9 @@ export default function (pi: ExtensionAPI) {
       console.warn(`[pi-subagents] ${parent.id}: session file ${parent.sessionFile} cannot be read; its nested runs are not listed`);
       return;
     }
-    const children = replayLedger(childSessions.getEntries(), options);
+    // A fork's copied ledger belongs to its source, exactly as it does one level up: only the source
+    // recovers those runs, or two parents resume one child transcript (#267 D9).
+    const children = replayLedger(ownEntries(childSessions.getHeader(), childSessions.getEntries()), options);
     const spawnerSessionId = sessionKey(childSessions);
     for (const child of children) child.spawnerSessionId = spawnerSessionId;
     for (const child of manager.adoptInterrupted(children)) {
@@ -2077,7 +2086,7 @@ export default function (pi: ExtensionAPI) {
 
     // ---- Execute ----
 
-    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+    execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
       // The schema no longer declares `isolated`, but TypeBox accepts unknown
       // properties and RPC forwards them verbatim — refuse the removed flag here
       // rather than silently spawning an agent that is not hermetic.
@@ -2122,6 +2131,13 @@ export default function (pi: ExtensionAPI) {
       const configuredThinking = resolvedConfig.thinking;
       let thinking = configuredThinking;
       const inheritContext = resolvedConfig.inheritContext;
+      // The fork point, read before this call awaits anything (#267): pi persists this assistant
+      // message at `message_end`, before it runs the message's tools, so by the time the child's
+      // session is projected the leaf may already be the spawn's own tool result. The anchor pins the
+      // cut to the message before the call; a sibling tool result produced in the same turn goes with it.
+      // A scheduled call runs at fire time and has no conversation to cut: it is refused there instead.
+      const leafId = inheritContext && !params.schedule ? ctx.sessionManager.getLeafId() : null;
+      const forkAnchor = leafId === null ? undefined : { leafId, toolCallId };
       const isolation = resolvedConfig.isolation;
       // Whether this spawn writes its .output transcript. Per-agent
       // frontmatter (`output_transcript`) wins; otherwise the project/global
@@ -2278,6 +2294,7 @@ export default function (pi: ExtensionAPI) {
             model,
             maxTurns: effectiveMaxTurns,
             inheritContext,
+            forkAnchor,
             thinkingLevel: thinking,
             isolation,
             invocation: agentInvocation,
@@ -2961,7 +2978,7 @@ prompt_mode: <"replace" (body IS the full system prompt) or "append" (body is ap
 extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
 disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
-inherit_context: <true to fork the parent conversation into the agent so it sees the chat history. Default: false. Only for a child that would get the parent's tools and prompt: it is refused for a child at the depth cap, an agent with its own tools: or prompt, and a worktree or different cwd.>
+inherit_context: <true to fork the parent conversation into the agent: the child is pi's own fork of this session, so it sees the chat history with its tool calls and results and its first request repeats the parent's prefix (the provider cache hits). Default: false. Only for a child that would get the parent's tools and prompt: it is refused for a child at the depth cap, an agent with its own tools: or prompt, and a worktree or different cwd.>
 output_transcript: <false to write no transcript file or path for this agent. Independent of persist_session. Default: true>
 memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
@@ -2983,7 +3000,7 @@ Guidelines for choosing settings:
 - For code modification tasks: include edit, write
 - Use prompt_mode: append if the agent should keep the default system prompt and add specialization on top
 - Use prompt_mode: replace for fully custom agents with their own personality/instructions
-- Set inherit_context: true only if the agent needs what was discussed in the parent conversation and would keep the parent's tools and prompt; a restricted tools: list or its own prompt makes the call refused
+- Set inherit_context: true only if the agent needs the parent's conversation (tool calls and results included) and would keep the parent's tools and prompt; a restricted tools: list or its own prompt makes the call refused. It runs on the parent's model and thinking level unless the agent pins them; a model: pin resolves its own thinking level too, as a non-fork spawn does
 - To keep an agent hermetic (no MCP/extension tools, no skills), set extensions: false and skills: false, and omit allowed_subagents
 - Set output_transcript: false to skip writing this agent's transcript; it doesn't keep the run off disk — every run writes a pi session file while it runs (kept after it settles only with persist_session: true), and isolation: worktree commits and memory still write
 - Only include frontmatter fields that differ from defaults — omit fields where the default is fine

@@ -1,7 +1,8 @@
 /** usage.ts — Token usage: shapes, accumulator operators, session-stats readers. */
 
 import type { Usage } from "@earendil-works/pi-ai";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
+import { ownEntries } from "./session-role.js";
 
 /**
  * Lifetime usage components: one session's cumulative spend. A record's value is read from
@@ -220,7 +221,7 @@ export const UNATTRIBUTED_NOTE = "unattributed";
  * a restart cannot re-book what a live read already took. The entries are keyed the way
  * `sessionFileUsage` keys a child's file, so both sides of that subtraction name the same accounts.
  *
- * A fork copies its source's entries, so the caller filters them (`ownEntries` in ledger.ts).
+ * A fork copies its source's entries, so the caller filters them (`ownEntries` in session-role.ts).
  */
 export function bookedSubagentUsage(entries: readonly SessionEntry[]): Map<string, LifetimeUsage> {
   const booked = new Map<string, LifetimeUsage>();
@@ -309,8 +310,14 @@ export type SessionStatsLike = {
  * no per-model stats reader, but `AgentSession.sessionManager` is public and `getSessionStats()`
  * walks the same entries. Optional because a stats-only fixture has none, and then the read simply
  * reports no breakdown rather than a guessed one.
+ *
+ * `getHeader` is what tells a fork from a session that started its own file: a header naming a
+ * `parentSession` means the entries before that timestamp were copied from it (#267).
  */
-export type SessionLike = { getSessionStats(): SessionStatsLike; sessionManager?: { getEntries(): readonly SessionEntry[] } };
+export type SessionLike = {
+  getSessionStats(): SessionStatsLike;
+  sessionManager?: { getEntries(): readonly SessionEntry[]; getHeader?(): SessionHeader | null };
+};
 
 /** A session's whole-file totals as a lifetime accumulator. The cost is pi's own `usage.cost.total` sum, never ours. */
 function statsToLifetime(stats: SessionStatsLike): LifetimeUsage {
@@ -330,11 +337,19 @@ function statsToLifetime(stats: SessionStatsLike): LifetimeUsage {
  * from `sessionFileUsage` over the entries pi just walked, so a live session and a file-only
  * recovery produce it with one function. The session is bound at a single read, so this cannot
  * catch a file that is a message ahead or behind its own stats.
+ *
+ * A fork is the exception (#267 D8): `getSessionStats()` sums the whole file, and a fork's file
+ * holds its parent's prefix, so pi's number would bill the child for history it never spent and fold
+ * that into every ancestor. A session whose header names a `parentSession` is read over its own
+ * entries at one boundary (`ownEntries`) — the seed, every growth delta and the settle read alike,
+ * because they all come through here.
  */
 export function readSessionUsage(session: SessionLike, baseline?: LifetimeUsage): { stats: LifetimeUsage; delta: LifetimeUsage } {
-  const stats = statsToLifetime(session.getSessionStats());
-  const byModel = session.sessionManager ? sessionFileUsage(session.sessionManager.getEntries()).byModel : undefined;
-  if (byModel) stats.byModel = byModel;
+  const entries = session.sessionManager?.getEntries();
+  const header = session.sessionManager?.getHeader?.() ?? null;
+  const fileUsage = entries === undefined ? undefined : sessionFileUsage(ownEntries(header, entries));
+  const stats = header?.parentSession && fileUsage ? fileUsage : statsToLifetime(session.getSessionStats());
+  if (fileUsage?.byModel) stats.byModel = fileUsage.byModel;
   if (!baseline) return { stats, delta: { input: 0, output: 0, cacheWrite: 0 } };
   return { stats, delta: excessUsage(stats, baseline) };
 }
