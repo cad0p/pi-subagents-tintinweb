@@ -44,10 +44,12 @@ import {
   teardownChildSession,
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
+import { inheritContextRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, type LedgerWriter, openChildSession, resumedEntry, spawnedEntry } from "./ledger.js";
 import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
 import { describeModel } from "./model-resolver.js";
+import { getMaxSubagentDepth } from "./nested-tools.js";
 import { currentOwnerStamp } from "./owner-identity.js";
 import {
   type DrainingPool,
@@ -604,6 +606,20 @@ export class AgentManager {
     // call, not minutes later at drain. Throw (not warn): programmatic callers
     // can fix and retry; the RPC layer converts throws into error envelopes.
     assertValidSpawnCwd(options.cwd);
+    // The fork gate: before the queue branch, the name reservation and any record, so a
+    // refused inherit_context leaves nothing behind and every caller gets one text.
+    if (options.inheritContext) {
+      const refusal = inheritContextRefusal({
+        type,
+        agentConfig: options.agentConfig ?? getAgentConfig(type),
+        childDepth: options.depth ?? 1,
+        maxSubagentDepth: options.maxSubagentDepth ?? getMaxSubagentDepth(),
+        isolation: options.isolation,
+        cwd: options.cwd,
+        parentCwd: ctx.cwd,
+      });
+      if (refusal) throw new Error(refusal);
+    }
 
     const id = options.id ?? randomUUID().slice(0, 17);
     // The one place a name is validated and reserved: a queued spawn keeps the name from this moment, and a
