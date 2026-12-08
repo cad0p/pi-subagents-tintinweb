@@ -45,6 +45,7 @@ All notable changes to this project will be documented in this file.
 - *(tools)* Every agent sees the same Agent and messaging tools; checkpoint removed (closes #304) ([#318](https://github.com/cad0p/pi-subagents-tintinweb/pull/318))
 - *(cap)* The run cap asks for a report instead of stopping the run (closes #305) ([#320](https://github.com/cad0p/pi-subagents-tintinweb/pull/320))
 - *(peers)* Message another pi session over its own Unix socket (closes #306) ([#323](https://github.com/cad0p/pi-subagents-tintinweb/pull/323))
+- *(fork)* Inherit_context forks the parent session so the child shares its cache prefix (closes #267) ([#331](https://github.com/cad0p/pi-subagents-tintinweb/pull/331))
 
 ### 🐛 Bug Fixes
 
