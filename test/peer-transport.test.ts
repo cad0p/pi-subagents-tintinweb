@@ -15,7 +15,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderPeerBlock } from "../src/agent-roster.js";
-import type { PeerInbound, PeerRef, PeerRoster } from "../src/peer-protocol.js";
+import { PEER_MAX_FRAME_BYTES, type PeerInbound, type PeerRef, type PeerRoster } from "../src/peer-protocol.js";
 import { activePeer, listPeers, type PeerListener, peerRoster, sendToPeer, startPeerListener } from "../src/peer-transport.js";
 
 const SESSION_ID = "01a23d7e-1111-7111-8111-000000000001";
@@ -323,6 +323,24 @@ describe("discovery and the sweep", () => {
     expect(peerRef.socket).toBe(unreadable?.socket);
   });
 
+  it("refuses a second endpoint on a live path without touching the first one's files", async () => {
+    const first = start({ name: "auditor" });
+    const firstRef = await bound(first.listener);
+    // Two activations of one session id in one process is the only way the "another endpoint answers" branch fires.
+    const second = start({ name: "impostor" });
+    for (let attempt = 0; attempt < 200 && second.listener.ref() !== undefined; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(second.listener.ref()).toBeUndefined();
+    const stem = SESSION_ID.slice(0, 8) + "-" + process.pid;
+    expect(existsSync(firstRef.socket as string)).toBe(true);
+    expect(existsSync(join(dir, stem + ".json"))).toBe(true);
+    // The live endpoint still owns this process's identity and still answers.
+    expect(activePeer()?.sessionId).toBe(SESSION_ID);
+    expect((await message(firstRef.socket as string, "still here")).ok).toBe(true);
+    expect(first.sent).toHaveLength(1);
+  });
+
   it("dedupes two endpoints on one session id to the newest and lists the older as superseded", async () => {
     const { listener: started } = start();
     const ref = await bound(started);
@@ -386,6 +404,35 @@ describe("sending", () => {
     expect(answer.text).not.toContain("refused the connection");
     for (const socket of parked) socket.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it("caps a peer's answer and bounds the refusal text it carries", async () => {
+    const { listener: started } = start();
+    await bound(started);
+    const replies: string[] = [];
+    const server = createServer((socket) => {
+      socket.once("data", () => socket.write(replies.shift() ?? ""));
+    });
+    const peerPath = join(dir, "flood.sock");
+    await new Promise<void>((resolve) => server.listen(peerPath, resolve));
+    const peer = { sessionId: OTHER_ID, short: "01a251f9", name: "flood", socket: peerPath };
+    try {
+      // A peer that never ends its line is dropped at the same cap the request direction has, not buffered forever.
+      replies.push("x".repeat(PEER_MAX_FRAME_BYTES + 1));
+      const flood = await sendToPeer(peer, "hello");
+      expect(flood.ok).toBe(false);
+      expect(flood.text).toContain(String(PEER_MAX_FRAME_BYTES));
+      expect(flood.text.length).toBeLessThan(500);
+
+      // A refusal the peer writes is prose, not this session's context: one line, capped.
+      replies.push(JSON.stringify({ v: 1, ok: false, error: "e".repeat(5_000) }) + "\n");
+      const huge = await sendToPeer(peer, "hello");
+      expect(huge.ok).toBe(false);
+      expect(huge.text).toContain("Nothing was delivered");
+      expect(huge.text.length).toBeLessThan(600);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("refuses an oversize frame before it connects", async () => {

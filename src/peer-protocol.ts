@@ -14,6 +14,7 @@
 
 import { resolveTarget, type Target, type TargetContext } from "./agent-access.js";
 import { MAIN_SENDER } from "./message-frame.js";
+import { safeTruncate, toSingleLine } from "./text-safety.js";
 
 /** What a listener does with a frame that arrives: start a turn, park it, or refuse it. */
 export type PeerInbound = "accept" | "hold" | "refuse";
@@ -218,9 +219,13 @@ export function peerDeliveredText(peer: PeerRef): string {
   return `Message delivered to pi session "${peer.name ?? peer.short}" (${peer.short}).`;
 }
 
-/** What a sender is told when the listener refused the frame, in the listener's own words. */
+/** Longest peer-written refusal the tool text carries: a peer's prose is not allowed to fill this session's context. */
+export const PEER_MAX_REASON_CHARS = 300;
+
+/** What a sender is told when the listener refused the frame, in the listener's own words — bounded and single-lined. */
 export function peerRefusedText(peer: PeerRef, reason: string): string {
-  return `Nothing was delivered to pi session "${peer.name ?? peer.short}" (${peer.short}): ${reason}`;
+  const said = safeTruncate(toSingleLine(reason), PEER_MAX_REASON_CHARS);
+  return `Nothing was delivered to pi session "${peer.name ?? peer.short}" (${peer.short}): ${said}`;
 }
 
 /**
@@ -235,6 +240,18 @@ export function peerNoAnswerText(peer: PeerRef): string {
 /** What a sender is told when the peer's socket refused the connect. */
 export function peerConnectFailedText(peer: PeerRef): string {
   return `Nothing was delivered to pi session "${peer.name ?? peer.short}" (${peer.short}): its socket refused the connection, so the session has probably exited. Use ListAgents to see the live sessions.`;
+}
+
+/** What a sender is told when the peer's answer was past the size cap, so it was discarded. */
+export function peerOversizeReplyText(peer: PeerRef): string {
+  return `The answer from pi session "${peer.name ?? peer.short}" (${peer.short}) was larger than ${PEER_MAX_FRAME_BYTES} bytes and was discarded; the message may still have arrived. Check that session before sending again.`;
+}
+
+/** The text for one failed exchange, chosen by what the failure actually was. */
+export function peerFailureText(peer: PeerRef, failure: "connect" | "no-answer" | "oversize"): string {
+  if (failure === "connect") return peerConnectFailedText(peer);
+  if (failure === "oversize") return peerOversizeReplyText(peer);
+  return peerNoAnswerText(peer);
 }
 
 /** What a sender is told when the frame is over the cap: refused before any connection. */

@@ -11,7 +11,7 @@
  * (spawn, stop, steer, transcript) crosses it.
  */
 
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -41,6 +41,7 @@ import {
   type PeerRoster,
   peerConnectFailedText,
   peerDeliveredText,
+  peerFailureText,
   peerFromValue,
   peerNoAnswerText,
   peerOversizeText,
@@ -469,6 +470,13 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
   let current: PeerRef | undefined;
   let stopped = false;
   let listening = false;
+  // What this listener actually created. Nothing else may be unlinked: the path can belong to another live endpoint
+  // (the same session id started twice in one process, which is how the "another endpoint answers" branch fires), and
+  // an error that lands before the bind has no files of ours to clean up.
+  let boundSocket = false;
+  let wroteMetadata = false;
+  let wroteTemp = false;
+  let published = false;
 
   const writeMetadata = (): void => {
     const metadata: PeerMetadata = {
@@ -482,16 +490,36 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     };
     // Temp-then-rename in the same directory: a reader never sees half a file.
     writeFileSync(tempPath, JSON.stringify(metadata), { mode: 0o600 });
+    wroteTemp = true;
     renameSync(tempPath, metadataPath);
+    wroteTemp = false;
+    wroteMetadata = true;
+  };
+
+  /** Drop everything this listener created, and only that. */
+  const unlinkOwnFiles = (): void => {
+    if (boundSocket) {
+      rmSync(socketPath, { force: true });
+      boundSocket = false;
+    }
+    if (wroteMetadata) {
+      rmSync(metadataPath, { force: true });
+      wroteMetadata = false;
+    }
+    if (wroteTemp) {
+      rmSync(tempPath, { force: true });
+      wroteTemp = false;
+    }
   };
 
   const fail = (reason: string): void => {
     sessionState = { kind: "error", reason };
-    current = undefined;
-    if (active?.sessionId === host.sessionId) active = undefined;
-    rmSync(socketPath, { force: true });
-    rmSync(metadataPath, { force: true });
-    rmSync(tempPath, { force: true });
+    if (published) {
+      current = undefined;
+      active = undefined;
+      published = false;
+    }
+    unlinkOwnFiles();
     if (!listening) server.close(() => {});
   };
 
@@ -574,17 +602,26 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     // listen answers EADDRINUSE over any existing path, listener or not: a crash plus PID reuse, or a reload whose
     // unlink lost a race, would otherwise leave this session with no endpoint for good. Probe it exactly as
     // discovery probes a peer, and take it over when nothing answers.
-    // Only an answering endpoint owns this path; a probe that could not tell is ours to take over, because the
-    // name is this session's own.
-    if ((await probeSocket(socketPath)) === "alive") {
+    // Only what the probe named gone is taken over. A live endpoint on this path is another activation of this
+    // session, whose files are not this listener's to remove; a probe that could not tell leaves both alone rather
+    // than destroying an endpoint that may be answering.
+    const ownProbe = await probeSocket(socketPath);
+    if (ownProbe === "alive") {
       fail("another endpoint answers on " + socketPath);
       return;
     }
-    rmSync(socketPath, { force: true });
+    if (ownProbe === "unknown" && existsSync(socketPath)) {
+      fail("a path exists at " + socketPath + " and no probe could tell whether an endpoint answers there");
+      return;
+    }
+    if (ownProbe === "dead") rmSync(socketPath, { force: true });
     if (stopped) return;
     server.listen(socketPath, () => {
+      // The path exists and is ours from here on, whatever happens next.
+      boundSocket = true;
       if (stopped) {
         server.close(() => {});
+        unlinkOwnFiles();
         return;
       }
       try {
@@ -606,6 +643,7 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
         socket: socketPath,
       };
       active = current;
+      published = true;
       sessionState = { kind: "listening" };
     });
   })();
@@ -627,11 +665,12 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
       for (const socket of connections) socket.destroy();
       connections.clear();
       server.close(() => {});
-      rmSync(socketPath, { force: true });
-      rmSync(metadataPath, { force: true });
-      rmSync(tempPath, { force: true });
-      current = undefined;
-      if (active?.sessionId === host.sessionId) active = undefined;
+      unlinkOwnFiles();
+      if (published) {
+        current = undefined;
+        active = undefined;
+        published = false;
+      }
       sessionState = { kind: "idle" };
     },
   };
@@ -672,13 +711,13 @@ async function readLine(socket: Socket, timeoutMs: number): Promise<{ line?: str
  * the connection, so nothing was written; "no-answer" is a connection that was
  * made and then went quiet, so the frame may well be in the peer's session.
  */
-function exchange(socketPath: string, line: string): Promise<{ answer?: string; failure?: "connect" | "no-answer" }> {
+function exchange(socketPath: string, line: string): Promise<{ answer?: string; failure?: "connect" | "no-answer" | "oversize" }> {
   return new Promise((resolve) => {
     const socket = connect(socketPath);
     let settled = false;
     let connected = false;
     let buffer = "";
-    const finish = (value: { answer?: string; failure?: "connect" | "no-answer" }) => {
+    const finish = (value: { answer?: string; failure?: "connect" | "no-answer" | "oversize" }) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
@@ -694,6 +733,12 @@ function exchange(socketPath: string, line: string): Promise<{ answer?: string; 
     });
     socket.on("data", (chunk: Buffer) => {
       buffer += chunk.toString("utf8");
+      // The answer direction is capped like the request: an unbounded line is a peer flooding this process's memory
+      // and then its model context, so the socket is dropped at the cap rather than after it.
+      if (Buffer.byteLength(buffer, "utf8") > PEER_MAX_FRAME_BYTES) {
+        finish({ failure: "oversize" });
+        return;
+      }
       const newline = buffer.indexOf("\n");
       if (newline >= 0) finish({ answer: buffer.slice(0, newline) });
     });
@@ -732,7 +777,7 @@ export async function sendToPeer(
   if (Buffer.byteLength(line, "utf8") > PEER_MAX_FRAME_BYTES) return { text: peerOversizeText(peer), ok: false };
   const exchanged = await exchange(peer.socket, line);
   if (exchanged.answer === undefined) {
-    return { text: exchanged.failure === "connect" ? peerConnectFailedText(peer) : peerNoAnswerText(peer), ok: false };
+    return { text: peerFailureText(peer, exchanged.failure ?? "no-answer"), ok: false };
   }
   const decoded = decodePeerResponse(exchanged.answer);
   if ("error" in decoded) return { text: peerRefusedText(peer, decoded.error), ok: false };
