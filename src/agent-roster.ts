@@ -69,6 +69,16 @@ export function renderRoster(records: readonly AgentRecord[]): string {
 }
 
 /**
+ * A peer's display value: another process wrote it, so it is untrusted text like a
+ * child's report. `pi` only strips CR/LF from a session name, so a name or a cwd can
+ * carry an escape sequence or a newline that would forge a roster line or leak a
+ * control sequence into this session's tool row.
+ */
+function peerField(value: string | undefined): string {
+  return value === undefined ? "-" : safeTruncate(toSingleLine(value), MAX_REPORT_LINE);
+}
+
+/**
  * One peer's line. The id is the prefix that is unique among the addressable
  * peers, never a fixed eight: a session id's first characters are a time bucket.
  * A row that cannot answer — a shadowed endpoint, a metadata file that never
@@ -80,9 +90,9 @@ function peerLine(peer: PeerRef): string {
   }
   if (peer.supersededBy !== undefined) return `Session: ${peer.short} | Superseded by pid ${peer.supersededBy}.`;
   return [
-    `Name: ${peer.name ?? "-"}`,
+    `Name: ${peerField(peer.name)}`,
     `Session: ${peer.short}`,
-    `Cwd: ${peer.cwd ?? "-"}`,
+    `Cwd: ${peerField(peer.cwd)}`,
     `Started: ${peer.startedAt === undefined ? "-" : `${formatMs(Date.now() - peer.startedAt)} ago`}`,
   ].join(" | ");
 }
@@ -97,7 +107,9 @@ export function renderPeerBlock(roster: PeerRoster): string {
   if (roster.kind === "error") return `Peer messaging could not start: ${roster.reason}.`;
   if (roster.peers.length === 0) return "No other pi session is reachable on this machine.";
   const address = `session:${roster.peers[0].short}`;
-  const example = roster.peers[0].name === undefined ? `SendMessage({ to: "${address}" })` : `SendMessage({ to: "${roster.peers[0].name}" })`;
+  const first = roster.peers[0];
+  // The example carries the same sanitized value the row prints, never the raw metadata.
+  const example = first.name === undefined ? `SendMessage({ to: "${address}" })` : `SendMessage({ to: "${peerField(first.name)}" })`;
   return [
     `Other pi sessions (message one: ${example} or { to: "${address}" }):`,
     ...roster.peers.map(peerLine),
