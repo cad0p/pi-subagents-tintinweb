@@ -964,6 +964,11 @@ export class AgentManager {
       onChildSettings: (settings) => {
         record.childSettings = settings;
       },
+      // The planned session file, before the child session exists: the spawn result names it, and pi
+      // writes it with the run's first message. `bindSession` re-reads it once the session is bound.
+      onSessionFile: (file) => {
+        record.sessionFile = file;
+      },
       // Shown, not buffered: the fork pre-flight's warning — and a spawn pi could not put on the model the
       // fork copied — reaches the owner while it runs, and no tool text asks for it later. The buffer
       // `noteModelFallback` fills is the SendMessage result's, which only a reopen has (#331 F8).
@@ -1914,10 +1919,9 @@ export class AgentManager {
   }
 
   /**
-   * Shared completion tail: release the slot, stop orphaned children, flush the transcript, snapshot the
-   * session, notify, drain, then tear the child session down. The slot is released before the teardown
-   * await, so a queued record starts without waiting for it. `settled` flips only after teardown, and
-   * `record.promise` resolves then.
+   * Shared completion tail: release the slot, stop orphaned children, snapshot the session, notify, drain,
+   * then tear the child session down. The slot is released before the teardown await, so a queued record
+   * starts without waiting for it. `settled` flips only after teardown, and `record.promise` resolves then.
    */
   private async afterRun(record: AgentRecord): Promise<void> {
     record.transition = "teardown";
@@ -1931,8 +1935,6 @@ export class AgentManager {
     // own settle tail.
     // Each step is failure-safe: a throw here would strand `transition` and `settled = false` forever.
     try { this.endOwnedChildren(record, record.endedBy === "stop" ? "stop" : "pause"); } catch { /* keep the completion tail failure-safe */ }
-    try { record.outputCleanup?.(); } catch { /* ignore */ }
-    record.outputCleanup = undefined;
     // The settle flush: the last read of the run's own session, so the completion report and the settled record
     // carry the run's tail (an assistant message's read lagged one object, and nothing follows it).
     // Child aborts start above, but their final deltas may arrive after this report; each still reaches the pool once.

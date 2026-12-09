@@ -1074,26 +1074,7 @@ describe("crash recovery — a recovered parent's nested transcript", () => {
     return { text, isError: (result as { isError?: boolean }).isError === true, child: handle().listAgents().find((record) => record.id === childId) };
   }
 
-  it("files the nested child under the root session the parent entry recorded", async () => {
-    writeNester();
-    const file = join(tmpDir, "parent.jsonl");
-    writeSession(file, [parentEntry("rooted", { rootSessionId: "root-session" })]);
-    writeChildFiles("rooted");
-    const made = boot(file);
-    await startup(made, file);
-    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
-
-    const spawned = await spawnNestedChild(made, "rooted");
-
-    expect(spawned.isError).toBe(false);
-    const child = spawned.child;
-    expect(child).toBeDefined();
-    expect(spawned.text).toContain("Output file:");
-    expect(child!.outputFile).toContain(join("root-session", "tasks", `${child!.id}.output`));
-    expect(existsSync(child!.outputFile!)).toBe(true);
-  });
-
-  it("a parent entry with no rootSessionId spawns its nested child without a transcript and without an error", async () => {
+  it("a parent entry with no rootSessionId spawns its nested child without an error", async () => {
     writeNester();
     const file = join(tmpDir, "parent.jsonl");
     writeSession(file, [parentEntry("rootless")]);
@@ -1107,8 +1088,9 @@ describe("crash recovery — a recovered parent's nested transcript", () => {
     expect(spawned.isError).toBe(false);
     expect(spawned.text).toContain("Agent ID:");
     expect(spawned.child).toBeDefined();
-    expect(spawned.text).not.toContain("Output file:");
-    expect(spawned.child?.outputFile).toBeUndefined();
+    // The run here never hosts a session, so the record has no session file to name.
+    expect(spawned.text).not.toContain("Session:");
+    expect(spawned.child?.sessionFile).toBeUndefined();
   });
 });
 

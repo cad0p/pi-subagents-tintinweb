@@ -107,7 +107,6 @@ model: anthropic/claude-opus-4-6
 thinking: high
 max_turns: 30
 persist_session: true
-output_transcript: false
 session_dir: .seams/pi-sessions/seam-plan-reviewer
 prompt_mode: replace
 inherit_context: true
@@ -127,7 +126,6 @@ You are a security auditor.`);
     expect(agent.thinking).toBe("high");
     expect(agent.maxTurns).toBe(30);
     expect(agent.persistSession).toBe(true);
-    expect(agent.outputTranscript).toBe(false);
     expect(agent.sessionDir).toBe(".seams/pi-sessions/seam-plan-reviewer");
     expect(agent.promptMode).toBe("replace");
     expect(agent.inheritContext).toBe(true);
@@ -155,7 +153,6 @@ Just a prompt.`);
     expect(agent.thinking).toBeUndefined();
     expect(agent.maxTurns).toBeUndefined();
     expect(agent.persistSession).toBeUndefined();
-    expect(agent.outputTranscript).toBeUndefined();
     expect(agent.sessionDir).toBeUndefined();
     expect(agent.promptMode).toBe("replace");
     expect(agent.inheritContext).toBeUndefined();
@@ -992,6 +989,31 @@ Stale.`);
     }
   });
 
+  // #334 removed the .output transcript: the child's pi session file is the record now, so the key
+  // that suppressed the copy is a no-op. It gets the plain unknown-key warning — no migration recipe,
+  // because there is nothing to write instead.
+  it("warns as unknown for the removed output_transcript key", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const path = join(tmpDir, ".pi", "agents", "quiet.md");
+      writeAgent("quiet", `---
+description: Quiet
+output_transcript: false
+---
+
+Quiet.`);
+
+      const loaded = loadCustomAgents(tmpDir);
+      expect(loaded.get("quiet")?.description).toBe("Quiet");
+      const messages = warn.mock.calls.map(args => String(args[0]));
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain(path);
+      expect(messages[0]).toContain('unknown frontmatter key "output_transcript"');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   // The refusal must not be silent. A reload (every `Agent` call) is non-strict,
   // so the file is skipped there — with a message that says the file is skipped,
   // not that a key inside it was ignored, and carries the migration — and when a
@@ -1130,7 +1152,6 @@ model: anthropic/claude-opus-4-6
 thinking: high
 max_turns: 10
 persist_session: true
-output_transcript: false
 session_dir: .seams/sessions
 allowed_subagents: general-purpose, Explore
 max_subagent_depth: 2

@@ -38,7 +38,6 @@ import type { ForkAnchor } from "./fork.js";
 import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { resolveSpawnModel } from "./model-resolver.js";
 import { modelScopeWarning } from "./model-scope.js";
-import { createOutputFilePath, getOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { resolveAddress } from "./peer-protocol.js";
 import { activePeer, listPeers, peerRoster, sendToPeer } from "./peer-transport.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, IsolationMode, ThinkingLevel } from "./types.js";
@@ -327,12 +326,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // must not escape the allowlist. A child session has no UI surface to
       // toast to, so the warning rides back in the tool result where the parent
       // model can act on it.
-      // Snapshot the one ctx value the spawn needs after it returns. A nested spawn is a background
-      // start: the child's session is built after this call, and the parent's run can end (and its
-      // session be torn down, invalidating this ctx) in that window — the "start the lenses and
-      // stop" shape. pi's ctx getters throw once that happens, so a read from onSessionCreated below
-      // would kill a nested run that had already started.
-      const cwd = ctx.cwd;
       const scopeWarning = await modelScopeWarning({
         model,
         cwd: context.configCwd,
@@ -341,21 +334,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         modelInput: invocation.modelInput,
       });
 
-      // The whole branch shares the root session's transcript directory; read it
-      // off the owning parent rather than this child session's own id.
       const rootSessionId = context.manager.getRecord(context.parentAgentId)?.rootSessionId;
       const childDepth = context.depth + 1;
-
-      // Transcript wiring, same gate as the top-level path: the child's
-      // `output_transcript` frontmatter wins, else the project default. Filed
-      // under the ROOT session so a nested transcript lands in the same
-      // `tasks/` directory as its ancestors' rather than in a directory of its
-      // own.
-      const transcriptSessionId =
-        rootSessionId !== undefined && (config?.outputTranscript ?? getOutputTranscriptDefault())
-          ? rootSessionId
-          : undefined;
-      let childId: string | undefined;
 
       const options: NestedSpawnOptions = {
         name: params.name,
@@ -378,15 +358,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         maxSubagentDepth: context.maxSubagentDepth,
         configCwd: context.configCwd,
         rootSessionId,
-        // Fires inside runAgent once the child session exists. The record's
-        // outputFile is attached synchronously after spawn returns, so this
-        // reads it lazily rather than closing over a value that doesn't exist yet.
-        onSessionCreated: (session) => {
-          const rec = childId === undefined ? undefined : context.manager.getRecord(childId);
-          if (rec?.outputFile && childId !== undefined) {
-            rec.outputCleanup = streamToOutputFile(session, rec.outputFile, childId, cwd);
-          }
-        },
       };
 
       // `ctx` is forwarded to the manager unmodified, never captured at
@@ -409,16 +380,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       } catch (err) {
         return textResult(err instanceof Error ? err.message : String(err), true);
       }
-      childId = id;
-
-      if (transcriptSessionId !== undefined) {
-        const rec = context.manager.getRecord(id);
-        if (rec) {
-          rec.outputFile = createOutputFilePath(context.configCwd, id, transcriptSessionId);
-          writeInitialEntry(rec.outputFile, id, params.prompt, cwd);
-        }
-      }
-
       const record = context.manager.getRecord(id);
       return textResult(
         `Nested agent ${record?.status === "queued" ? "queued" : "started"} in background.\n` +
@@ -426,7 +387,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         (record?.name ? `Name: ${record.name}\n` : "") +
         `Type: ${resolvedType}\n` +
         `Description: ${params.description}\n` +
-        (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
+        (record?.sessionFile ? `Session: ${record.sessionFile}\n` : "") +
         (scopeWarning ? `Warning: ${scopeWarning}\n` : "") +
         (pinWarning ? `Warning: ${pinWarning}\n` : "") +
         `\nUse ListAgents to see what is still running, or SendMessage to message one. Do not duplicate its work.`,

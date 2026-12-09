@@ -5,7 +5,7 @@
  * surfaces that changed when foreground mode was removed.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,13 +27,12 @@ import { AgentManager, setQuietMs } from "../src/agent-manager.js";
 import {
   attachSessionLifecycle,
   type ChildSessionSettings,
-  createChildSession,
   resumeAgent,
   runAgent,
 } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
-import { agentIdOf, MANAGER_KEY, makePi, spawnCtx, textOf, withStubProjection } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, spawnCtx, textOf } from "./helpers/subagents-harness.js";
 
 // Settles wait a quiet window; a few ms keeps the suite fast (production keeps 1000 ms).
 setQuietMs(20);
@@ -48,7 +47,7 @@ const mockCtx = {
   modelRegistry: { find: () => undefined, getAvailable: () => [] },
   ui: { theme: undefined },
 } as any;
-const mockSession = (messages: Array<{ role: string; content: unknown }> = []) => withStubProjection({
+const mockSession = (messages: Array<{ role: string; content: unknown }> = [], sessionFile?: string) => ({
   // What the manager reads for a record's spend: a fresh child starts at zero, and
   // a test moves the totals to simulate what pi appended.
   getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, cost: 0 }),
@@ -60,7 +59,7 @@ const mockSession = (messages: Array<{ role: string; content: unknown }> = []) =
   isStreaming: false,
   agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }),
   sendCustomMessage: () => Promise.resolve(),
-  sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] },
+  sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => sessionFile, getHeader: () => ({ type: "session" }), getEntries: () => [] },
 } as any);
 
 /** Minimal theme for asserting rendered widget text (colors stay legible wrappers). */
@@ -73,20 +72,20 @@ const mockTheme = {
 type RunHooks = { onChildSettings?: (settings: ChildSessionSettings) => void; onSessionCreated?: (session: any, lifecycle: any) => void };
 
 /** Hosts a live session on a run the way pi does, so the record binds it while the run is in flight. */
-function hostSession(opts: RunHooks): ReturnType<typeof mockSession> {
-  const session = mockSession();
+function hostSession(opts: RunHooks, sessionFile?: string): ReturnType<typeof mockSession> {
+  const session = mockSession([], sessionFile);
   opts.onChildSettings?.({ effectiveCwd: tmpdir() } as ChildSessionSettings);
   opts.onSessionCreated?.(session, attachSessionLifecycle(session));
   return session;
 }
 
-function hostedRun(opts: RunHooks, responseText: string) {
-  const session = hostSession(opts);
+function hostedRun(opts: RunHooks, responseText: string, sessionFile?: string) {
+  const session = hostSession(opts, sessionFile);
   return { responseText, session, aborted: false, steered: false };
 }
 
-function resolvedRun(responseText = "done") {
-  return vi.mocked(runAgent).mockImplementation(async (_c, _t, _p, opts) => hostedRun(opts, responseText));
+function resolvedRun(responseText = "done", sessionFile?: string) {
+  return vi.mocked(runAgent).mockImplementation(async (_c, _t, _p, opts) => hostedRun(opts, responseText, sessionFile));
 }
 
 /** Temp dirs created by the worktree tests — the repo fixture plus the
@@ -448,19 +447,6 @@ describe("background lifecycle — pooling and the completion tail", () => {
     expect(seenWorktree).toBeDefined();
     expect(existsSync(seenWorktree!)).toBe(false);
     expect(leftoverWorktrees(repo)).toEqual([]);
-  });
-
-  it("a throwing outputCleanup still resolves the promise and settles", async () => {
-    manager = new AgentManager(undefined, 1);
-    resolvedRun();
-
-    const a = manager.spawn(mockPi, mockCtx, "X", "a", { description: "a" });
-    const record = manager.getRecord(a)!;
-    record.outputCleanup = () => { throw new Error("flush failed"); };
-
-    await expect(record.promise).resolves.toBe("done");
-    expect(record.outputCleanup).toBeUndefined();
-    expect(record.settled).toBe(true);
   });
 
   it("has no spawnAndWait method left", () => {
@@ -993,7 +979,7 @@ describe("background lifecycle — model-visible surfaces", () => {
   });
 
   it("returns the approved fresh-spawn envelope with the completion delivery contract", async () => {
-    resolvedRun();
+    resolvedRun("done", "/sessions/child-run.jsonl");
     const { tools } = registerExtension();
 
     const spawn = await tools.get("Agent").execute(
@@ -1003,15 +989,29 @@ describe("background lifecycle — model-visible surfaces", () => {
     );
     const id = agentIdOf(spawn);
     const record = (globalThis as Record<symbol, any>)[MANAGER_KEY].getRecord(id);
-    expect(record.outputFile).toBeTruthy();
+    expect(record.sessionFile).toBe("/sessions/child-run.jsonl");
     expect(textOf(spawn)).toBe(
       `Agent started in background.\nAgent ID: ${id}\nType: Explore\nDescription: d\n` +
-        `Output file: ${record.outputFile}\n` +
+        `Session: /sessions/child-run.jsonl\n` +
         `\nYou will be notified on subagent completion/failure.\n` +
         `Use ListAgents to see what is still running, or SendMessage to message one.\n` +
         `Do not duplicate this agent's work.`,
     );
     expect(textOf(spawn)).not.toContain("when this agent completes");
+  });
+
+  it("omits the Session line for a child with no session file", async () => {
+    resolvedRun();
+    const { tools } = registerExtension();
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-nofile",
+      { prompt: "go", description: "d", subagent_type: "Explore" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+
+    expect(textOf(spawn)).toContain("Agent started in background.");
+    expect(textOf(spawn)).not.toContain("Session:");
   });
 
   it("names the spawned agent's type by its id, not its display name", async () => {
@@ -1347,7 +1347,6 @@ describe("background lifecycle — model-visible surfaces", () => {
     const handle = (globalThis as Record<symbol, any>)[MANAGER_KEY];
     const record = handle.getRecord(id);
     await record.promise;
-    expect(record.outputFile).toBeTruthy();
 
     vi.mocked(resumeAgent).mockResolvedValue({ text: "second" });
     const resume = await tools.get("SendMessage").execute(
@@ -1403,44 +1402,6 @@ describe("background lifecycle — model-visible surfaces", () => {
     const row = rowOf(renderAgents());
     expect(row).toBeDefined();
     expect(row).toContain("✓");
-  });
-
-  it("writes only the resumed turn to the transcript when the session already has messages", async () => {
-    resolvedRun("first");
-    const { tools } = registerExtension();
-
-    const spawn = await tools.get("Agent").execute(
-      "tc-first",
-      { prompt: "first", description: "d", subagent_type: "general-purpose" },
-      undefined, undefined, spawnCtx(tmpDir),
-    );
-    const id = agentIdOf(spawn);
-    const handle = (globalThis as Record<symbol, any>)[MANAGER_KEY];
-    await handle.getRecord(id).promise;
-
-    // The resumed session already carries the prior run's transcript: the
-    // start index must be its length, so the streamer writes only the new turn.
-    const record = handle.getRecord(id);
-    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession([
-      { role: "user", content: [{ type: "text", text: "PRIOR-USER" }] },
-      { role: "assistant", content: [{ type: "text", text: "PRIOR-ANSWER" }] },
-    ]));
-
-    vi.mocked(resumeAgent).mockImplementation(async (session: any) => {
-      session.messages.push({ role: "assistant", content: [{ type: "text", text: "RESUMED-ANSWER" }] });
-      return { text: "second" };
-    });
-    await tools.get("SendMessage").execute(
-      "tc-resume",
-      { to: id, message: "more" },
-      undefined, undefined, spawnCtx(tmpDir),
-    );
-    await record.promise;
-
-    const transcript = readFileSync(record.outputFile, "utf-8");
-    expect(transcript).toContain("RESUMED-ANSWER");
-    expect(transcript).not.toContain("PRIOR-USER");
-    expect(transcript).not.toContain("PRIOR-ANSWER");
   });
 
   it("parks a message sent to a running agent until its session initializes", async () => {

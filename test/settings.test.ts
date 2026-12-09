@@ -117,15 +117,6 @@ describe("settings persistence", () => {
     warn.mockRestore();
   });
 
-  it("round-trips outputTranscript; drops non-boolean", () => {
-    saveSettings({ outputTranscript: false }, projectDir);
-    expect(loadSettings(projectDir)).toEqual({ outputTranscript: false });
-    saveSettings({ outputTranscript: true }, projectDir);
-    expect(loadSettings(projectDir)).toEqual({ outputTranscript: true });
-    writeProject({ outputTranscript: "no" } as any);
-    expect(loadSettings(projectDir)).toEqual({}); // non-boolean dropped
-  });
-
   it("round-trips worktreeIsolation; drops non-boolean", () => {
     saveSettings({ worktreeIsolation: false }, projectDir);
     expect(loadSettings(projectDir)).toEqual({ worktreeIsolation: false });
@@ -485,7 +476,6 @@ describe("settings persistence", () => {
         setFailurePreviewMaxChars: vi.fn(),
         setDisableDefaultAgents: vi.fn(),
         setToolDescriptionMode: vi.fn(),
-        setOutputTranscript: vi.fn(),
         setWorktreeIsolation: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setFleetKeys: vi.fn(),
@@ -555,13 +545,6 @@ describe("settings persistence", () => {
     it("applies fleetKeys with the sanitized object, and only when present", () => {
       applySettings({ fleetKeys: { down: "ctrl+alt+down" } }, appliers);
       expect(appliers.setFleetKeys).toHaveBeenCalledWith({ down: "ctrl+alt+down" });
-    });
-
-    it("applies outputTranscript (both true and false)", () => {
-      applySettings({ outputTranscript: false }, appliers);
-      expect(appliers.setOutputTranscript).toHaveBeenCalledWith(false);
-      applySettings({ outputTranscript: true }, appliers);
-      expect(appliers.setOutputTranscript).toHaveBeenCalledWith(true);
     });
 
     it("applies worktreeIsolation (both true and false)", () => {
@@ -656,7 +639,6 @@ describe("settings persistence", () => {
         setFailurePreviewMaxChars: vi.fn(),
         setDisableDefaultAgents: vi.fn(),
         setToolDescriptionMode: vi.fn(),
-        setOutputTranscript: vi.fn(),
         setWorktreeIsolation: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setFleetKeys: vi.fn(),

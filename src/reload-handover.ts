@@ -64,7 +64,7 @@ export const HANDOVER_VERSION = 1;
 /** A record as plain data: everything except the live run handles. */
 export type AgentDto = Omit<
   AgentRecord,
-  "abortController" | "promise" | "outputCleanup" | "session" | "lifecycle" | "transition"
+  "abortController" | "promise" | "session" | "lifecycle" | "transition"
 >;
 
 /** One record of a moving subtree, with the session it owns. Parents come before children. */
@@ -233,7 +233,7 @@ export function toSpawnData(options: SpawnOptions): SpawnData {
 
 /** Plain copy of a record for hand-over. */
 export function toDto(record: AgentRecord): AgentDto {
-  const { abortController: _abort, promise: _promise, outputCleanup: _cleanup, session: _session, lifecycle: _lifecycle, transition: _transition, ...dto } = record;
+  const { abortController: _abort, promise: _promise, session: _session, lifecycle: _lifecycle, transition: _transition, ...dto } = record;
   return dto;
 }
 

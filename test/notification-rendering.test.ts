@@ -68,17 +68,17 @@ describe("default custom-message rendering", () => {
     expect(stripped).not.toContain("more lines");
   });
 
-  it("keeps Agent/Transcript/Result lines intact with a ---/#/unbalanced-fence body", () => {
+  it("keeps Agent/Session/Result lines intact with a ---/#/unbalanced-fence body", () => {
     const report = formatTaskNotification(
       createRecord({
-        outputFile: "/tmp/tasks/56493b20-4d5d-4de.output",
+        sessionFile: "/tmp/sessions/56493b20-4d5d-4de.jsonl",
         result: "---\n# Heading\n```\nunclosed fence",
       }),
       settings,
     );
     const rendered = renderCustomMessage(report);
     expect(rendered).toContain("Agent: 56493b20-4d5d-4de");
-    expect(rendered).toContain("Transcript: /tmp/tasks/56493b20-4d5d-4de.output");
+    expect(rendered).toContain("Session: /tmp/sessions/56493b20-4d5d-4de.jsonl");
     expect(rendered).toContain("Heading");
     const stripped = stripAnsi(rendered);
     expect(stripped).toContain("✓ Agent completed: Find auth files");

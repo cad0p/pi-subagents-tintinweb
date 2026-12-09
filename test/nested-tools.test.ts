@@ -61,6 +61,9 @@ function makeManager(): NestedAgentManager {
         parentAgentId: options.parentAgentId,
         depth: options.depth,
         rootSessionId: options.rootSessionId,
+        // What the real manager reports for every started run: the planned session file, known before the
+        // session exists, so the spawn result can name it.
+        sessionFile: join(cwd, "sessions", `${id}.jsonl`),
       });
       return id;
     },
@@ -166,8 +169,8 @@ describe("nested Agent tool", () => {
       prompt: "Find them",
       options: { depth: 2, parentAgentId: "parent-1", maxSubagentDepth: 2, configCwd: cwd, rootSessionId: "root-session" },
     });
-    // Transcript filed under the ROOT session, in the branch's config root.
-    expect(records.get("child-1")!.outputFile).toContain(join("root-session", "tasks", "child-1.output"));
+    // The result names the child's session file, the path the record holds.
+    expect(textOf(result)).toContain("Session: " + join(cwd, "sessions", "child-1.jsonl") + "\n");
   });
 
   it("names the child's type by its id, not its display name", async () => {

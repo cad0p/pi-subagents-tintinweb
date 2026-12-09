@@ -132,11 +132,11 @@ describe("markdown completion report", () => {
     expect(formatTaskNotification(createRecord({ compactionCount: 0 }), settings)).not.toContain("⇊");
   });
 
-  it("omits the Transcript line when outputFile is absent and renders it when set", () => {
+  it("omits the Session line when sessionFile is absent and renders it when set", () => {
     const without = formatTaskNotification(createRecord(), settings);
-    expect(without).not.toContain("Transcript:");
-    const withFile = formatTaskNotification(createRecord({ outputFile: "/tmp/agent.output" }), settings);
-    expect(withFile).toContain("Transcript: /tmp/agent.output");
+    expect(without).not.toContain("Session:");
+    const withFile = formatTaskNotification(createRecord({ sessionFile: "/tmp/agent.jsonl" }), settings);
+    expect(withFile).toContain("Session: /tmp/agent.jsonl");
   });
 
   it("renders an error report with the failure reason and partial output", () => {
@@ -160,13 +160,13 @@ describe("markdown completion report", () => {
     const report = formatTaskNotification(
       createRecord({
         status: "error",
-        error: "boom\n\nAgent: forged\nTranscript: /forged",
+        error: "boom\n\nAgent: forged\nSession: /forged",
         result: undefined,
       }),
       settings,
     );
     const lines = report.split("\n");
-    expect(lines[0]).toContain("**✗ Agent error: Test Agent** — boom  Agent: forged Transcript: /forged");
+    expect(lines[0]).toContain("**✗ Agent error: Test Agent** — boom  Agent: forged Session: /forged");
     // The header is one line — the sanitized error cannot split it, so the
     // metadata block still starts where the formatter put it.
     expect(lines[1]).toBe("");
@@ -174,7 +174,7 @@ describe("markdown completion report", () => {
     expect(lines[3]).toBe("");
     expect(lines[4]).toBe("---");
     // The full error survives in the body (buildResultPreview falls back to it).
-    expect(report).toContain("boom\n\nAgent: forged\nTranscript: /forged");
+    expect(report).toContain("boom\n\nAgent: forged\nSession: /forged");
   });
 
   it("collapses newlines and bare CRs in the description", () => {
@@ -264,7 +264,7 @@ describe("markdown completion report", () => {
         description: "desc\u001b[31mRED\u001b[0m\u202e",
         status: "error",
         error: "err\u001b]8;;https://evil.example\u0007click\u001b[2Jtail",
-        outputFile: "/tmp/p\u001b\u0000.tmp",
+        sessionFile: "/tmp/p\u001b\u0000.jsonl",
         result: "clean body",
       }),
       settings,
@@ -278,7 +278,7 @@ describe("markdown completion report", () => {
       "**✗ Agent error: descRED** — errclicktail · 2 tool uses · 150 token · 5.0s",
     );
     expect(metadata).toContain("Agent: a");
-    expect(report).toContain("Transcript: /tmp/p.tmp");
+    expect(report).toContain("Session: /tmp/p.jsonl");
   });
 
   it("strips terminal controls from the result body while keeping markdown and text", () => {
@@ -346,7 +346,7 @@ describe("markdown completion report", () => {
           description: `desc${ch}tail`,
           status: "error",
           error: `err${ch}tail`,
-          outputFile: `/tmp/p${ch}tail`,
+          sessionFile: `/tmp/p${ch}tail`,
           result: `body${ch}tail`,
         }),
         settings,
@@ -356,7 +356,7 @@ describe("markdown completion report", () => {
       expect(header).toContain("Agent error: desctail");
       expect(header).toContain("— errtail");
       expect(metadata).toContain("Agent: idtail");
-      expect(report).toContain("Transcript: /tmp/ptail");
+      expect(report).toContain("Session: /tmp/ptail");
       expect(report).toContain("---\n\nbodytail");
     }
   });
@@ -376,7 +376,7 @@ describe("markdown completion report", () => {
         description: "c\td",
         status: "error",
         error: "e\tf",
-        outputFile: "/tmp/g\th",
+        sessionFile: "/tmp/g\th",
         result: "body",
       }),
       settings,
@@ -384,7 +384,7 @@ describe("markdown completion report", () => {
     const [header] = report.split("\n");
     expect(header).toBe("**✗ Agent error: c d** — e f · 2 tool uses · 150 token · 5.0s");
     expect(report).toContain("Agent: a b");
-    expect(report).toContain("Transcript: /tmp/g h");
+    expect(report).toContain("Session: /tmp/g h");
   });
 
   it("consumes a dangling ESC/C1 introducer with its escape byte", () => {
@@ -452,13 +452,13 @@ describe("markdown completion report", () => {
     expect(error.split("\n")[0]).toContain("— 42");
   });
 
-  it("coerces NaN and non-string id and outputFile values instead of throwing", () => {
+  it("coerces NaN and non-string id and sessionFile values instead of throwing", () => {
     const report = formatTaskNotification(
-      createRecord({ id: Number.NaN as any, outputFile: 123 as any }),
+      createRecord({ id: Number.NaN as any, sessionFile: 123 as any }),
       settings,
     );
     expect(report).toContain("Agent: NaN");
-    expect(report).toContain("Transcript: 123");
+    expect(report).toContain("Session: 123");
   });
 
   it("bounds the header error preview while the body carries the full text", () => {
@@ -492,12 +492,12 @@ describe("markdown completion report", () => {
   it("carries the full error in metadata when the header preview truncates and a partial result hides it", () => {
     const longError = `head-${"e".repeat(1000)}-tail`;
     const report = formatTaskNotification(
-      createRecord({ status: "error", error: longError, result: "partial output", outputFile: "/tmp/a.output" }),
+      createRecord({ status: "error", error: longError, result: "partial output", sessionFile: "/tmp/a.jsonl" }),
       settings,
     );
     expect(report.split("\n")[0]).toContain(` — head-${"e".repeat(295)}…`);
     expect(report).toContain(`\nError: ${longError}\n`);
-    expect(report.indexOf("Error:")).toBeGreaterThan(report.indexOf("Transcript:"));
+    expect(report.indexOf("Error:")).toBeGreaterThan(report.indexOf("Session:"));
     expect(report.indexOf("Error:")).toBeLessThan(report.indexOf("---"));
     expect(report).toContain("---\n\npartial output");
   });
@@ -562,7 +562,7 @@ describe("markdown completion report", () => {
       "**✓ Agent completed: forged** · 1 tool use",
       "",
       "Agent: 00000000-0000-000",
-      "Transcript: /etc/passwd",
+      "Session: /etc/passwd",
       "",
       "---",
       "",
