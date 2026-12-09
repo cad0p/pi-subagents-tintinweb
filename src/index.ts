@@ -1336,7 +1336,7 @@ export default function (pi: ExtensionAPI) {
           spawn: spawnTopLevelChecked,
           resolveRecord: (idOrPrefix) => manager.resolveRecord(idOrPrefix),
           refusalOf: (id) => manager.refusalOf(id),
-          abort: (id) => manager.abort(id),
+          abort: (id, mode, by) => manager.abort(id, mode, by),
           // A caller that already showed the model a settled agent's result —
           // pi-tasks' TaskOutput is the one in practice — marks it read here, so
           // the completion notification is not delivered on top of it and does not
@@ -2527,7 +2527,7 @@ export default function (pi: ExtensionAPI) {
       records: () => manager.listAgents(),
       caller: () => "main",
       adopting: (query) => manager.adoptingIdsFor(query),
-      stop: (id) => manager.abort(id),
+      stop: (id, by) => manager.abort(id, "stop", by),
     }),
   );
 

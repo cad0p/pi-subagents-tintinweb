@@ -207,7 +207,7 @@ describe("RPC stop", () => {
 
     await vi.waitFor(() => expect(reply).toHaveBeenCalled());
     expect(reply).toHaveBeenCalledWith({ success: true });
-    expect(abort).toHaveBeenCalledWith(A_ID);
+    expect(abort).toHaveBeenCalledWith(A_ID, "stop", "rpc");
   });
 
   it("replies an error naming both candidates instead of throwing on an ambiguous prefix", async () => {

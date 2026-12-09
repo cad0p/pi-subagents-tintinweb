@@ -93,8 +93,8 @@ export interface NestedAgentManager {
   /** True while a draining activation still holds the run; its children stay with it. */
   isDraining(id: string): boolean;
   listAgents(): AgentRecord[];
-  /** Stop one record: true when the stop was taken, false when it had already settled. */
-  abort(id: string): boolean;
+  /** Stop one record: true when the stop was taken, false when it had already settled. `by` names a model's or extension's stop. */
+  abort(id: string, mode?: "stop" | "pause", by?: AgentRecord["stoppedBy"]): boolean;
   /** Ids a reload is handing over, for a query that resolves to no record. */
   adoptingIdsFor(idOrPrefix: string): string[];
   /** Hand a message to the main session, waking it when it is idle. Returns the tool text. */
@@ -441,7 +441,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     records: () => context.root.listAgents(),
     caller: () => ({ agentId: context.parentAgentId }),
     adopting: (query) => context.root.adoptingIdsFor(query),
-    stop: (id) => context.root.abort(id),
+    stop: (id, by) => context.root.abort(id, "stop", by),
   });
 
   return [agentTool, listAgentsTool, sendMessageTool, taskStopTool];

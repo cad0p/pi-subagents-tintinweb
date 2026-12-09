@@ -2206,6 +2206,7 @@ export class AgentManager {
     record.nestedStalled = false;
     // A continued run is an ordinary run again: its next end is judged on its own.
     record.endedBy = undefined;
+    record.stoppedBy = undefined;
     // A started listener can stop the record synchronously; settle it through
     // the stopped tail instead of starting — and counting — a run that was
     // already stopped.
@@ -2864,12 +2865,12 @@ export class AgentManager {
   }
 
   /**
-   * Ends a run: `mode` records how. `stop` is a deliberate stop (user, RPC, parent cascade, quit) and kills the
-   * record's own children; `pause` is a parent's settle, and its children are paused in turn. Never set on a
-   * record that is already settled — an explicit stop of a parent does not relabel the paused children it can no
-   * longer kill.
+   * Ends a run: `mode` records how. `stop` is a deliberate stop (user, RPC, `TaskStop`, parent cascade, quit) and
+   * kills the record's own children; `pause` is a parent's settle, and its children are paused in turn. Never set on
+   * a record that is already settled — an explicit stop of a parent does not relabel the paused children it can no
+   * longer kill. `by` names a stop's actor when it is not the user, for the status note its owner reads.
    */
-  abort(id: string, mode: "stop" | "pause" = "stop"): boolean {
+  abort(id: string, mode: "stop" | "pause" = "stop", by?: AgentRecord["stoppedBy"]): boolean {
     const record = this.getRecord(id);
     if (!record) return false;
     // A parked dialog dies with the stop: its promise resolves as cancelled, so the child's tool
@@ -2881,12 +2882,14 @@ export class AgentManager {
     if (record.status === "queued") {
       this.slotFifo = this.slotFifo.filter((entry) => entry.kind !== "spawn" || entry.id !== id);
       record.endedBy = mode;
+      record.stoppedBy = by;
       this.settleStoppedWithoutRun(record);
       return true;
     }
 
     if (record.status !== "running") return false;
     record.endedBy = mode;
+    record.stoppedBy = by;
     record.abortController?.abort();
     record.status = "stopped";
     record.completedAt = Date.now();
