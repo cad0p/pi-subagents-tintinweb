@@ -215,8 +215,10 @@ export const UNATTRIBUTED_NOTE = "unattributed";
 /**
  * The spend this session's own `kind: "subagent"` usage entries already booked, summed per agent id.
  *
- * One read appends one entry per account (pi.appendUsage, #272), noted with the agent's id; spend the
- * child never attributed is noted `<id> unattributed`. Reading them back is what makes an entry and a
+ * Each booking appends one entry per account (pi.appendUsage, #272), noted with the agent's id; its
+ * readings — since the agent's last booking, at its settle, its removal, its adoption into a reloaded
+ * activation, or a shutdown — land together, so an entry is a window, not one read. Spend the child
+ * never attributed is noted `<id> unattributed`. Reading them back is what makes an entry and a
  * walked child total comparable: recovery books only the difference between the file and this sum, so
  * a restart cannot re-book what a live read already took. The entries are keyed the way
  * `sessionFileUsage` keys a child's file, so both sides of that subtraction name the same accounts.

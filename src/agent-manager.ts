@@ -554,6 +554,11 @@ export class AgentManager {
   private onCompact?: OnAgentCompact;
   private onUsage?: OnAgentUsage;
   private onSteered?: OnAgentSteered;
+  /**
+   * Supplied by the extension: a record is about to be removed. The removal takes its session file with
+   * it, so this is the last point at which spend still pending can be booked (#335).
+   */
+  onRemove?: (record: AgentRecord) => void;
   private maxConcurrent: number;
   private evictAfterMinutes = DEFAULT_EVICT_AFTER_MINUTES;
   /** Base repos worktrees were created from — so dispose() can prune them all,
@@ -2929,6 +2934,8 @@ export class AgentManager {
     const sessionFile = record.session?.sessionManager.getSessionFile() ?? record.sessionFile;
     // A reopen in flight may have recreated this record's worktree for a run the removal never starts.
     this.releaseResumedWorktree(record);
+    // Book a batched remainder before the session file below becomes disposable (#335).
+    this.onRemove?.(record);
     const retired = this.retireSession(record);
     this.agents.delete(id);
     clearChildUI(id);
@@ -2947,9 +2954,9 @@ export class AgentManager {
       life.resolve(life.lastRun?.text ?? "");
     }
     // Only a settled record reaches the unlink, and its session was torn down at settle, so no handle is open.
-    // Nothing has to be written first: a live read books the run's spend as it sees it, so the last read the
-    // settle flush makes is the one that makes this file disposable. A draining manager unlinks too: its `pi`
-    // is closed, but a file needs no writer to go, and the removal claim that used to need one is gone (#272).
+    // Nothing has to be written first: the settle flush books what a run still had pending, and `onRemove` books
+    // any remainder, so the file is disposable. A draining manager unlinks too: its `pi` is closed, but a file
+    // needs no writer to go, and the removal claim that used to need one is gone (#272, #335).
     if (record.settled === false || record.persistSession || !sessionFile) return retired;
     try {
       rmSync(sessionFile, { force: true });
