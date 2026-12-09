@@ -1556,14 +1556,15 @@ export default function (pi: ExtensionAPI) {
   // On shutdown, abort all agents immediately and clean up.
   // If the session is going down, there's nothing left to consume agent results.
   pi.on("session_shutdown", async (event, ctx) => {
-    // First statement: deactivate, unsubscribe and restore the wrappers before an abort below can
-    // fire a completion. `quit` never paints; `reload` only re-attaches the host container.
-    nativeView?.close(event.reason === "reload" ? "reload" : event.reason === "quit" ? "quit" : "session");
+    // Very first: the endpoint is the only thing another process can reach, so it stops answering and its accepted
+    // sockets are destroyed before any other teardown runs — a throw further down would otherwise leave it listening
+    // into a session that is going away, and the reload's replacement would find its own path taken.
     shutDown = true;
-    // Before anything else is torn down: the endpoint stops answering and its accepted sockets are destroyed, so no
-    // frame lands in a session that is going away and its files never outlive it.
     peerListener?.stop();
     peerListener = undefined;
+    // Then deactivate, unsubscribe and restore the wrappers before an abort below can fire a completion.
+    // `quit` never paints; `reload` only re-attaches the host container.
+    nativeView?.close(event.reason === "reload" ? "reload" : event.reason === "quit" ? "quit" : "session");
     rpcHandle?.unsubSpawn();
     rpcHandle?.unsubStop();
     rpcHandle?.unsubPing();
