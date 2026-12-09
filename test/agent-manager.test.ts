@@ -1842,6 +1842,25 @@ describe("AgentManager — deliver()", () => {
     expect(await manager.deliver(finished, "again")).toBe("resumed");
   });
 
+  it("a child stopped with its owner carries the owner's stopper, not THE USER", async () => {
+    manager = new AgentManager();
+    vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) =>
+      new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }) as never,
+    );
+    const running = manager.spawn(mockPi, mockCtx, "general-purpose", "r", {
+      description: "running",
+      parentAgentId: "parent-x",
+      depth: 2,
+    });
+
+    (manager as unknown as { endOwnedChildren(parent: AgentRecord, mode: "stop" | "pause"): void }).endOwnedChildren({ id: "parent-x", stoppedBy: "main" } as AgentRecord, "stop");
+    await manager.getRecord(running)!.promise?.catch(() => {});
+
+    expect(manager.getRecord(running)!.stoppedBy).toBe("main");
+  });
+
   it("refuses a finished agent that is still settling", async () => {
     manager = new AgentManager();
     resolvedRun();

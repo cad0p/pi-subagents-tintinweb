@@ -210,7 +210,7 @@ describe("nested pause — the pointer in the completion notification", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(liveRecord(childId)).toMatchObject({ endedBy: "pause" });
 
-    // The parent runs again and the user stops that run (the same abort the Esc key and the RPC stop call): the
+    // The parent runs again and the user stops that run (the same abort the Esc key makes; no actor, so the user's stop): the
     // already-paused child is left alone, and this settle's notice has to carry both sections.
     vi.mocked(createChildSession).mockResolvedValueOnce(sessionStub());
     vi.mocked(resumeAgent).mockImplementation((_session, _prompt, callbacks) => hang(callbacks ?? {}));

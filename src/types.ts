@@ -243,6 +243,9 @@ export interface AgentRecord {
   /** How this run ended when it was not its own finish: `stop` = a deliberate stop (user, RPC, `TaskStop`, parent
    *  cascade, quit), `pause` = its parent's settle paused it. Cleared by `resume`. */
   endedBy?: "stop" | "pause";
+  /** Who stopped the run when it was not a person: the model of `main` or of an agent (by id) with `TaskStop`, or another
+   *  extension over `subagents:rpc:stop`. Absent = the user (a UI surface, or interrupting main). Cleared by `resume`. */
+  stoppedBy?: "main" | "rpc" | { agentId: string };
   /**
    * Set on a nested run recovered as paused (#298): the parent whose end paused it, when that parent's run ended and
    * the description it settled with, read from the same ledger. A pause writes no settle entry of its own, so recovery

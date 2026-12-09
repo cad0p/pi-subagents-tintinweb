@@ -45,7 +45,7 @@ export interface SpawnOutcome {
 /** Minimal AgentManager interface needed by the spawn/stop/consume/steer RPCs. */
 export interface SpawnCapable {
   spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): SpawnOutcome | Promise<SpawnOutcome>;
-  abort(id: string): boolean;
+  abort(id: string, mode?: "stop" | "pause", by?: AgentRecord["stoppedBy"]): boolean;
   /** Why the last delivery to a record was refused, when it was. */
   refusalOf(id: string): string | undefined;
   /**
@@ -190,7 +190,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 
   const unsubStop = handleRpc<{ requestId: string; agentId: string }>(
     events, "subagents:rpc:stop", ({ agentId }) => {
-      if (!manager.abort(resolveRpcAgent(agentId, false))) throw new Error("Agent not found");
+      if (!manager.abort(resolveRpcAgent(agentId, false), "stop", "rpc")) throw new Error("Agent not found");
     },
   );
 

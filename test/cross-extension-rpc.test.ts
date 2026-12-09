@@ -235,7 +235,7 @@ describe("cross-extension RPC", () => {
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
       expect(reply).toHaveBeenCalledWith({ success: true });
-      expect(manager.abort).toHaveBeenCalledWith("agent-42");
+      expect(manager.abort).toHaveBeenCalledWith("agent-42", "stop", "rpc");
     });
 
     it("stops a nested child too — stop acts as main (#303)", async () => {
@@ -249,7 +249,7 @@ describe("cross-extension RPC", () => {
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
       expect(reply).toHaveBeenCalledWith({ success: true });
-      expect(manager.abort).toHaveBeenCalledWith("nested-7");
+      expect(manager.abort).toHaveBeenCalledWith("nested-7", "stop", "rpc");
     });
 
     it("stops by name or prefix, acting on the resolved id", async () => {
@@ -262,7 +262,7 @@ describe("cross-extension RPC", () => {
       events.emit("subagents:rpc:stop", { requestId: "req-st6", agentId: "audit" });
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
-      expect(manager.abort).toHaveBeenCalledWith("agent-42-full");
+      expect(manager.abort).toHaveBeenCalledWith("agent-42-full", "stop", "rpc");
     });
 
     it("returns error when agent not found", async () => {

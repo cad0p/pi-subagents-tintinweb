@@ -760,7 +760,7 @@ describe("nested tool set shape", () => {
     const stop = tools().find((tool) => tool.name === "TaskStop");
 
     const accepted = await stop!.execute("call-1", { task_id: "grand" }, undefined, undefined, ctx() as never);
-    expect(manager.abort).toHaveBeenCalledWith("grand");
+    expect(manager.abort).toHaveBeenCalledWith("grand", "stop", { agentId: "parent-1" });
     expect(textOf(accepted)).toContain("the stop was accepted");
 
     const refused = await stop!.execute("call-1", { task_id: "peer" }, undefined, undefined, ctx() as never);

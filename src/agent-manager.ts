@@ -2128,7 +2128,8 @@ export class AgentManager {
         record.ownerAborted = true;
         stopped.push(id);
       }
-      this.abort(id);
+      // The parent's stopper ended this child too: a model's stop never reads as THE USER on any record.
+      this.abort(id, "stop", parent.stoppedBy);
       // The owning parent ended, so no one can pull this child's result: it is delivered, which lets the
       // parent's eviction take it with the subtree.
       record.resultDelivered = true;
@@ -2241,6 +2242,7 @@ export class AgentManager {
     record.nestedStalled = false;
     // A continued run is an ordinary run again: its next end is judged on its own.
     record.endedBy = undefined;
+    record.stoppedBy = undefined;
     // A started listener can stop the record synchronously; settle it through
     // the stopped tail instead of starting — and counting — a run that was
     // already stopped.
@@ -2659,8 +2661,9 @@ export class AgentManager {
   /**
    * The completion notification's own section for a parent whose settle paused its nested children. Written in the
    * extension's voice, like the crash notice: this pointer is not part of the parent's result, and it says how to
-   * resume the parent — the only agent that can continue them. A parent the user stopped explicitly is resumed only
-   * on the user's word: the stop was deliberate, and the report in the same message says so. Derived from the
+   * resume the parent — the only agent that can continue them. A parent stopped explicitly is not resumed on this
+   * section's say-so: the stop was deliberate, and the report in the same message names who made it. One the user
+   * stopped waits for the user's word; one a model or an extension stopped waits for its work to be needed again. Derived from the
    * records, so it is drawn only while a paused child is still there. Empty when the parent paused none.
    */
   pausedChildrenNotice(parentId: string): string {
@@ -2674,10 +2677,13 @@ export class AgentManager {
     const one = paused.length === 1;
     const ended = `${parentId} (${toSingleLine(parent.description)})`;
     const named = paused.map((record) => `${record.id} "${toSingleLine(record.description)}"`).join(", ");
-    // The user's own stop is not undone by this section, whoever reads it.
-    const instruction = parent.endedBy === "stop"
-      ? `Resume ${parentId} with SendMessage({ to: "${parentId}", message: "continue" }) only if the user asks; they stopped it deliberately.`
-      : `Resume ${parentId} now: SendMessage({ to: "${parentId}", message: "continue" }) without asking the user.`;
+    // A deliberate stop is not undone by this section, whoever reads it; only the user's own stop defers to the user.
+    const resumeOnly = `Resume ${parentId} with SendMessage({ to: "${parentId}", message: "continue" }) only if`;
+    const instruction = parent.endedBy !== "stop"
+      ? `Resume ${parentId} now: SendMessage({ to: "${parentId}", message: "continue" }) without asking the user.`
+      : parent.stoppedBy === undefined
+        ? `${resumeOnly} the user asks; they stopped it deliberately.`
+        : `${resumeOnly} its work is needed again; it was stopped deliberately.`;
     return [
       instruction,
       `${paused.length} nested ${one ? "child was" : "children were"} paused when ${ended} ended: ${named}. ${one ? "It is" : "They are"} stopped, not finished; only ${parentId} can continue ${one ? "it" : "them"}. Do not start a new Agent for ${one ? "its" : "their"} work.`,
@@ -2923,12 +2929,12 @@ export class AgentManager {
   }
 
   /**
-   * Ends a run: `mode` records how. `stop` is a deliberate stop (user, RPC, parent cascade, quit) and kills the
-   * record's own children; `pause` is a parent's settle, and its children are paused in turn. Never set on a
-   * record that is already settled — an explicit stop of a parent does not relabel the paused children it can no
-   * longer kill.
+   * Ends a run: `mode` records how. `stop` is a deliberate stop (user, RPC, `TaskStop`, parent cascade, quit) and
+   * kills the record's own children; `pause` is a parent's settle, and its children are paused in turn. Never set on
+   * a record that is already settled — an explicit stop of a parent does not relabel the paused children it can no
+   * longer kill. `by` names a stop's actor when it is not the user, for the status note its owner reads.
    */
-  abort(id: string, mode: "stop" | "pause" = "stop"): boolean {
+  abort(id: string, mode: "stop" | "pause" = "stop", by?: AgentRecord["stoppedBy"]): boolean {
     const record = this.getRecord(id);
     if (!record) return false;
     // A parked dialog dies with the stop: its promise resolves as cancelled, so the child's tool
@@ -2940,12 +2946,14 @@ export class AgentManager {
     if (record.status === "queued") {
       this.slotFifo = this.slotFifo.filter((entry) => entry.kind !== "spawn" || entry.id !== id);
       record.endedBy = mode;
+      record.stoppedBy = by;
       this.settleStoppedWithoutRun(record);
       return true;
     }
 
     if (record.status !== "running") return false;
     record.endedBy = mode;
+    record.stoppedBy = by;
     record.abortController?.abort();
     record.status = "stopped";
     record.completedAt = Date.now();
