@@ -2687,9 +2687,12 @@ export class AgentManager {
     if (endedDuringReopen !== undefined) {
       this.refusals.set(id, endedDuringReopen);
       // The session this reopen bound has no run to carry: tear it down like the resume's own failure paths do.
+      // The teardown awaits, and input that lands meanwhile is parked (answered "held") rather than refused;
+      // `endTransition` hands it back to `deliver`, which refuses it here like any other drop, instead of leaving
+      // it in `pendingInput` for an unrelated later settle to deliver with no sender.
       this.releaseResumedWorktree(current);
       await this.retireSession(current);
-      this.handOverIdle();
+      this.endTransition(current);
       return false;
     }
     const interrupted = current.status === "interrupted";
