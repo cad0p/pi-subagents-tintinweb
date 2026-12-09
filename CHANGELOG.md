@@ -11,10 +11,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A completion report separates its metadata from the body with a `---` rule instead of a `Result:` label.** The report is a markdown document, not a labelled field: the horizontal rule marks where the metadata (`Agent:`, `Transcript:`, `Error:`) ends and the child's own output begins, renders as a rule in pi's custom-message box rather than as prose, and holds its meaning even when the body itself opens with `---`, a heading or an unbalanced fence. Nothing else about the report changed — same header, same metadata lines, body still last.
 
-### Fixed
-
-- **A stopped agent's report names who stopped it instead of always blaming the user.** Since `TaskStop` (#303) a model can stop an agent, but every stopped run still read `STOPPED BY THE USER`, so an owner told a stop it never saw a person make. `AgentManager.abort` now takes the actor: a `TaskStop` by the run's own owner (main or an agent) reads `STOPPED BY YOU WITH TaskStop`, by main on a nested agent `STOPPED BY main WITH TaskStop`, from an ancestor agent `STOPPED BY AGENT <id> WITH TaskStop`, and the `subagents:rpc:stop` verb `STOPPED BY ANOTHER EXTENSION (subagents:rpc:stop)`. A stop from a UI surface, or main's interrupt of a foreground spawn, keeps `STOPPED BY THE USER`. A resume clears the actor with the rest of the previous run's end. ([#336](https://github.com/cad0p/pi-subagents-tintinweb/issues/336))
-
 ## [0.22.0] - 2026-10-21
 
 > **⚠️ Breaking — `persist_session` changed meaning.** It used to mean "persist this subagent at all"; without it the run used an in-memory session and left nothing behind. It now means "retain this subagent's session file after it settles": every run writes a session file while it runs, so a crashed or killed run stays recoverable, and the file is deleted when the agent record is removed unless `persist_session: true`. Migration: an agent that relied on the old default to keep a run off disk must set `output_transcript: false`, avoid `persist_session`, `isolation: worktree` and `memory:`, or run pi with `--no-session`, which keeps subagent sessions in memory as before.

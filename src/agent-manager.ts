@@ -2093,7 +2093,8 @@ export class AgentManager {
         record.ownerAborted = true;
         stopped.push(id);
       }
-      this.abort(id);
+      // The parent's stopper ended this child too: a model's stop never reads as THE USER on any record.
+      this.abort(id, "stop", parent.stoppedBy);
       // The owning parent ended, so no one can pull this child's result: it is delivered, which lets the
       // parent's eviction take it with the subtree.
       record.resultDelivered = true;
