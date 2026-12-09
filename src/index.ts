@@ -1576,10 +1576,14 @@ export default function (pi: ExtensionAPI) {
       // Only the root activation owns the registry entry; a child's shutdown must not delete it.
       if (isRoot && (globalThis as any)[MANAGER_KEY] === registryEntry) delete (globalThis as any)[MANAGER_KEY];
       manager.abortAll();
-      // A stop settles every run, and its settle flush books the tail; this covers a remainder no settle
-      // reached (a read that landed after its record settled), before the session is replaced (#335).
-      await manager.dispose(isRoot);
-      flushPendingSpend();
+      try {
+        // A stop settles every run, and its settle flush books the tail.
+        await manager.dispose(isRoot);
+      } finally {
+        // A remainder no settle reached (a read that landed after its record settled) is booked before the
+        // session is replaced, even if the dispose threw (#335).
+        flushPendingSpend();
+      }
     }
     // After the abort: a completion the abort settles arms a nudge, and the shutdown must clear it.
     clearTimeout(nudgeBatch?.timer);
@@ -1696,6 +1700,10 @@ export default function (pi: ExtensionAPI) {
     } finally {
       manager.endAdoption(item.dto.id);
     }
+    // The item's relayed tail is already in this activation's pending spend (#335), and a nested child the
+    // draining activation announced is `notified`, so the adopt's completion callback is suppressed: flush
+    // the remainder here, at the adoption, instead of leaving it to the 60-second window.
+    flushSpend(item.dto.id);
     agentActivity.delete(item.dto.id);
     fleet.onAgentFinished(item.dto.id);
     return true;

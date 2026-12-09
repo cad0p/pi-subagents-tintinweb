@@ -28,7 +28,7 @@ import { setQuietMs } from "../src/agent-manager.js";
 import { attachSessionLifecycle, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
-import { HANDOVER_KEY } from "../src/reload-handover.js";
+import { type AgentDto, type DrainingPool, HANDOVER_KEY, publishHandovers, ReloadHandover } from "../src/reload-handover.js";
 import type { AgentRecord } from "../src/types.js";
 import type { LifetimeUsage } from "../src/usage.js";
 import { childCtx, MANAGER_KEY, makePi, makeRootAndChild, spawnCtx, textOf } from "./helpers/subagents-harness.js";
@@ -736,6 +736,50 @@ describe("booking subagent usage into the parent session", () => {
       run.read()?.();
       vi.advanceTimersByTime(60_000);
       expect(booked(pi).map((entry) => entry.usage.input)).toEqual([40]);
+    });
+
+    it("books a settled nested child's relayed remainder at adoption, not after the window", async () => {
+      // A nested child that settles while the old activation drains was already announced there (its DTO
+      // carries `notified`), so the successor's completion callback is suppressed. Its settle read reaches
+      // the successor as a usage event; adopting the item must book that relayed tail.
+      const { pi, lifecycle } = boot();
+      const dto: AgentDto = {
+        id: "late-child",
+        type: "general-purpose",
+        description: "late child",
+        status: "completed",
+        toolUses: 0,
+        startedAt: 1,
+        completedAt: 2,
+        turnCount: 0,
+        lifetimeUsage: { input: 12, output: 0, cacheWrite: 0 },
+        compactionCount: 0,
+        settled: true,
+        notified: true,
+        parentAgentId: "parent",
+        spawnerSessionId: "parent-session",
+        resultDelivered: true,
+      };
+      // A pool that still lists a run keeps the hand-over attached past the adoption loop.
+      const pool: DrainingPool = {
+        runningCount: () => 0,
+        abortAll: () => 0,
+        dispose: () => {},
+        ownAgents: () => [{ id: "late-child" } as AgentRecord],
+      };
+      const handover = new ReloadHandover([], [], [], pool);
+      publishHandovers("parent-session", [handover]);
+      await lifecycle.get("session_start")?.(
+        { type: "session_start", reason: "reload" },
+        { ...spawnCtx(cwd), ui: { onTerminalInput: () => () => {} } },
+      );
+
+      // The draining activation read the child's tail just before handing the settled item over.
+      handover.emit({ kind: "usage", dto, usage: { input: 12, output: 0, cacheWrite: 0 } });
+      handover.emit({ kind: "settled", items: [{ dto }] });
+
+      await vi.waitFor(() => expect(booked(pi).map((entry) => [entry.note, entry.usage.input])).toEqual([["late-child unattributed", 12]]));
+      expect(managerHandle().listAgents().map((record) => record.id)).toContain("late-child");
     });
   });
 });
