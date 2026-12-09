@@ -184,6 +184,47 @@ describe("nested ledger — placement", () => {
     expect(replayed.map((record) => record.id)).not.toContain(parent);
   });
 
+  it("keeps a settled parent and its file while a descendant is still settling, so the pause write lands", async () => {
+    const main = rootSession();
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    resolvedRun(parentSession.session);
+    const parent = manager.spawn(main.pi, ctx, "general-purpose", "p", { description: "parent" });
+
+    // A child whose run ends only when the test says so: the window between the parent's settle and the child's.
+    let release = () => {};
+    vi.mocked(runAgent).mockImplementationOnce((_ctx, _type, _prompt, opts) => {
+      hostChild(opts, childSession.session);
+      return new Promise((_resolve, reject) => {
+        release = () => reject(new Error("aborted"));
+      }) as never;
+    });
+    const child = manager.spawn(main.pi, ctx, "general-purpose", "c", { description: "child", parentAgentId: parent, depth: 2 });
+
+    // The parent ends and pauses the child; the child's own settle is still pending, as a session switch can find it.
+    await manager.getRecord(parent)!.promise;
+    manager.clearCompleted();
+
+    // The parent stays with its subtree, and its file stays for the pause write that resolves it at write time.
+    expect(manager.getRecord(parent)).toBeDefined();
+    expect(manager.getRecord(child)).toBeDefined();
+    expect(existsSync(parentSession.file)).toBe(true);
+
+    release();
+    await manager.getRecord(child)!.promise?.catch(() => {});
+
+    // The pause rewrite landed in the parent's file after all: the entry the removal would have dropped.
+    const writes = fileEntries(parentSession.file).filter((entry) => isOfType(entry, "subagent-spawned") && (entry.data as { id?: string }).id === child);
+    expect(writes.map((entry) => (entry.data as { endedBy?: string }).endedBy)).toEqual([undefined, "pause"]);
+
+    // Nothing is kept forever: once the child has settled, the next sweep takes the subtree and both files.
+    manager.clearCompleted();
+    expect(manager.getRecord(parent)).toBeUndefined();
+    expect(manager.getRecord(child)).toBeUndefined();
+    expect(existsSync(parentSession.file)).toBe(false);
+    expect(existsSync(childSession.file)).toBe(false);
+  });
+
   it("a paused child replays with its pause time as its end, not with the replay's clock", async () => {
     const { child, parentFile } = await pausedChild();
     const pausedAt = manager.getRecord(child)!.completedAt!;

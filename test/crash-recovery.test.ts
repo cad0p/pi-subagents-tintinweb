@@ -908,6 +908,37 @@ describe("crash recovery — resume", () => {
     expect(interruptedSettles(nestedFile)).toEqual(["nest-s"]);
   });
 
+  it("names a depth-2 run the quit stopped before it started, once, and marks its parent's file", async () => {
+    const parentFile = join(tmpDir, "p.jsonl");
+    const nestedFile = join(tmpDir, "nested-p.jsonl");
+    // The queued grandchild's settle is in its parent's file, and no spawn entry precedes it: only `shutdownStops` sees it.
+    writeSession(nestedFile, [custom("subagents:record", { id: "gq", type: "general-purpose", description: "queued task", status: "stopped", shutdown: true })]);
+    writeSession(parentFile, [spawned("nest-p", DEAD_PID, { sessionFile: nestedFile })]);
+    const made = boot(parentFile);
+
+    await startup(made, parentFile);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(message.content).toContain("1 subagent was stopped when pi shut down, before its transcript was saved: gq (general-purpose: queued task)");
+    expect(message.content).toContain("no transcript, so SendMessage cannot resume it");
+    // The marker goes where the stop is: its parent's file, never main's.
+    expect(entriesOf(nestedFile).filter((e) => e.customType === "subagent-shutdown-notice").map((e) => e.data)).toEqual([{ v: 1, ids: ["gq"], visible: true }]);
+    expect(entriesOf(parentFile).filter((e) => e.customType === "subagent-shutdown-notice")).toEqual([]);
+
+    // The parent ran again and the crash took it, so its file is read a second time: the stop stays closed.
+    appendFileSync(parentFile, `${JSON.stringify(custom("subagent-resumed", { v: 1, id: "nest-p", ownerPid: DEAD_PID }))}\n`);
+    const again = boot(parentFile);
+    await startup(again, parentFile);
+    await quiet();
+
+    expect(again.pi.sendMessage).toHaveBeenCalledTimes(1);
+    const content = again.pi.sendMessage.mock.calls[0][0].content as string;
+    expect(content).toContain("nest-p");
+    expect(content).not.toContain("gq");
+  });
+
   it("the crash note gives the run's last saved activity, read from its session file", async () => {
     const file = join(tmpDir, "parent.jsonl");
     const saved = "2026-01-02T03:04:05.000Z";

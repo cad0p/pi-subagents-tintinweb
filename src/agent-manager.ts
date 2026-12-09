@@ -47,7 +47,7 @@ import {
 import { getAgentConfig } from "./agent-types.js";
 import { type ForkAnchor, inheritContextRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
-import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, type LedgerWriter, openChildSession, resumedEntry, spawnedEntry } from "./ledger.js";
+import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, resumedEntry, SHUTDOWN_NOTICE_ENTRY, spawnedEntry } from "./ledger.js";
 import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
 import { describeModel } from "./model-resolver.js";
 import { getMaxSubagentDepth } from "./nested-tools.js";
@@ -1937,6 +1937,18 @@ export class AgentManager {
   }
 
   /**
+   * Records that a nested run stopped before its spawn entry was named: the marker goes into the parent's file, where
+   * `shutdownStops` reads the stop, so the next restart names it no more (#333).
+   */
+  ledgerShutdownNotice(parentId: string, ids: string[]): void {
+    try {
+      this.appendToParent(parentId, SHUTDOWN_NOTICE_ENTRY, { v: LEDGER_VERSION, ids, visible: true });
+    } catch (err) {
+      console.warn(`[pi-subagents] shutdown notice for ${parentId} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
    * Shared completion tail: release the slot, stop orphaned children, flush the transcript, snapshot the
    * session, notify, drain, then tear the child session down. The slot is released before the teardown
    * await, so a queued record starts without waiting for it. `settled` flips only after teardown, and
@@ -2978,15 +2990,17 @@ export class AgentManager {
 
   /**
    * Removes a record and its nested descendants, parents first. The eviction and the session switch take a
-   * subtree, never a lone child: a paused child is reachable only through its parent, so it goes with it. A member
-   * that is not yet settled is skipped — both callers select settled records, and `removeRecord` would retire a
-   * live session.
+   * subtree, never a lone child: a paused child is reachable only through its parent, so it goes with it. A
+   * member that is not yet settled keeps the whole subtree: a child's pause write resolves its parent's session
+   * file at write time, so unlinking that file would drop the child's only ledger entry (#333).
    */
   private removeSubtree(id: string): void {
     const record = this.agents.get(id);
     if (!record) return;
-    for (const member of this.subtree(record)) {
-      if (member.settled === false || !this.agents.has(member.id)) continue;
+    const members = this.subtree(record);
+    if (members.some((member) => member.settled === false)) return;
+    for (const member of members) {
+      if (!this.agents.has(member.id)) continue;
       this.removeRecord(member.id, member);
     }
   }

@@ -343,9 +343,10 @@ describe("AgentManager hand-over", () => {
     vi.restoreAllMocks();
   });
 
-  it("unlinks a settled child's file in a draining manager, with no removal entry first", async () => {
-    // A draining manager's pi belongs to a closed activation. Since #272 nothing has to be written before
-    // the unlink: the run's spend was booked at its last read, so the file can go right here.
+  it("keeps a settled parent's file under its live nested child, then hands the subtree over whole", async () => {
+    // Since #272 nothing has to be written before an unlink: the run's spend was booked at its last read. Since
+    // #333 a live descendant keeps its parent, whose file the child's pause or settle resolves at write time, so
+    // the subtree leaves together instead of the parent's file being unlinked under it.
     const old = track(new AgentManager());
     const dir = mkdtempSync(join(tmpdir(), "pi-draining-removal-"));
     const file = join(dir, "settled-child.jsonl");
@@ -364,9 +365,15 @@ describe("AgentManager hand-over", () => {
     old.beginDrain([]);
     old.clearCompleted();
 
-    expect(existsSync(file)).toBe(false);
+    // The child is still unwinding: the parent stays with it, and its file is not unlinked under it.
+    expect(existsSync(file)).toBe(true);
+    expect(old.getRecord(parentId)).toBeDefined();
     expect(old.getRecord(childId)).toBeDefined();
     finishChild();
+    // Its settle makes the group idle: the hand-over takes both, and the file goes with its record.
+    await vi.waitFor(() => expect(old.getRecord(childId)).toBeUndefined());
+    expect(old.getRecord(parentId)).toBeUndefined();
+    expect(existsSync(file)).toBe(true);
     rmSync(dir, { recursive: true, force: true });
   });
   it("moves an idle record and keeps the record that is still running", async () => {
