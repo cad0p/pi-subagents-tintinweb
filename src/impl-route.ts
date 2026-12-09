@@ -51,18 +51,55 @@ export interface ImplV1 {
 
 type ImplHolder = typeof globalThis & { [IMPL_KEY]?: unknown };
 
+/**
+ * One activation's publication: what it put on %IMPL_KEY%, and what was there before it. `retractImpl` takes it
+ * back — the route a load claimed by mistake (see `publishImpl`) must not be the one nested tools keep.
+ */
+export interface ImplPublication {
+  impl: ImplV1;
+  previous: unknown;
+}
+
 function scopeBlockReason(gate: NestedCallGate, toolName: string): string | undefined {
   return gate.allows?.(toolName) === false ? `Tool "${toolName}" is not available to this subagent.` : undefined;
 }
 
-/** Called by the root activation. Child activations never publish. */
+/**
+ * Called by the root activation. Child activations never publish.
+ *
+ * The root, not the activation, is the publisher: a session's activation is the one whose `session_start` proves it,
+ * which is why a publication can be recalled (`retractImpl`). The factory runs before that proof, and a load that
+ * runs inside a finished subagent construction reads as root (child-context.ts), so it can reach this function
+ * without being the root at all.
+ */
 export function publishImpl(
   root: () => RootRoute,
   activityOf: (agentId: string) => ActivitySink | undefined,
   slots: Pick<ImplV1, "acquireSlot" | "releaseSlot">,
-): void {
+): ImplPublication {
   const impl: ImplV1 = { version: IMPL_VERSION, scopeBlockReason, activityOf, root, ...slots };
+  const publication: ImplPublication = { impl, previous: (globalThis as ImplHolder)[IMPL_KEY] };
   (globalThis as ImplHolder)[IMPL_KEY] = impl;
+  wakePublishWaiters();
+  return publication;
+}
+
+/**
+ * Takes a publication back: current readers fall back to what it replaced, and a slot waiter asks again instead of
+ * sleeping on a route that is gone. Only the publication still on the key is retracted — a newer activation's is
+ * left alone. Returns whether this one was.
+ */
+export function retractImpl(publication: ImplPublication): boolean {
+  const holder = globalThis as ImplHolder;
+  if (holder[IMPL_KEY] !== publication.impl) return false;
+  if (publication.previous === undefined) delete holder[IMPL_KEY];
+  else holder[IMPL_KEY] = publication.previous;
+  wakePublishWaiters();
+  return true;
+}
+
+/** Wakes every caller waiting for a route: one was published, or taken back. */
+function wakePublishWaiters(): void {
   const woken = publishWaiters;
   publishWaiters = [];
   for (const wake of woken) wake();

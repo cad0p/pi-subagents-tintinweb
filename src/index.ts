@@ -48,7 +48,7 @@ import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from
 import { capDebugEnabled } from "./debug.js";
 import { deliveryText } from "./delivery-text.js";
 import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-keys.js";
-import { publishImpl, routedToolActivity } from "./impl-route.js";
+import { type ImplPublication, publishImpl, retractImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
@@ -64,7 +64,7 @@ import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
-import { ownEntries, readForkEntry } from "./session-role.js";
+import { ownEntries, readForkEntry, readRoleEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
@@ -558,7 +558,7 @@ export default function (pi: ExtensionAPI) {
   function bookSpend(record: SpendRecord, delta: LifetimeUsage): void {
     // Root only, as the drain was: child-side entries would land in the intermediate child's file and
     // raise its own total, which the root books again from that same total (double count).
-    if (!isRoot) return;
+    if (!rootActivation) return;
     const shares = delta.byModel ?? {};
     const append = (provider: string, model: string, usage: LifetimeUsage, note: string) => {
       const reported = toReportedUsage(usage);
@@ -633,7 +633,7 @@ export default function (pi: ExtensionAPI) {
   function queueSpend(record: SpendRecord, delta: LifetimeUsage): void {
     // Root only, for the same reason bookSpend is: a child-side entry would be booked again from the
     // intermediate child's own total.
-    if (!isRoot) return;
+    if (!rootActivation) return;
     const pending = pendingSpend.get(record.id);
     if (pending) {
       mergeSpend(pending.delta, delta);
@@ -1236,10 +1236,15 @@ export default function (pi: ExtensionAPI) {
   const slotsAdopted = new Promise<void>((resolve) => {
     openSlots = resolve;
   });
+  // What this activation put on the process-wide root route, and what was there before it, so a load that claimed
+  // it without being the root can give it back at its own start (see verifyRootRole).
+  let rootManagerBefore: unknown;
+  let publication: ImplPublication | undefined;
   if (isRoot) {
+    rootManagerBefore = (globalThis as any)[MANAGER_KEY];
     (globalThis as any)[MANAGER_KEY] = registryEntry;
     // Children reloaded by the new code route their gate, onError and nested calls here.
-    publishImpl(
+    publication = publishImpl(
       () => ({ manager, pi }),
       (agentId) => {
         const state = agentActivity.get(agentId);
@@ -1250,6 +1255,42 @@ export default function (pi: ExtensionAPI) {
         releaseSlot: (agentId) => void slotsAdopted.then(() => manager.releaseSlot(agentId)),
       },
     );
+  }
+
+  /**
+   * Whether this activation is the session's ROOT, as the session itself records it. The factory-time `isRoot` is an
+   * async-context hint: it reads ROOT for a load that runs inside a finished subagent construction (child-context.ts),
+   * and a subagent's load takes that path — it would claim the manager registry and the impl route with its own empty
+   * manager and its own pi. Every nested tool resolves that route per call, so the whole process would list an empty
+   * roster, and pi invalidating the leaked activation's runner at that session's dispose would fail every other child's
+   * SendMessage to main with "This extension ctx is stale after session replacement or reload".
+   *
+   * The session's own role entry is the fact that settles it: a subagent writes it before its extensions bind (#310).
+   * So the hint is checked against it once per activation, at session_start, and a load that turns out to be a subagent
+   * gives the route and the registry back — the route it replaced is the live root's again.
+   */
+  let rootActivation = isRoot;
+  function verifyRootRole(ctx: ExtensionContext): boolean {
+    if (!isRoot) return false;
+    // A harness's context carries only what a start reads, as the peer listener's name read notes: no entry list is
+    // no role entry, and the activation keeps the factory-time answer.
+    const entries = typeof ctx.sessionManager.getEntries === "function" ? ctx.sessionManager.getEntries() : [];
+    const role = readRoleEntry(entries);
+    if (role === undefined) {
+      rootActivation = true;
+      return true;
+    }
+    rootActivation = false;
+    if (publication !== undefined && retractImpl(publication)) publication = undefined;
+    if ((globalThis as any)[MANAGER_KEY] === registryEntry) {
+      if (rootManagerBefore === undefined) delete (globalThis as any)[MANAGER_KEY];
+      else (globalThis as any)[MANAGER_KEY] = rootManagerBefore;
+    }
+    ctx.ui?.notify(
+      `pi-subagents: subagent session ${role.id ?? "(unnamed)"} loaded inside a finished construction's async context and claimed the main session's route; the route was given back. Please report this.`,
+      "warning",
+    );
+    return false;
   }
 
   /**
@@ -1374,11 +1415,13 @@ export default function (pi: ExtensionAPI) {
   // bound session_start, so a filtered-out activation never advertises (#142).
   async function runSessionStart(event: SessionStartEvent, ctx: ExtensionContext): Promise<void> {
     currentCtx = ctx;
+    // What this session IS, before anything below acts as the root: the route it claimed at factory time depends on it.
+    const root = verifyRootRole(ctx);
     // Only the root TUI has a FleetView row a human can answer a parked dialog from. Print, JSON and
     // RPC hosts must not queue one at all: the child's await would never settle and the process could
     // never exit. A child activation's own manager never spawns, so it stays false there.
-    manager.setDialogsAnswerable(isRoot && ctx.hasUI && ctx.mode === "tui");
-    if (leakedChildContext) {
+    manager.setDialogsAnswerable(root && ctx.hasUI && ctx.mode === "tui");
+    if (leakedChildContext && root) {
       const frames = leakedChildContext.split("\n").slice(1, 8).join("\n");
       ctx.ui.notify(`pi-subagents: this load ran inside a finished subagent construction's async context and was loaded as the main session. Please report:\n${frames}`, "warning");
       leakedChildContext = undefined;
@@ -1428,7 +1471,7 @@ export default function (pi: ExtensionAPI) {
       pi.events.emit("subagents:ready", {});
     }
     if (isSchedulingEnabled() && !scheduler.isActive()) startScheduler(ctx);
-    if (isRoot) {
+    if (root) {
       // Cross-session messaging (#306): the endpoint binds with the session, before any adoption, so a peer that
       // starts sending now finds it. The settings are read once here, as the registration-time gates are.
       const peerSettings = loadSettings(ctx.cwd);
@@ -1500,8 +1543,8 @@ export default function (pi: ExtensionAPI) {
     } finally {
       // Root activation only: `failures` is process-wide, so a child activation — which runs this
       // same wrapper — would drain the root's failures into the child's session and leave the root
-      // with nothing to report. `isRoot` is the factory-time `!inChildSessionContext()` above.
-      if (isRoot) reportInitFailures(event as SessionStartEvent, ctx);
+      // with nothing to report. `rootActivation` is what `verifyRootRole` settled on this start.
+      if (rootActivation) reportInitFailures(event as SessionStartEvent, ctx);
     }
   });
 
@@ -1537,7 +1580,7 @@ export default function (pi: ExtensionAPI) {
     const nudged = [...(nudgeBatch?.records.keys() ?? [])].map((id) => ({ id, target: manager.getRecord(id)?.parentAgentId }));
     if (event.reason === "reload") {
       // Nothing is aborted: runs still going move to the reloaded activation (reload-handover.ts).
-      if (isRoot) {
+      if (rootActivation) {
         for (const h of held) h.detach();
         // Everything read so far is booked before the session is replaced (#335): a delta still pending in
         // this activation would otherwise be read by an append that lands in the successor's file, or lost
@@ -1561,11 +1604,11 @@ export default function (pi: ExtensionAPI) {
       }
       held = [];
       // Only the root activation owns the registry entry; a child's shutdown must not delete it.
-      if (isRoot && (globalThis as any)[MANAGER_KEY] === registryEntry) delete (globalThis as any)[MANAGER_KEY];
+      if (rootActivation && (globalThis as any)[MANAGER_KEY] === registryEntry) delete (globalThis as any)[MANAGER_KEY];
       manager.abortAll();
       try {
         // A stop settles every run, and its settle flush books the tail.
-        await manager.dispose(isRoot);
+        await manager.dispose(rootActivation);
       } finally {
         // A remainder no settle reached (a read that landed after its record settled) is booked before the
         // session is replaced, even if the dispose threw (#335).
@@ -1596,7 +1639,7 @@ export default function (pi: ExtensionAPI) {
     // A `reload` is a mid-process dispose: the process keeps running, and a run still draining moves to
     // the reloaded activation (reload-handover.ts), which keeps reporting its usage on this bus.
     // Root only: a child session's shutdown is not the process's final flush.
-    if (isRoot) pi.events.emit("subagents:disposed", { reason: event.reason });
+    if (rootActivation) pi.events.emit("subagents:disposed", { reason: event.reason });
   });
 
   // ---- Reload hand-over (root activation; see reload-handover.ts) ----
@@ -1954,7 +1997,7 @@ export default function (pi: ExtensionAPI) {
   // too, and a child's `setUICtx` would register its terminal input handler on the process-global
   // list and overwrite the host's `fleet` widget key (research/2026-10-29-child-ui-proxy-audit.md).
   pi.on("tool_execution_start", async (_event, ctx) => {
-    if (!isRoot) return;
+    if (!rootActivation) return;
     fleet.setUICtx(ctx.ui as FleetUICtx);
     fleet.update();
   });
