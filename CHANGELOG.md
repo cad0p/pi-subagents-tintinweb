@@ -99,6 +99,7 @@ All notable changes to this project will be documented in this file.
 - *(stop)* A stopped agent's report names who stopped it (closes #336)
 - *(peers)* Stop the endpoint first and never unlink a successor's socket (closes #347)
 - *(ledger)* A nested run's ledger lives in its parent's session file (closes #333)
+- *(pause)* A stop ends a pause, and a pause nobody can act on is not announced (closes #341)
 
 ### 🚜 Refactor
 
