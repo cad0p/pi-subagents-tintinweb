@@ -53,6 +53,12 @@ export interface SpawnedLedgerEntry {
    * Absent on an entry from an older release; the parent's own settle entry is then the fallback (see `replayLedger`).
    */
   endedBy?: "pause";
+  /**
+   * When the pause happened, written by the same rewrite. A recovery dates the paused run here, so its row's
+   * elapsed time ends at the pause and not at the replay (#333). Absent on an entry from an older release, and
+   * on a pause the manager could not date; the parent's settle entry is then the fallback (`replayLedger`).
+   */
+  pausedAt?: number;
 }
 
 /**
@@ -114,9 +120,9 @@ export function spawnedEntry(record: AgentRecord, sessionFile: string, owner: Ow
     ownerPid: owner.pid,
     bootId: owner.bootId,
     ownerStartTime: owner.startTime,
-    // A pause is the only end that writes no settle entry: the manager rewrites this entry with the cause, and a
-    // ledger without it still recovers the pause from the parent's settle (`replayLedger`).
-    ...(record.endedBy === "pause" ? { endedBy: "pause" as const } : {}),
+    // A pause is the only end that writes no settle entry: the manager rewrites this entry with the cause and the
+    // moment, and a ledger without them still recovers the pause from the parent's settle (`replayLedger`).
+    ...(record.endedBy === "pause" ? { endedBy: "pause" as const, pausedAt: record.completedAt } : {}),
   };
 }
 
@@ -428,10 +434,14 @@ export function replayLedger(entries: readonly SessionEntry[], options: ReplayOp
     if (!run.shutdown && ownerLive(run.owner, id, options)) continue;
     const record = interruptedRecord(run.spawned, (streak.get(id) ?? 0) + 1, options.now, options.lastActivity(run.spawned.sessionFile), run.shutdown === true, worktrees.get(id));
     // A pause is recovered as one, not as a crash victim (#298): its cause is the spawn entry this release rewrote,
-    // or the parent end the replay stamped while the child was still open. A resume clears both.
+    // or the parent end the replay stamped while the child was still open. A resume clears both. Its elapsed time
+    // ends at that pause, not at the replay (#333): the rewrite carries the moment, and a ledger written without it
+    // reads the end its parent's settle stamped.
     if (run.spawned.endedBy === "pause" || run.pauseEnd !== undefined) {
       record.endedBy = "pause";
       if (run.pauseEnd) record.pausedBy = run.pauseEnd;
+      const pausedAt = run.pauseEnd?.endedAt ?? (typeof run.spawned.pausedAt === "number" ? run.spawned.pausedAt : undefined);
+      if (pausedAt !== undefined) record.completedAt = pausedAt;
     }
     crashed.push(record);
   }

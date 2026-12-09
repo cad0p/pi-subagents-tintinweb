@@ -1314,34 +1314,30 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(recordOf("c2")?.pausedBy).toBeUndefined();
   });
 
-  it("reports a crashed nested child to a parent alive but not in the batch, on that parent next resume", async () => {
+  it("lists a crashed nested run from its parent's file, and settles it there, never in main's", async () => {
     const file = join(tmpDir, "parent.jsonl");
-    writeSession(file, [
-      spawned("pp", DEAD_PID),
-      // The grandchild's entry is in the root ledger; its parent's is in the recovered parent's session file, so
-      // that parent is a live record this batch never includes.
-      spawned("gc", DEAD_PID, { parentId: "mid" }),
-    ]);
+    writeSession(file, [spawned("pp", DEAD_PID)]);
+    // #333: a nested run's ledger is its parent's file, one level down for each nesting. Main's names pp alone.
     writeSession(join(tmpDir, "pp.jsonl"), [spawned("mid", DEAD_PID, { parentId: "pp", sessionFile: join(tmpDir, "mid.jsonl") })]);
-    writeChildFiles("gc", "mid");
+    writeSession(join(tmpDir, "mid.jsonl"), [spawned("gc", DEAD_PID, { parentId: "mid", sessionFile: join(tmpDir, "gc.jsonl") })]);
+    writeChildFiles("gc");
     const made = boot(file);
     await startup(made, file);
 
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
     const [message, options] = made.pi.sendMessage.mock.calls[0];
-    // The batch still resumes the run it can (pp), even though gc's own resume waits on its parent (#298 review F1).
+    // The batch resumes the run it can reach (pp); the two nested runs are listed through their parents' files.
     expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
     expect(message.content).toContain("Resume pp now:");
-    // gc is never offered: SendMessage refuses a nested child from the main session.
+    expect(message.content).not.toContain('to: "mid"');
     expect(message.content).not.toContain('to: "gc"');
-    // Still named, or the report would be lost while nothing looks wrong.
-    expect(message.content).toContain("gc (task gc)");
-    // Not lost: its parent is a record, and that parent is the session told when it next resumes.
-    expect(message.content).not.toContain("unreachable");
+    expect(message.content).not.toContain("mid (task mid)");
+    expect(message.content).not.toContain("gc (task gc)");
     expect(recordOf("mid")).toMatchObject({ status: "interrupted" });
+    expect(recordOf("gc")).toMatchObject({ status: "interrupted" });
     expect(recordOf("gc")?.resultDelivered).toBeFalsy();
-    // The report is handed over in memory at the parent's reopen; the settle entry closes the run, as on main.
-    await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["gc", "pp"]));
+    // Main's ledger closes pp alone: the nested runs' settles belong to the file their parent names.
+    await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["pp"]));
 
     vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
     const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];
@@ -1350,6 +1346,9 @@ describe("crash recovery — a paused nested child (#298)", () => {
     const midSession = vi.mocked(resumeAgent).mock.calls[0][0] as unknown as { sendCustomMessage: ReturnType<typeof vi.fn> };
     await vi.waitFor(() => expect(midSession.sendCustomMessage).toHaveBeenCalled());
     expect(midSession.sendCustomMessage.mock.calls.map((call) => call[0].content as string).join("\n\n")).toContain("gc");
+    // gc's report closes in mid's file, the one its spawn entry was written to.
+    await vi.waitFor(() => expect(interruptedSettles(join(tmpDir, "mid.jsonl"))).toEqual(["gc"]));
+    expect(interruptedSettles(file)).toEqual(["pp"]);
   });
 
   it("a resumed paused child is told it was paused, not interrupted by a crash", async () => {

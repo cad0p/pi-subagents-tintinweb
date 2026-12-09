@@ -520,8 +520,12 @@ export class AgentManager {
    * model …`, delivered to the next tool that reads it and cleared at the next delivery.
    */
   private modelFallbacks = new Map<string, string>();
-  /** Where each record's ledger entries go: the session file of the run that spawned it (see writeLedger). */
-  private ledgerWriters = new Map<string, LedgerWriter>();
+  /**
+   * The root session each top-level record's ledger entries go through: the `pi` that spawned it, or the one the
+   * activation that adopted it writes with. A nested record's entries go to its parent's session file instead,
+   * resolved on every write (see `appendToParent`), so nothing nested ever lands in the root's file (#333).
+   */
+  private rootLedgerWriters = new Map<string, LedgerWriter>();
   /** Supplied by the extension: re-derives the child settings of a recovered record, which has none until its run starts. */
   resolveSettings?: (record: AgentRecord) => Promise<ChildSessionSettings>;
   /**
@@ -594,8 +598,8 @@ export class AgentManager {
   /** Set once this activation shuts down for a reload: its draining runs settle into it. */
   private handover?: ReloadHandover;
   /**
-   * Where accounted entries go: the root activation's writer. Never a record's ledger writer, which a
-   * nested child's is rebound to an intermediate parent's session file, a file removeRecord unlinks.
+   * Where accounted entries go: the root activation's writer. Never a record's ledger writer, which for a nested
+   * child is an intermediate parent's session file — a file removeRecord unlinks.
    */
   private accountedWriter?: LedgerWriter;
 
@@ -735,7 +739,9 @@ export class AgentManager {
       rootCwd: options.parentAgentId ? (this.getRecord(options.parentAgentId)?.rootCwd ?? ownBase) : ownBase,
     };
     this.agents.set(id, record);
-    this.ledgerWriters.set(id, pi);
+    // A top-level record's ledger goes to the root's session. A nested one's goes to its parent's file, resolved at
+    // every write: the parent's session may not exist yet, and may be retired before the child's own settle (#333).
+    if (record.parentAgentId === undefined) this.rootLedgerWriters.set(id, pi);
 
     const queued = occupiesPoolSlot(record) && !options.bypassQueue && (this.slotFifo.length > 0 || this.poolFull());
     const args: SpawnArgs = {
@@ -764,7 +770,7 @@ export class AgentManager {
     } catch (err) {
       this.reclaimWorktree(record);
       this.agents.delete(id);
-      this.ledgerWriters.delete(id);
+      this.rootLedgerWriters.delete(id);
       throw err;
     }
     return id;
@@ -978,7 +984,7 @@ export class AgentManager {
         bindSession(record, session, lifecycle);
         this.readRecordUsage(record);
         if (record.sessionFile) {
-          this.writeLedger(id, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
+          this.writeLedger(record, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
         }
         options.onSessionCreated?.(session);
       },
@@ -1812,27 +1818,44 @@ export class AgentManager {
   }
 
   /**
-   * A resumed parent takes over its children's ledger: they write into its reopened session file from now on, and an
-   * interrupted child that crashed with it is reported to it now (its settle entry, then the wake).
+   * A resumed parent reports the children that crashed with it now: an interrupted child's settle entry, then the
+   * wake. Its resume needs no re-pointing here — a child's writer follows the parent's live session on every write.
    */
-  private reportCrashedChildren(parentId: string, sessionManager: SessionManager): void {
-    const writer: LedgerWriter = { appendEntry: (customType, data) => { sessionManager.appendCustomEntry(customType, data); } };
+  private reportCrashedChildren(parentId: string): void {
     for (const child of this.agents.values()) {
       if (child.parentAgentId !== parentId) continue;
-      this.ledgerWriters.set(child.id, writer);
       // A paused child is not a crash to report: the parent's resume names it in the paused-children note, and a
       // nested delivery is dropped for it anyway (#298).
       if (child.status === "interrupted" && child.endedBy !== "pause" && !child.notified) this.notifyCompleted(child);
     }
   }
 
-  /** Appends a ledger entry through the record's writer. A failed write is logged; recovery's same-process rule covers it. */
-  private writeLedger(id: string, customType: string, data: object): void {
+  /**
+   * Appends a ledger entry to the record's ledger: the parent's session file for a nested record, the root session
+   * for a top-level one. A failed write is logged; recovery's same-process rule covers it.
+   */
+  private writeLedger(record: AgentRecord, customType: string, data: object): void {
     try {
-      this.ledgerWriters.get(id)?.appendEntry(customType, data);
+      if (record.parentAgentId !== undefined) {
+        this.appendToParent(record.parentAgentId, customType, data);
+        return;
+      }
+      this.rootLedgerWriters.get(record.id)?.appendEntry(customType, data);
     } catch (err) {
-      console.warn(`[pi-subagents] ledger write ${customType} for ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`[pi-subagents] ledger write ${customType} for ${record.id} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /**
+   * Appends a nested record's entry to its parent's session file: through the parent's live session when it has one,
+   * else by opening the file its record names. A parent's settle tail pauses its children before `retireSession`, so
+   * a child's own settle and its pause rewrite can land with no session left behind the parent (#333).
+   */
+  private appendToParent(parentId: string, customType: string, data: object): void {
+    const parent = this.getRecord(parentId);
+    const sessionManager = parent?.session?.sessionManager ?? (parent?.sessionFile ? openChildSession(parent.sessionFile) : undefined);
+    if (!sessionManager) throw new Error(`its parent ${parentId} has no session file`);
+    sessionManager.appendCustomEntry(customType, data);
   }
 
   /** The root activation's writer for accounted entries, re-pointed at every root session_start (reload included). */
@@ -1897,12 +1920,12 @@ export class AgentManager {
    */
   private ledgerPause(record: AgentRecord): void {
     if (!record.sessionFile) return;
-    this.writeLedger(record.id, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
+    this.writeLedger(record, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
   }
 
   /** The settle entry: the record's final status, written into the spawner's session. A shutdown stop is marked. */
   ledgerSettle(record: AgentRecord, shutdown = false): void {
-    this.writeLedger(record.id, "subagents:record", {
+    this.writeLedger(record, "subagents:record", {
       id: record.id, type: record.type, description: record.description,
       status: record.status, result: record.result, error: record.error,
       startedAt: record.startedAt, completedAt: record.completedAt,
@@ -2218,7 +2241,7 @@ export class AgentManager {
     // The run owns the copy from here on: only an exit that leaves no run releases it.
     this.recreatedWorktrees.delete(id);
     record.settled = false;
-    this.writeLedger(id, "subagent-resumed", resumedEntry(id, currentOwnerStamp()));
+    this.writeLedger(record, "subagent-resumed", resumedEntry(id, currentOwnerStamp()));
     // No slot is taken here. The run's first provider request meets the gate (acquireSlot), so a resume
     // that finds the pool full waits in the same FIFO as a queued spawn.
     record.turnBudget = { turns: 0, softLimitReached: false };
@@ -2353,7 +2376,7 @@ export class AgentManager {
               }
               bindSession(record, session, attachSessionLifecycle(session));
               this.readRecordUsage(record);
-              this.reportCrashedChildren(id, session.sessionManager);
+              this.reportCrashedChildren(id);
               return session;
             });
         })
@@ -2803,12 +2826,16 @@ export class AgentManager {
     return outcome;
   }
 
-  /** Lists the runs a crashed owner left behind. Their sessions load only on a resume. Returns the ones listed here. */
+  /**
+   * Lists the runs a crashed owner left behind. Their sessions load only on a resume. Returns the ones listed here.
+   * `writer` is the root session's, for the runs this session itself spawned; a nested one writes into its parent's
+   * file, which the parent's spawn entry names (#333).
+   */
   adoptInterrupted(records: AgentRecord[], writer?: LedgerWriter): AgentRecord[] {
     const adopted = records.filter((record) => !this.agents.has(record.id));
     for (const record of adopted) {
       this.agents.set(record.id, record);
-      if (writer) this.ledgerWriters.set(record.id, writer);
+      if (writer && record.parentAgentId === undefined) this.rootLedgerWriters.set(record.id, writer);
     }
     return adopted;
   }
@@ -2927,7 +2954,7 @@ export class AgentManager {
     // A refusal names a target that no longer exists: it would live for the process lifetime otherwise.
     this.refusals.delete(id);
     this.modelFallbacks.delete(id);
-    this.ledgerWriters.delete(id);
+    this.rootLedgerWriters.delete(id);
     this.stopLedgered.delete(id);
     this.clearCap(id);
     // An open lifecycle of a removed record has no tick or decide left to finish it (dispose clears them): close it here so its promise settles.
@@ -3133,8 +3160,9 @@ export class AgentManager {
 
   /**
    * Takes a record handed over by a reloaded activation. `notify` announces a run that settled while draining.
-   * Its settle writes through `writer`, this activation's session: the hand-over is keyed by that session, so it is
-   * the spawner session of every adopted record. The record's spawn entry stays with the old activation's session.
+   * A top-level record's settle writes through `writer`, this activation's session: the hand-over is keyed by that
+   * session, so it is the spawner session of every adopted top-level record. The record's spawn entry stays with the
+   * old activation's session; a nested one writes into its parent's file, adopted from the same hand-over (#333).
    */
   adopt(item: HandoverItem, notify: boolean, writer: LedgerWriter): AgentRecord {
     const record = fromDto(item.dto);
@@ -3150,7 +3178,7 @@ export class AgentManager {
     }
     record.settled = true;
     this.agents.set(record.id, record);
-    this.ledgerWriters.set(record.id, writer);
+    if (record.parentAgentId === undefined) this.rootLedgerWriters.set(record.id, writer);
     if (notify) this.notifyCompleted(record);
     return record;
   }

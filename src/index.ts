@@ -594,9 +594,9 @@ export default function (pi: ExtensionAPI) {
    * resumed by the main agent at once; a crash loop waits for the user, and its note says so.
    *
    * `audience` decides which resume a named record can actually take: "main" is the root batch, where a nested child
-   * is reachable only through its parent — a nested Agent call leads its spawn entry through the root pi, so such a
-   * child is recovered here. "parent" is the single record delivered to its own parent, the one session that can
-   * reach it.
+   * is reachable only through its parent — a nested spawn writes its ledger into the parent's session file (#333), so
+   * this release recovers no nested child here, and one an older file still names can only be reported. "parent" is
+   * the single record delivered to its own parent, the one session that can reach it.
    *
    * A paused child is not a crash victim (#298): its parent's end paused it, and a pause writes no settle entry, so
    * the ledger carries the cause. When the parent is recovered in the same batch its own resume names the children;

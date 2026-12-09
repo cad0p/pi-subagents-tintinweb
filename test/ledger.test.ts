@@ -300,6 +300,19 @@ describe("the pause cause (#298)", () => {
   it("a parent settle with no recorded time still recovers the child as paused", () => {
     expect(replay([spawn(), parentSettle("completed")])[0]).toMatchObject({ endedBy: "pause", pausedBy: { parentId: "parent-1" } });
   });
+
+  // #333: the row's elapsed time ends at the pause, not at the replay.
+  it("dates a recovered pause at the pause, not at the replay", () => {
+    // This release's rewrite carries the moment itself, which is all a parent's own file holds.
+    const [fromRewrite] = replay([custom("subagent-spawned", { ...pausedEntry, pausedAt: 800 })]);
+    expect(fromRewrite?.endedBy).toBe("pause");
+    expect(fromRewrite?.completedAt).toBe(800);
+    expect(fromRewrite?.completedAt).not.toBe(5000);
+
+    // An older rewrite carries none: the end its parent's settle stamped in the same file is the pause.
+    const [fromSettle] = replay([spawn(), parentSettle("completed", 900), custom("subagent-spawned", pausedEntry)]);
+    expect(fromSettle?.completedAt).toBe(900);
+  });
 });
 
 describe("child session files", () => {
