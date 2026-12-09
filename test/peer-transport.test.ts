@@ -219,6 +219,35 @@ describe("one endpoint per session", () => {
     expect(await listPeers({ refresh: true })).toEqual([]);
     expect(existsSync(metadataPath)).toBe(true);
   });
+
+  it("removes nothing when it is stopped while its probe is still in flight", async () => {
+    // A path with no endpoint behind it: the probe answers "dead", which is the arm that unlinks.
+    const socketPath = join(peerDirectory(), SESSION_ID.slice(0, 8) + "-" + process.pid + ".sock");
+    writeFileSync(socketPath, "");
+    const { listener: started } = start();
+    // The stop lands before the probe resolves; whatever the path holds by then is not this listener's to remove.
+    started.stop();
+    boundListeners.splice(boundListeners.indexOf(started), 1);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(existsSync(socketPath)).toBe(true);
+    expect(started.ref()).toBeUndefined();
+    expect(activePeer()).toBeUndefined();
+  });
+
+  it("binds exactly one endpoint when a session rebinds its own path", async () => {
+    const before = start({ name: "auditor" });
+    const beforeRef = await bound(before.listener);
+    before.listener.stop();
+    boundListeners.splice(boundListeners.indexOf(before.listener), 1);
+    const after = start({ name: "auditor" });
+    const afterRef = await bound(after.listener);
+    expect(afterRef.socket).toBe(beforeRef.socket);
+    const files = readdirSync(dir).filter((name) => name.endsWith(".json") || name.endsWith(".sock"));
+    expect(files.sort()).toEqual([SESSION_ID.slice(0, 8) + "-" + process.pid + ".json", SESSION_ID.slice(0, 8) + "-" + process.pid + ".sock"]);
+    expect(activePeer()).toEqual(afterRef);
+    expect(await peerRoster()).toMatchObject({ kind: "ok" });
+    expect((await listPeers({ refresh: true })).map((row) => row.sessionId)).toEqual([SESSION_ID]);
+  });
 });
 
 describe("what a frame is", () => {
@@ -293,6 +322,8 @@ describe("discovery and the sweep", () => {
     const rows = await listPeers({ refresh: true });
     expect(rows[0].name).toBe("reviewer");
     expect(rows[0].socket).toBe(ref.socket);
+    // The sender's own identity follows the rename too: it is the endpoint this session publishes.
+    expect(activePeer()?.name).toBe("reviewer");
     const roster: PeerRoster = { kind: "ok", peers: rows };
     expect(renderPeerBlock(roster)).toContain("Name: reviewer");
   });

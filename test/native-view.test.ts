@@ -24,7 +24,7 @@ import type { AgentManager } from "../src/agent-manager.js";
 import type { ChildSessionSettings } from "../src/agent-runner.js";
 import { type FleetKeys, resolveFleetKeys } from "../src/fleet-keys.js";
 import { FORK_ENTRY_TYPE, ROLE_ENTRY_TYPE } from "../src/session-role.js";
-import type { AgentConfig, AgentRecord } from "../src/types.js";
+import type { AgentConfig, AgentRecord, DeliverOutcome } from "../src/types.js";
 import { LATER_COMMANDS } from "../src/ui/child-commands.js";
 import { childUIState, clearChildUI, createChildUIProxy, dropChildDialogs, onChildDialogFlag, pendingChildDialogs } from "../src/ui/child-ui.js";
 import {
@@ -448,7 +448,10 @@ function harness(options: { record?: Partial<AgentRecord>; child?: any; abortRes
     // record's liveness the way the manager does (#264 §2).
     recordSettledSelection: vi.fn((_id: string, _selection: unknown) => true),
     settledSessionManager: vi.fn(() => undefined),
-    steer: vi.fn(async () => "delivered" as const),
+    steer: vi.fn(async (): Promise<DeliverOutcome> => "delivered"),
+    // The manager's own reason for a refused delivery: the notice band shows it, so a nested child's refusal names
+    // the parent instead of the bare id.
+    refusalOf: vi.fn((): string | undefined => undefined),
     // A settled record refuses the stop; that is the only thing Esc branches on.
     abort: vi.fn(() => options.abortResult ?? true),
   };
@@ -716,6 +719,20 @@ describe("native transcript view", () => {
     await new Promise((r) => setImmediate(r));
     expect(h.manager.steer).toHaveBeenCalledWith("child-1", "continue");
     expect(h.hostDraft.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("T6b a refused steer shows the manager's reason, which names the parent a nested child goes through", async () => {
+    const h = harness();
+    h.openChild();
+    vi.mocked(h.manager.steer).mockResolvedValueOnce(false);
+    const refusal =
+      'Agent "general-purpose" (id child-1) is nested under "p-1"; only its parent can continue it, and that parent has finished. Send your instruction to "p-1" instead: its resume continues this child.';
+    vi.mocked(h.manager.refusalOf).mockReturnValueOnce(refusal);
+    h.im.editor.onSubmit?.("continue");
+    await new Promise((r) => setImmediate(r));
+    const painted = h.documentContainer.render(160).join("\n");
+    expect(painted).toContain('is nested under "p-1"');
+    expect(painted).not.toContain("could not deliver to child-1");
   });
 
   it("T7 copy reads the child's last reply", async () => {
