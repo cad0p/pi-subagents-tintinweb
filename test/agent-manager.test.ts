@@ -501,6 +501,24 @@ describe("AgentManager — Bug 3 clearCompleted", () => {
     expect(manager.listAgents()).toHaveLength(0);
   });
 
+  it("tells the extension before removing a settled record, so a pending remainder is booked", async () => {
+    // Removal is the last moment a batched remainder can be booked: it takes the record's session file
+    // with it (#335). The callback must run for every record clearCompleted removes.
+    manager = new AgentManager();
+    resolvedRun();
+    const removed: string[] = [];
+    manager.onRemove = (record) => removed.push(record.id);
+
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
+      description: "test",
+    });
+    await manager.getRecord(id)!.promise;
+
+    manager.clearCompleted();
+
+    expect(removed).toEqual([id]);
+  });
+
   it("clearCompleted does not remove running or queued agents", async () => {
     // Concurrency=1 keeps the second spawn queued behind the first.
     manager = new AgentManager(undefined, 1);

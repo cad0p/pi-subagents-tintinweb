@@ -29,9 +29,10 @@ import type { LifetimeUsage } from "./usage.js";
  * may be absent from an older hand-over: read it through an accessor that tolerates absence (`slotHoldersOf`,
  * `takeNudgeEntries`), never directly. Absence of an added field is never a reason to reject a hand-over.
  *
- * Spend does not cross this boundary as a pooled aggregate: the draining activation appends each read's growth as a
- * `kind: "subagent"` usage entry when it reads it (#272), so a successor books the `usage` events it is given and
- * nothing else. A hand-over published by a release before #272 carries an aggregate this reader ignores.
+ * Spend does not cross this boundary as a pooled aggregate: the draining activation appends its reads' growth as
+ * `kind: "subagent"` usage entries (#272), batched per agent and flushed before the hand-over (#335), so a successor
+ * books the `usage` events it is given afterwards and nothing else. A hand-over published by a release before #272
+ * carries an aggregate this reader ignores.
  *
  * A direct call on a member an older hand-over lacks is not a late failure but an immediate one: it throws inside the
  * adoption, and the hand-over it threw on has already left the store, so nothing adopts it and nothing stops it.

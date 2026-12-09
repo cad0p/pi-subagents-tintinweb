@@ -2006,7 +2006,7 @@ describe("subagents across a real /reload (faux provider)", () => {
     expect(reported.filter((event) => event.id === id).map((event) => event.usage.totalTokens)).toEqual([total]);
   }, 20_000);
 
-  it("reports a stopped hand-over's late usage through the root that stopped it, and books it at once", async () => {
+  it("reports a stopped hand-over's late usage through the root that stopped it, and books it before that root shuts down", async () => {
     const dto = handoverItem("late-run");
     const pool = emptyPool();
     const handover = new ReloadHandover([{ dto }], [], [], pool);
@@ -2027,12 +2027,18 @@ describe("subagents across a real /reload (faux provider)", () => {
 
     // Once, under the id the event carries — not the hand-over's draining pool.
     expect(reported.map((event) => [event.id, event.usage.totalTokens])).toEqual([["late-run", 10]]);
-    // And booked at once, in this session, as a live read's spend is: the DTO carried no model, so the
-    // entry admits that instead of naming one.
+    // Batched since #335: no entry until the window closes or the session ends. A shutdown is the flush
+    // that must not lose it, so that is the one this asserts; the DTO carried no model, so the entry
+    // admits that instead of naming one.
+    expect(started.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "subagent")).toEqual([]);
+    await started.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     const entries = started.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "subagent" && entry.note === "late-run unattributed");
     expect(entries).toHaveLength(1);
     const entry = entries[0] as { usage: { input: number; output: number } };
     expect(entry.usage).toMatchObject({ input: 7, output: 3 });
+    // This session has already been told to quit; afterEach owns the other one.
+    other = undefined;
+    started.dispose();
   }, 20_000);
 
   it("republishes a hand-over it has not reached, queued spec intact, when a reload interrupts the adoption", async () => {

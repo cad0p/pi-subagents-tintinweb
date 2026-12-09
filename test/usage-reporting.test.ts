@@ -3,11 +3,12 @@
  * `subagents:usage` ledger, and `subagents:disposed`.
  *
  * Subagents run in their own pi sessions, so none of what they spend shows up in the parent's own
- * accounting. Since #272 the way in is pi's `appendUsage`: every read of a child's totals books its
- * growth as a `kind: "subagent"` usage entry, one per account, at the moment it is seen. The
- * observable contract is therefore the sequence of `pi.appendUsage` records: that each read
- * produces them, that a seed produces none, that a delta with no account is marked as such, and
- * that a nested child's spend is booked once rather than once per ancestor record.
+ * accounting. Since #272 the way in is pi's `appendUsage`: a read of a child's totals feeds a
+ * `kind: "subagent"` usage entry per account, booked together at most once a minute and once at the
+ * run's settle (#335). The observable contract is therefore the sequence of `pi.appendUsage`
+ * records: that a settled run's reads produce one entry per account, that a seed produces none, that
+ * a delta with no account is marked as such, and that a nested child's spend is booked once rather
+ * than once per ancestor record.
  *
  * Each test names what it would catch if the feature were stubbed out; a test that passes against
  * a no-op is worse than none.
@@ -23,9 +24,11 @@ vi.mock("../src/agent-runner.js", async () => {
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
+import { setQuietMs } from "../src/agent-manager.js";
 import { attachSessionLifecycle, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
+import { type AgentDto, type DrainingPool, HANDOVER_KEY, publishHandovers, ReloadHandover } from "../src/reload-handover.js";
 import type { AgentRecord } from "../src/types.js";
 import type { LifetimeUsage } from "../src/usage.js";
 import { childCtx, MANAGER_KEY, makePi, makeRootAndChild, spawnCtx, textOf } from "./helpers/subagents-harness.js";
@@ -42,6 +45,10 @@ function fakeSession(
   stats: FakeStats = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 },
   entries: SessionEntry[] = [],
 ): AgentSession & { stats: FakeStats; entries: SessionEntry[] } {
+  // A wake is observed through pi's message_start, which is what lets a parent's lifecycle finish; a fake that
+  // never emits it leaves a nested parent running forever.
+  type SessionEvent = { type: string; message: { role: string; customType?: string; details?: unknown } };
+  const subscribers = new Set<(event: SessionEvent) => void>();
   return {
     stats,
     entries,
@@ -50,10 +57,18 @@ function fakeSession(
       cost: stats.cost,
     }),
     dispose,
-    subscribe: () => () => {},
+    subscribe: (listener: (event: SessionEvent) => void) => {
+      subscribers.add(listener);
+      return () => { subscribers.delete(listener); };
+    },
     isStreaming: false,
     abort: vi.fn(),
     steer: vi.fn(),
+    sendCustomMessage: vi.fn(async (message: { customType?: string; details?: unknown }) => {
+      for (const listener of subscribers) {
+        listener({ type: "message_start", message: { role: "custom", customType: message.customType, details: message.details } });
+      }
+    }),
     agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }),
     sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => entries },
   } as unknown as AgentSession & { stats: FakeStats; entries: SessionEntry[] };
@@ -92,6 +107,9 @@ function host(options: { onSessionCreated?: (s: AgentSession, l: ReturnType<type
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+// A run settles after two quiet observations; keep them short so awaiting a settle is a few milliseconds.
+setQuietMs(20);
+
 /** Every record the root activation booked, in order. */
 function booked(pi: { appendUsage: { mock: { calls: unknown[][] } } }): UsageRecord[] {
   return pi.appendUsage.mock.calls.map((call) => call[0] as UsageRecord);
@@ -123,8 +141,11 @@ describe("booking subagent usage into the parent session", () => {
     if (previousHome == null) delete process.env.HOME;
     else process.env.HOME = previousHome;
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
+    // A reload test publishes a hand-over nothing adopts; the store lives on globalThis across tests.
+    delete (globalThis as Record<symbol, unknown>)[HANDOVER_KEY];
     registerAgents(new Map());
     vi.mocked(runAgent).mockReset();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     rmSync(cwd, { recursive: true, force: true });
     rmSync(agentDir, { recursive: true, force: true });
@@ -178,13 +199,19 @@ describe("booking subagent usage into the parent session", () => {
   const managerHandle = () =>
     (globalThis as Record<symbol, { getRecord(id: string): AgentRecord | undefined; listAgents(): AgentRecord[] }>)[MANAGER_KEY];
 
-  it("appends one entry per account at the read, with the agent id as its note", async () => {
+  /** Resolves once every record has settled, i.e. after its settle flush booked the run's tail (#335). */
+  async function settleAll(): Promise<void> {
+    await Promise.all(managerHandle().listAgents().map((record) => record.promise));
+  }
+
+  it("books a settled run once, one entry per account, with the agent id as its note", async () => {
     // The whole channel: pi counts a usage entry in the footer, getSessionStats() and /session, so
     // an entry per account is what makes a delegating session's own totals right without a tool result.
     const { pi, tools } = boot();
     runSpending({ input: 100, output: 50, cacheWrite: 10, cacheRead: 900, cost: 0.0123 });
 
     const result = await spawn(tools);
+    await settleAll();
 
     const entries = booked(pi);
     expect(entries).toHaveLength(1);
@@ -218,6 +245,7 @@ describe("booking subagent usage into the parent session", () => {
     await spawn(tools);
     expect(booked(pi)).toEqual([]);
     await flush();
+    await settleAll();
 
     expect(booked(pi)).toHaveLength(1);
     expect(booked(pi)[0].usage.cost.total).toBe(0.0123);
@@ -245,6 +273,7 @@ describe("booking subagent usage into the parent session", () => {
     // A child's compaction summary has no provider or model. Filing it under whichever account
     // happened to be nearest would bill one account for spend another made; the note is what lets
     // recovery read it back as unknown instead of as the model it was filed under.
+    vi.useFakeTimers();
     const { pi, tools } = boot();
     let session: AgentSession & { stats: FakeStats } = fakeSession();
     let read: (() => void) | undefined;
@@ -262,6 +291,8 @@ describe("booking subagent usage into the parent session", () => {
     // Stats grow with no entry to attribute it: the delta's breakdown is one message behind.
     accrue(session, { input: 5, output: 0, cacheWrite: 0 });
     read?.();
+    // The read landed after the run settled; its window's timer is what books it (#335).
+    vi.advanceTimersByTime(60_000);
 
     const unattributed = booked(pi).filter((entry) => entry.note?.endsWith(" unattributed"));
     expect(unattributed).toHaveLength(1);
@@ -288,6 +319,7 @@ describe("booking subagent usage into the parent session", () => {
     });
 
     await spawn(tools);
+    await settleAll();
 
     expect(booked(pi)).toHaveLength(1);
     expect(booked(pi)[0]).toMatchObject({ provider: "subagents", model: "unattributed", note: expect.stringMatching(/ unattributed$/) });
@@ -301,6 +333,7 @@ describe("booking subagent usage into the parent session", () => {
     runSpending({ input: 10, output: 5, cacheWrite: 0, cost: 0 }, "prov", "vendor/model");
 
     await spawn(tools);
+    await settleAll();
 
     expect(booked(pi)[0]).toMatchObject({ provider: "prov", model: "vendor/model" });
   });
@@ -312,6 +345,7 @@ describe("booking subagent usage into the parent session", () => {
     runSpending({ input: 100, output: 50, cacheWrite: 10, cost: 0 });
 
     await spawn(tools);
+    await settleAll();
 
     expect(booked(pi)[0].usage.totalTokens).toBe(160);
     expect(booked(pi)[0].usage.cost.total).toBe(0);
@@ -341,6 +375,7 @@ describe("booking subagent usage into the parent session", () => {
     runSpending({ input: 100, output: 50, cacheWrite: 0, cost: 0.01 });
 
     await expect(spawn(tools)).resolves.toBeDefined();
+    await settleAll();
 
     expect(warning).toHaveBeenCalledWith(expect.stringContaining("could not book subagent spend"));
     expect(managerHandle().listAgents()[0].lifetimeUsage.input).toBe(100);
@@ -372,6 +407,7 @@ describe("booking subagent usage into the parent session", () => {
     });
 
     await spawn(tools);
+    await settleAll();
 
     const entries = booked(pi);
     expect(entries).toHaveLength(3);
@@ -388,6 +424,7 @@ describe("booking subagent usage into the parent session", () => {
 
     await spawn(root.tools);
     await flush();
+    await settleAll();
 
     expect(booked(root.pi)).toHaveLength(1);
     expect(booked(child.pi)).toEqual([]);
@@ -488,6 +525,7 @@ describe("booking subagent usage into the parent session", () => {
       });
 
       await spawn(tools);
+      await settleAll();
 
       const events = usageEvents(pi);
       expect(events).toHaveLength(2);
@@ -506,7 +544,7 @@ describe("booking subagent usage into the parent session", () => {
       });
       expect(events[1].byModel).not.toHaveProperty("opencode-go-2/deepseek-v4.1-flash");
 
-      // The entries are the durable half: one per account per reading, never re-booked.
+      // The entries are the durable half: one per account for the run, never re-booked.
       expect(booked(pi).map((entry) => [`${entry.provider}/${entry.model}`, entry.usage.input])).toEqual([
         ["opencode-go-2/deepseek-v4.1-flash", 100],
         ["opencode-go-6/deepseek-v4.1-flash", 10],
@@ -562,6 +600,186 @@ describe("booking subagent usage into the parent session", () => {
 
       await root.lifecycle.get("session_shutdown")?.({ reason: "quit" }, spawnCtx(cwd));
       expect(root.pi.events.emit).toHaveBeenCalledWith("subagents:disposed", { reason: "quit" });
+    });
+  });
+
+  describe("batched booking (#335)", () => {
+    /** A run that stays in flight, with its session and read hook exposed, so a test can drive several reads. */
+    function pendingRun() {
+      let session: (AgentSession & { stats: FakeStats; entries: SessionEntry[] }) | undefined;
+      let read: (() => void) | undefined;
+      vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
+        session = fakeSession();
+        host(options, session);
+        // Seed at zero: every read the test drives later is growth, not a seed.
+        options.onUsage?.();
+        read = options.onUsage;
+        return new Promise<never>(() => {});
+      });
+      return { session: () => session as AgentSession & { stats: FakeStats; entries: SessionEntry[] }, read: () => read };
+    }
+
+    it("books a minute of reads once per account", async () => {
+      // The acceptance bar: several model calls inside one window are one entry per account, not one
+      // entry per call. The footer may lag a running child by up to the window.
+      vi.useFakeTimers();
+      const { pi, tools } = boot();
+      const run = pendingRun();
+      await spawn(tools);
+
+      accrueOn(run.session(), "faux", "faux-1", { input: 100, output: 50, cacheWrite: 0, cost: 0.01 });
+      run.read()?.();
+      accrueOn(run.session(), "faux", "faux-1", { input: 10, output: 5, cacheWrite: 0, cost: 0.001 });
+      run.read()?.();
+      accrueOn(run.session(), "opencode-go-6", "deepseek-v4.1-flash", { input: 7, output: 3, cacheWrite: 0, cost: 0.002 });
+      run.read()?.();
+
+      expect(booked(pi)).toEqual([]);
+      vi.advanceTimersByTime(59_999);
+      expect(booked(pi)).toEqual([]);
+      vi.advanceTimersByTime(1);
+
+      expect(booked(pi).map((entry) => [`${entry.provider}/${entry.model}`, entry.usage.input, entry.usage.output])).toEqual([
+        ["faux/faux-1", 110, 55],
+        ["opencode-go-6/deepseek-v4.1-flash", 7, 3],
+      ]);
+    });
+
+    it("books the remainder at settle, so a settled child's booked total equals its session total", async () => {
+      // The settle read has to land before the record stops being readable: what the window has not
+      // booked yet is written then, not left for a timer the session will never reach.
+      vi.useFakeTimers();
+      const { pi, tools } = boot();
+      let session: (AgentSession & { stats: FakeStats; entries: SessionEntry[] }) | undefined;
+      vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
+        session = fakeSession();
+        host(options, session);
+        options.onUsage?.();
+        accrueOn(session, "faux", "faux-1", { input: 100, output: 50, cacheWrite: 0, cost: 0.01 });
+        options.onUsage?.();
+        accrueOn(session, "faux", "faux-1", { input: 20, output: 10, cacheWrite: 0, cost: 0.002 });
+        options.onUsage?.();
+        return { responseText: "done", session, aborted: false, steered: false };
+      });
+      await spawn(tools);
+      const record = managerHandle().listAgents()[0];
+      await vi.advanceTimersByTimeAsync(1000);
+      await record.promise;
+
+      expect(booked(pi)).toHaveLength(1);
+      expect(booked(pi)[0].usage).toMatchObject({ input: 120, output: 60, totalTokens: 180, cost: { total: 0.012 } });
+      const stats = session!.getSessionStats();
+      expect(booked(pi)[0].usage.input).toBe(stats.tokens.input);
+      expect(booked(pi)[0].usage.output).toBe(stats.tokens.output);
+      expect(booked(pi)[0].usage.cost.total).toBeCloseTo(stats.cost ?? 0, 10);
+      expect(record.lifetimeUsage.input).toBe(stats.tokens.input);
+    });
+
+    it("books a pending remainder on quit, before the session is replaced", async () => {
+      // A shutdown has no later read to wait for: what the window held is written while the old pi is
+      // still writable, and the disposed event comes after it.
+      vi.useFakeTimers();
+      const { pi, tools, lifecycle } = boot();
+      const order: string[] = [];
+      pi.appendUsage.mockImplementation(() => { order.push("book"); });
+      pi.events.emit.mockImplementation((name: string) => { if (name === "subagents:disposed") order.push("disposed"); });
+      let session: (AgentSession & { stats: FakeStats; entries: SessionEntry[] }) | undefined;
+      let read: (() => void) | undefined;
+      vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
+        session = fakeSession();
+        host(options, session);
+        options.onUsage?.();
+        read = options.onUsage;
+        return new Promise((_resolve, reject) => {
+          options.signal?.addEventListener("abort", () => {
+            // The abort's own read lands after the window's booking started; it must be booked too.
+            accrueOn(session!, "faux", "faux-1", { input: 30, output: 0, cacheWrite: 0, cost: 0.003 });
+            options.onUsage?.();
+            reject(new Error("aborted"));
+          }, { once: true });
+        }) as never;
+      });
+      await spawn(tools);
+      accrueOn(session!, "faux", "faux-1", { input: 100, output: 10, cacheWrite: 0, cost: 0.01 });
+      read?.();
+      expect(booked(pi)).toEqual([]);
+      await lifecycle.get("session_shutdown")?.({ reason: "quit" }, spawnCtx(cwd));
+
+      const total = () => booked(pi).reduce((sum, entry) => sum + entry.usage.input, 0);
+      expect(total()).toBe(130);
+      expect(order.filter((step) => step === "book").length).toBeGreaterThan(0);
+      expect(order.at(-1)).toBe("disposed");
+      // The window's timer was cleared, not left to append after the session is gone.
+      vi.advanceTimersByTime(60_000);
+      expect(total()).toBe(130);
+    });
+
+    it("books a pending remainder before the reload hand-over replaces the session", async () => {
+      // The old activation can still write during session_shutdown; after it, reads are relayed to the
+      // successor as usage events, so the remainder must be booked first.
+      vi.useFakeTimers();
+      const { pi, tools, lifecycle } = boot();
+      const run = pendingRun();
+      await spawn(tools);
+      accrueOn(run.session(), "faux", "faux-1", { input: 40, output: 0, cacheWrite: 0, cost: 0.004 });
+      run.read()?.();
+      expect(booked(pi)).toEqual([]);
+
+      await lifecycle.get("session_shutdown")?.({ reason: "reload" }, spawnCtx(cwd));
+
+      expect(booked(pi).map((entry) => entry.usage.input)).toEqual([40]);
+      const published = (globalThis as Record<symbol, Map<string, unknown[]>>)[HANDOVER_KEY];
+      expect(published.get("parent-session")).toHaveLength(1);
+
+      // A read after the hand-over goes to the draining pool's relay, never to this session's file.
+      accrueOn(run.session(), "faux", "faux-1", { input: 10, output: 0, cacheWrite: 0, cost: 0.001 });
+      run.read()?.();
+      vi.advanceTimersByTime(60_000);
+      expect(booked(pi).map((entry) => entry.usage.input)).toEqual([40]);
+    });
+
+    it("books a settled nested child's relayed remainder at adoption, not after the window", async () => {
+      // A nested child that settles while the old activation drains was already announced there (its DTO
+      // carries `notified`), so the successor's completion callback is suppressed. Its settle read reaches
+      // the successor as a usage event; adopting the item must book that relayed tail.
+      const { pi, lifecycle } = boot();
+      const dto: AgentDto = {
+        id: "late-child",
+        type: "general-purpose",
+        description: "late child",
+        status: "completed",
+        toolUses: 0,
+        startedAt: 1,
+        completedAt: 2,
+        turnCount: 0,
+        lifetimeUsage: { input: 12, output: 0, cacheWrite: 0 },
+        compactionCount: 0,
+        settled: true,
+        notified: true,
+        parentAgentId: "parent",
+        spawnerSessionId: "parent-session",
+        resultDelivered: true,
+      };
+      // A pool that still lists a run keeps the hand-over attached past the adoption loop.
+      const pool: DrainingPool = {
+        runningCount: () => 0,
+        abortAll: () => 0,
+        dispose: () => {},
+        ownAgents: () => [{ id: "late-child" } as AgentRecord],
+      };
+      const handover = new ReloadHandover([], [], [], pool);
+      publishHandovers("parent-session", [handover]);
+      await lifecycle.get("session_start")?.(
+        { type: "session_start", reason: "reload" },
+        { ...spawnCtx(cwd), ui: { onTerminalInput: () => () => {} } },
+      );
+
+      // The draining activation read the child's tail just before handing the settled item over.
+      handover.emit({ kind: "usage", dto, usage: { input: 12, output: 0, cacheWrite: 0 } });
+      handover.emit({ kind: "settled", items: [{ dto }] });
+
+      await vi.waitFor(() => expect(booked(pi).map((entry) => [entry.note, entry.usage.input])).toEqual([["late-child unattributed", 12]]));
+      expect(managerHandle().listAgents().map((record) => record.id)).toContain("late-child");
     });
   });
 });
