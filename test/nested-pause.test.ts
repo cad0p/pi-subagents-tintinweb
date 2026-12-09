@@ -194,13 +194,16 @@ describe("nested pause — a parent's end pauses its children", () => {
 
 describe("nested pause — continuing a paused child", () => {
   it("the nested SendMessage tool continues a paused child, then steers the resumed run", async () => {
-    const { child } = await parentAndChild();
+    const { parent, child } = await parentAndChild();
+    // The nested tool runs inside a live parent, and only a running parent may continue its child (decision 3).
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    vi.mocked(resumeAgent).mockImplementation(() => new Promise(() => {}) as never);
+    expect(await manager.deliver(parent, "continue")).toBe("resumed");
     const resumed = mockSession();
     const sendCustomMessage = vi.fn(() => Promise.resolve());
     Object.assign(resumed, { sendCustomMessage });
     vi.mocked(createChildSession).mockResolvedValueOnce(resumed);
     // The resumed run stays live, so the second call is a steer of a running run.
-    vi.mocked(resumeAgent).mockImplementation(() => new Promise(() => {}) as never);
     const tools = createNestedSubagentTools({
       manager,
       root: manager,
@@ -392,8 +395,16 @@ describe("nested pause — eviction", () => {
     expect(manager.pausedChildrenNotice(parent)).not.toContain("the user");
     manager.getRecord(parent)!.stoppedBy = undefined;
 
-    // Still continuable by its parent, and by nothing else: the UI's own resume (no sender) is refused once the
-    // parent has ended (decision 3), and the parent's delivery is the one that continues it.
+    // Still continuable by its parent, and by nothing else: the UI's own resume (no sender) is refused while the
+    // parent has ended (decision 3), so the parent runs again — the only resume a nested record takes — and its
+    // delivery is the one that continues the child.
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    vi.mocked(resumeAgent).mockImplementation((_session, _prompt, callbacks) =>
+      new Promise((_resolve, reject) => {
+        callbacks?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }) as never,
+    );
+    expect(await manager.deliver(parent, "continue")).toBe("resumed");
     vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
     vi.mocked(resumeAgent).mockResolvedValue({ text: "continued" } as never);
     expect(await manager.deliver(child, "continue", { sender: { agentId: parent } })).toBe("resumed");

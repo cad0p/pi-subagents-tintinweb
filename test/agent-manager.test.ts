@@ -1635,12 +1635,13 @@ describe("AgentManager — deliver()", () => {
 
   it("refuses main the resume of a nested settled child, and lets its owner take it", async () => {
     manager = new AgentManager();
-    resolvedRun();
+    // The parent's run stays in flight: only a running parent may continue its child (decision 3).
+    vi.mocked(runAgent).mockImplementationOnce(() => new Promise(() => {}) as never);
     const parent = manager.spawn(mockPi, mockCtx, "X", "p", { description: "parent" });
+    resolvedRun();
     const childId = manager.spawn(mockPi, mockCtx, "X", "p", { description: "child", parentAgentId: parent });
     const child = manager.getRecord(childId)!;
     await child.promise;
-    await manager.getRecord(parent)!.promise;
     vi.mocked(resumeAgent).mockClear();
 
     expect(await manager.deliver(childId, "more", { sender: "main" })).toBe(false);
@@ -1654,11 +1655,17 @@ describe("AgentManager — deliver()", () => {
 
   it("refuses the UI's resume of a nested child whose parent has finished, naming the parent", async () => {
     manager = new AgentManager();
+    // The parent's run ends while the child's is still in flight, which is what pauses the child.
     resolvedRun();
     const parent = manager.spawn(mockPi, mockCtx, "X", "p", { description: "parent" });
+    vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) =>
+      new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }) as never,
+    );
     const childId = manager.spawn(mockPi, mockCtx, "X", "p", { description: "child", parentAgentId: parent });
-    await manager.getRecord(childId)!.promise;
     await manager.getRecord(parent)!.promise;
+    await manager.getRecord(childId)!.promise?.catch(() => {});
     vi.mocked(resumeAgent).mockClear();
 
     // The parent's settle paused the child. The UI passes no sender, so it is the one resume `canResume` lets
@@ -1714,6 +1721,47 @@ describe("AgentManager — deliver()", () => {
     expect(manager.refusalOf(childId)).toContain(`is nested under "${parent.slice(0, 8)}"`);
     expect(resumeAgent).not.toHaveBeenCalled();
     expect(manager.getRecord(childId)?.status).not.toBe("running");
+  });
+
+  it("refuses the parent's own resume once that parent ended during the reopen, and drops the session it bound", async () => {
+    manager = new AgentManager();
+    vi.mocked(runAgent).mockImplementationOnce((_ctx, _type, _prompt, opts) =>
+      new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }) as never,
+    );
+    const parent = manager.spawn(mockPi, mockCtx, "X", "p", { description: "parent" });
+    resolvedRun();
+    const childId = manager.spawn(mockPi, mockCtx, "X", "p", { description: "child", parentAgentId: parent });
+    await manager.getRecord(childId)!.promise;
+    vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "again" });
+
+    // The parent's own delivery to its settled child: allowed while the parent runs, and its reopen is still in
+    // flight when the parent's run stops (Esc, TaskStop or the cap).
+    let releaseReopen!: () => void;
+    const reopening = new Promise<void>((resolve) => {
+      releaseReopen = resolve;
+    });
+    let reopened!: ReturnType<typeof mockSession>;
+    vi.mocked(createChildSession).mockClear().mockImplementationOnce(async () => {
+      await reopening;
+      reopened = mockSession();
+      return reopened;
+    });
+    const delivery = manager.deliver(childId, "more", { sender: { agentId: parent } });
+    await vi.waitFor(() => expect(createChildSession).toHaveBeenCalledTimes(1));
+    manager.abort(parent);
+    await manager.getRecord(parent)!.promise;
+    releaseReopen();
+
+    expect(await delivery).toBe(false);
+    // The sender is the parent, so the refusal does not send it to itself.
+    expect(manager.refusalOf(childId)).toContain(`is nested under "${parent.slice(0, 8)}", which ended before this resume could start it; nothing was delivered`);
+    expect(resumeAgent).not.toHaveBeenCalled();
+    expect(manager.getRecord(childId)?.status).not.toBe("running");
+    // A resume that never started leaves no session bound to the record.
+    expect(manager.getRecord(childId)?.session).toBeUndefined();
+    expect(reopened.dispose).toHaveBeenCalled();
   });
 
   it("does not gate a running target on who the sender is", async () => {

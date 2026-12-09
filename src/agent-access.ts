@@ -66,6 +66,16 @@ export function endedParentText(record: AgentRecord, parent: AgentRecord | undef
   return `Agent "${label}" (id ${record.id}) is nested under ${owner}; only its parent can continue it, and that parent has finished. Send your instruction to ${owner} instead: its resume continues this child.`;
 }
 
+/**
+ * The refusal for a nested resume its own parent asked for, when that parent ended while the reopen was in flight.
+ * Decision 3 is about the records, not about who asked: a parent that no longer runs cannot continue its child, and
+ * the resume it already started fails. Worded for the parent, so it names no instruction to send to itself.
+ */
+export function parentEndedResumeText(record: AgentRecord, parent: AgentRecord | undefined): string {
+  const owner = parent ? `"${agentRef(parent)}"` : record.parentAgentId;
+  return `Agent "${agentLabel(record)}" (id ${record.id}) is nested under ${owner}, which ended before this resume could start it; nothing was delivered. Only a running parent can continue it.`;
+}
+
 /** The not-found text every surface answers with. */
 export function notFoundText(query: string): string {
   return `No agent "${query}" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.`;

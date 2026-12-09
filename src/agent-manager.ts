@@ -23,7 +23,7 @@ import {
   SessionManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { canResume, endedParentText, resumeOwnerText } from "./agent-access.js";
+import { canResume, endedParentText, parentEndedResumeText, resumeOwnerText } from "./agent-access.js";
 import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
 import { assertAgentName } from "./agent-name.js";
 import {
@@ -2647,17 +2647,18 @@ export class AgentManager {
       this.refusals.set(id, "it finished before the message arrived.");
       return false;
     }
-    // Resuming is the owner's call — main for a top-level record, the parent agent for a nested one. The human at a
-    // UI surface passes no sender and may resume too, except a nested record whose parent has ended: a child never
-    // runs while its parent is finished, and its parent's own resume is the way back in (decision 3). Refused here
-    // first, so the common case costs no reopen; the reopen awaits, so the check runs again before the resume.
+    // Resuming is the owner's call — main for a top-level record, the parent agent for a nested one.
+    if (!canResume(record, options.sender)) {
+      this.refusals.set(id, resumeOwnerText(record, this.listAgents()));
+      return false;
+    }
+    // A child never runs while its parent is finished (decision 3), and that holds whoever asks: the human at a UI
+    // surface, which passes no sender, is sent through the parent, and a parent that has ended is refused its own
+    // resume of the child. Refused here first, so the common case costs no reopen; the reopen awaits, so the records
+    // are read again before the resume starts.
     const ended = this.endedParentRefusal(record, options.sender);
     if (ended !== undefined) {
       this.refusals.set(id, ended);
-      return false;
-    }
-    if (!canResume(record, options.sender)) {
-      this.refusals.set(id, resumeOwnerText(record, this.listAgents()));
       return false;
     }
     // A failed reopen (for example a missing session file) is a failed delivery: the curated reason goes to the
@@ -2679,12 +2680,15 @@ export class AgentManager {
     }
     // Another input may have started or parked the record while the session reopened: take the current state.
     if (current.status === "running" || current.status === "queued" || current.transition) return this.deliver(id, text, options);
-    // A parent can end while the reopen awaited (a recovered record resolves its settings off-thread): the invariant is
-    // judged on the records the resume starts under, not on the ones the entry check saw. Same refusal text.
+    // A parent can end while the reopen awaited — a recovered record resolves its settings off-thread, and the parent
+    // that asked may stop in the same window (Esc, TaskStop, the cap). The invariant is judged on the records the
+    // resume starts under, not on the ones the entry check saw, and the sender changes only how it is worded.
     const endedDuringReopen = this.endedParentRefusal(current, options.sender);
     if (endedDuringReopen !== undefined) {
       this.refusals.set(id, endedDuringReopen);
+      // The session this reopen bound has no run to carry: tear it down like the resume's own failure paths do.
       this.releaseResumedWorktree(current);
+      await this.retireSession(current);
       this.handOverIdle();
       return false;
     }
@@ -2707,13 +2711,15 @@ export class AgentManager {
   }
 
   /**
-   * The refusal for a no-sender resume of a nested record whose parent has ended (decision 3), read from the live
-   * records each time it is asked: a reopen awaits, and a parent can end while it does. `undefined` when the resume
-   * may proceed — a sender is named, the record is top-level, or its parent is still running.
+   * The refusal for resuming a nested record whose parent has ended (decision 3), read from the live records each
+   * time it is asked: a reopen awaits, and a parent can end while it does — the parent that asked included, because
+   * the rule is about the records, not about who sent the resume. Only the wording follows the sender.
    */
   private endedParentRefusal(record: AgentRecord, sender: Sender | undefined): string | undefined {
-    if (sender !== undefined || record.parentAgentId === undefined) return undefined;
-    return endedParentText(record, this.agents.get(record.parentAgentId));
+    if (record.parentAgentId === undefined) return undefined;
+    const parent = this.agents.get(record.parentAgentId);
+    if (parent?.status === "running" || parent?.status === "queued") return undefined;
+    return sender === undefined ? endedParentText(record, parent) : parentEndedResumeText(record, parent);
   }
 
   /** The nested children a parent's end paused: stopped, undelivered, and reachable only through that parent. */
