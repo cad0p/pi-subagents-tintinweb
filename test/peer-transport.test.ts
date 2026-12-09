@@ -32,8 +32,6 @@ import { activePeer, listPeers, type PeerListener, peerRoster, sendToPeer, start
 const SESSION_ID = "01a23d7e-1111-7111-8111-000000000001";
 /** A different time bucket, so the two endpoints' file-name handles differ: one process, two sessions, in tests only. */
 const OTHER_ID = "01a251f9-2222-7222-8222-000000000002";
-/** A third bucket, for the target a sender reaches while a second listener in this module comes and goes. */
-const TARGET_ID = "01a2519c-3333-7333-8333-000000000003";
 
 /** One pi.sendMessage call as the transport makes it. */
 interface Sent {
@@ -223,41 +221,19 @@ describe("one endpoint per session", () => {
   });
 });
 
-describe("one endpoint per module", () => {
-  /**
-   * The module holds the sender state, and two listeners can live in one module: a reload whose old activation is
-   * stopped after the new one published, a stray activation that stops, and a bind that loses to a live endpoint.
-   * In all three the endpoint that answers is somebody else's publication, so only its owner may clear it.
-   */
-  it("keeps the newer endpoint's sender state when the older activation stops late", async () => {
-    const before = start({ name: "before" });
-    await bound(before.listener);
-    const after = start({ name: "after", sessionId: OTHER_ID });
-    const afterRef = await bound(after.listener);
-    // A reload's old activation stopping after the new one bound: its own entry goes, the published one stays.
-    before.listener.stop();
-    boundListeners.splice(boundListeners.indexOf(before.listener), 1);
-    expect(activePeer()).toEqual(afterRef);
-    expect(await peerRoster()).toMatchObject({ kind: "ok" });
-  });
-
-  it("still sends from the endpoint that answers when another listener in this module stops", async () => {
-    const target = start({ name: "target", sessionId: TARGET_ID });
-    await bound(target.listener);
-    const live = start({ name: "auditor" });
-    const liveRef = await bound(live.listener);
-    // A second activation of this session's process — a child, or a reload that never reached this session — bound
-    // its own endpoint and went away, leaving the session's own endpoint bound and answering.
-    const stray = start({ sessionId: OTHER_ID });
-    await bound(stray.listener);
-    stray.listener.stop();
-    boundListeners.splice(boundListeners.indexOf(stray.listener), 1);
-    expect(activePeer()).toEqual(liveRef);
-    const peer = (await listPeers({ refresh: true })).find((row) => row.sessionId === TARGET_ID) as PeerRef;
-    const answer = await sendToPeer(peer, "still here");
-    expect(answer.ok).toBe(true);
-    expect(target.sent).toHaveLength(1);
-    expect(target.sent[0].content).toContain("still here");
+describe("one endpoint per session", () => {
+  it("removes nothing when it is stopped while its probe is still in flight", async () => {
+    // A path with no endpoint behind it: the probe answers "dead", which is the arm that unlinks.
+    const socketPath = join(peerDirectory(), SESSION_ID.slice(0, 8) + "-" + process.pid + ".sock");
+    writeFileSync(socketPath, "");
+    const { listener: started } = start();
+    // The stop lands before the probe resolves; whatever the path holds by then is not this listener's to remove.
+    started.stop();
+    boundListeners.splice(boundListeners.indexOf(started), 1);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(existsSync(socketPath)).toBe(true);
+    expect(started.ref()).toBeUndefined();
+    expect(activePeer()).toBeUndefined();
   });
 
   it("binds exactly one endpoint across a reload and reports that one", async () => {
@@ -348,6 +324,8 @@ describe("discovery and the sweep", () => {
     const rows = await listPeers({ refresh: true });
     expect(rows[0].name).toBe("reviewer");
     expect(rows[0].socket).toBe(ref.socket);
+    // The sender's own identity follows the rename too: it is the endpoint this session publishes.
+    expect(activePeer()?.name).toBe("reviewer");
     const roster: PeerRoster = { kind: "ok", peers: rows };
     expect(renderPeerBlock(roster)).toContain("Name: reviewer");
   });

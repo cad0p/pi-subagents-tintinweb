@@ -130,47 +130,38 @@ export function ensurePeerDirectory(): { dir: string } | { error: string } {
   }
 }
 
-/** Why this session has no endpoint a sender can use, as the roster and the send refusal report it. */
-type UnboundState =
+/** What this session's endpoint is doing, as the roster and the send refusal report it. */
+type SessionState =
   | { kind: "idle" }
   | { kind: "off" }
   | { kind: "unsupported" }
+  | { kind: "listening" }
   | { kind: "error"; reason: string };
 
-/**
- * The endpoints this module published, newest last, keyed by the listener that published them.
- *
- * The module, not the listener, holds what a sender uses, because the tools of one activation send through it while
- * a reload's old activation is still shutting down. A listener may only ever add or remove its own entry: a stop or
- * a failed bind that is not the current publication must not erase the endpoint that is still answering, which is
- * what left a session refusing locally ("no endpoint is bound") while its own socket kept accepting frames.
- */
-const endpoints = new Map<object, PeerRef>();
+let sessionState: SessionState = { kind: "idle" };
 
-/** Why nothing is published, while `endpoints` is empty; a listener that never published cannot write it. */
-let unbound: UnboundState = { kind: "idle" };
+/** This session's own endpoint, set when the socket answers and cleared when it stops. */
+let active: PeerRef | undefined;
 
 /** The last discovery snapshot, for the frame's from value: no I/O on the receive path. */
 let cachedPeers: readonly PeerRef[] = [];
 
-/** The endpoint this session published, or undefined when it has none: the newest entry is the one that answers. */
+/** The endpoint this session bound, or undefined when it has none. */
 export function activePeer(): PeerRef | undefined {
-  let newest: PeerRef | undefined;
-  for (const ref of endpoints.values()) newest = ref;
-  return newest;
+  return active;
 }
 
 /** Record that peerMessaging is off: no listener, one roster line, a local refusal for a session address. */
 export function notePeerMessagingOff(): void {
-  endpoints.clear();
-  unbound = { kind: "off" };
+  sessionState = { kind: "off" };
+  active = undefined;
 }
 
 /** Why this session bound no endpoint, in one clause the send refusal carries. */
 function notListeningReason(): string {
-  if (unbound.kind === "off") return "peerMessaging is off";
-  if (unbound.kind === "unsupported") return "this platform is unsupported";
-  if (unbound.kind === "error") return unbound.reason;
+  if (sessionState.kind === "off") return "peerMessaging is off";
+  if (sessionState.kind === "unsupported") return "this platform is unsupported";
+  if (sessionState.kind === "error") return sessionState.reason;
   return "no endpoint is bound";
 }
 
@@ -456,9 +447,11 @@ export async function listPeers(options: { refresh?: boolean; selfSessionId?: st
 
 /** What the roster shows: the addressable peers, or why there are none. */
 export async function peerRoster(selfSessionId?: string): Promise<PeerRoster> {
-  // A published endpoint answers, whatever a listener that lost its bind recorded: the roster names what a peer can
-  // reach. Only with nothing published does the recorded reason describe this session.
-  if (endpoints.size === 0) return unbound;
+  if (sessionState.kind === "off") return { kind: "off" };
+  // The window between session_start and the listen callback, and a stopped session: the setting is on, nothing is bound.
+  if (sessionState.kind === "idle") return { kind: "idle" };
+  if (sessionState.kind === "unsupported") return { kind: "unsupported" };
+  if (sessionState.kind === "error") return { kind: "error", reason: sessionState.reason };
   return { kind: "ok", peers: addressablePeers(await listPeers({ selfSessionId })) };
 }
 
@@ -491,8 +484,8 @@ function endpointStem(dir: string, sessionId: string): string {
 }
 
 /** A listener that bound nothing, with the reason recorded for the roster and the refusal. */
-function disabledListener(reason: UnboundState): PeerListener {
-  unbound = reason;
+function disabledListener(state: SessionState): PeerListener {
+  sessionState = state;
   return { ref: () => undefined, rename: () => {}, stop: () => {} };
 }
 
@@ -537,8 +530,7 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
   let boundSocket = false;
   let wroteMetadata = false;
   let wroteTemp = false;
-  // This listener's own key in `endpoints`: publication and retraction are scoped to it, never to the module's slot.
-  const owner: object = {};
+  let published = false;
 
   const writeMetadata = (): void => {
     const metadata: PeerMetadata = {
@@ -574,17 +566,16 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     }
   };
 
-  /** Take back this listener's own publication, and nothing else: another listener's endpoint may be the one answering. */
-  const retract = (): void => {
-    endpoints.delete(owner);
-    current = undefined;
-    if (endpoints.size === 0) unbound = { kind: "idle" };
-  };
-
   const fail = (reason: string): void => {
-    retract();
-    // A reason the roster shows only while nothing answers: a bind that lost to a live endpoint is not this session's.
-    if (endpoints.size === 0) unbound = { kind: "error", reason };
+    // Only a listener that owns what this module publishes may replace it with a failure: a bind that lost to a live
+    // endpoint is that endpoint's session, which answers, and the roster has to keep naming it (#343 review FIN5-adjacent).
+    const mineToFail = published || active === undefined;
+    if (published) {
+      current = undefined;
+      active = undefined;
+      published = false;
+    }
+    if (mineToFail) sessionState = { kind: "error", reason };
     unlinkOwnFiles();
     if (!listening) server.close(() => {});
   };
@@ -681,6 +672,9 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     // session, whose files are not this listener's to remove; a probe that could not tell leaves both alone rather
     // than destroying an endpoint that may be answering.
     const ownProbe = await probeSocket(socketPath);
+    // Nothing is removed for an activation that stopped while this probe was in flight: the path may already hold the
+    // socket a successor bound, and an unlink here would leave that session unreachable on disk while it reports ok.
+    if (stopped) return;
     if (ownProbe === "alive") {
       fail("another endpoint answers on " + socketPath);
       return;
@@ -690,7 +684,6 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
       return;
     }
     if (ownProbe === "dead") rmSync(socketPath, { force: true });
-    if (stopped) return;
     server.listen(socketPath, () => {
       // The path exists and is ours from here on, whatever happens next.
       boundSocket = true;
@@ -717,7 +710,9 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
         startedAt,
         socket: socketPath,
       };
-      endpoints.set(owner, current);
+      active = current;
+      published = true;
+      sessionState = { kind: "listening" };
     });
   })();
 
@@ -727,8 +722,7 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
       name = next;
       if (current !== undefined) {
         current = { ...current, name: next };
-        // The key keeps its place in the map, so a rename cannot make this endpoint look newer than it is.
-        endpoints.set(owner, current);
+        active = current;
       }
       if (listening) writeMetadata();
     },
@@ -739,7 +733,12 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
       connections.clear();
       server.close(() => {});
       unlinkOwnFiles();
-      retract();
+      if (published) {
+        current = undefined;
+        active = undefined;
+        published = false;
+      }
+      sessionState = { kind: "idle" };
     },
   };
 }
@@ -826,7 +825,7 @@ export async function sendToPeer(
   sender: { agent?: string } = {},
 ): Promise<{ text: string; ok: boolean }> {
   if (process.platform === "win32") return { text: PEER_UNSUPPORTED_TEXT, ok: false };
-  const me = activePeer();
+  const me = active;
   if (me === undefined) return { text: notListeningText(peerDisplayName(peer), notListeningReason()), ok: false };
   if (peer.socket === undefined) return { text: peerConnectFailedText(peer), ok: false };
   const request: PeerRequest = {
