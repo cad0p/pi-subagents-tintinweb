@@ -206,7 +206,7 @@ describe("nested ledger — placement", () => {
     expect(replayed.map((record) => record.id)).not.toContain(parent);
   });
 
-  it("keeps a settled parent and its file while a descendant is still settling, so the pause write lands and stays owed", async () => {
+  it("keeps a settled parent and its file while a descendant is still settling, so the pause write lands", async () => {
     const main = rootSession();
     const parentSession = sessionWithFile();
     const childSession = sessionWithFile();
@@ -239,12 +239,13 @@ describe("nested ledger — placement", () => {
     const writes = fileEntries(parentSession.file).filter((entry) => isOfType(entry, "subagent-spawned") && (entry.data as { id?: string }).id === child);
     expect(writes.map((entry) => (entry.data as { endedBy?: string }).endedBy)).toEqual([undefined, "pause"]);
 
-    // The pause is owed until its run ends, so a sweep leaves the parent, the child and both files where they are.
+    // The child's run has ended, so the sweep now takes the subtree and both files: only a quit keeps a pause, so
+    // the next process can rebuild it (#333).
     manager.clearCompleted();
-    expect(manager.getRecord(parent)).toBeDefined();
-    expect(manager.getRecord(child)).toBeDefined();
-    expect(existsSync(parentSession.file)).toBe(true);
-    expect(existsSync(childSession.file)).toBe(true);
+    expect(manager.getRecord(parent)).toBeUndefined();
+    expect(manager.getRecord(child)).toBeUndefined();
+    expect(existsSync(parentSession.file)).toBe(false);
+    expect(existsSync(childSession.file)).toBe(false);
   });
 
   it("a clean quit keeps a settled parent's file and the paused child's, so a restart can rebuild the pause", async () => {

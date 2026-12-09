@@ -1331,6 +1331,56 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(frame).toContain("(turn limit)");
   });
 
+  /**
+   * The same pause one level deeper: main spawned A, A spawned B, B's end paused C, and both A and B settled before
+   * the quit. A's file names B's settle, never the pause — C's only ledger entry is in B's file — so the walk has to
+   * descend through the settled chain to find it, and every link of that chain has to come back for the pause to be
+   * reachable at all.
+   */
+  it("recovers a pause under a settled chain, bringing each settled ancestor down to it (#333)", async () => {
+    const cStartedAt = Date.parse("2026-12-09T07:10:04.000Z");
+    const bFinished = Date.parse("2026-12-09T07:10:04.500Z");
+    const aFinished = Date.parse("2026-12-09T07:10:05.000Z");
+    const pausedAt = Date.parse("2026-12-09T07:10:04.600Z");
+    const file = join(tmpDir, "parent.jsonl");
+    const aFile = join(tmpDir, "depth-a.jsonl");
+    const bFile = join(tmpDir, "depth-b.jsonl");
+    const cFile = join(tmpDir, "depth-c.jsonl");
+    writeSession(file, [
+      spawned("depth-a", DEAD_PID, { sessionFile: aFile }),
+      custom("subagents:record", { id: "depth-a", type: "general-purpose", description: "task depth-a", status: "completed", completedAt: aFinished }),
+    ]);
+    // A's file settles B and says nothing about C: the pause lives in B's own file, one level further down.
+    writeSession(aFile, [
+      spawned("depth-b", DEAD_PID, { parentId: "depth-a", sessionFile: bFile }),
+      custom("subagents:record", { id: "depth-b", type: "general-purpose", description: "task depth-b", status: "completed", completedAt: bFinished }),
+    ]);
+    writeSession(bFile, [
+      spawned("depth-c", DEAD_PID, { parentId: "depth-b", sessionFile: cFile, spawnedAt: cStartedAt }),
+      spawned("depth-c", DEAD_PID, { parentId: "depth-b", sessionFile: cFile, spawnedAt: cStartedAt, endedBy: "pause", pausedAt }),
+    ]);
+    writeSession(cFile);
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    // The parent that paused it is B, and B finished: nothing wakes it, and B is only reachable through A.
+    expect(options).toEqual({ triggerTurn: false });
+    expect(message.content).toContain("1 nested child was paused when depth-b (task depth-b) ended, which finished at 2026-12-09T07:10:04.500Z: depth-c (task depth-c).");
+    expect(message.content).toContain("Resume depth-b only if its work is still needed.");
+
+    // The whole chain came back, each link under the parent its spawn entry names: the pause is reachable only
+    // through it (decision 3).
+    expect(recordOf("depth-a")).toMatchObject({ status: "completed", completedAt: aFinished, settled: true, resultDelivered: true });
+    expect(recordOf("depth-b")).toMatchObject({ status: "completed", completedAt: bFinished, settled: true, parentAgentId: "depth-a" });
+    expect(recordOf("depth-c")).toMatchObject({ id: "depth-c", status: "interrupted", endedBy: "pause", parentAgentId: "depth-b", startedAt: cStartedAt, completedAt: pausedAt });
+    expect(recordOf("depth-c")!.completedAt! - recordOf("depth-c")!.startedAt).toBe(600);
+    // The pause stays open where it lives: the run has not ended, so no settle is written for it anywhere.
+    expect(interruptedSettles(file)).toEqual([]);
+    expect(entriesOf(bFile).filter((entry) => entry.customType === "subagents:record")).toEqual([]);
+  });
+
   it("releases a recovered pause the normal way: the parent continues the child, whose settle closes the entry", async () => {
     const { file, parentFile, childFile } = stepTwoLedger();
     const made = boot(file);
@@ -1342,16 +1392,9 @@ describe("crash recovery — a paused nested child (#298)", () => {
       clearCompleted(): void;
       deliver(id: string, text: string, options?: unknown): Promise<unknown>;
       getRecord(id: string): AgentRecord | undefined;
-      setEvictAfterMinutes(minutes: number): void;
     }
     const impl = (globalThis as Record<symbol, { root(): { manager: Recovered } }>)[Symbol.for("pi-subagents:impl")];
     const manager = impl.root().manager;
-    // The pause is owed, so a sweep cannot take the subtree however old its timestamps are: that is what keeps the row
-    // after the restart.
-    manager.setEvictAfterMinutes(1);
-    manager.clearCompleted();
-    expect(recordOf("child3")).toBeDefined();
-    expect(recordOf("parent3")).toBeDefined();
     // The parent record is back for a reason: it is the only agent that may continue the child, and its resume note
     // names it, as it does for a parent that never quit.
     const hang = (_session: unknown, _prompt: string, callbacks?: { signal?: AbortSignal }) =>

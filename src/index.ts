@@ -1830,27 +1830,32 @@ export default function (pi: ExtensionAPI) {
   }
 
   /**
-   * Brings back a settled top-level run whose session file still owes a pause, with the paused children it owes
-   * (#333). A nested run's ledger is its parent's file, that file is kept while the pause is in it, and
-   * `replayLedger` drops the parent because its settle closed it: the file is reached from the spawn entry alone, so
-   * the record that owns it comes back with it — settled, since nothing about it runs, and it is the only agent that
-   * can continue the children its end paused.
+   * Brings back a settled run whose session file still owes a pause, with the paused children it owes (#333). A
+   * nested run's ledger is its parent's file, that file is kept while the pause is in it, and `replayLedger` drops
+   * the run because its settle closed it: the file is reached from the spawn entry alone, so the record that owns it
+   * comes back with it — settled, since nothing about it runs, and it is the only agent that can continue the
+   * children its end paused. A settled child's own file is walked the same way, so a pause any depth below comes back
+   * through the settled chain that owns it, each link with the parent its spawn entry names.
    */
-  function adoptSettledPauses(closed: Map<string, ClosedRun>, options: ReplayOptions, stopsDecision: CrashRecoveryDecision): AgentRecord[] {
+  function adoptSettledPauses(closed: Map<string, ClosedRun>, options: ReplayOptions, stopsDecision: CrashRecoveryDecision, parentId?: string): AgentRecord[] {
     const paused: AgentRecord[] = [];
     for (const run of closed.values()) {
-      if (run.spawned.parentId !== undefined || manager.getRecord(run.spawned.id) !== undefined) continue;
+      // At the top level this skips a nested entry an older release left in main's file: it is not main's to rebuild.
+      if (run.spawned.parentId !== parentId || manager.getRecord(run.spawned.id) !== undefined) continue;
       const childSessions = openChildSession(run.spawned.sessionFile);
       if (!childSessions) continue;
       // A fork's copied ledger belongs to its source, exactly as it does one level up: only the source recovers those
       // runs, or two parents continue one child transcript (#267 D9).
       const childEntries = ownEntries(childSessions.getHeader(), childSessions.getEntries());
+      // Depth first: the runs this file settled own files of their own, and a pause they left is only reachable
+      // through them. Nothing is adopted unless one turns up, so a settled run that paused nothing stays gone.
+      const deeper = adoptSettledPauses(settledRuns(childEntries), options, stopsDecision, run.spawned.id);
       // Only a pause comes back: a crash under a finished parent is a run nobody may continue (decision 3), and
       // rebuilding one is the row #333 removes. The cause is the end this file cannot carry — the parent's own settle
       // went into the file that spawned it.
       const found = replayLedger(childEntries, { ...options, parentEnd: { parentId: run.spawned.id, endedAt: run.completedAt, description: run.spawned.description } })
         .filter((record) => record.endedBy === "pause");
-      if (found.length === 0) continue;
+      if (found.length === 0 && deeper.length === 0) continue;
       const parent = manager.adoptInterrupted([settledRecord(run)], pi)[0];
       // A run the quit stopped before its spawn entry is in this file too. No replay rebuilds it, and this parent is
       // the one session whose context still holds its prompt, so its resume names it (#333).
@@ -1862,6 +1867,9 @@ export default function (pi: ExtensionAPI) {
         paused.push(record);
         listCrashedChildren(record, options, stopsDecision);
       }
+      // Every settled link of the chain is back by now: it owns the file the pause lives in, and the pause can only be
+      // continued down the chain.
+      paused.push(...deeper);
     }
     return paused;
   }

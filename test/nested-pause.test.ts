@@ -311,7 +311,7 @@ describe("nested pause — continuing a paused child", () => {
   });
 
 describe("nested pause — eviction", () => {
-  it("eviction takes the paused child only with its parent, and never while the pause is owed", async () => {
+  it("the eviction takes a paused subtree and unlinks its files; a quit keeps the next one", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     try {
       manager = new AgentManager();
@@ -328,7 +328,8 @@ describe("nested pause — eviction", () => {
       await manager.getRecord(parent)!.promise;
       await manager.getRecord(child)!.promise?.catch(() => {});
       const childFile = manager.getRecord(child)!.sessionFile!;
-      expect(childFile).toBeDefined();
+      expect(manager.getRecord(child)!.endedBy).toBe("pause");
+      expect(existsSync(parentSession.file)).toBe(true);
       expect(existsSync(childFile)).toBe(true);
 
       // Undelivered: the parent is still listed as background work, so nothing is evicted.
@@ -336,13 +337,30 @@ describe("nested pause — eviction", () => {
       expect(manager.getRecord(parent)).toBeDefined();
       expect(manager.getRecord(child)).toBeDefined();
 
-      // Delivered and past the cutoff: the paused child still owes its ledger, which lives in the parent's file, so
-      // the sweep leaves the whole subtree alone until the pause ends.
+      // Delivered and past the cutoff: the sweep takes the pause, its parent and both files. Nothing is kept forever —
+      // a pause nobody continued is evicted like any record, and the erasure takes the whole subtree.
       manager.getRecord(parent)!.resultDelivered = true;
       vi.advanceTimersByTime(60_000);
-      expect(manager.getRecord(parent)).toBeDefined();
-      expect(manager.getRecord(child)).toBeDefined();
-      expect(existsSync(childFile)).toBe(true);
+      expect(manager.getRecord(parent)).toBeUndefined();
+      expect(manager.getRecord(child)).toBeUndefined();
+      expect(existsSync(parentSession.file)).toBe(false);
+      expect(existsSync(childFile)).toBe(false);
+
+      // A quit is the exception: it keeps a paused subtree's files, so the next process can rebuild the pause.
+      vi.useRealTimers();
+      const keptParent = sessionWithFile();
+      const keptChild = sessionWithFile();
+      resolvedRun(keptParent.session);
+      const kept = manager.spawn(mockPi, ctx, "general-purpose", "kp", { description: "kp" });
+      hangingRun(keptChild.session);
+      const keptPaused = manager.spawn(mockPi, ctx, "general-purpose", "kc", { description: "kc", parentAgentId: kept, depth: 2 });
+      await manager.getRecord(kept)!.promise;
+      await manager.getRecord(keptPaused)!.promise?.catch(() => {});
+      expect(manager.getRecord(keptPaused)!.endedBy).toBe("pause");
+
+      await manager.dispose(false);
+      expect(existsSync(keptParent.file)).toBe(true);
+      expect(existsSync(keptChild.file)).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -411,27 +429,20 @@ describe("nested pause — eviction", () => {
     expect(await manager.deliver(child, "continue", { sender: { agentId: parent } })).toBe("resumed");
   });
 
-  it("clearCompleted(true) leaves a paused child's subtree alone, consumed parent or not", async () => {
+  it("clearCompleted takes a paused child's subtree and both files: an evicted pause is simply gone", async () => {
     const parentSession = sessionWithFile();
     const childSession = sessionWithFile();
     const { parent, child } = await parentAndChild(parentSession.session, childSession.session);
 
-    // The parent's result was read, the paused child's was not. The parent is what a sweep would select, and its
-    // subtree holds a ledger entry that is still owed: neither goes, and neither file does.
+    // The parent's result was read and the paused child's was not. The parent is what the session switch selects, and
+    // the erasure takes its subtree whole: once its parent goes, the pause has nothing left to be continued by.
     manager.getRecord(parent)!.resultConsumed = true;
     expect(manager.getRecord(child)!.resultConsumed).toBeFalsy();
     manager.clearCompleted(true);
-    expect(manager.getRecord(parent)).toBeDefined();
-    expect(manager.getRecord(child)).toBeDefined();
-    expect(existsSync(parentSession.file)).toBe(true);
-    expect(existsSync(childSession.file)).toBe(true);
-
-    // Consuming the child's partial result changes nothing: a pause ends when its run is continued, not at a sweep.
-    manager.getRecord(child)!.resultConsumed = true;
-    manager.clearCompleted(true);
-    expect(manager.getRecord(parent)).toBeDefined();
-    expect(manager.getRecord(child)).toBeDefined();
-    expect(existsSync(childSession.file)).toBe(true);
+    expect(manager.getRecord(parent)).toBeUndefined();
+    expect(manager.getRecord(child)).toBeUndefined();
+    expect(existsSync(parentSession.file)).toBe(false);
+    expect(existsSync(childSession.file)).toBe(false);
   });
 });
 
