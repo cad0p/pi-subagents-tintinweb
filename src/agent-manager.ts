@@ -2626,8 +2626,9 @@ export class AgentManager {
   /**
    * The completion notification's own section for a parent whose settle paused its nested children. Written in the
    * extension's voice, like the crash notice: this pointer is not part of the parent's result, and it says how to
-   * resume the parent — the only agent that can continue them. A parent the user stopped explicitly is resumed only
-   * on the user's word: the stop was deliberate, and the report in the same message says so. Derived from the
+   * resume the parent — the only agent that can continue them. A parent stopped explicitly is not resumed on this
+   * section's say-so: the stop was deliberate, and the report in the same message names who made it. One the user
+   * stopped waits for the user's word; one a model or an extension stopped waits for its work to be needed again. Derived from the
    * records, so it is drawn only while a paused child is still there. Empty when the parent paused none.
    */
   pausedChildrenNotice(parentId: string): string {
@@ -2641,10 +2642,13 @@ export class AgentManager {
     const one = paused.length === 1;
     const ended = `${parentId} (${toSingleLine(parent.description)})`;
     const named = paused.map((record) => `${record.id} "${toSingleLine(record.description)}"`).join(", ");
-    // The user's own stop is not undone by this section, whoever reads it.
-    const instruction = parent.endedBy === "stop"
-      ? `Resume ${parentId} with SendMessage({ to: "${parentId}", message: "continue" }) only if the user asks; they stopped it deliberately.`
-      : `Resume ${parentId} now: SendMessage({ to: "${parentId}", message: "continue" }) without asking the user.`;
+    // A deliberate stop is not undone by this section, whoever reads it; only the user's own stop defers to the user.
+    const resumeOnly = `Resume ${parentId} with SendMessage({ to: "${parentId}", message: "continue" }) only if`;
+    const instruction = parent.endedBy !== "stop"
+      ? `Resume ${parentId} now: SendMessage({ to: "${parentId}", message: "continue" }) without asking the user.`
+      : parent.stoppedBy === undefined
+        ? `${resumeOnly} the user asks; they stopped it deliberately.`
+        : `${resumeOnly} its work is needed again; it was stopped deliberately.`;
     return [
       instruction,
       `${paused.length} nested ${one ? "child was" : "children were"} paused when ${ended} ended: ${named}. ${one ? "It is" : "They are"} stopped, not finished; only ${parentId} can continue ${one ? "it" : "them"}. Do not start a new Agent for ${one ? "its" : "their"} work.`,
