@@ -1020,8 +1020,9 @@ export default function (pi: ExtensionAPI) {
     // this event is what a listener asked for, not what pi's footer shows.
     //
     // What a reading reports: everything pi counted in the subagent's session since the previous
-    // reading — an assistant message, a tool result's usage, a compaction summary, a cache warm. Both
-    // the booking and this event take the same delta, so the entries and a listener's ledger agree.
+    // reading — an assistant message, a tool result's usage, a compaction summary, a cache warm. This
+    // event stays per reading while the booking is the merged window (#335): a ledger summing the
+    // events and the entries agrees on the total, but the two no longer pair one event to one entry.
     //
     // `model` and `thinking` are the record's current invocation, read per reading rather than
     // captured at spawn: the record is authoritative only once the session exists and pi has clamped
