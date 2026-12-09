@@ -100,6 +100,7 @@ All notable changes to this project will be documented in this file.
 - *(peers)* Stop the endpoint first and never unlink a successor's socket (closes #347)
 - *(ledger)* A nested run's ledger lives in its parent's session file (closes #333)
 - *(pause)* A stop ends a pause, and a pause nobody can act on is not announced (closes #341)
+- *(route)* A subagent session's activation gives the process root route back (closes #345, closes #342)
 
 ### 🚜 Refactor
 
