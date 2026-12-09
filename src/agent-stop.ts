@@ -61,20 +61,20 @@ function inStopSubtree(record: AgentRecord, callerAgentId: string | undefined, r
 }
 
 /**
- * The miss list: the caller's running and queued subtree, its own record excluded
- * and no settled record in it, as the `agentRef` values a caller can retype into
- * `task_id`.
+ * The miss list: the caller's subtree that a stop can take — running, queued, or
+ * paused by its parent — its own record excluded and every other settled record out
+ * of it, as the `agentRef` values a caller can retype into `task_id`.
  */
 function stoppableRefs(records: readonly AgentRecord[], callerAgentId: string | undefined): string {
   const active = records.filter(
     (record) =>
       record.id !== callerAgentId &&
-      (record.status === "running" || record.status === "queued") &&
+      (record.status === "running" || record.status === "queued" || record.endedBy === "pause") &&
       inStopSubtree(record, callerAgentId, records),
   );
   return active.length > 0
     ? ` Agents you can stop: ${active.map(agentRef).join(", ")}.`
-    : " Nothing in your subtree is running or queued.";
+    : " Nothing in your subtree is running, queued or paused.";
 }
 
 /**
@@ -149,7 +149,7 @@ export function resolveStopTarget(
  */
 function stoppedText(record: AgentRecord, records: readonly AgentRecord[], paused: boolean): string {
   if (paused) {
-    return `Stopped "${agentLabel(record)}" (id ${record.id}): its pause is cleared, so ${ownerRef(record, records)} is no longer told to continue it; its result stays in the record.`;
+    return `Stopped "${agentLabel(record)}" (id ${record.id}): its pause is cleared, so ${ownerRef(record, records)} is no longer told to continue it; its result stays in the record until it is evicted.`;
   }
   return `Stopped "${agentLabel(record)}" (id ${record.id}): the stop was accepted; it unwinds now and its owner, ${ownerRef(record, records)}, is notified.`;
 }

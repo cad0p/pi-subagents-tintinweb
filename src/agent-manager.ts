@@ -522,6 +522,12 @@ export class AgentManager {
   private modelFallbacks = new Map<string, string>();
   /** Where each record's ledger entries go: the session file of the run that spawned it (see writeLedger). */
   private ledgerWriters = new Map<string, LedgerWriter>();
+  /**
+   * The writer a record's pause entry went to. The settle that ends the pause has to land in the same file: a
+   * parent's resume re-points `ledgerWriters` at the reopened parent's session, and a settle written there would
+   * leave the open pause entry behind where it was written, so a replay would rebuild the pause (#341).
+   */
+  private pauseLedgers = new Map<string, LedgerWriter>();
   /** Supplied by the extension: re-derives the child settings of a recovered record, which has none until its run starts. */
   resolveSettings?: (record: AgentRecord) => Promise<ChildSessionSettings>;
   /**
@@ -1860,9 +1866,9 @@ export class AgentManager {
   }
 
   /** Appends a ledger entry through the record's writer. A failed write is logged; recovery's same-process rule covers it. */
-  private writeLedger(id: string, customType: string, data: object): void {
+  private writeLedger(id: string, customType: string, data: object, writer?: LedgerWriter): void {
     try {
-      this.ledgerWriters.get(id)?.appendEntry(customType, data);
+      (writer ?? this.ledgerWriters.get(id))?.appendEntry(customType, data);
     } catch (err) {
       console.warn(`[pi-subagents] ledger write ${customType} for ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1930,11 +1936,17 @@ export class AgentManager {
    */
   private ledgerPause(record: AgentRecord): void {
     if (!record.sessionFile) return;
+    // The file this open entry lands in is the one the settle ending the pause must land in (see `pauseLedgers`).
+    const writer = this.ledgerWriters.get(record.id);
+    if (writer) this.pauseLedgers.set(record.id, writer);
     this.writeLedger(record.id, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
   }
 
-  /** The settle entry: the record's final status, written into the spawner's session. A shutdown stop is marked. */
-  ledgerSettle(record: AgentRecord, shutdown = false): void {
+  /**
+   * The settle entry: the record's final status, written into the spawner's session. A shutdown stop is marked.
+   * `writer` overrides the record's current one where the entry must join an earlier write in its file (#341).
+   */
+  ledgerSettle(record: AgentRecord, shutdown = false, writer?: LedgerWriter): void {
     this.writeLedger(record.id, "subagents:record", {
       id: record.id, type: record.type, description: record.description,
       status: record.status, result: record.result, error: record.error,
@@ -1943,7 +1955,7 @@ export class AgentManager {
       // What a resume needs and the record cannot keep across a crash: the branch
       // the settle kept (absent when nothing changed) and the checkout's HEAD.
       worktree: record.worktree ? { branch: record.worktreeResult?.branch, baseSha: record.worktree.baseSha } : undefined,
-    });
+    }, writer);
   }
 
   /**
@@ -2243,6 +2255,7 @@ export class AgentManager {
     // A continued run is an ordinary run again: its next end is judged on its own.
     record.endedBy = undefined;
     record.stoppedBy = undefined;
+    this.pauseLedgers.delete(id);
     // A started listener can stop the record synchronously; settle it through
     // the stopped tail instead of starting — and counting — a run that was
     // already stopped.
@@ -2996,7 +3009,11 @@ export class AgentManager {
     record.stoppedBy = by;
     record.pausedBy = undefined;
     record.resultDelivered = true;
-    this.ledgerSettle(record);
+    // Through the writer that holds the pause entry, not the record's current one: a parent's resume re-points
+    // `ledgerWriters` at its reopened session, and the settle has to close the entry where it was written.
+    const writer = this.pauseLedgers.get(record.id);
+    this.pauseLedgers.delete(record.id);
+    this.ledgerSettle(record, false, writer);
   }
 
   /**
@@ -3033,6 +3050,7 @@ export class AgentManager {
     this.refusals.delete(id);
     this.modelFallbacks.delete(id);
     this.ledgerWriters.delete(id);
+    this.pauseLedgers.delete(id);
     this.stopLedgered.delete(id);
     this.sessionFiles.delete(id);
     this.clearCap(id);

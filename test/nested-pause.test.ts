@@ -509,4 +509,45 @@ describe("nested pause — ending a pause (#341)", () => {
     });
     expect(recovered).toEqual([]);
   });
+
+  it("a stop after the parent's resume closes the pause in the file that holds it", async () => {
+    manager = new AgentManager(() => {});
+    const rootAppend = vi.fn();
+    const rootPi = { appendEntry: rootAppend } as unknown as Parameters<AgentManager["spawn"]>[0];
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    resolvedRun(parentSession.session);
+    const parent = manager.spawn(rootPi, ctx, "general-purpose", "p", { description: "p" });
+    hangingRun(childSession.session);
+    const child = manager.spawn(rootPi, ctx, "general-purpose", "c", { description: "child", parentAgentId: parent, depth: 2 });
+    await manager.getRecord(parent)!.promise;
+    await manager.getRecord(child)!.promise?.catch(() => {});
+    // The pause rewrite leaves C's run open in the root file, where this release's spawn-time writer is.
+    expect(rootAppend).toHaveBeenCalledWith("subagent-spawned", expect.objectContaining({ id: child, endedBy: "pause" }));
+
+    // The parent's resume re-points the child's writer at the reopened parent's session: the pause entry stays in
+    // the root file, so the settle that ends it has to follow the entry, not the writer.
+    const parentFile: Array<[string, unknown]> = [];
+    const parentSessions = SessionManager.create(root, join(root, "parent-sessions"));
+    parentSessions.appendCustomEntry = ((customType: string, data: unknown) => {
+      parentFile.push([customType, data]);
+      return "entry-" + customType;
+    }) as never;
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession(parentSessions) as never);
+    expect(await manager.restoreSession(parent)).toBeDefined();
+
+    await taskStop().execute("tc-stop", { task_id: child });
+
+    expect(rootAppend).toHaveBeenCalledWith("subagents:record", expect.objectContaining({ id: child, status: "stopped" }));
+    expect(parentFile.some(([type, data]) => type === "subagents:record" && (data as { id: string }).id === child)).toBe(false);
+    const entries = rootAppend.mock.calls.map(([customType, data]) => ({ type: "custom", customType, data }) as unknown as SessionEntry);
+    const recovered = replayLedger(entries, {
+      host: { bootId: undefined, startTime: () => undefined, pidAlive: () => false },
+      isLiveHere: () => false,
+      lastActivity: () => undefined,
+      now: Date.now(),
+    });
+    expect(recovered).toEqual([]);
+  });
+
 });
