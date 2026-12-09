@@ -29,11 +29,12 @@ import { agentRef } from "./agent-name.js";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getBuiltinToolSnippets, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
+import { registerChildSession, releaseChildSession } from "./child-sessions.js";
 import { extractText } from "./context.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
 import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkPrefixMismatch, forkProjection, forkRefusal } from "./fork.js";
-import { routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
+import { livePublications, retractConstructionPublicationsSince, routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
@@ -911,6 +912,7 @@ export async function teardownChildSession(session: AgentSession, abortTimeoutMs
   await teardownStep("session_shutdown", () => session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }));
   if (session.isStreaming) await teardownStep("abort again", () => abortWithTimeout(session, abortTimeoutMs));
   await teardownStep("dispose", () => session.dispose());
+  releaseChildSession(session.sessionManager);
   // The record this session's dialog flag was written to may already be gone: stop the hook with it.
   const unsubscribe = dialogFlagHooks.get(session);
   dialogFlagHooks.delete(session);
@@ -978,6 +980,26 @@ export async function createChildSession(
     "agentId" | "onToolActivity" | "parentAgentId" | "onChildDialog" | "uiTheme" | "dialogsAnswerable" | "onModelFallback"
   >,
 ): Promise<AgentSession> {
+  const publications = livePublications();
+  try {
+    return await buildChildSession(settings, sessionManager, options);
+  } catch (error) {
+    // This construction never gets its session_start retraction. Its own loads publish nothing (they run in the open
+    // token and read CHILD at the factory), but a sibling's load that outlived its construction reads ROOT and can
+    // publish while this build is in flight, and this sweep is what withdraws that claim.
+    retractConstructionPublicationsSince(publications);
+    throw error;
+  }
+}
+
+async function buildChildSession(
+  settings: ChildSessionSettings,
+  sessionManager: SessionManager,
+  options: Pick<
+    RunOptions,
+    "agentId" | "onToolActivity" | "parentAgentId" | "onChildDialog" | "uiTheme" | "dialogsAnswerable" | "onModelFallback"
+  >,
+): Promise<AgentSession> {
   const {
     type,
     agentConfig,
@@ -999,6 +1021,9 @@ export async function createChildSession(
     fork,
     pinSelection,
   } = settings;
+  // This session's identity, recorded before its extensions load: a load that runs inside a finished construction
+  // reads as root at the factory (child-context.ts), and this is what tells its session_start otherwise.
+  registerChildSession(sessionManager);
   const agentDir = getAgentDir();
 
   // Extension loading:
