@@ -57,7 +57,7 @@ import { loadCustomAgents } from "../src/custom-agents.js";
 import subagentsExtension, { WIZARD_MAX_TURNS } from "../src/index.js";
 import type { SettingsAppliers, SettingsEmit } from "../src/settings.js";
 import type { AgentDetails } from "../src/ui/agent-display.js";
-import { MANAGER_KEY, makePi, textOf } from "./helpers/subagents-harness.js";
+import { MANAGER_KEY, makePi, pendingRun, textOf } from "./helpers/subagents-harness.js";
 
 setQuietMs(20);
 
@@ -1140,7 +1140,7 @@ describe("agents command terminal surfaces", () => {
   it("sanitizes record fields in the running-agents menu and the stop notification", async () => {
     const control = "\u001b]52;c;cGF3bmVk\u0007";
     const description = `desc${control}tail\nforged`;
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
     const { pi, tools, commands } = makePi();
     // Claim the cross-extension manager registry for this extension instance so
     // the spawned record is the one this test can look up.
@@ -1195,7 +1195,7 @@ describe("agents command terminal surfaces", () => {
   });
 
   it("T9: a refused steer from the /agents viewer notifies the manager's refusal reason", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
     const { pi, tools, commands } = makePi();
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
     subagentsExtension(pi);
@@ -1250,7 +1250,7 @@ describe("agents command terminal surfaces", () => {
   });
 
   it("collapses a newline in a record status in the running-agents menu", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
     const { pi, tools, commands } = makePi();
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
     subagentsExtension(pi);
@@ -1287,7 +1287,7 @@ describe("agents command terminal surfaces", () => {
   });
 
   it("lists nested agents under their parent in the running-agents menu (#146)", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
     const { pi, tools, commands } = makePi();
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
     subagentsExtension(pi);
@@ -1343,7 +1343,7 @@ describe("agents command terminal surfaces", () => {
         "utf-8",
       );
       process.chdir(dir);
-      vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+      vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
       const { pi, tools, commands } = makePi();
       delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
       subagentsExtension(pi);
@@ -1706,6 +1706,7 @@ describe("agents command terminal surfaces", () => {
 
       let releaseFiller!: (v: any) => void;
       vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) => {
+        opts.onSessionFile?.("/sessions/child-run.jsonl");
         if (isGeneratorRun(opts)) {
           mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
           writeFileSync(targetPath, "---\ndescription: ok\n---\n\nbody\n", "utf-8");
@@ -1757,7 +1758,7 @@ describe("agents command terminal surfaces", () => {
       writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 1, schedulingEnabled: false }), "utf-8");
 
       let releaseFiller!: (v: any) => void;
-      vi.mocked(runAgent).mockImplementation(() => new Promise((r) => { releaseFiller = r; }));
+      vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => { opts.onSessionFile?.("/sessions/child-run.jsonl"); return new Promise((r) => { releaseFiller = r; }); });
 
       const { pi, tools, lifecycle, commands, busHandlers } = makePi();
       delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
@@ -1806,7 +1807,7 @@ describe("agents command terminal surfaces", () => {
       writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 1, schedulingEnabled: false }), "utf-8");
 
       let releaseFiller!: (v: any) => void;
-      vi.mocked(runAgent).mockImplementation(() => new Promise((r) => { releaseFiller = r; }));
+      vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => { opts.onSessionFile?.("/sessions/child-run.jsonl"); return new Promise((r) => { releaseFiller = r; }); });
 
       const { pi, tools, lifecycle, commands } = makePi();
       delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
@@ -1860,12 +1861,13 @@ describe("agents command terminal surfaces", () => {
       writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 1, schedulingEnabled: false }), "utf-8");
 
       // The generation run stays in flight until the abort signal settles it.
-      vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts: any) =>
-        new Promise((resolve) => {
+      vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts: any) => {
+        opts.onSessionFile?.("/sessions/child-run.jsonl");
+        return new Promise((resolve) => {
           opts.signal.addEventListener("abort", () =>
             resolve({ responseText: "", aborted: true, steered: false, session: undefined }), { once: true });
-        }),
-      );
+        });
+      });
 
       const { pi, lifecycle, commands, busHandlers } = makePi();
       delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
@@ -1906,6 +1908,7 @@ describe("agents command terminal surfaces", () => {
 
       let releaseFiller!: (v: any) => void;
       vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) => {
+        opts.onSessionFile?.("/sessions/child-run.jsonl");
         if (isGeneratorRun(opts)) {
           return Promise.reject(new Error("drain start failed"));
         }
@@ -1942,7 +1945,7 @@ describe("agents command terminal surfaces", () => {
       expect(failed?.message).toContain("drain start failed");
 
       // The failed start released its slot — a fresh spawn still runs.
-      vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+      vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
       await tools.get("Agent").execute(
         "tc-after-failure",
         { prompt: "after failure", description: "after failure", subagent_type: "general-purpose" },
@@ -1966,6 +1969,7 @@ describe("agents command terminal surfaces", () => {
 
       let releaseFiller!: (v: any) => void;
       vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) => {
+        opts.onSessionFile?.("/sessions/child-run.jsonl");
         if (isGeneratorRun(opts)) return Promise.reject(new Error("unexpected generator start"));
         return new Promise((r) => { releaseFiller = r; });
       });

@@ -38,7 +38,7 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 import { runAgent } from "../src/agent-runner.js";
 import { SEND_MESSAGE_TOOL } from "../src/agent-tools-text.js";
 import subagentsExtension, { formatInstructionHint } from "../src/index.js";
-import { agentIdOf, MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx } from "./helpers/subagents-harness.js";
 
 type StubTheme = {
   fg: (color: string, text: string) => string;
@@ -119,7 +119,7 @@ describe("instruction rendering", () => {
     process.env.HOME = agentDir;
     process.chdir(cwd);
     // A never-resolving runAgent keeps spawned background records "running".
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
   });
 

@@ -87,6 +87,8 @@ export interface NestedAgentManager {
   /** pi's "Could not restore model …" from the record's last reopen, once (#264). */
   modelFallbackOf(id: string): string | undefined;
   getRecord(id: string): AgentRecord | undefined;
+  /** The run's session file, as soon as the run reports it — ordered after the report, not after the session. */
+  sessionFileOf(id: string): Promise<string | undefined>;
   /** Resolve a caller-supplied name, id or prefix; addressing is process-wide, ownership is not applied. */
   resolveRecord(idOrPrefix: string): AgentResolution<AgentRecord> | undefined;
   /** True while a draining activation still holds the run; its children stay with it. */
@@ -381,13 +383,15 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         return textResult(err instanceof Error ? err.message : String(err), true);
       }
       const record = context.manager.getRecord(id);
+      // Reported by the run one await after spawn (after the child settings resolve, before the session exists).
+      const sessionFile = await context.manager.sessionFileOf(id);
       return textResult(
         `Nested agent ${record?.status === "queued" ? "queued" : "started"} in background.\n` +
         `Agent ID: ${id}\n` +
         (record?.name ? `Name: ${record.name}\n` : "") +
         `Type: ${resolvedType}\n` +
         `Description: ${params.description}\n` +
-        (record?.sessionFile ? `Session: ${record.sessionFile}\n` : "") +
+        (sessionFile ? `Session: ${sessionFile}\n` : "") +
         (scopeWarning ? `Warning: ${scopeWarning}\n` : "") +
         (pinWarning ? `Warning: ${pinWarning}\n` : "") +
         `\nUse ListAgents to see what is still running, or SendMessage to message one. Do not duplicate its work.`,

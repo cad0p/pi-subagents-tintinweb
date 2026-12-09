@@ -23,6 +23,7 @@ import { runAgent } from "../src/agent-runner.js";
 import { getAllTypes, getAvailableTypes, NO_FALLBACK, registerAgents, setFallbackSubagent } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
+import { pendingRun } from "./helpers/subagents-harness.js";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -185,7 +186,7 @@ describe("fallbackSubagent gates dispatch through the real Agent tool", () => {
     // The note is computed at resolution, before spawn, so a background caller
     // sees it in the same envelope that reports the agent id (#183).
     const { tools } = boot();
-    vi.mocked(runAgent).mockReturnValue(new Promise(() => {}) as any);
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     const result = await tools.get("Agent").execute(
       "tc-3",

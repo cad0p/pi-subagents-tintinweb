@@ -22,7 +22,7 @@ vi.mock("../src/agent-runner.js", async () => {
 
 import { runAgent } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
-import { MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
+import { MANAGER_KEY, makePi, pendingRun, spawnCtx } from "./helpers/subagents-harness.js";
 
 let cwd: string;
 let prevCwd: string;
@@ -66,7 +66,7 @@ describe("the Agent tool captures the fork point (#267 F7)", () => {
   it("anchors at the ctx leaf and this call's id, even when the leaf is the call's own tool result", async () => {
     const { tools } = boot();
     // A background spawn: the run itself is never reached in this row, only the options it is handed.
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     await tools.get("Agent").execute(
       "toolu_01fork",
@@ -81,7 +81,7 @@ describe("the Agent tool captures the fork point (#267 F7)", () => {
 
   it("carries no anchor for a spawn that does not inherit", async () => {
     const { tools } = boot();
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     await tools.get("Agent").execute(
       "toolu_02plain",

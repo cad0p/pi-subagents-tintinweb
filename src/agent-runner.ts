@@ -545,10 +545,11 @@ export interface RunOptions {
   /** Called with the resolved child settings before its session is built, so a failed reload can rebuild it. */
   onChildSettings?: (settings: ChildSessionSettings) => void;
   /**
-   * The run's session file, reported synchronously as soon as the session manager exists — before the
-   * session is created, and therefore before `onSessionCreated`. The path is pi's planned one (the file
-   * itself appears with the first message), so a caller that reports it — the `Agent` tool's spawn result —
-   * has it without waiting for the session. Undefined for an in-memory run.
+   * The run's session file, reported as soon as the session manager exists: after `resolveChildSettings`
+   * (the run's first await) and before the session is created, so before `onSessionCreated`. The path is
+   * pi's planned one — the file itself appears with the first message — and it is undefined for an
+   * in-memory run. Not synchronous with `spawn()`: a caller that needs it at spawn time awaits the
+   * manager's `sessionFileOf`, which is ordered after this and never waits for the session.
    */
   onSessionFile?: (file: string | undefined) => void;
   /**
@@ -1888,8 +1889,9 @@ export async function runAgent(
     writeForkEntry(sessionManager, { parentSession: forkTarget.parentSession, forkPointId: forkTarget.forkPointId });
   }
   options.onChildSettings?.(settings);
-  // The planned file, before the first await: a caller that reports it at spawn (the Agent tool's result)
-  // reads the record synchronously and never races the session's creation.
+  // The planned file, before the session is created: a caller that reports it at spawn (the Agent tool's
+  // result) reaches the manager's waiter here, one await after `spawn()` returned — after
+  // `resolveChildSettings`, never after the session.
   options.onSessionFile?.(sessionManager.getSessionFile());
   const session = await createChildSession(settings, sessionManager, options);
   // A pinned fork records the selection it changed, so the file, the footer, `sessionSelection` and a

@@ -2261,6 +2261,9 @@ export default function (pi: ExtensionAPI) {
           return refusal(err instanceof Error ? err.message : String(err));
         }
         const record = manager.getRecord(id);
+        // The run reports its session file one await after spawn (after `resolveChildSettings`, before the
+        // session exists), so ask the manager for it rather than read the record and race that microtask.
+        const sessionFile = await manager.sessionFileOf(id);
 
         await warnOnOutOfScopeModel();
         notifyPinWarning();
@@ -2293,7 +2296,7 @@ export default function (pi: ExtensionAPI) {
           // The type id, not `displayName`: it is the value the caller can pass back as `subagent_type`.
           `Type: ${subagentType}\n` +
           `Description: ${params.description}\n` +
-          (record?.sessionFile ? `Session: ${record.sessionFile}\n` : "") +
+          (sessionFile ? `Session: ${sessionFile}\n` : "") +
           (isQueued ? `Position: queued (max ${manager.getMaxConcurrent()} concurrent)\n` : "") +
           `\nYou will be notified on subagent completion/failure.\n` +
           `Use ListAgents to see what is still running, or SendMessage to message one.\n` +

@@ -29,7 +29,7 @@ import { runInChildSessionContext } from "../src/child-context.js";
 import subagentsExtension from "../src/index.js";
 import { spawnedEntry } from "../src/ledger.js";
 import type { AgentRecord } from "../src/types.js";
-import { agentIdOf, MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx } from "./helpers/subagents-harness.js";
 
 setQuietMs(20);
 
@@ -1059,7 +1059,7 @@ describe("crash recovery — a recovered parent's nested transcript", () => {
 
   /** Resume the recovered parent, then let its own nested Agent tool spawn one child. */
   async function spawnNestedChild(made: ReturnType<typeof makePi>, parentId: string) {
-    vi.mocked(runAgent).mockReturnValue(new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const agentTool = (await resolvedNestedTools(made, parentId)).find((tool) => tool.name === "Agent");
     expect(agentTool).toBeDefined();
     const result = await agentTool!.execute(
@@ -1088,9 +1088,9 @@ describe("crash recovery — a recovered parent's nested transcript", () => {
     expect(spawned.isError).toBe(false);
     expect(spawned.text).toContain("Agent ID:");
     expect(spawned.child).toBeDefined();
-    // The run here never hosts a session, so the record has no session file to name.
-    expect(spawned.text).not.toContain("Session:");
-    expect(spawned.child?.sessionFile).toBeUndefined();
+    // The run reports its planned session file before it awaits, and the result names it.
+    expect(spawned.text).toContain("Session: /sessions/child-run.jsonl");
+    expect(spawned.child?.sessionFile).toBe("/sessions/child-run.jsonl");
   });
 });
 

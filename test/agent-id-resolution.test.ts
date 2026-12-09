@@ -27,7 +27,7 @@ import { type EventBus, registerRpcHandlers, type SpawnCapable } from "../src/cr
 import subagentsExtension from "../src/index.js";
 import { createNestedSubagentTools, type NestedAgentManager } from "../src/nested-tools.js";
 import type { AgentRecord } from "../src/types.js";
-import { agentIdOf, MANAGER_KEY, makePi, spawnCtx, textOf } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx, textOf } from "./helpers/subagents-harness.js";
 
 /** Two ids that share a 5-character prefix, so `065a8` is genuinely ambiguous. */
 const A_ID = "065a8d25-aaaa-4aaa-8aaa-000000000001";
@@ -246,7 +246,7 @@ describe("main tools", () => {
     process.env.HOME = agentDir;
     process.chdir(cwd);
     // A never-resolving run keeps the record running, so the report is the polling shape.
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}) as never);
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
     const root = makePi();
     tools = root.tools;

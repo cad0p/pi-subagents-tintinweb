@@ -51,6 +51,7 @@ function makeNestedManager(spawns: SpawnCall[]) {
     },
     deliver: () => Promise.resolve(false as const),
     getRecord: (id: string) => records.get(id),
+    sessionFileOf: async (id: string) => records.get(id)?.sessionFile,
     listAgents: () => [...records.values()],
   };
 }
