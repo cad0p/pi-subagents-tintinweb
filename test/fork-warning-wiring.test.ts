@@ -24,7 +24,7 @@ vi.mock("../src/agent-runner.js", async () => {
 import { runAgent } from "../src/agent-runner.js";
 import { IMPL_KEY } from "../src/impl-route.js";
 import subagentsExtension from "../src/index.js";
-import { agentIdOf, MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx } from "./helpers/subagents-harness.js";
 
 /** The pre-flight's own text for an unpinned fork that landed on another model, as `forkPreflight` builds it. */
 const WARNING =
@@ -85,7 +85,7 @@ describe("a fork's pre-flight warning reaches the owner (#331 F1)", () => {
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
       options.onModelFallback?.(WARNING);
       // A background spawn never settles within this row: the notification is the whole subject.
-      return new Promise<never>(() => {});
+      return pendingRun(options);
     });
 
     const spawn = await tools.get("Agent").execute(
@@ -106,7 +106,7 @@ describe("a fork's pre-flight warning reaches the owner (#331 F1)", () => {
     const { tools, ui } = await boot();
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
       options.onModelFallback?.(WARNING);
-      return new Promise<never>(() => {});
+      return pendingRun(options);
     });
 
     const spawn = await tools.get("Agent").execute(

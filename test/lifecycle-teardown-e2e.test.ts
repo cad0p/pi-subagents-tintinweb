@@ -6,7 +6,7 @@
  * The lifecycle fixture arms a timer on each child agent_end that would send a user message and trigger a turn.
  * Teardown must clear that timer at session_shutdown.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -169,7 +169,6 @@ describe("child session lifecycle — full stack", () => {
     let spawned = false;
     let resumed = false;
     let sessionFile: string | undefined;
-    let outputFile: string | undefined;
     let firstOutput = 0;
     run = await runPrintMode({
       prompt: "Delegate.",
@@ -187,7 +186,6 @@ describe("child session lifecycle — full stack", () => {
           // Holds the parent's model call until the first run has settled and been torn down.
           await waitForSettle(() => expect(liveRecord("watched")?.settled).toBe(true));
           sessionFile = liveRecord("watched")?.sessionFile;
-          outputFile = liveRecord("watched")?.outputFile;
           firstOutput = liveRecord("watched")?.lifetimeUsage.output ?? 0;
           return sendMessageCall({ to: String(liveRecord("watched")?.id ?? ""), message: "Again." });
         }
@@ -197,17 +195,14 @@ describe("child session lifecycle — full stack", () => {
 
     const record = run.subagents.find((r) => r.description === "watched");
     expect(sessionFile).toBeDefined();
-    expect(outputFile).toBeDefined();
     await waitForSettle(() => expect(shutdowns()).toEqual(["quit", "quit"]));
     expect(record?.session).toBeUndefined();
     expect(record?.sessionFile).toBe(sessionFile);
     const transcript = JSON.stringify(SessionManager.open(String(sessionFile)).buildSessionContext().messages);
     expect(transcript).toContain("Again.");
     expect(transcript).toContain("again done");
-    // The resumed run streams only its own messages: the first run's reply is written once.
-    const output = readFileSync(String(outputFile), "utf8");
-    expect(output.split("child done")).toHaveLength(2);
-    expect(output.split("again done")).toHaveLength(2);
+    // The resumed turn appends to the same file; the first run's reply is in it once.
+    expect(transcript.split("child done")).toHaveLength(2);
     // The resumed run's spend adds to the lifetime total.
     expect((record?.lifetimeUsage as { output: number } | undefined)?.output).toBeGreaterThan(firstOutput);
   });

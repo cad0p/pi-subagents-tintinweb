@@ -16,7 +16,7 @@ import { setQuietMs } from "../src/agent-manager.js";
 import { runAgent } from "../src/agent-runner.js";
 import subagentsExtension, { formatTaskNotification } from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
-import { MANAGER_KEY, makePi, settledRecord, textOf } from "./helpers/subagents-harness.js";
+import { MANAGER_KEY, makePi, pendingRun, settledRecord, textOf } from "./helpers/subagents-harness.js";
 
 setQuietMs(20);
 
@@ -80,7 +80,7 @@ describe("status note reaches the parent through the real handlers", () => {
 
   it("background user-stop → the notification flags STOPPED BY THE USER (not completed)", async () => {
     // A background agent that never settles on its own — only a stop ends it.
-    vi.mocked(runAgent).mockReturnValue(new Promise<never>(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const { pi, tools, busHandlers, lifecycle } = makePi();
     subagentsExtension(pi);
     await bind(lifecycle); // register RPC channels via session_start (#142)

@@ -545,6 +545,14 @@ export interface RunOptions {
   /** Called with the resolved child settings before its session is built, so a failed reload can rebuild it. */
   onChildSettings?: (settings: ChildSessionSettings) => void;
   /**
+   * The run's session file, reported as soon as the session manager exists: after `resolveChildSettings`
+   * (the run's first await) and before the session is created, so before `onSessionCreated`. The path is
+   * pi's planned one — the file itself appears with the first message — and it is undefined for an
+   * in-memory run. Not synchronous with `spawn()`: a caller that needs it at spawn time awaits the
+   * manager's `sessionFileOf`, which is ordered after this and never waits for the session.
+   */
+  onSessionFile?: (file: string | undefined) => void;
+  /**
    * The owner's warning sink. Two messages take it: pi's `modelFallbackMessage` when a reopened session
    * could not restore its model and pi fell back to another one (#264), and the fork pre-flight's warning
    * when a fork starts off the model its copied prefix ran (#267). Both are one line for a notification;
@@ -1881,6 +1889,10 @@ export async function runAgent(
     writeForkEntry(sessionManager, { parentSession: forkTarget.parentSession, forkPointId: forkTarget.forkPointId });
   }
   options.onChildSettings?.(settings);
+  // The planned file, before the session is created: a caller that reports it at spawn (the Agent tool's
+  // result) reaches the manager's waiter here, one await after `spawn()` returned — after
+  // `resolveChildSettings`, never after the session.
+  options.onSessionFile?.(sessionManager.getSessionFile());
   const session = await createChildSession(settings, sessionManager, options);
   // A pinned fork records the selection it changed, so the file, the footer, `sessionSelection` and a
   // later resume name the pin rather than the parent's model (#267 D6). Written before the prompt and

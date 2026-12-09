@@ -195,6 +195,7 @@ describe("strictAgentFiles gates extension activation", () => {
         },
         deliver: async () => "delivered",
         getRecord: () => undefined,
+        sessionFileOf: async () => undefined,
         resolveRecord: () => undefined,
         resultReachedParent: () => false,
         isDraining: () => false,

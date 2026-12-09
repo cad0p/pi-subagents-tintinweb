@@ -56,7 +56,6 @@ import { MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
-import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { localOwnerHost } from "./owner-identity.js";
 import { resolveAddress } from "./peer-protocol.js";
 import { activePeer, listPeers, notePeerMessagingOff, type PeerListener, peerRoster, sendToPeer, startPeerListener } from "./peer-transport.js";
@@ -339,7 +338,10 @@ export function formatTaskNotification(record: AgentRecord, settings: SubagentsS
   if (stats.length > 0) header += ` · ${stats.join(" · ")}`;
 
   const metadata = [`Agent: ${sanitizeHeaderText(String(record.id))}`];
-  if (record.outputFile) metadata.push(`Transcript: ${sanitizeHeaderText(String(record.outputFile))}`);
+  // Named only when pi wrote it: `record.sessionFile` is pi's planned path, and a run stopped before its first
+  // message leaves no file behind — a dead path here is worse than none (#334).
+  const sessionFile = record.sessionFile ? String(record.sessionFile) : "";
+  if (sessionFile && existsSync(sessionFile)) metadata.push(`Session: ${sanitizeHeaderText(sessionFile)}`);
   const body = buildResultPreview(record, settings);
   // The header only previews the error. When a partial result replaces the error
   // in the body, carry the full sanitized error here so its tail is not lost.
@@ -914,15 +916,6 @@ export default function (pi: ExtensionAPI) {
     };
   }
 
-  // The one resume subscribe site: a resumed record is the only record that reaches onStart with a session, and
-  // its transcript is record-scoped. A fresh or queued spawn has no session yet, so this is a no-op there and the
-  // spawn paths' own onSessionCreated subscribes instead (`src/index.ts`'s Agent tool, `src/nested-tools.ts`).
-  const subscribeTranscript = (record: AgentRecord) => {
-    if (record.session && record.outputFile && record.childSettings) {
-      record.outputCleanup = streamToOutputFile(record.session, record.outputFile, record.id, record.childSettings.effectiveCwd, record.session.messages.length);
-    }
-  };
-
   // Background completion: send one notification per agent
   const manager = new AgentManager((record) => {
     // The settle flush (#335): the manager read the run's own tail just before this callback, so what
@@ -966,14 +959,9 @@ export default function (pi: ExtensionAPI) {
     sendIndividualNudge(record);
   }, undefined, (record) => {
     if (record.parentAgentId) {
-      // A nested record has no session-scoped work here. Its transcript is record-scoped: a resume must keep
-      // appending to the same .output file its completion notification names.
-      subscribeTranscript(record);
       // Nothing else paints a nested resume: the started event below is top-level only, and `deliver` never
       // reports one. This paint is what attaches the view's tap on the reopened session, so the resumed turn
-      // shows as it lands. After the subscribe, so a throwing child entry renderer cannot skip the output
-      // stream; it also widens `onStart`'s window, where a throw refuses the resume and retires the reopened
-      // session — the same shape a top-level resume already has through `subagents:started`.
+      // shows as it lands.
       nativeView?.onRecordEvent(record.id);
       return;
     }
@@ -986,9 +974,7 @@ export default function (pi: ExtensionAPI) {
     // A run that starts drops the nudge its prior run left armed. Here, after the emit: a throwing
     // listener refuses the resume and must keep that nudge.
     cancelNudge(record.id);
-    // A resumed run starts from a session that already exists: stream it from where its transcript ends and
-    // mark its row running. A fresh spawn has no session yet; onSessionCreated streams it.
-    subscribeTranscript(record);
+    // A resumed run starts from a session that already exists: mark its row running.
     if (record.session) {
       fleet.ensureTimer();
       fleet.update();
@@ -1154,8 +1140,8 @@ export default function (pi: ExtensionAPI) {
   // Cross-package callers may supply arbitrary options. Nested ownership and
   // config-root metadata are internal capabilities issued only by the scoped
   // nested tools — a forged `parentAgentId` would hide a top-level agent from
-  // every surface, and `rootSessionId` names a transcript directory, so a
-  // forged value is a path-traversal primitive.
+  // every surface, and `rootSessionId` names the branch's root run, so a
+  // forged value would make a record claim a tree it is not part of.
   /** What `prepareTopLevel` hands to a spawner: the canonical type, the sanitized options, an unauthed pin if any, and the warning a pin's resolution carried. */
   interface PreparedTopLevel {
     type: SubagentType;
@@ -1920,11 +1906,6 @@ export default function (pi: ExtensionAPI) {
   const fleet = new FleetList(manager, agentActivity, isShowCostEnabled, isShowModelEnabled, fleetKeys);
   fleet.setNativeView(nativeView);
 
-  // Project/global default for writing the subagent .output transcript lives in
-  // output-file.ts (both spawn paths read it). A custom agent's
-  // `output_transcript` frontmatter overrides it per spawn; when the frontmatter
-  // is silent, that default applies. Read live at spawn time.
-
   // Master switch for the schedule subagent feature. Defaults to enabled.
   // Read once at extension init (before tool registration) so the Agent tool's
   // param schema reflects the persisted setting. Runtime toggles via /agents
@@ -1997,7 +1978,6 @@ export default function (pi: ExtensionAPI) {
       setFailurePreviewMaxChars,
       setDisableDefaultAgents: setDisableDefaultAgents,
       setToolDescriptionMode: setToolDescriptionMode,
-      setOutputTranscript: setOutputTranscriptDefault,
       setMaxSubagentDepth: setMaxSubagentDepth,
       setWorktreeIsolation: setWorktreeIsolationEnabled,
       setFallbackSubagent: setFallbackSubagent,
@@ -2233,18 +2213,6 @@ export default function (pi: ExtensionAPI) {
       const leafId = inheritContext && !params.schedule ? ctx.sessionManager.getLeafId() : null;
       const forkAnchor = leafId === null ? undefined : { leafId, toolCallId };
       const isolation = resolvedConfig.isolation;
-      // Whether this spawn writes its .output transcript. Per-agent
-      // frontmatter (`output_transcript`) wins; otherwise the project/global
-      // default applies. `attachTranscript` below is the SOLE gate — every
-      // downstream consumer keys off record.outputFile being set, so no spawn
-      // path can re-enable the transcript by accident.
-      const outputTranscript = customConfig?.outputTranscript ?? getOutputTranscriptDefault();
-      const attachTranscript = (rec: AgentRecord | undefined, agentId: string): void => {
-        if (!rec || !outputTranscript) return;
-        rec.outputFile = createOutputFilePath(ctx.cwd, agentId, ctx.sessionManager.getSessionId());
-        writeInitialEntry(rec.outputFile, agentId, params.prompt, ctx.cwd);
-      };
-
       const effectiveMaxTurns = normalizeMaxTurns(resolvedConfig.maxTurns ?? getDefaultMaxTurns());
 
       // Resolve the call's model from agent frontmatter only (no LLM-authored
@@ -2364,21 +2332,12 @@ export default function (pi: ExtensionAPI) {
 
         const { state: bgState, callbacks: bgCallbacks } = createActivityTracker(() => id, effectiveMaxTurns);
 
-        // Wrap onSessionCreated to wire output file streaming.
-        // The callback lazily reads record.outputFile (set right after spawn)
-        // rather than closing over a value that doesn't exist yet.
         let id: string;
-        // Read now: a run can outlive a /reload, and the captured ctx is stale when onSessionCreated fires.
-        const sessionCwd = ctx.cwd;
         const origBgOnSession = bgCallbacks.onSessionCreated;
-        bgCallbacks.onSessionCreated = (session: any) => {
+        bgCallbacks.onSessionCreated = (session) => {
           origBgOnSession(session);
           // FleetView lists a fresh run only once its session exists, and nothing else redraws at that point.
           fleet.update();
-          const rec = manager.getRecord(id);
-          if (rec?.outputFile) {
-            rec.outputCleanup = streamToOutputFile(session, rec.outputFile, id, sessionCwd);
-          }
         };
 
         try {
@@ -2398,12 +2357,10 @@ export default function (pi: ExtensionAPI) {
         } catch (err) {
           return refusal(err instanceof Error ? err.message : String(err));
         }
-        // Set the output file synchronously after spawn, before the event loop
-        // yields — onSessionCreated is async so this is safe. The scope warning
-        // is awaited AFTER this: awaiting before it yields the loop, and a spawn
-        // that reports its session in that window would find no transcript.
         const record = manager.getRecord(id);
-        if (record) attachTranscript(record, id);
+        // The run reports its session file one await after spawn (after `resolveChildSettings`, before the
+        // session exists), so ask the manager for it rather than read the record and race that microtask.
+        const sessionFile = await manager.sessionFileOf(id);
 
         await warnOnOutOfScopeModel();
         notifyPinWarning();
@@ -2436,7 +2393,7 @@ export default function (pi: ExtensionAPI) {
           // The type id, not `displayName`: it is the value the caller can pass back as `subagent_type`.
           `Type: ${subagentType}\n` +
           `Description: ${params.description}\n` +
-          (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
+          (sessionFile ? `Session: ${sessionFile} (written with the child's first message)\n` : "") +
           (isQueued ? `Position: queued (max ${manager.getMaxConcurrent()} concurrent)\n` : "") +
           `\nYou will be notified on subagent completion/failure.\n` +
           `Use ListAgents to see what is still running, or SendMessage to message one.\n` +
@@ -2929,7 +2886,6 @@ export default function (pi: ExtensionAPI) {
     else if (Array.isArray(cfg.skills)) fmFields.push(`skills: ${cfg.skills.join(", ")}`);
     if (cfg.disallowedTools?.length) fmFields.push(`disallowed_tools: ${cfg.disallowedTools.join(", ")}`);
     if (cfg.inheritContext) fmFields.push("inherit_context: true");
-    if (cfg.outputTranscript === false) fmFields.push("output_transcript: false");
     if (cfg.memory) fmFields.push(`memory: ${cfg.memory}`);
     if (cfg.isolation) fmFields.push(`isolation: ${cfg.isolation}`);
     if (cfg.allowedSubagents !== undefined) {
@@ -3073,7 +3029,6 @@ extensions: <true (inherit all MCP/extension tools), false (none), or comma-sepa
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
 disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
 inherit_context: <true to fork the parent conversation into the agent: the child is pi's own fork of this session, so it sees the chat history with its tool calls and results and its first request repeats the parent's prefix (the provider cache hits). Default: false. Only for a child that would get the parent's tools and prompt: it is refused for a child at the depth cap, an agent with its own tools: or prompt, and a worktree or different cwd.>
-output_transcript: <false to write no transcript file or path for this agent. Independent of persist_session. Default: true>
 memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
       // request that is refused at spawn time into a file that outlives the
@@ -3096,7 +3051,6 @@ Guidelines for choosing settings:
 - Use prompt_mode: replace for fully custom agents with their own personality/instructions
 - Set inherit_context: true only if the agent needs the parent's conversation (tool calls and results included) and would keep the parent's tools and prompt; a restricted tools: list or its own prompt makes the call refused. It runs on the parent's model and thinking level unless the agent pins them; a model: pin resolves its own thinking level too, as a non-fork spawn does
 - To keep an agent hermetic (no MCP/extension tools, no skills), set extensions: false and skills: false, and omit allowed_subagents
-- Set output_transcript: false to skip writing this agent's transcript; it doesn't keep the run off disk — every run writes a pi session file while it runs (kept after it settles only with persist_session: true), and isolation: worktree commits and memory still write
 - Only include frontmatter fields that differ from defaults — omit fields where the default is fine
 
 Write the file using the write tool. Only write the file, nothing else.`;
@@ -3240,7 +3194,6 @@ ${systemPrompt}
       failurePreviewMaxChars,
       disableDefaultAgents: isDefaultsDisabled(),
       toolDescriptionMode: getToolDescriptionMode(),
-      outputTranscript: getOutputTranscriptDefault(),
       worktreeIsolation: isWorktreeIsolationEnabled(),
       // Deliberately NOT `?? "general-purpose"`: every settings change writes the
       // whole snapshot, and materializing the implicit default would turn it into
@@ -3350,13 +3303,6 @@ ${systemPrompt}
           label: "Disable defaults",
           description: "Hide built-in agents (general-purpose, Explore, Plan) — custom agents are unaffected",
           currentValue: isDefaultsDisabled() ? "on" : "off",
-          values: ["on", "off"],
-        },
-        {
-          id: "outputTranscript",
-          label: "Output transcript",
-          description: "Write each subagent's .output transcript by default. A custom agent's output_transcript frontmatter overrides this.",
-          currentValue: getOutputTranscriptDefault() ? "on" : "off",
           values: ["on", "off"],
         },
         {
@@ -3521,10 +3467,6 @@ ${systemPrompt}
               ? ` Fallback agent "${fallback}" no longer resolves — unknown agent types will be refused until it is changed.`
               : ""),
         );
-      } else if (id === "outputTranscript") {
-        const enabled = value === "on";
-        setOutputTranscriptDefault(enabled);
-        notifyApplied(ctx, `Output transcript ${enabled ? "enabled" : "disabled"} by default`);
       } else if (id === "toolDescriptionMode") {
         setToolDescriptionMode(value as ToolDescriptionMode);
         notifyApplied(ctx, `Tool description set to ${value}. Takes effect on next pi session.`);

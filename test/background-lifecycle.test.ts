@@ -5,13 +5,18 @@
  * surfaces that changed when foreground mode was removed.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The real runner, kept out of the module mock: two tests drive the actual spawn -> runAgent ordering,
+// whose first await (`resolveChildSettings`) is what a spawn result must not race.
+const realRunner = vi.hoisted(() => ({ runAgent: undefined as typeof runAgent | undefined }));
+
 vi.mock("../src/agent-runner.js", async () => {
   const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+  realRunner.runAgent = actual.runAgent;
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn(), createChildSession: vi.fn(async () => mockSession()) };
 });
 
@@ -33,7 +38,7 @@ import {
 } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
-import { agentIdOf, MANAGER_KEY, makePi, spawnCtx, textOf, withStubProjection } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx, textOf } from "./helpers/subagents-harness.js";
 
 // Settles wait a quiet window; a few ms keeps the suite fast (production keeps 1000 ms).
 setQuietMs(20);
@@ -48,7 +53,7 @@ const mockCtx = {
   modelRegistry: { find: () => undefined, getAvailable: () => [] },
   ui: { theme: undefined },
 } as any;
-const mockSession = (messages: Array<{ role: string; content: unknown }> = []) => withStubProjection({
+const mockSession = (messages: Array<{ role: string; content: unknown }> = [], sessionFile?: string) => ({
   // What the manager reads for a record's spend: a fresh child starts at zero, and
   // a test moves the totals to simulate what pi appended.
   getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, cost: 0 }),
@@ -60,7 +65,7 @@ const mockSession = (messages: Array<{ role: string; content: unknown }> = []) =
   isStreaming: false,
   agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }),
   sendCustomMessage: () => Promise.resolve(),
-  sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] },
+  sessionManager: { getSessionId: () => "child-session-id", getSessionFile: () => sessionFile, getHeader: () => ({ type: "session" }), getEntries: () => [] },
 } as any);
 
 /** Minimal theme for asserting rendered widget text (colors stay legible wrappers). */
@@ -70,23 +75,30 @@ const mockTheme = {
 };
 
 /** A run that hosts its session the way pi does: handed to `onSessionCreated`, so the record binds it and keeps the entries a settled resume reopens from. */
-type RunHooks = { onChildSettings?: (settings: ChildSessionSettings) => void; onSessionCreated?: (session: any, lifecycle: any) => void };
+type RunHooks = {
+  onChildSettings?: (settings: ChildSessionSettings) => void;
+  onSessionFile?: (file: string | undefined) => void;
+  onSessionCreated?: (session: any, lifecycle: any) => void;
+};
 
 /** Hosts a live session on a run the way pi does, so the record binds it while the run is in flight. */
-function hostSession(opts: RunHooks): ReturnType<typeof mockSession> {
-  const session = mockSession();
+function hostSession(opts: RunHooks, sessionFile?: string): ReturnType<typeof mockSession> {
+  const session = mockSession([], sessionFile);
   opts.onChildSettings?.({ effectiveCwd: tmpdir() } as ChildSessionSettings);
+  // As the runner does: the planned file, before the session is created.
+  opts.onSessionFile?.(session.sessionManager.getSessionFile());
   opts.onSessionCreated?.(session, attachSessionLifecycle(session));
   return session;
 }
 
-function hostedRun(opts: RunHooks, responseText: string) {
-  const session = hostSession(opts);
+
+function hostedRun(opts: RunHooks, responseText: string, sessionFile?: string) {
+  const session = hostSession(opts, sessionFile);
   return { responseText, session, aborted: false, steered: false };
 }
 
-function resolvedRun(responseText = "done") {
-  return vi.mocked(runAgent).mockImplementation(async (_c, _t, _p, opts) => hostedRun(opts, responseText));
+function resolvedRun(responseText = "done", sessionFile?: string) {
+  return vi.mocked(runAgent).mockImplementation(async (_c, _t, _p, opts) => hostedRun(opts, responseText, sessionFile));
 }
 
 /** Temp dirs created by the worktree tests — the repo fixture plus the
@@ -244,7 +256,7 @@ describe("background lifecycle — pooling and the completion tail", () => {
 
   it("settled is undefined while queued, false while running, true after the completion surface", async () => {
     manager = new AgentManager(undefined, 1);
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     const a = manager.spawn(mockPi, mockCtx, "X", "a", { description: "a" });
     const b = manager.spawn(mockPi, mockCtx, "X", "b", { description: "b" });
@@ -345,7 +357,7 @@ describe("background lifecycle — pooling and the completion tail", () => {
   it("an already-aborted parent signal never creates the isolated worktree", () => {
     const repo = initGitRepo();
     manager = new AgentManager(undefined, 1);
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     const parent = new AbortController();
     parent.abort();
@@ -370,7 +382,7 @@ describe("background lifecycle — pooling and the completion tail", () => {
       if (seenWorktree) fixtureDirs.push(seenWorktree);
       manager.abort(record.id);
     });
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     const id = manager.spawn(mockPi, mockCtx, "X", "p", {
       description: "stopped",
@@ -396,7 +408,7 @@ describe("background lifecycle — pooling and the completion tail", () => {
       if (seenWorktree) fixtureDirs.push(seenWorktree);
       throw new Error("stale extension context");
     });
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     // The pool is free, so the spawn starts directly instead of queueing.
     expect(() =>
@@ -416,6 +428,23 @@ describe("background lifecycle — pooling and the completion tail", () => {
     // reclaim removed this one outright.
     expect(leftoverWorktrees(repo)).toEqual(before);
   });
+
+  // The other half of that rollback: the session-file agreement is created in `spawn()` beside the record, so
+  // the catch that drops the record has to drop it too — and answer it, or a caller that saw the id (a started
+  // listener) parks on a run that will never exist.
+  it("settles and drops the session-file agreement when the start throws", async () => {
+    let parked: Promise<string | undefined> | undefined;
+    manager = new AgentManager(undefined, 1, (record) => {
+      parked = manager.sessionFileOf(record.id);
+      throw new Error("stale extension context");
+    });
+
+    expect(() => manager.spawn(mockPi, mockCtx, "X", "p", { description: "throwing" })).toThrow("stale extension context");
+
+    expect((manager as unknown as { sessionFiles: Map<string, unknown> }).sessionFiles.size).toBe(0);
+    expect(parked).toBeDefined();
+    expect(await parked).toBeUndefined();
+  }, 1000);
 
   it("a queued worktree start that fails in the started listener reclaims the worktree", async () => {
     const repo = initGitRepo();
@@ -448,19 +477,6 @@ describe("background lifecycle — pooling and the completion tail", () => {
     expect(seenWorktree).toBeDefined();
     expect(existsSync(seenWorktree!)).toBe(false);
     expect(leftoverWorktrees(repo)).toEqual([]);
-  });
-
-  it("a throwing outputCleanup still resolves the promise and settles", async () => {
-    manager = new AgentManager(undefined, 1);
-    resolvedRun();
-
-    const a = manager.spawn(mockPi, mockCtx, "X", "a", { description: "a" });
-    const record = manager.getRecord(a)!;
-    record.outputCleanup = () => { throw new Error("flush failed"); };
-
-    await expect(record.promise).resolves.toBe("done");
-    expect(record.outputCleanup).toBeUndefined();
-    expect(record.settled).toBe(true);
   });
 
   it("has no spawnAndWait method left", () => {
@@ -507,7 +523,7 @@ describe("background lifecycle — resume", () => {
 
   it("refuses to resume a running agent", async () => {
     manager = new AgentManager();
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
     const record = manager.getRecord(id)!;
     // Past the !session guard: a running agent with a live session is refused
@@ -580,7 +596,7 @@ describe("background lifecycle — resume", () => {
 
   it("refuses to resume a queued agent through the queued arm, not the session guard", async () => {
     manager = new AgentManager(undefined, 1);
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     manager.spawn(mockPi, mockCtx, "X", "p1", { description: "block" });
     const queued = manager.spawn(mockPi, mockCtx, "X", "p2", { description: "queued" });
     const record = manager.getRecord(queued)!;
@@ -632,7 +648,7 @@ describe("background lifecycle — resume", () => {
 
   it("refuses a record aborted while queued through the session guard, not the winding-down guard", async () => {
     manager = new AgentManager(undefined, 1);
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     // Occupy the only slot, then queue a second record that never starts.
     manager.spawn(mockPi, mockCtx, "X", "blocker", { description: "blocker" });
     const queued = manager.spawn(mockPi, mockCtx, "X", "queued", { description: "queued" });
@@ -724,7 +740,7 @@ describe("background lifecycle — resume", () => {
     expect(await manager.acquireSlot(id, new AbortController().signal)).toBe("granted");
     expect(manager.runningCount()).toBe(1);
 
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const queued = manager.spawn(mockPi, mockCtx, "X", "queued", { description: "queued" });
     expect(manager.getRecord(queued)!.status).toBe("queued");
 
@@ -763,7 +779,7 @@ describe("background lifecycle — resume", () => {
     expect(manager.runningCount()).toBe(1);
 
     // A fresh spawn arrives after the gate waiter, so it queues behind it.
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const queued = manager.spawn(mockPi, mockCtx, "X", "queued", { description: "queued" });
     expect(manager.getRecord(queued)!.status).toBe("queued");
 
@@ -904,11 +920,12 @@ describe("background lifecycle — model-visible surfaces", () => {
    *  .pi dir (optionally with a subagents.json), chdir into the project, and
    *  claim the manager registry for this extension instance. The afterEach
    *  hook chdirs back and deletes the registry key once managerKeyOwned. */
-  function registerExtension(settings?: Record<string, unknown>) {
+  function registerExtension(settings?: Record<string, unknown>, withPi?: (pi: any) => void) {
     mkdirSync(join(tmpDir, ".pi"), { recursive: true });
     if (settings) writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify(settings), "utf-8");
     process.chdir(tmpDir);
     const made = makePi();
+    withPi?.(made.pi);
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
     subagentsExtension(made.pi);
     managerKeyOwned = true;
@@ -993,7 +1010,7 @@ describe("background lifecycle — model-visible surfaces", () => {
   });
 
   it("returns the approved fresh-spawn envelope with the completion delivery contract", async () => {
-    resolvedRun();
+    resolvedRun("done", "/sessions/child-run.jsonl");
     const { tools } = registerExtension();
 
     const spawn = await tools.get("Agent").execute(
@@ -1003,15 +1020,131 @@ describe("background lifecycle — model-visible surfaces", () => {
     );
     const id = agentIdOf(spawn);
     const record = (globalThis as Record<symbol, any>)[MANAGER_KEY].getRecord(id);
-    expect(record.outputFile).toBeTruthy();
+    expect(record.sessionFile).toBe("/sessions/child-run.jsonl");
     expect(textOf(spawn)).toBe(
       `Agent started in background.\nAgent ID: ${id}\nType: Explore\nDescription: d\n` +
-        `Output file: ${record.outputFile}\n` +
+        `Session: /sessions/child-run.jsonl (written with the child's first message)\n` +
         `\nYou will be notified on subagent completion/failure.\n` +
         `Use ListAgents to see what is still running, or SendMessage to message one.\n` +
         `Do not duplicate this agent's work.`,
     );
     expect(textOf(spawn)).not.toContain("when this agent completes");
+  });
+
+  // The real ordering, not a mocked one: `spawn()` returns while `runAgent` is still in its first await
+  // (`resolveChildSettings`, whose `detectEnv` shells out to git), and the run reports the session file only
+  // after that resolves — before the child session exists. A caller that reads the record synchronously sees
+  // nothing; `sessionFileOf` is ordered after the report and is what the spawn results use.
+  it("hands a caller the session file the run reports after its first await, never the session", async () => {
+    vi.mocked(runAgent).mockImplementation((ctx, type, prompt, opts) => realRunner.runAgent!(ctx, type, prompt, opts));
+    vi.mocked(createChildSession).mockImplementation(async (_settings, sessionManager) =>
+      mockSession([], sessionManager.getSessionFile()));
+    // A macrotask in git detection: the report is several ticks behind `spawn()`'s return.
+    const pi = { exec: () => new Promise((resolve) => setTimeout(() => resolve({ code: 0, stdout: "false" }), 1)) } as any;
+    const live = new AgentManager(undefined, 1);
+    const ctx = spawnCtx(tmpDir);
+    (ctx.sessionManager as any).getSessionFile = () => "/sessions/parent.jsonl";
+    (ctx.sessionManager as any).getSessionDir = () => "/sessions";
+
+    const id = live.spawn(pi, ctx as any, "Explore", "go", { description: "d" });
+    // Synchronous after spawn: the report has not landed. This is the race the spawn result must not run.
+    expect(live.getRecord(id)!.sessionFile).toBeUndefined();
+    const reported = await live.sessionFileOf(id);
+    expect(reported).toMatch(/^\/sessions\/.*\.jsonl$/);
+    expect(live.getRecord(id)!.sessionFile).toBe(reported);
+  });
+
+  // The same ordering through the Agent tool, with the real runner: the result carries the path it could not
+  // have read from the record when it was built.
+  it("names the session file in the spawn result when the run reports it after a yielding settings resolution", async () => {
+    vi.mocked(runAgent).mockImplementation((ctx, type, prompt, opts) => realRunner.runAgent!(ctx, type, prompt, opts));
+    vi.mocked(createChildSession).mockImplementation(async (_settings, sessionManager) =>
+      mockSession([], sessionManager.getSessionFile()));
+    const { tools } = registerExtension(undefined, (pi) => {
+      pi.exec = () => new Promise((resolve) => setTimeout(() => resolve({ code: 0, stdout: "false" }), 1));
+    });
+    const ctx = spawnCtx(tmpDir);
+    (ctx.sessionManager as any).getSessionFile = () => "/sessions/parent.jsonl";
+    (ctx.sessionManager as any).getSessionDir = () => "/sessions";
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-session-line",
+      { prompt: "go", description: "d", subagent_type: "Explore" },
+      undefined, undefined, ctx as any,
+    );
+
+    const id = agentIdOf(spawn);
+    const report = /Session: (\S+\.jsonl) /.exec(textOf(spawn));
+    expect(report?.[1]).toMatch(/^\/sessions\/.*\.jsonl$/);
+    expect((globalThis as Record<symbol, any>)[MANAGER_KEY].getRecord(id).sessionFile).toBe(report?.[1]);
+  });
+
+  it("omits the Session line for a child with no session file", async () => {
+    resolvedRun();
+    const { tools } = registerExtension();
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-nofile",
+      { prompt: "go", description: "d", subagent_type: "Explore" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+
+    expect(textOf(spawn)).toContain("Agent started in background.");
+    expect(textOf(spawn)).not.toContain("Session:");
+  });
+
+  // #334: `record.sessionFile` is pi's planned path and pi writes the file with the child's first message, so a
+  // run stopped between the runner's report and that message settles with a path and nothing on disk.
+  it("omits the Session line from a stopped child's notification when pi never wrote the file", async () => {
+    const planned = join(tmpDir, "never-written.jsonl");
+    let finish!: (run: any) => void;
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => {
+      opts.onSessionFile?.(planned);
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    const { pi, tools, lifecycle, busHandlers } = registerExtension();
+    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
+    await lifecycle.get("session_start")({}, bindCtx);
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-planned",
+      { prompt: "go", description: "stopped early", subagent_type: "general-purpose" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+    const id = agentIdOf(spawn);
+    // The spawn result names the planned path by design: it is built before the first message.
+    expect(textOf(spawn)).toContain(`Session: ${planned} (written with the child's first message)`);
+    expect(existsSync(planned)).toBe(false);
+
+    // Stopped before its first prompt: the run unwinds having written nothing. No transcript was ever saved, so
+    // the completion notification has no path to name.
+    await busHandlers.get("subagents:rpc:stop")!({ requestId: "stop-planned", agentId: id });
+    finish({ responseText: "", session: mockSession([], planned), aborted: true, steered: false });
+
+    await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [payload] = pi.sendMessage.mock.calls[0];
+    expect(payload.content).toContain("Agent stopped: stopped early");
+    // No dead path: pi gates every `getSessionFile()` consumer on the file existing.
+    expect(payload.content).not.toContain("Session:");
+  });
+
+  it("names the session file in a completed child's notification once pi has written it", async () => {
+    const file = join(tmpDir, "written.jsonl");
+    writeFileSync(file, "");
+    resolvedRun("done", file);
+    const { pi, tools } = registerExtension();
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-written",
+      { prompt: "go", description: "finished", subagent_type: "general-purpose" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+    expect(agentIdOf(spawn)).toBeTruthy();
+
+    await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [payload] = pi.sendMessage.mock.calls[0];
+    expect(payload.content).toContain("Agent completed: finished");
+    expect(payload.content).toContain(`Session: ${file}`);
   });
 
   it("names the spawned agent's type by its id, not its display name", async () => {
@@ -1104,7 +1237,7 @@ describe("background lifecycle — model-visible surfaces", () => {
   });
 
   it("routes a queued stop through the completion surface exactly once", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     const { pi, tools, lifecycle, busHandlers } = registerExtension({ maxConcurrent: 1 });
     const ui = { setStatus: vi.fn(), setWidget: vi.fn(), onTerminalInput: vi.fn(() => vi.fn()) };
@@ -1165,7 +1298,7 @@ describe("background lifecycle — model-visible surfaces", () => {
 
   it("honors a stop issued synchronously during the started event", async () => {
     vi.mocked(runAgent).mockClear();
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     const { pi, tools, lifecycle, busHandlers } = registerExtension({ maxConcurrent: 1 });
     const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
@@ -1232,7 +1365,7 @@ describe("background lifecycle — model-visible surfaces", () => {
   });
 
   it("session_shutdown settles each queued record through the completion surface exactly once", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     const { pi, tools, lifecycle } = registerExtension({ maxConcurrent: 1 });
     const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
@@ -1277,7 +1410,7 @@ describe("background lifecycle — model-visible surfaces", () => {
   });
 
   it("refuses a SendMessage to a queued-then-stopped record that has no session to reopen", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const { tools, lifecycle, busHandlers } = registerExtension({ maxConcurrent: 1 });
     const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
     await lifecycle.get("session_start")({}, bindCtx);
@@ -1347,7 +1480,6 @@ describe("background lifecycle — model-visible surfaces", () => {
     const handle = (globalThis as Record<symbol, any>)[MANAGER_KEY];
     const record = handle.getRecord(id);
     await record.promise;
-    expect(record.outputFile).toBeTruthy();
 
     vi.mocked(resumeAgent).mockResolvedValue({ text: "second" });
     const resume = await tools.get("SendMessage").execute(
@@ -1405,46 +1537,8 @@ describe("background lifecycle — model-visible surfaces", () => {
     expect(row).toContain("✓");
   });
 
-  it("writes only the resumed turn to the transcript when the session already has messages", async () => {
-    resolvedRun("first");
-    const { tools } = registerExtension();
-
-    const spawn = await tools.get("Agent").execute(
-      "tc-first",
-      { prompt: "first", description: "d", subagent_type: "general-purpose" },
-      undefined, undefined, spawnCtx(tmpDir),
-    );
-    const id = agentIdOf(spawn);
-    const handle = (globalThis as Record<symbol, any>)[MANAGER_KEY];
-    await handle.getRecord(id).promise;
-
-    // The resumed session already carries the prior run's transcript: the
-    // start index must be its length, so the streamer writes only the new turn.
-    const record = handle.getRecord(id);
-    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession([
-      { role: "user", content: [{ type: "text", text: "PRIOR-USER" }] },
-      { role: "assistant", content: [{ type: "text", text: "PRIOR-ANSWER" }] },
-    ]));
-
-    vi.mocked(resumeAgent).mockImplementation(async (session: any) => {
-      session.messages.push({ role: "assistant", content: [{ type: "text", text: "RESUMED-ANSWER" }] });
-      return { text: "second" };
-    });
-    await tools.get("SendMessage").execute(
-      "tc-resume",
-      { to: id, message: "more" },
-      undefined, undefined, spawnCtx(tmpDir),
-    );
-    await record.promise;
-
-    const transcript = readFileSync(record.outputFile, "utf-8");
-    expect(transcript).toContain("RESUMED-ANSWER");
-    expect(transcript).not.toContain("PRIOR-USER");
-    expect(transcript).not.toContain("PRIOR-ANSWER");
-  });
-
   it("parks a message sent to a running agent until its session initializes", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const { tools } = registerExtension();
 
     const spawn = await tools.get("Agent").execute(
@@ -1510,7 +1604,10 @@ describe("background lifecycle — model-visible surfaces", () => {
 
   it("refuses a message sent to a record that is still winding down", async () => {
     let resolveRun!: (v: any) => void;
-    vi.mocked(runAgent).mockImplementation(() => new Promise((r) => { resolveRun = r; }));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => {
+      opts.onSessionFile?.("/sessions/child-run.jsonl");
+      return new Promise((r) => { resolveRun = r; });
+    });
     const { tools, lifecycle, busHandlers } = registerExtension();
     const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
     await lifecycle.get("session_start")({}, bindCtx);
@@ -1627,8 +1724,29 @@ describe("background lifecycle — model-visible surfaces", () => {
     await handle.getRecord(id).promise;
   });
 
+  // A queued record has no run, so no report is coming: the result is built at once and names no session file
+  // rather than parking the tool call until a slot frees.
+  it("resolves a queued spawn at once, with no Session line, instead of waiting for its slot", async () => {
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
+    const { tools } = registerExtension({ maxConcurrent: 1 });
+
+    await tools.get("Agent").execute(
+      "tc-block",
+      { prompt: "a", description: "a", subagent_type: "general-purpose" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+    const queued = await tools.get("Agent").execute(
+      "tc-queued",
+      { prompt: "b", description: "b", subagent_type: "general-purpose" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+
+    expect(textOf(queued)).toContain("Agent queued in background.");
+    expect(textOf(queued)).not.toContain("Session:");
+  }, 1000);
+
   it("delivers a message to a queued agent through the SendMessage tool", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const { tools } = registerExtension({ maxConcurrent: 1 });
 
     await tools.get("Agent").execute(

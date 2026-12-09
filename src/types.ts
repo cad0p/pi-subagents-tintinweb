@@ -73,8 +73,6 @@ export interface AgentConfig {
    *  is deleted when the agent record is removed — the eviction (`evictAfterMinutes`) or a
    *  session switch. */
   persistSession?: boolean;
-  /** Write the subagent's .output transcript. Defaults to true; false suppresses only that transcript. */
-  outputTranscript?: boolean;
   /** Optional directory for the run's pi session file. Omitted = pi's normal session location. */
   sessionDir?: string;
   /**
@@ -256,10 +254,6 @@ export interface AgentRecord {
   worktree?: WorktreeRecord;
   /** Worktree cleanup result after agent completion. */
   worktreeResult?: { hasChanges: boolean; branch?: string };
-  /** Path to the streaming output transcript file. */
-  outputFile?: string;
-  /** Cleanup function for the output file stream subscription. */
-  outputCleanup?: () => void;
   /**
    * Lifetime usage breakdown: this session's own cumulative spend (read from pi's
    * `getSessionStats()`) plus what descendants folded in. Total = input + output +

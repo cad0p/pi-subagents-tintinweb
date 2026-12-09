@@ -582,6 +582,12 @@ export class AgentManager {
   private nestedInFlight = new Set<AgentRecord>();
   /** Parents whose wake pi accepted (queued, or deferred behind agent_settled) and that have not observed it. The session still runs it, so this activation's listener observes it. */
   private acceptedWakes = new Set<string>();
+  /**
+   * One "the run's session file is known" agreement per record, created at spawn and settled the first time the
+   * run reports it (with `undefined` when the child has none), so a caller that asks after the report gets the
+   * answer instead of a waiter nothing will resolve. Dropped when the record is removed.
+   */
+  private sessionFiles = new Map<string, { known: Promise<string | undefined>; report: (file: string | undefined) => void }>();
   /** Consecutive failed nested sends per parent. Reset by an observed send and when the parent finishes. */
   private nestedSendFailures = new Map<string, number>();
   /** Run-cap timers per record: one interval's steer, the interrupt that follows it, and the deadline of a send it waits
@@ -741,8 +747,14 @@ export class AgentManager {
     };
     this.agents.set(id, record);
     this.ledgerWriters.set(id, pi);
+    let reportSessionFile!: (file: string | undefined) => void;
+    const knownSessionFile = new Promise<string | undefined>((resolved) => { reportSessionFile = resolved; });
+    this.sessionFiles.set(id, { known: knownSessionFile, report: reportSessionFile });
 
     const queued = occupiesPoolSlot(record) && !options.bypassQueue && (this.slotFifo.length > 0 || this.poolFull());
+    // A queued spawn has no run yet, so nothing is coming to report: answer its agreement with no file now rather
+    // than park the spawn result until a slot frees (the run's own report replaces it when it starts).
+    if (queued) this.reportSessionFile(record, record.sessionFile);
     const args: SpawnArgs = {
       pi,
       type,
@@ -770,6 +782,10 @@ export class AgentManager {
       this.reclaimWorktree(record);
       this.agents.delete(id);
       this.ledgerWriters.delete(id);
+      // Nothing will report for this id, so answer the session-file agreement before dropping it: a caller that
+      // saw the record (a started listener) must not park on a run that will never exist.
+      this.reportSessionFile(record, record.sessionFile);
+      this.sessionFiles.delete(id);
       throw err;
     }
     return id;
@@ -904,7 +920,7 @@ export class AgentManager {
     this.armCap(record, life);
     // A queued spawn runs on the snapshot taken in `spawn()` and gets no ctx: its parent may have ended since
     // that call returned, so nothing here (or in the runner it calls) may touch that session (#287).
-    runAgent("handles" in origin ? undefined : origin.ctx, type, prompt, {
+    const run = runAgent("handles" in origin ? undefined : origin.ctx, type, prompt, {
       pi,
       parent: "handles" in origin ? origin.handles : undefined,
       agentId: id,
@@ -969,6 +985,9 @@ export class AgentManager {
       onChildSettings: (settings) => {
         record.childSettings = settings;
       },
+      // The planned session file, before the child session exists: the spawn result names it, and pi
+      // writes it with the run's first message. `bindSession` re-reads it once the session is bound.
+      onSessionFile: (file) => this.reportSessionFile(record, file),
       // Shown, not buffered: the fork pre-flight's warning — and a spawn pi could not put on the model the
       // fork copied — reaches the owner while it runs, and no tool text asks for it later. The buffer
       // `noteModelFallback` fills is the SendMessage result's, which only a reopen has (#331 F8).
@@ -981,17 +1000,26 @@ export class AgentManager {
           return;
         }
         bindSession(record, session, lifecycle);
+        // The same hand-over, for a run that reached its session without reporting first: `bindSession` read
+        // the file off the session, which is the value the report would have named.
+        this.reportSessionFile(record, record.sessionFile);
         this.readRecordUsage(record);
         if (record.sessionFile) {
           this.writeLedger(id, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
         }
         options.onSessionCreated?.(session);
       },
-    })
-      .then(
-        (run) => this.runResolved(record, life, { text: run.responseText, aborted: run.aborted, steered: run.steered, failure: run.failure }),
-        (error: unknown) => this.runRejected(record, life, error),
-      );
+    });
+    // The session-file agreement is answered the moment the run ends, from a sibling of the completion chain, so
+    // a spawn result waits on the run itself rather than on the tail's quiet window — and the chain keeps its
+    // exact shape. `reportSessionFile` is idempotent: the runner's own report, made before the session exists,
+    // is the answer in the normal case.
+    const runEnded = () => this.reportSessionFile(record, record.sessionFile);
+    void run.then(runEnded, runEnded);
+    run.then(
+      (run) => this.runResolved(record, life, { text: run.responseText, aborted: run.aborted, steered: run.steered, failure: run.failure }),
+      (error: unknown) => this.runRejected(record, life, error),
+    );
   }
 
   /**
@@ -1919,13 +1947,15 @@ export class AgentManager {
   }
 
   /**
-   * Shared completion tail: release the slot, stop orphaned children, flush the transcript, snapshot the
-   * session, notify, drain, then tear the child session down. The slot is released before the teardown
-   * await, so a queued record starts without waiting for it. `settled` flips only after teardown, and
-   * `record.promise` resolves then.
+   * Shared completion tail: release the slot, stop orphaned children, snapshot the session, notify, drain,
+   * then tear the child session down. The slot is released before the teardown await, so a queued record
+   * starts without waiting for it. `settled` flips only after teardown, and `record.promise` resolves then.
    */
   private async afterRun(record: AgentRecord): Promise<void> {
     record.transition = "teardown";
+    // A run that ended without reporting a session file answers its agreement with what the record holds, so a
+    // caller still waiting is not left on `record.promise` alone.
+    this.reportSessionFile(record, record.sessionFile);
     this.releaseHeld(record.id);
     // Children spawned by this run must not outlive it — they are hidden from
     // every surface and reachable only through this agent, so an orphan would
@@ -1936,8 +1966,6 @@ export class AgentManager {
     // own settle tail.
     // Each step is failure-safe: a throw here would strand `transition` and `settled = false` forever.
     try { this.endOwnedChildren(record, record.endedBy === "stop" ? "stop" : "pause"); } catch { /* keep the completion tail failure-safe */ }
-    try { record.outputCleanup?.(); } catch { /* ignore */ }
-    record.outputCleanup = undefined;
     // The settle flush: the last read of the run's own session, so the completion report and the settled record
     // carry the run's tail (an assistant message's read lagged one object, and nothing follows it).
     // Child aborts start above, but their final deltas may arrive after this report; each still reaches the pool once.
@@ -2032,6 +2060,8 @@ export class AgentManager {
    * `releaseResumedWorktree` instead.
    */
   private settleStoppedWithoutRun(record: AgentRecord, createdWorktree = false, shutdown = false): void {
+    // No run will ever report: a spawn result waiting on the agreement gets the record's own answer.
+    this.reportSessionFile(record, record.sessionFile);
     record.status = "stopped";
     record.completedAt ??= Date.now();
     // No turn ever executed — zero the run-local counter so the completion
@@ -2822,6 +2852,30 @@ export class AgentManager {
     return this.agents.get(id) ?? this.drainingRecords().find((r) => r.id === id);
   }
 
+  /**
+   * Record a run's session file and settle the spawn-side agreement (`sessionFileOf`). Called twice on the normal
+   * path — by the runner's report before the session exists, then by the bind that reads it back off the session —
+   * so the first answer wins, `undefined` included (an in-memory child).
+   */
+  private reportSessionFile(record: AgentRecord, file: string | undefined): void {
+    record.sessionFile = file;
+    this.sessionFiles.get(record.id)?.report(file);
+  }
+
+  /**
+   * The run's session file for a caller building its spawn result right after `spawn()`. The runner reports it
+   * one await later — after `resolveChildSettings`, before the child session is created — so reading
+   * `record.sessionFile` synchronously is a race; this is ordered after the report and resolves with the path.
+   *
+   * It resolves with `undefined` when the run ends first (a start that throws, a stop before the run began), and
+   * at once for a record whose run has not started (a queued spawn), so no caller waits on a session that is not
+   * coming — and none waits for the session itself, which is created after this point.
+   */
+  sessionFileOf(id: string): Promise<string | undefined> {
+    const record = this.getRecord(id);
+    return this.sessionFiles.get(id)?.known ?? Promise.resolve(record?.sessionFile);
+  }
+
   /** Why the last delivery to a record was refused, when it was refused: the tool text names it. */
   refusalOf(id: string): string | undefined {
     return this.refusals.get(id);
@@ -2936,6 +2990,7 @@ export class AgentManager {
     this.modelFallbacks.delete(id);
     this.ledgerWriters.delete(id);
     this.stopLedgered.delete(id);
+    this.sessionFiles.delete(id);
     this.clearCap(id);
     // An open lifecycle of a removed record has no tick or decide left to finish it (dispose clears them): close it here so its promise settles.
     const life = this.lives.get(id);

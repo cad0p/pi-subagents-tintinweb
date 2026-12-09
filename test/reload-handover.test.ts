@@ -280,7 +280,6 @@ describe("DTO and spawn data", () => {
       result: "r",
       abortController: new AbortController(),
       promise: Promise.resolve("r"),
-      outputCleanup: () => {},
       session: fakeSession(),
     } as unknown as AgentRecord;
     const dto = toDto(record);
@@ -288,7 +287,6 @@ describe("DTO and spawn data", () => {
     expect(dto).not.toHaveProperty("session");
     expect(dto).not.toHaveProperty("abortController");
     expect(dto).not.toHaveProperty("promise");
-    expect(dto).not.toHaveProperty("outputCleanup");
 
     const rebuilt = fromDto(dto);
     expect(rebuilt.session).toBeUndefined();

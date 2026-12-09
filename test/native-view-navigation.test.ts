@@ -33,7 +33,7 @@ import { DEFAULT_FLEET_KEYS, fleetDirectionLabel } from "../src/fleet-keys.js";
 import subagentsExtension from "../src/index.js";
 import { createNestedSubagentTools } from "../src/nested-tools.js";
 import { captureInteractiveMode } from "../src/ui/native-view.js";
-import { agentIdOf, makePi, textOf, withStubProjection } from "./helpers/subagents-harness.js";
+import { agentIdOf, makePi, textOf } from "./helpers/subagents-harness.js";
 
 // Settles wait a quiet window; a few ms keeps the suite fast (production keeps 1000 ms).
 setQuietMs(20);
@@ -70,7 +70,7 @@ const keybindings = { matches: (data: string, action: string) => (action === "ap
 /** What a child session has to answer for the manager, the view's footer and its autocomplete. */
 function childSession(sessionId: string): AgentSession {
   const model = { id: "child-model", provider: "anthropic", contextWindow: 1000, reasoning: false };
-  return withStubProjection({
+  return {
     sessionId,
     sessionManager: {
       getSessionId: () => sessionId,
@@ -122,7 +122,7 @@ function childSession(sessionId: string): AgentSession {
     // A nested result wakes its parent through this; without it a settled child's notification
     // throws inside a timer instead of being dropped quietly.
     sendCustomMessage: async () => {},
-  }) as unknown as AgentSession;
+  } as unknown as AgentSession;
 }
 
 /**
