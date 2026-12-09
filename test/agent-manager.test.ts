@@ -1680,6 +1680,42 @@ describe("AgentManager — deliver()", () => {
     await manager.getRecord(parent)?.promise;
   });
 
+  it("re-checks the parent after the reopen: one that ends while the child reopens does not start it", async () => {
+    manager = new AgentManager();
+    // The parent's run stays in flight, so the child's settle leaves it resumable...
+    vi.mocked(runAgent).mockImplementationOnce((_ctx, _type, _prompt, opts) =>
+      new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }) as never,
+    );
+    const parent = manager.spawn(mockPi, mockCtx, "X", "p", { description: "parent" });
+    resolvedRun();
+    const childId = manager.spawn(mockPi, mockCtx, "X", "p", { description: "child", parentAgentId: parent });
+    await manager.getRecord(childId)!.promise;
+    vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "again" });
+
+    // ... and the reopen the UI's resume opened is still in flight when the parent ends.
+    let releaseReopen!: () => void;
+    const reopening = new Promise<void>((resolve) => {
+      releaseReopen = resolve;
+    });
+    vi.mocked(createChildSession).mockClear().mockImplementationOnce(async () => {
+      await reopening;
+      return mockSession();
+    });
+    const delivery = manager.deliver(childId, "more");
+    await vi.waitFor(() => expect(createChildSession).toHaveBeenCalledTimes(1));
+    manager.abort(parent);
+    await manager.getRecord(parent)!.promise;
+    releaseReopen();
+
+    // The invariant is judged on the records the resume starts under, not on the ones the entry check saw.
+    expect(await delivery).toBe(false);
+    expect(manager.refusalOf(childId)).toContain(`is nested under "${parent.slice(0, 8)}"`);
+    expect(resumeAgent).not.toHaveBeenCalled();
+    expect(manager.getRecord(childId)?.status).not.toBe("running");
+  });
+
   it("does not gate a running target on who the sender is", async () => {
     manager = new AgentManager();
     const session = liveSession();
