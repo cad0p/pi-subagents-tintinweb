@@ -2141,7 +2141,7 @@ export class AgentManager {
    * any other end. Nested records are hidden from the UI and only their owner can consume them, so a child
    * outliving its parent would burn tokens unseen with no way to reach it. A paused child is the exception the
    * parent can reach: it stays stopped, undelivered and resumable through `deliver`, costs nothing while
-   * paused, and is evicted with the parent (`removeSubtree`). Grandchildren are covered transitively — each
+   * paused, and is evicted with the parent's subtree once the pause ends. Grandchildren are covered transitively — each
    * end lands in that child's own settle path. A child that had already finished was not stopped: it keeps its
    * file and stays resumable through `deliver`.
    */
@@ -2149,8 +2149,8 @@ export class AgentManager {
     const stopped: string[] = [];
     for (const [id, record] of this.agents) {
       if (record.parentAgentId !== parent.id) continue;
-      // Already paused by an earlier settle: only `removeSubtree` with this parent may remove it, and a second
-      // settle must not mark it delivered — that flag would evict it before the parent, at its own older
+      // Already paused by an earlier settle: only a removal of this parent's whole subtree may remove it, and a
+      // second settle must not mark it delivered — that flag would evict it before the parent, at its own older
       // `completedAt`, while its spawn entry is still open.
       if (record.endedBy === "pause") continue;
       if (mode === "pause" && record.status === "running") {
@@ -2741,9 +2741,9 @@ export class AgentManager {
   pausedChildrenNotice(parentId: string): string {
     const paused = this.pausedChildren(parentId);
     if (paused.length === 0) return "";
-    // A paused child is evicted only with its parent (`removeSubtree`), and both `clearCompleted` and `cleanup`
-    // skip a child whose parent is still held, so this lookup cannot miss. If it ever did, name nothing: a pointer
-    // would offer an id no record can answer.
+    // A paused child leaves only with its parent's subtree, and both `clearCompleted` and `cleanup` keep a record
+    // whose ledger is owed, so this lookup cannot miss while the child is here. If it ever did, name nothing: a
+    // pointer would offer an id no record can answer.
     const parent = this.agents.get(parentId);
     if (!parent) return "";
     const one = paused.length === 1;
@@ -3094,7 +3094,7 @@ export class AgentManager {
    * Best-effort: a missing file, a permission error or a Windows lock must not
    * throw into the completion/eviction path.
    */
-  private removeRecord(id: string, record: AgentRecord): Promise<void> {
+  private removeRecord(id: string, record: AgentRecord, keepFile = false): Promise<void> {
     // Read from the session, not a copy taken at creation: pi moves the file on
     // `ctx.newSession()`/`fork()`, and deleting the path it started with would
     // leak the one it actually wrote.
@@ -3124,8 +3124,9 @@ export class AgentManager {
     // Only a settled record reaches the unlink, and its session was torn down at settle, so no handle is open.
     // Nothing has to be written first: the settle flush books what a run still had pending, and `onRemove` books
     // any remainder, so the file is disposable. A draining manager unlinks too: its `pi` is closed, but a file
-    // needs no writer to go, and the removal claim that used to need one is gone (#272, #335).
-    if (record.settled === false || record.persistSession || !sessionFile) return retired;
+    // needs no writer to go, and the removal claim that used to need one is gone (#272, #335). `keepFile` is the
+    // quit's: a restart rebuilds from the file, so it outlives the records (see `dispose`).
+    if (keepFile || record.settled === false || record.persistSession || !sessionFile) return retired;
     try {
       rmSync(sessionFile, { force: true });
     } catch { /* retention is best-effort — never fail a turn over it */ }
@@ -3133,16 +3134,26 @@ export class AgentManager {
   }
 
   /**
+   * Whether a record's ledger still owes state: its run has not settled, or its parent's end paused it. A pause writes
+   * no settle entry, so its spawn entry stays open and its file — or its parent's, for a nested run — is the only copy
+   * of that state (#333). Such a record keeps its subtree and its files, at a quit and at an eviction alike.
+   */
+  private owesLedger(record: AgentRecord): boolean {
+    return record.settled === false || record.endedBy === "pause";
+  }
+
+  /**
    * Removes a record and its nested descendants, parents first. The eviction and the session switch take a
    * subtree, never a lone child: a paused child is reachable only through its parent, so it goes with it. A
-   * member that is not yet settled keeps the whole subtree: a child's pause write resolves its parent's session
-   * file at write time, so unlinking that file would drop the child's only ledger entry (#333).
+   * member whose ledger is still owed keeps the whole subtree and its files: a child's pause write resolves its
+   * parent's session file at write time, and a pause leaves the child's spawn entry open in that file, so unlinking
+   * it would drop state a restart rebuilds (#333). A pause ends by being continued, which closes the entry.
    */
   private removeSubtree(id: string): void {
     const record = this.agents.get(id);
     if (!record) return;
     const members = this.subtree(record);
-    if (members.some((member) => member.settled === false)) return;
+    if (members.some((member) => this.owesLedger(member))) return;
     for (const member of members) {
       if (!this.agents.has(member.id)) continue;
       this.removeRecord(member.id, member);
@@ -3153,9 +3164,9 @@ export class AgentManager {
     const cutoff = Date.now() - this.evictAfterMinutes * 60_000;
     for (const [id, record] of this.agents) {
       if (record.status === "running" || record.status === "queued") continue;
-      // Stopped but still unwinding: removing it would dispose a session a live
-      // run is still writing to, and the file has to outlive the run.
-      if (record.settled === false) continue;
+      // Stopped but still unwinding, or paused and waiting for its parent: removing it would dispose a session a
+      // live run is still writing to, or the ledger of a run that has not ended (#333).
+      if (this.owesLedger(record)) continue;
       if ((record.completedAt ?? 0) >= cutoff) continue;
       // Listed as background work until delivered, so kept until then. Bounded: a top-level result is
       // delivered by its nudge, a nested one by its parent's pull or by the parent's settle.
@@ -3173,11 +3184,8 @@ export class AgentManager {
   clearCompleted(skipUnconsumed = false): void {
     for (const [id, record] of this.agents) {
       if (record.status === "running" || record.status === "queued") continue;
-      // See cleanup(): an unwinding run keeps its record until it settles.
-      if (record.settled === false) continue;
-      // A paused child is removed only with its parent: its result may be pulled (`resultConsumed`) and still be
-      // continuable, so selecting it here would unlink its file with no `removeSubtree` involved.
-      if (record.endedBy === "pause" && record.parentAgentId !== undefined && this.agents.has(record.parentAgentId)) continue;
+      // See cleanup(): an unwinding or paused run keeps its record and its file until the run ends.
+      if (this.owesLedger(record)) continue;
       if (skipUnconsumed && !record.resultConsumed) continue;
       this.removeSubtree(id);
     }
@@ -3411,9 +3419,18 @@ export class AgentManager {
     // An in-flight run keeps its session file for the crash-recovery follow-up;
     // a settled one is deleted here, because the manager's map is discarded and
     // nothing would ever revisit it.
+    // A run whose ledger is still owed keeps its file too, and so does every settled ancestor of it: a nested run's
+    // entries live in its parent's session file (#333), and a paused descendant's only ledger is that file.
+    const keepFiles = new Set<string>();
+    for (const record of this.agents.values()) {
+      if (!this.owesLedger(record)) continue;
+      for (let at: AgentRecord | undefined = record; at !== undefined; at = at.parentAgentId === undefined ? undefined : this.agents.get(at.parentAgentId)) {
+        keepFiles.add(at.id);
+      }
+    }
     const retiring: Promise<void>[] = [];
     for (const [id, record] of this.agents) {
-      retiring.push(this.removeRecord(id, record));
+      retiring.push(this.removeRecord(id, record, keepFiles.has(id)));
     }
     // Resolves once every child session has shut down, so a caller can announce the shutdown after it.
     await Promise.all(retiring);

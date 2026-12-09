@@ -1269,6 +1269,113 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(recordOf("lens")?.pausedBy).toEqual({ parentId: "cap", endedAt: finished, description: "task cap" });
   });
 
+  /**
+   * The step-2 ledger of the visual proof on #340, written by hand: main spawned parent3, parent3's run ended at its
+   * turn limit 0.4 s after it spawned child3, and that end paused child3. A clean quit unlinks neither file — the
+   * parent's holds the child's only ledger entry, the child's is the transcript a resume reopens.
+   */
+  const stepTwoLedger = () => {
+    const startedAt = Date.parse("2026-12-09T06:56:47.462Z");
+    const finishedAt = Date.parse("2026-12-09T06:56:47.883Z");
+    const pausedAt = Date.parse("2026-12-09T06:56:47.884Z");
+    const file = join(tmpDir, "parent.jsonl");
+    const parentFile = join(tmpDir, "parent3.jsonl");
+    writeSession(file, [
+      spawned("parent3", DEAD_PID, { spawnedAt: startedAt - 4000 }),
+      custom("subagents:record", { id: "parent3", type: "general-purpose", description: "task parent3", status: "steered", completedAt: finishedAt }),
+    ]);
+    // The child's whole ledger is here: its spawn entry, then the rewrite the parent's end made of it.
+    writeSession(parentFile, [
+      spawned("child3", DEAD_PID, { parentId: "parent3", spawnedAt: startedAt }),
+      spawned("child3", DEAD_PID, { parentId: "parent3", spawnedAt: startedAt, endedBy: "pause", pausedAt }),
+    ]);
+    writeChildFiles("child3");
+    return { file, parentFile, childFile: join(tmpDir, "child3.jsonl"), startedAt, finishedAt, pausedAt };
+  };
+
+  it("recovers a pause from a settled parent's file, and dates it at the pause (#333)", async () => {
+    const { file, parentFile, startedAt, finishedAt, pausedAt } = stepTwoLedger();
+    const made = boot(file);
+    const ui = { setWidget: vi.fn(), setStatus: vi.fn(), onTerminalInput: vi.fn(() => () => {}) };
+    const ctx = { ...spawnCtx(tmpDir), sessionManager: SessionManager.open(file, undefined, tmpDir), hasUI: true, ui };
+    await made.lifecycle.get("session_start")({ reason: "startup" }, ctx);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    // The parent finished, so nothing wakes it: resuming it is the user's call, and the notice says so.
+    expect(options).toEqual({ triggerTurn: false });
+    expect(message.content).toContain("1 nested child was paused when parent3 (task parent3) ended, which finished at 2026-12-09T06:56:47.883Z: child3 (task child3).");
+    expect(message.content).toContain("Resume parent3 only if its work is still needed.");
+    expect(message.content).not.toContain("SendMessage(");
+    expect(message.content).not.toContain("unreachable");
+
+    // The row the restart shows: paused, and its elapsed time ends at the pause 0.422 s after its start.
+    const child = recordOf("child3");
+    expect(child).toMatchObject({ status: "interrupted", endedBy: "pause", parentAgentId: "parent3", startedAt, completedAt: pausedAt });
+    expect(child!.completedAt! - child!.startedAt).toBe(422);
+    // Its parent came back settled, because that record owns the file the pause lives in, and it is the one agent the
+    // child's resume may go through (decision 3).
+    expect(recordOf("parent3")).toMatchObject({ status: "steered", completedAt: finishedAt, settled: true, resultDelivered: true });
+    // The pause stays open in the parent's file: the run has not ended, and a settle here would close the entry while
+    // the row still reads paused.
+    expect(entriesOf(parentFile).filter((entry) => entry.customType === "subagents:record")).toEqual([]);
+    expect(interruptedSettles(file)).toEqual([]);
+
+    // Its row shows, under the parent that paused it, as the pre-quit frame drew it: one collapsed nested child,
+    // counted as paused.
+    const factory = ui.setWidget.mock.calls.filter(([key, content]) => key === "fleet" && typeof content === "function").at(-1)?.[1];
+    const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+    const frame = factory({ terminal: { columns: 200 }, requestRender: () => {} }, theme).render(200).join("\n");
+    expect(frame).toContain("task parent3");
+    expect(frame).toContain("▸ 1 nested (1 paused)");
+    expect(frame).toContain("(turn limit)");
+  });
+
+  it("releases a recovered pause the normal way: the parent continues the child, whose settle closes the entry", async () => {
+    const { file, parentFile, childFile } = stepTwoLedger();
+    const made = boot(file);
+    await startup(made, file);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+
+    interface Recovered {
+      abort(id: string): void;
+      clearCompleted(): void;
+      deliver(id: string, text: string, options?: unknown): Promise<unknown>;
+      getRecord(id: string): AgentRecord | undefined;
+      setEvictAfterMinutes(minutes: number): void;
+    }
+    const impl = (globalThis as Record<symbol, { root(): { manager: Recovered } }>)[Symbol.for("pi-subagents:impl")];
+    const manager = impl.root().manager;
+    // The pause is owed, so a sweep cannot take the subtree however old its timestamps are: that is what keeps the row
+    // after the restart.
+    manager.setEvictAfterMinutes(1);
+    manager.clearCompleted();
+    expect(recordOf("child3")).toBeDefined();
+    expect(recordOf("parent3")).toBeDefined();
+    // The parent record is back for a reason: it is the only agent that may continue the child, and its resume note
+    // names it, as it does for a parent that never quit.
+    const hang = (_session: unknown, _prompt: string, callbacks?: { signal?: AbortSignal }) =>
+      new Promise<never>((_resolve, reject) => {
+        callbacks?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    vi.mocked(resumeAgent).mockImplementationOnce(hang as never);
+    expect(await manager.deliver("parent3", "continue")).toBe("resumed");
+    expect(vi.mocked(resumeAgent).mock.calls[0][1]).toContain('Your nested child was paused when your run ended: child3 "task child3"');
+
+    vi.mocked(resumeAgent).mockResolvedValueOnce({ text: "continued" } as never);
+    expect(await manager.deliver("child3", "continue", { sender: { agentId: "parent3" } })).toBe("resumedAfterCrash");
+    await vi.waitFor(() => expect(recordOf("child3")?.status).toBe("completed"));
+
+    // Nothing is kept forever: the run ended, so the eviction takes the parent, the child and both files.
+    manager.abort("parent3");
+    await vi.waitFor(() => expect(manager.getRecord("parent3")?.settled).toBe(true));
+    manager.clearCompleted();
+    expect(manager.getRecord("parent3")).toBeUndefined();
+    expect(manager.getRecord("child3")).toBeUndefined();
+    expect(existsSync(parentFile)).toBe(false);
+    expect(existsSync(childFile)).toBe(false);
+  });
+
   it("a paused child does not veto the turn of a resumable run in the same batch", async () => {
     const file = join(tmpDir, "parent.jsonl");
     writeSession(file, [

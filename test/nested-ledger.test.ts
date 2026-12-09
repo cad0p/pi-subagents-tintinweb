@@ -186,6 +186,8 @@ describe("nested ledger — placement", () => {
     vi.mocked(resumeAgent).mockResolvedValue({ text: "continued" } as never);
     await manager.deliver(child, "continue", { sender: { agentId: parent } });
     await manager.getRecord(child)!.promise;
+    // The pause ended with the child's run, so only the records keep the files now.
+    expect(manager.getRecord(child)!.endedBy).toBeUndefined();
     // The parent ends too, so nothing keeps its subtree.
     manager.abort(parent);
     await manager.getRecord(parent)!.promise;
@@ -204,7 +206,7 @@ describe("nested ledger — placement", () => {
     expect(replayed.map((record) => record.id)).not.toContain(parent);
   });
 
-  it("keeps a settled parent and its file while a descendant is still settling, so the pause write lands", async () => {
+  it("keeps a settled parent and its file while a descendant is still settling, so the pause write lands and stays owed", async () => {
     const main = rootSession();
     const parentSession = sessionWithFile();
     const childSession = sessionWithFile();
@@ -237,12 +239,37 @@ describe("nested ledger — placement", () => {
     const writes = fileEntries(parentSession.file).filter((entry) => isOfType(entry, "subagent-spawned") && (entry.data as { id?: string }).id === child);
     expect(writes.map((entry) => (entry.data as { endedBy?: string }).endedBy)).toEqual([undefined, "pause"]);
 
-    // Nothing is kept forever: once the child has settled, the next sweep takes the subtree and both files.
+    // The pause is owed until its run ends, so a sweep leaves the parent, the child and both files where they are.
     manager.clearCompleted();
-    expect(manager.getRecord(parent)).toBeUndefined();
-    expect(manager.getRecord(child)).toBeUndefined();
+    expect(manager.getRecord(parent)).toBeDefined();
+    expect(manager.getRecord(child)).toBeDefined();
+    expect(existsSync(parentSession.file)).toBe(true);
+    expect(existsSync(childSession.file)).toBe(true);
+  });
+
+  it("a clean quit keeps a settled parent's file and the paused child's, so a restart can rebuild the pause", async () => {
+    const main = rootSession();
+    const { child, parentFile, childFile } = await pausedChild(main.pi);
+    expect(manager.getRecord(child)).toMatchObject({ endedBy: "pause" });
+
+    await manager.dispose(false);
+
+    // Neither file goes: the parent's carries the child's open spawn entry, and the child's is the transcript its
+    // parent's resume reopens. Main's ledger names no nested run, so the parent's file is the only place either lives.
+    expect(existsSync(parentFile)).toBe(true);
+    expect(existsSync(childFile)).toBe(true);
+    expect(mentionsOf(main.sessionManager.getEntries(), child)).toEqual([]);
+  });
+
+  it("a clean quit still unlinks the file of a parent that owed nothing", async () => {
+    const parentSession = sessionWithFile();
+    resolvedRun(parentSession.session);
+    const parent = manager.spawn(barePi, ctx, "general-purpose", "p", { description: "parent" });
+    await manager.getRecord(parent)!.promise;
+
+    await manager.dispose(false);
+
     expect(existsSync(parentSession.file)).toBe(false);
-    expect(existsSync(childSession.file)).toBe(false);
   });
 
   it("a paused child replays with its pause time as its end, not with the replay's clock", async () => {

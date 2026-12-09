@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { LEDGER_VERSION, lastActivityOf, openChildSession, replayLedger, resumedEntry, SHUTDOWN_NOTICE_ENTRY, shutdownStops, spawnedEntry } from "../src/ledger.js";
+import { LEDGER_VERSION, lastActivityOf, openChildSession, replayLedger, resumedEntry, SHUTDOWN_NOTICE_ENTRY, settledRecord, settledRuns, shutdownStops, spawnedEntry } from "../src/ledger.js";
 import type { OwnerHost } from "../src/owner-identity.js";
 import type { AgentRecord } from "../src/types.js";
 
@@ -312,6 +312,66 @@ describe("the pause cause (#298)", () => {
     // An older rewrite carries none: the end its parent's settle stamped in the same file is the pause.
     const [fromSettle] = replay([spawn(), parentSettle("completed", 900), custom("subagent-spawned", pausedEntry)]);
     expect(fromSettle?.completedAt).toBe(900);
+  });
+});
+
+/**
+ * #333: a settled parent's session file is kept while it holds a paused descendant's ledger, and the record that
+ * owns that file comes back with it. The pause's cause is the parent's own end, which that file never saw.
+ */
+describe("a settled parent's file (#333)", () => {
+  const parentSettle = (status: string, completedAt?: number) => custom("subagents:record", {
+    id: "p1", type: "general-purpose", description: "orchestrate", status, ...(completedAt === undefined ? {} : { completedAt }),
+  });
+  const p1 = (extra: Record<string, unknown> = {}) => custom("subagent-spawned", {
+    v: 1, id: "p1", type: "general-purpose", description: "orchestrate", sessionFile: "/s/p1.jsonl", persistSession: false, spawnedAt: 100, ownerPid: 42, ...extra,
+  });
+
+  it("names the runs a settle closed, with how and when they ended", () => {
+    expect(settledRuns([p1(), parentSettle("completed", 900)]).get("p1")).toMatchObject({
+      status: "completed",
+      completedAt: 900,
+      spawned: { id: "p1" },
+    });
+    // A run a resume restarted after that settle is open again, so it is not one of them.
+    expect(settledRuns([p1(), parentSettle("completed", 900), custom("subagent-resumed", resumedEntry("p1", { pid: 42 }))]).size).toBe(0);
+    // A run in flight has no settle, and a recovery marker closes nothing.
+    expect(settledRuns([p1()]).size).toBe(0);
+    expect(settledRuns([p1(), parentSettle("interrupted", 900)]).size).toBe(0);
+  });
+
+  it("brings the record back settled and already reported, so only its file needs it", () => {
+    const closed = settledRuns([p1(), parentSettle("steered", 900)]).get("p1")!;
+    expect(settledRecord(closed)).toMatchObject({
+      id: "p1",
+      description: "orchestrate",
+      status: "steered",
+      completedAt: 900,
+      startedAt: 100,
+      sessionFile: "/s/p1.jsonl",
+      settled: true,
+      resultDelivered: true,
+      resultConsumed: true,
+      notified: true,
+    });
+    // Nothing was interrupted: this run ended on its own.
+    expect(settledRecord(closed).interruptedAt).toBeUndefined();
+    expect(settledRecord(closed).crashCount).toBeUndefined();
+  });
+
+  it("reads a pause's cause from the end its own file cannot carry", () => {
+    const paused = custom("subagent-spawned", { ...spawnedEntry({ ...record, endedBy: "pause" } as unknown as AgentRecord, "/s/child.jsonl", { pid: 42 }), pausedAt: 800 });
+    const reopened = replayLedger([paused], {
+      host: dead,
+      isLiveHere: () => false,
+      lastActivity: () => undefined,
+      now: 5000,
+      parentEnd: { parentId: "p1", endedAt: 900, description: "orchestrate" },
+    })[0];
+    expect(reopened?.endedBy).toBe("pause");
+    // The end is where the parent's own settle stamped it; the pause itself is where this run's rewrite did.
+    expect(reopened?.pausedBy).toEqual({ parentId: "p1", endedAt: 900, description: "orchestrate" });
+    expect(reopened?.completedAt).toBe(800);
   });
 });
 

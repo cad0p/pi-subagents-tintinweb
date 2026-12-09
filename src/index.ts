@@ -51,7 +51,7 @@ import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-k
 import { publishImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
-import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
+import { type AccountedTotal, type ClosedRun, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, settledRecord, settledRuns, shutdownStops, spawnsOf } from "./ledger.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
@@ -688,8 +688,12 @@ export default function (pi: ExtensionAPI) {
     /** Nested records this notice can only report: nothing here can reach them, and the user decides. */
     const lost: AgentRecord[] = [];
     // A nested child whose parent is a live record is reached by that parent's resume, never by a SendMessage of its
-    // own, which the tool refuses. The parent need not be in this batch: a recovered parent lists it when it resumes.
+    // own, which the tool refuses.
     const reachable = (record: AgentRecord) => record.parentAgentId !== undefined && manager.getRecord(record.parentAgentId) !== undefined;
+    // A paused child defers to the parent's resume only when this notice announces that parent too: its prompt is what
+    // carries the paused-children note. A parent that is back only to own the file its children's ledger is in (#333)
+    // is resumed by nobody here, so its children are named below with the end it left.
+    const announced = (record: AgentRecord) => record.parentAgentId !== undefined && records.some((named) => named.id === record.parentAgentId);
     for (const record of interrupted) {
       if (!crash.get(record.id)?.triggerTurn) continue;
       if (audience === "parent" || record.parentAgentId === undefined) resumable.push(record.id);
@@ -703,8 +707,8 @@ export default function (pi: ExtensionAPI) {
         continue;
       }
       const parentId = record.parentAgentId;
-      // Case 1: the parent is a live record, and its resume carries the paused-children note.
-      if (reachable(record)) continue;
+      // Case 1: this notice resumes the parent, whose prompt carries the paused-children note.
+      if (announced(record)) continue;
       const end = record.pausedBy;
       if (parentId !== undefined && end) {
         const group = pausedByParent.get(parentId) ?? { endedAt: end.endedAt, description: end.description, records: [] };
@@ -864,7 +868,9 @@ export default function (pi: ExtensionAPI) {
         if (deferred(record)) continue;
         record.resultDelivered = true;
       }
-      for (const record of interrupted) manager.ledgerSettle(record);
+      // A pause keeps its entry open: the run has not ended, its parent's file is the only place that state lives,
+      // and a settle here would close it while the row still reads paused (#333).
+      for (const record of interrupted) if (record.endedBy !== "pause") manager.ledgerSettle(record);
       // The exactly-once record for the runs with no transcript: `shutdownStops` skips the ids this marker names.
       // `visible` tells the entry renderer this message already drew the notice; an idle pi appended it during the
       // send, before this entry. A nested stop is marked by the resume that names it, in the file that recorded it.
@@ -1796,15 +1802,24 @@ export default function (pi: ExtensionAPI) {
     // A run the quit stopped before its spawn entry has no transcript, so replayLedger cannot recover it: the batch names it.
     const stops = shutdownStops(entries);
     const adopted = manager.adoptInterrupted(crashed, pi);
-    if (adopted.length === 0 && stops.length === 0) return;
     const policy = readPolicy(ctx.cwd);
     // The quit interrupted it once, as it did a run it stopped mid-flight: the same first-interruption decision.
     const stopsDecision = crashRecoveryDecision(1, policy);
+    // A settled top-level run comes back when its session file still owes a pause (#333): the file is kept while it
+    // holds a descendant's unsettled ledger, and `replayLedger` drops the run that owns it.
+    const settled = adoptSettledPauses(settledRuns(entries), options, stopsDecision);
+    if (adopted.length === 0 && stops.length === 0 && settled.length === 0) return;
     if (stops.length > 0) openNudgeBatch().unstarted = { stops, decision: stopsDecision };
     for (const record of adopted) {
       seedRecoveredSelection(record, ctx);
       scheduleNudge(record, crashRecoveryDecision(record.crashCount ?? 1, policy));
       listCrashedChildren(record, options, stopsDecision);
+    }
+    // The children a settled run's end paused are named here: nothing resumes a finished parent on its own, and only
+    // that parent's record can continue them, so this notice is the one place their owner learns of them.
+    for (const record of settled) {
+      seedRecoveredSelection(record, ctx);
+      scheduleNudge(record, crashRecoveryDecision(record.crashCount ?? 1, policy));
     }
     // No tool has run yet in a reopened session, so the surfaces have no UI context: give it here, so the
     // interrupted rows show at once instead of after the main agent's first tool call.
@@ -1812,6 +1827,43 @@ export default function (pi: ExtensionAPI) {
       fleet.setUICtx(ctx.ui as FleetUICtx);
     }
     fleet.update();
+  }
+
+  /**
+   * Brings back a settled top-level run whose session file still owes a pause, with the paused children it owes
+   * (#333). A nested run's ledger is its parent's file, that file is kept while the pause is in it, and
+   * `replayLedger` drops the parent because its settle closed it: the file is reached from the spawn entry alone, so
+   * the record that owns it comes back with it — settled, since nothing about it runs, and it is the only agent that
+   * can continue the children its end paused.
+   */
+  function adoptSettledPauses(closed: Map<string, ClosedRun>, options: ReplayOptions, stopsDecision: CrashRecoveryDecision): AgentRecord[] {
+    const paused: AgentRecord[] = [];
+    for (const run of closed.values()) {
+      if (run.spawned.parentId !== undefined || manager.getRecord(run.spawned.id) !== undefined) continue;
+      const childSessions = openChildSession(run.spawned.sessionFile);
+      if (!childSessions) continue;
+      // A fork's copied ledger belongs to its source, exactly as it does one level up: only the source recovers those
+      // runs, or two parents continue one child transcript (#267 D9).
+      const childEntries = ownEntries(childSessions.getHeader(), childSessions.getEntries());
+      // Only a pause comes back: a crash under a finished parent is a run nobody may continue (decision 3), and
+      // rebuilding one is the row #333 removes. The cause is the end this file cannot carry — the parent's own settle
+      // went into the file that spawned it.
+      const found = replayLedger(childEntries, { ...options, parentEnd: { parentId: run.spawned.id, endedAt: run.completedAt, description: run.spawned.description } })
+        .filter((record) => record.endedBy === "pause");
+      if (found.length === 0) continue;
+      const parent = manager.adoptInterrupted([settledRecord(run)], pi)[0];
+      // A run the quit stopped before its spawn entry is in this file too. No replay rebuilds it, and this parent is
+      // the one session whose context still holds its prompt, so its resume names it (#333).
+      const stops = shutdownStops(childEntries);
+      if (stops.length > 0) parent.stoppedChildren = { stops, askUser: !stopsDecision.triggerTurn };
+      const spawnerSessionId = sessionKey(childSessions);
+      for (const record of found) record.spawnerSessionId = spawnerSessionId;
+      for (const record of manager.adoptInterrupted(found)) {
+        paused.push(record);
+        listCrashedChildren(record, options, stopsDecision);
+      }
+    }
+    return paused;
   }
 
   /**

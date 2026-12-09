@@ -311,7 +311,7 @@ describe("nested pause — continuing a paused child", () => {
   });
 
 describe("nested pause — eviction", () => {
-  it("eviction takes the paused child only with its parent, and never before", async () => {
+  it("eviction takes the paused child only with its parent, and never while the pause is owed", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     try {
       manager = new AgentManager();
@@ -336,12 +336,13 @@ describe("nested pause — eviction", () => {
       expect(manager.getRecord(parent)).toBeDefined();
       expect(manager.getRecord(child)).toBeDefined();
 
-      // Delivered: the next sweep takes parent and paused child together, and unlinks the child's file.
+      // Delivered and past the cutoff: the paused child still owes its ledger, which lives in the parent's file, so
+      // the sweep leaves the whole subtree alone until the pause ends.
       manager.getRecord(parent)!.resultDelivered = true;
       vi.advanceTimersByTime(60_000);
-      expect(manager.getRecord(parent)).toBeUndefined();
-      expect(manager.getRecord(child)).toBeUndefined();
-      expect(existsSync(childFile)).toBe(false);
+      expect(manager.getRecord(parent)).toBeDefined();
+      expect(manager.getRecord(child)).toBeDefined();
+      expect(existsSync(childFile)).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -410,34 +411,27 @@ describe("nested pause — eviction", () => {
     expect(await manager.deliver(child, "continue", { sender: { agentId: parent } })).toBe("resumed");
   });
 
-  it("clearCompleted(true) takes an unconsumed paused child with its consumed parent", async () => {
-    const { parent, child } = await parentAndChild();
+  it("clearCompleted(true) leaves a paused child's subtree alone, consumed parent or not", async () => {
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    const { parent, child } = await parentAndChild(parentSession.session, childSession.session);
 
-    // The parent's result was read, the paused child's was not. Only the parent is selected, and its removal must
-    // take the child: a lone `removeRecord` would leave it behind with a dangling parent and an open spawn entry.
+    // The parent's result was read, the paused child's was not. The parent is what a sweep would select, and its
+    // subtree holds a ledger entry that is still owed: neither goes, and neither file does.
     manager.getRecord(parent)!.resultConsumed = true;
     expect(manager.getRecord(child)!.resultConsumed).toBeFalsy();
     manager.clearCompleted(true);
-    expect(manager.getRecord(parent)).toBeUndefined();
-    expect(manager.getRecord(child)).toBeUndefined();
-  });
+    expect(manager.getRecord(parent)).toBeDefined();
+    expect(manager.getRecord(child)).toBeDefined();
+    expect(existsSync(parentSession.file)).toBe(true);
+    expect(existsSync(childSession.file)).toBe(true);
 
-  it("clearCompleted(true) does not select a consumed paused child, and the parent's removal takes it", async () => {
-    const { parent, child } = await parentAndChild();
-    const childFile = manager.getRecord(child)!.sessionFile;
-
-    // The parent marked its paused child's partial result consumed, but it stays undelivered.
+    // Consuming the child's partial result changes nothing: a pause ends when its run is continued, not at a sweep.
     manager.getRecord(child)!.resultConsumed = true;
     manager.clearCompleted(true);
-    expect(manager.getRecord(child)).toBeDefined();
     expect(manager.getRecord(parent)).toBeDefined();
-
-    // Once the parent is selected, the subtree goes with it.
-    manager.getRecord(parent)!.resultConsumed = true;
-    manager.clearCompleted(true);
-    expect(manager.getRecord(parent)).toBeUndefined();
-    expect(manager.getRecord(child)).toBeUndefined();
-    if (childFile) expect(existsSync(childFile)).toBe(false);
+    expect(manager.getRecord(child)).toBeDefined();
+    expect(existsSync(childSession.file)).toBe(true);
   });
 });
 
