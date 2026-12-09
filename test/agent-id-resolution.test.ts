@@ -19,7 +19,7 @@ vi.mock("../src/agent-runner.js", async () => {
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { canResume } from "../src/agent-access.js";
+import { canResume, endedParentText } from "../src/agent-access.js";
 import { ambiguousAgentIdText, resolveAgentRecord } from "../src/agent-id.js";
 import { AgentManager } from "../src/agent-manager.js";
 import { runAgent, setDefaultMaxTurns } from "../src/agent-runner.js";
@@ -116,6 +116,28 @@ describe("resume ownership", () => {
   it("treats an absent sender as the human at a UI surface, who may always resume", () => {
     expect(canResume(record(A_ID), undefined)).toBe(true);
     expect(canResume(record(A_ID, { parentAgentId: "parent-2" }), undefined)).toBe(true);
+  });
+
+  // Decision 3: a child never runs while its parent is finished. `canResume` lets the UI through without an owner,
+  // so this is the check the human's resume takes before it, and the notice names the parent to go through instead.
+  it("refuses the UI's resume of a nested record once its parent has ended, naming the parent", () => {
+    const parent = record("parent-2", { description: "orchestrator" });
+    const child = record(B_ID, { parentAgentId: "parent-2", description: "other child" });
+    expect(endedParentText(child, parent)).toBeUndefined();
+
+    parent.status = "completed";
+    const refusal = endedParentText(child, parent) ?? "";
+    expect(refusal).toContain('Agent "general-purpose" (id ' + B_ID + ') is nested under "parent-2"');
+    expect(refusal).toContain("only its parent can continue it, and that parent has finished");
+    expect(refusal).toContain('Send your instruction to "parent-2" instead');
+
+    // A parent with no record left cannot be resumed at all, so nothing can continue the child.
+    const gone = endedParentText(child, undefined) ?? "";
+    expect(gone).toContain("is nested under parent-2, whose run ended and whose record is gone");
+    expect(gone).toContain("Start a new Agent if its work is still needed");
+
+    // A top-level record has no parent to defer to: its resume stays the UI's.
+    expect(endedParentText(record(A_ID), undefined)).toBeUndefined();
   });
 });
 

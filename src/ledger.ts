@@ -53,6 +53,12 @@ export interface SpawnedLedgerEntry {
    * Absent on an entry from an older release; the parent's own settle entry is then the fallback (see `replayLedger`).
    */
   endedBy?: "pause";
+  /**
+   * When the pause happened, written by the same rewrite. A recovery dates the paused run here, so its row's
+   * elapsed time ends at the pause and not at the replay (#333). Absent on an entry from an older release, and
+   * on a pause the manager could not date; the parent's settle entry is then the fallback (`replayLedger`).
+   */
+  pausedAt?: number;
 }
 
 /**
@@ -114,9 +120,9 @@ export function spawnedEntry(record: AgentRecord, sessionFile: string, owner: Ow
     ownerPid: owner.pid,
     bootId: owner.bootId,
     ownerStartTime: owner.startTime,
-    // A pause is the only end that writes no settle entry: the manager rewrites this entry with the cause, and a
-    // ledger without it still recovers the pause from the parent's settle (`replayLedger`).
-    ...(record.endedBy === "pause" ? { endedBy: "pause" as const } : {}),
+    // A pause is the only end that writes no settle entry: the manager rewrites this entry with the cause and the
+    // moment, and a ledger without them still recovers the pause from the parent's settle (`replayLedger`).
+    ...(record.endedBy === "pause" ? { endedBy: "pause" as const, pausedAt: record.completedAt } : {}),
   };
 }
 
@@ -208,6 +214,11 @@ export interface ReplayOptions {
   /** When the run's session file last saved anything (its crash time); undefined when unreadable. */
   lastActivity: (sessionFile: string) => number | undefined;
   now: number;
+  /**
+   * The end of the run whose file this is, when a settled parent's file is replayed: a pause's cause is written into
+   * the file that spawned that parent, never into its own, so a child's rewrite here cannot carry it (#333).
+   */
+  parentEnd?: AgentRecord["pausedBy"];
 }
 
 /** Parses an entry; a malformed one, or one from a later ledger version, is ignored. */
@@ -230,16 +241,16 @@ function ownerLive(owner: OwnerStamp, id: string, options: ReplayOptions): boole
 }
 
 /**
- * The record a crashed or shutdown-stopped run becomes: settled as interrupted, its session file kept for a
- * resume. `worktree` is the state its latest settle wrote. No settle at all means a first run that never
- * kept a branch; `"unknown"` is a settle an older release wrote with no state, which leaves `worktreeResult`
- * unset so a resume refuses instead of guessing.
+ * The fields a record rebuilt from a spawn entry shares: which run it is, where it ran, and what it ran on.
+ * `worktree` is the state the run's latest settle wrote. No settle at all means a first run that never kept a
+ * branch; `"unknown"` is a settle an older release wrote with no state, which leaves `worktreeResult` unset so a
+ * resume refuses instead of guessing.
  */
-function interruptedRecord(spawned: SpawnedLedgerEntry, crashCount: number, now: number, crashedAt: number | undefined, shutdown: boolean, worktree: SettledWorktree | "unknown" | undefined): AgentRecord {
+function recoveredRecord(spawned: SpawnedLedgerEntry, worktree: SettledWorktree | "unknown" | undefined) {
   return {
     id: spawned.id, name: spawned.name, type: spawned.type, description: spawned.description,
-    status: "interrupted", toolUses: 0, lifetimeUsage: { input: 0, output: 0, cacheWrite: 0 }, compactionCount: 0,
-    startedAt: spawned.spawnedAt, completedAt: now, interruptedAt: now, crashedAt,
+    toolUses: 0, lifetimeUsage: { input: 0, output: 0, cacheWrite: 0 }, compactionCount: 0,
+    startedAt: spawned.spawnedAt,
     sessionFile: spawned.sessionFile, persistSession: spawned.persistSession,
     parentAgentId: spawned.parentId, cwd: spawned.cwd,
     worktree: spawned.worktree && typeof worktree === "object" ? { ...spawned.worktree, baseSha: worktree.baseSha } : spawned.worktree,
@@ -250,8 +261,62 @@ function interruptedRecord(spawned: SpawnedLedgerEntry, crashCount: number, now:
     depth: spawned.depth, maxSubagentDepth: spawned.maxSubagentDepth,
     rootCwd: spawned.rootCwd, rootSessionId: spawned.rootSessionId,
     invocation: { modelId: spawned.model, requestedThinking: spawned.thinking },
-    settled: true, crashCount, stoppedAtShutdown: shutdown || undefined,
+    settled: true as const,
   };
+}
+
+/** The record a crashed or shutdown-stopped run becomes: settled as interrupted, its session file kept for a resume. */
+function interruptedRecord(spawned: SpawnedLedgerEntry, crashCount: number, now: number, crashedAt: number | undefined, shutdown: boolean, worktree: SettledWorktree | "unknown" | undefined): AgentRecord {
+  return { ...recoveredRecord(spawned, worktree), status: "interrupted", completedAt: now, interruptedAt: now, crashedAt, crashCount, stoppedAtShutdown: shutdown || undefined };
+}
+
+/** The statuses a settle ends a run with: `interrupted` reports a recovery and closes nothing, and a run in flight has not settled. */
+const SETTLED_STATUSES = ["completed", "steered", "aborted", "stopped", "error"] as const;
+
+/** A run a settle closed: the spawn entry that started it, and the status, time and worktree state it ended with. */
+export interface ClosedRun {
+  spawned: SpawnedLedgerEntry;
+  status: (typeof SETTLED_STATUSES)[number];
+  completedAt?: number;
+  worktree: SettledWorktree | "unknown";
+}
+
+/**
+ * The runs a session's ledger opened and a settle closed, latest entry per id — the ones `replayLedger` drops. A
+ * settled parent's session file is kept while it still holds a paused descendant's ledger, and that file is reachable
+ * only from the spawn entry here (#333).
+ */
+export function settledRuns(entries: readonly SessionEntry[]): Map<string, ClosedRun> {
+  const spawns = spawnsOf(entries);
+  const open = new Set<string>();
+  const closed = new Map<string, ClosedRun>();
+  for (const entry of entries) {
+    if (entry.type !== "custom") continue;
+    if (entry.customType === "subagent-spawned" || entry.customType === "subagent-resumed") {
+      const started = readEntry<{ id: string }>(entry.data);
+      if (!started) continue;
+      open.add(started.id);
+      closed.delete(started.id);
+      continue;
+    }
+    if (entry.customType !== "subagents:record") continue;
+    const settle = readEntry<SettleLedgerEntry>(entry.data);
+    if (!settle || !open.delete(settle.id)) continue;
+    const spawned = spawns.get(settle.id);
+    const status = SETTLED_STATUSES.find((ended) => ended === settle.status);
+    if (!spawned || !status) continue;
+    closed.set(settle.id, { spawned, status, completedAt: settle.completedAt, worktree: settle.worktree ?? "unknown" });
+  }
+  return closed;
+}
+
+/**
+ * The record a settled run comes back as when its session file still owes a paused descendant (#333). It is settled
+ * and its report went out before the quit: the record is here because it owns that file, and because the pause can
+ * only be continued through it.
+ */
+export function settledRecord(run: ClosedRun): AgentRecord {
+  return { ...recoveredRecord(run.spawned, run.worktree), status: run.status, completedAt: run.completedAt, resultDelivered: true, resultConsumed: true, notified: true };
 }
 
 /**
@@ -428,10 +493,17 @@ export function replayLedger(entries: readonly SessionEntry[], options: ReplayOp
     if (!run.shutdown && ownerLive(run.owner, id, options)) continue;
     const record = interruptedRecord(run.spawned, (streak.get(id) ?? 0) + 1, options.now, options.lastActivity(run.spawned.sessionFile), run.shutdown === true, worktrees.get(id));
     // A pause is recovered as one, not as a crash victim (#298): its cause is the spawn entry this release rewrote,
-    // or the parent end the replay stamped while the child was still open. A resume clears both.
+    // or the parent end the replay stamped while the child was still open. A resume clears both. Its elapsed time
+    // ends at that pause, not at the replay (#333): the rewrite carries the moment, and a ledger written without it
+    // reads the end its parent's settle stamped.
     if (run.spawned.endedBy === "pause" || run.pauseEnd !== undefined) {
+      // The cause: the parent end this file recorded, or the one the caller passes for a settled parent's file, whose
+      // own end went into the file that spawned it (#333).
+      const pausedBy = run.pauseEnd ?? options.parentEnd;
       record.endedBy = "pause";
-      if (run.pauseEnd) record.pausedBy = run.pauseEnd;
+      if (pausedBy) record.pausedBy = pausedBy;
+      const pausedAt = run.pauseEnd?.endedAt ?? (typeof run.spawned.pausedAt === "number" ? run.spawned.pausedAt : pausedBy?.endedAt);
+      if (pausedAt !== undefined) record.completedAt = pausedAt;
     }
     crashed.push(record);
   }

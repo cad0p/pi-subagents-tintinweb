@@ -23,7 +23,7 @@ import {
   SessionManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { canResume, resumeOwnerText } from "./agent-access.js";
+import { canResume, endedParentText, parentEndedResumeText, resumeOwnerText } from "./agent-access.js";
 import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
 import { assertAgentName } from "./agent-name.js";
 import {
@@ -47,7 +47,7 @@ import {
 import { getAgentConfig } from "./agent-types.js";
 import { type ForkAnchor, inheritContextRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
-import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, type LedgerWriter, openChildSession, resumedEntry, spawnedEntry } from "./ledger.js";
+import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, resumedEntry, SHUTDOWN_NOTICE_ENTRY, spawnedEntry } from "./ledger.js";
 import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
 import { describeModel } from "./model-resolver.js";
 import { getMaxSubagentDepth } from "./nested-tools.js";
@@ -448,7 +448,8 @@ export type Sender = "main" | { agentId: string };
 export interface DeliverOptions {
   /** The sender's frame value: `main`, or an agent's name or short id. Absent = an untagged text. */
   from?: string;
-  /** Absent = the human at a UI surface, who may always resume. */
+  /** Absent = the human at a UI surface, who may resume unless the record is nested and its parent has ended
+   *  (`endedParentText`: a child never runs while its parent is finished, decision 3). */
   sender?: Sender;
   /** False for a wildcard target: steer it if it is running or queued, never reopen it. */
   allowResume?: boolean;
@@ -520,8 +521,12 @@ export class AgentManager {
    * model …`, delivered to the next tool that reads it and cleared at the next delivery.
    */
   private modelFallbacks = new Map<string, string>();
-  /** Where each record's ledger entries go: the session file of the run that spawned it (see writeLedger). */
-  private ledgerWriters = new Map<string, LedgerWriter>();
+  /**
+   * The root session each top-level record's ledger entries go through: the `pi` that spawned it, or the one the
+   * activation that adopted it writes with. A nested record's entries go to its parent's session file instead,
+   * resolved on every write (see `appendToParent`), so nothing nested ever lands in the root's file (#333).
+   */
+  private rootLedgerWriters = new Map<string, LedgerWriter>();
   /** Supplied by the extension: re-derives the child settings of a recovered record, which has none until its run starts. */
   resolveSettings?: (record: AgentRecord) => Promise<ChildSessionSettings>;
   /**
@@ -605,8 +610,8 @@ export class AgentManager {
   /** Set once this activation shuts down for a reload: its draining runs settle into it. */
   private handover?: ReloadHandover;
   /**
-   * Where accounted entries go: the root activation's writer. Never a record's ledger writer, which a
-   * nested child's is rebound to an intermediate parent's session file, a file removeRecord unlinks.
+   * Where accounted entries go: the root activation's writer. Never a record's ledger writer, which for a nested
+   * child is an intermediate parent's session file — a file removeRecord unlinks.
    */
   private accountedWriter?: LedgerWriter;
 
@@ -746,7 +751,9 @@ export class AgentManager {
       rootCwd: options.parentAgentId ? (this.getRecord(options.parentAgentId)?.rootCwd ?? ownBase) : ownBase,
     };
     this.agents.set(id, record);
-    this.ledgerWriters.set(id, pi);
+    // A top-level record's ledger goes to the root's session. A nested one's goes to its parent's file, resolved at
+    // every write: the parent's session may not exist yet, and may be retired before the child's own settle (#333).
+    if (record.parentAgentId === undefined) this.rootLedgerWriters.set(id, pi);
     let reportSessionFile!: (file: string | undefined) => void;
     const knownSessionFile = new Promise<string | undefined>((resolved) => { reportSessionFile = resolved; });
     this.sessionFiles.set(id, { known: knownSessionFile, report: reportSessionFile });
@@ -781,7 +788,7 @@ export class AgentManager {
     } catch (err) {
       this.reclaimWorktree(record);
       this.agents.delete(id);
-      this.ledgerWriters.delete(id);
+      this.rootLedgerWriters.delete(id);
       // Nothing will report for this id, so answer the session-file agreement before dropping it: a caller that
       // saw the record (a started listener) must not park on a run that will never exist.
       this.reportSessionFile(record, record.sessionFile);
@@ -1005,7 +1012,7 @@ export class AgentManager {
         this.reportSessionFile(record, record.sessionFile);
         this.readRecordUsage(record);
         if (record.sessionFile) {
-          this.writeLedger(id, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
+          this.writeLedger(record, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
         }
         options.onSessionCreated?.(session);
       },
@@ -1845,27 +1852,44 @@ export class AgentManager {
   }
 
   /**
-   * A resumed parent takes over its children's ledger: they write into its reopened session file from now on, and an
-   * interrupted child that crashed with it is reported to it now (its settle entry, then the wake).
+   * A resumed parent reports the children that crashed with it now: an interrupted child's settle entry, then the
+   * wake. Its resume needs no re-pointing here — a child's writer follows the parent's live session on every write.
    */
-  private reportCrashedChildren(parentId: string, sessionManager: SessionManager): void {
-    const writer: LedgerWriter = { appendEntry: (customType, data) => { sessionManager.appendCustomEntry(customType, data); } };
+  private reportCrashedChildren(parentId: string): void {
     for (const child of this.agents.values()) {
       if (child.parentAgentId !== parentId) continue;
-      this.ledgerWriters.set(child.id, writer);
       // A paused child is not a crash to report: the parent's resume names it in the paused-children note, and a
       // nested delivery is dropped for it anyway (#298).
       if (child.status === "interrupted" && child.endedBy !== "pause" && !child.notified) this.notifyCompleted(child);
     }
   }
 
-  /** Appends a ledger entry through the record's writer. A failed write is logged; recovery's same-process rule covers it. */
-  private writeLedger(id: string, customType: string, data: object): void {
+  /**
+   * Appends a ledger entry to the record's ledger: the parent's session file for a nested record, the root session
+   * for a top-level one. A failed write is logged; recovery's same-process rule covers it.
+   */
+  private writeLedger(record: AgentRecord, customType: string, data: object): void {
     try {
-      this.ledgerWriters.get(id)?.appendEntry(customType, data);
+      if (record.parentAgentId !== undefined) {
+        this.appendToParent(record.parentAgentId, customType, data);
+        return;
+      }
+      this.rootLedgerWriters.get(record.id)?.appendEntry(customType, data);
     } catch (err) {
-      console.warn(`[pi-subagents] ledger write ${customType} for ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`[pi-subagents] ledger write ${customType} for ${record.id} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /**
+   * Appends a nested record's entry to its parent's session file: through the parent's live session when it has one,
+   * else by opening the file its record names. A parent's settle tail pauses its children before `retireSession`, so
+   * a child's own settle and its pause rewrite can land with no session left behind the parent (#333).
+   */
+  private appendToParent(parentId: string, customType: string, data: object): void {
+    const parent = this.getRecord(parentId);
+    const sessionManager = parent?.session?.sessionManager ?? (parent?.sessionFile ? openChildSession(parent.sessionFile) : undefined);
+    if (!sessionManager) throw new Error(`its parent ${parentId} has no session file`);
+    sessionManager.appendCustomEntry(customType, data);
   }
 
   /** The root activation's writer for accounted entries, re-pointed at every root session_start (reload included). */
@@ -1930,12 +1954,12 @@ export class AgentManager {
    */
   private ledgerPause(record: AgentRecord): void {
     if (!record.sessionFile) return;
-    this.writeLedger(record.id, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
+    this.writeLedger(record, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
   }
 
   /** The settle entry: the record's final status, written into the spawner's session. A shutdown stop is marked. */
   ledgerSettle(record: AgentRecord, shutdown = false): void {
-    this.writeLedger(record.id, "subagents:record", {
+    this.writeLedger(record, "subagents:record", {
       id: record.id, type: record.type, description: record.description,
       status: record.status, result: record.result, error: record.error,
       startedAt: record.startedAt, completedAt: record.completedAt,
@@ -1944,6 +1968,18 @@ export class AgentManager {
       // the settle kept (absent when nothing changed) and the checkout's HEAD.
       worktree: record.worktree ? { branch: record.worktreeResult?.branch, baseSha: record.worktree.baseSha } : undefined,
     });
+  }
+
+  /**
+   * Records that a nested run stopped before its spawn entry was named: the marker goes into the parent's file, where
+   * `shutdownStops` reads the stop, so the next restart names it no more (#333).
+   */
+  ledgerShutdownNotice(parentId: string, ids: string[]): void {
+    try {
+      this.appendToParent(parentId, SHUTDOWN_NOTICE_ENTRY, { v: LEDGER_VERSION, ids, visible: true });
+    } catch (err) {
+      console.warn(`[pi-subagents] shutdown notice for ${parentId} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /**
@@ -2105,7 +2141,7 @@ export class AgentManager {
    * any other end. Nested records are hidden from the UI and only their owner can consume them, so a child
    * outliving its parent would burn tokens unseen with no way to reach it. A paused child is the exception the
    * parent can reach: it stays stopped, undelivered and resumable through `deliver`, costs nothing while
-   * paused, and is evicted with the parent (`removeSubtree`). Grandchildren are covered transitively — each
+   * paused, and is evicted with the parent's subtree once the pause ends. Grandchildren are covered transitively — each
    * end lands in that child's own settle path. A child that had already finished was not stopped: it keeps its
    * file and stays resumable through `deliver`.
    */
@@ -2113,8 +2149,8 @@ export class AgentManager {
     const stopped: string[] = [];
     for (const [id, record] of this.agents) {
       if (record.parentAgentId !== parent.id) continue;
-      // Already paused by an earlier settle: only `removeSubtree` with this parent may remove it, and a second
-      // settle must not mark it delivered — that flag would evict it before the parent, at its own older
+      // Already paused by an earlier settle: only a removal of this parent's whole subtree may remove it, and a
+      // second settle must not mark it delivered — that flag would evict it before the parent, at its own older
       // `completedAt`, while its spawn entry is still open.
       if (record.endedBy === "pause") continue;
       if (mode === "pause" && record.status === "running") {
@@ -2255,7 +2291,7 @@ export class AgentManager {
     // The run owns the copy from here on: only an exit that leaves no run releases it.
     this.recreatedWorktrees.delete(id);
     record.settled = false;
-    this.writeLedger(id, "subagent-resumed", resumedEntry(id, currentOwnerStamp()));
+    this.writeLedger(record, "subagent-resumed", resumedEntry(id, currentOwnerStamp()));
     // No slot is taken here. The run's first provider request meets the gate (acquireSlot), so a resume
     // that finds the pool full waits in the same FIFO as a queued spawn.
     record.turnBudget = { turns: 0, softLimitReached: false };
@@ -2390,7 +2426,7 @@ export class AgentManager {
               }
               bindSession(record, session, attachSessionLifecycle(session));
               this.readRecordUsage(record);
-              this.reportCrashedChildren(id, session.sessionManager);
+              this.reportCrashedChildren(id);
               return session;
             });
         })
@@ -2611,10 +2647,18 @@ export class AgentManager {
       this.refusals.set(id, "it finished before the message arrived.");
       return false;
     }
-    // Resuming is the owner's call — main for a top-level record, the parent agent for a nested one. The human at a
-    // UI surface passes no sender and may always resume.
+    // Resuming is the owner's call — main for a top-level record, the parent agent for a nested one.
     if (!canResume(record, options.sender)) {
       this.refusals.set(id, resumeOwnerText(record, this.listAgents()));
+      return false;
+    }
+    // A child never runs while its parent is finished (decision 3), and that holds whoever asks: the human at a UI
+    // surface, which passes no sender, is sent through the parent, and a parent that has ended is refused its own
+    // resume of the child. Refused here first, so the common case costs no reopen; the reopen awaits, so the records
+    // are read again before the resume starts.
+    const ended = this.endedParentRefusal(record, options.sender);
+    if (ended !== undefined) {
+      this.refusals.set(id, ended);
       return false;
     }
     // A failed reopen (for example a missing session file) is a failed delivery: the curated reason goes to the
@@ -2636,21 +2680,49 @@ export class AgentManager {
     }
     // Another input may have started or parked the record while the session reopened: take the current state.
     if (current.status === "running" || current.status === "queued" || current.transition) return this.deliver(id, text, options);
+    // A parent can end while the reopen awaited — a recovered record resolves its settings off-thread, and the parent
+    // that asked may stop in the same window (Esc, TaskStop, the cap). The invariant is judged on the records the
+    // resume starts under, not on the ones the entry check saw, and the sender changes only how it is worded.
+    const endedDuringReopen = this.endedParentRefusal(current, options.sender);
+    if (endedDuringReopen !== undefined) {
+      this.refusals.set(id, endedDuringReopen);
+      // The session this reopen bound has no run to carry: tear it down like the resume's own failure paths do.
+      // The teardown awaits, and input that lands meanwhile is parked (answered "held") rather than refused;
+      // `endTransition` hands it back to `deliver`, which refuses it here like any other drop, instead of leaving
+      // it in `pendingInput` for an unrelated later settle to deliver with no sender.
+      this.releaseResumedWorktree(current);
+      await this.retireSession(current);
+      this.endTransition(current);
+      return false;
+    }
     const interrupted = current.status === "interrupted";
     // A framed message reads first: it is what the child is answering. The notes still say what cut the run
     // short and what to do next, in the same prompt. An owner's resume keeps today's note-first string.
-    const body = from ? crossSessionFrame(from, text) : undefined;
-    const paused = this.pausedChildrenNote(current.id);
-    const parts = body
-      ? [body, paused, interrupted ? interruptionNote(current, "", this.recreatedWorktrees.has(current.id)) : ""]
-      : [paused, interrupted ? interruptionNote(current, text, this.recreatedWorktrees.has(current.id)) : text];
-    const prompt = parts.filter((part) => part.length > 0).join("\n\n");
+    const body = from ? crossSessionFrame(from, text) : "";
+    const notes = [this.pausedChildrenNote(current.id), this.stoppedChildrenNote(current.id)];
+    const tail = interrupted
+      ? interruptionNote(current, from ? "" : text, this.recreatedWorktrees.has(current.id))
+      : from ? "" : text;
+    const prompt = [body, ...notes, tail].filter((part) => part.length > 0).join("\n\n");
     if (!this.resume(id, prompt, callbacks)) {
       this.releaseResumedWorktree(current);
       this.handOverIdle();
       return false;
     }
+    this.closeStoppedChildren(current.id);
     return interrupted ? "resumedAfterCrash" : "resumed";
+  }
+
+  /**
+   * The refusal for resuming a nested record whose parent has ended (decision 3), read from the live records each
+   * time it is asked: a reopen awaits, and a parent can end while it does — the parent that asked included, because
+   * the rule is about the records, not about who sent the resume. Only the wording follows the sender.
+   */
+  private endedParentRefusal(record: AgentRecord, sender: Sender | undefined): string | undefined {
+    if (record.parentAgentId === undefined) return undefined;
+    const parent = this.agents.get(record.parentAgentId);
+    if (parent?.status === "running" || parent?.status === "queued") return undefined;
+    return sender === undefined ? endedParentText(record, parent) : parentEndedResumeText(record, parent);
   }
 
   /** The nested children a parent's end paused: stopped, undelivered, and reachable only through that parent. */
@@ -2669,9 +2741,8 @@ export class AgentManager {
   pausedChildrenNotice(parentId: string): string {
     const paused = this.pausedChildren(parentId);
     if (paused.length === 0) return "";
-    // A paused child is evicted only with its parent (`removeSubtree`), and both `clearCompleted` and `cleanup`
-    // skip a child whose parent is still held, so this lookup cannot miss. If it ever did, name nothing: a pointer
-    // would offer an id no record can answer.
+    // A paused child leaves only with its parent's subtree, in one removal, so this lookup cannot miss while the
+    // child is here. If it ever did, name nothing: a pointer would offer an id no record can answer.
     const parent = this.agents.get(parentId);
     if (!parent) return "";
     const one = paused.length === 1;
@@ -2702,6 +2773,43 @@ export class AgentManager {
     const named = paused.map((record) => `${record.id} "${toSingleLine(record.description)}"`).join(", ");
     const calls = paused.map((record) => `SendMessage({ to: "${record.id}", message: "continue" })`).join(", ");
     return `Your nested ${one ? "child was" : "children were"} paused when your run ended: ${named}. ${one ? "It is" : "They are"} stopped, not finished: continue ${one ? "it" : "each"} with ${calls} without asking the user. Do not re-dispatch ${one ? "its" : "their"} work.`;
+  }
+
+  /**
+   * The resume note for a parent whose own session file recorded nested runs a quit stopped before their spawn entry
+   * (#333): they have no transcript, so nothing can resume them, and only this parent's context still holds their
+   * prompts. Its own parent could never start them — main never saw them — which is why they are named here and not
+   * in main's unstarted batch. Read by the resume that delivers it, which then closes them in the ledger.
+   */
+  private stoppedChildrenNote(parentId: string): string {
+    const stopped = this.agents.get(parentId)?.stoppedChildren;
+    if (!stopped || stopped.stops.length === 0) return "";
+    const one = stopped.stops.length === 1;
+    const names = stopped.stops
+      .map((stop) => {
+        const about = [stop.type, stop.description].filter((part): part is string => !!part).map(toSingleLine).join(": ");
+        return about ? `${stop.id} (${about})` : stop.id;
+      })
+      .join(", ");
+    const again = `with a new Agent call of the same subagent_type and prompt`;
+    return [
+      `Your nested ${one ? "run was" : "runs were"} stopped when pi shut down, before ${one ? "its transcript was" : "their transcripts were"} saved: ${names}. ${one ? "It has" : "They have"} no transcript, so SendMessage cannot resume ${one ? "it" : "them"}.`,
+      stopped.askUser
+        ? `Ask the user before starting ${one ? "it" : "them"} again ${again}.`
+        : `If the work is still needed, start ${one ? "it" : "each"} again now ${again}, without asking the user.`,
+    ].join("\n");
+  }
+
+  /**
+   * Closes the nested stops a parent's resume named: the marker goes into the file that recorded them, so the next
+   * restart reads them beside it and names them no more (#333).
+   */
+  private closeStoppedChildren(parentId: string): void {
+    const record = this.agents.get(parentId);
+    const stopped = record?.stoppedChildren;
+    if (!record || !stopped) return;
+    record.stoppedChildren = undefined;
+    this.ledgerShutdownNotice(parentId, stopped.stops.map((stop) => stop.id));
   }
 
   /** Counts a delivered prompt as pending preflight until the returned release runs (idempotent). */
@@ -2844,12 +2952,20 @@ export class AgentManager {
     return outcome;
   }
 
-  /** Lists the runs a crashed owner left behind. Their sessions load only on a resume. Returns the ones listed here. */
+  /**
+   * Lists the runs a crashed owner left behind. Their sessions load only on a resume. Returns the ones listed here.
+   * `writer` is the root session's, for the runs this session itself spawned; a nested one writes into its parent's
+   * file, which the parent's spawn entry names (#333).
+   */
   adoptInterrupted(records: AgentRecord[], writer?: LedgerWriter): AgentRecord[] {
     const adopted = records.filter((record) => !this.agents.has(record.id));
+    const now = Date.now();
     for (const record of adopted) {
+      // The row keeps the end the ledger recorded; the eviction clock starts with this adoption, so a run whose end
+      // is already past the cutoff still gets a full window in this process (#333).
+      record.adoptedAt = now;
       this.agents.set(record.id, record);
-      if (writer) this.ledgerWriters.set(record.id, writer);
+      if (writer && record.parentAgentId === undefined) this.rootLedgerWriters.set(record.id, writer);
     }
     return adopted;
   }
@@ -2981,7 +3097,7 @@ export class AgentManager {
    * Best-effort: a missing file, a permission error or a Windows lock must not
    * throw into the completion/eviction path.
    */
-  private removeRecord(id: string, record: AgentRecord): Promise<void> {
+  private removeRecord(id: string, record: AgentRecord, keepFile = false): Promise<void> {
     // Read from the session, not a copy taken at creation: pi moves the file on
     // `ctx.newSession()`/`fork()`, and deleting the path it started with would
     // leak the one it actually wrote.
@@ -2996,7 +3112,7 @@ export class AgentManager {
     // A refusal names a target that no longer exists: it would live for the process lifetime otherwise.
     this.refusals.delete(id);
     this.modelFallbacks.delete(id);
-    this.ledgerWriters.delete(id);
+    this.rootLedgerWriters.delete(id);
     this.stopLedgered.delete(id);
     this.sessionFiles.delete(id);
     this.clearCap(id);
@@ -3011,8 +3127,9 @@ export class AgentManager {
     // Only a settled record reaches the unlink, and its session was torn down at settle, so no handle is open.
     // Nothing has to be written first: the settle flush books what a run still had pending, and `onRemove` books
     // any remainder, so the file is disposable. A draining manager unlinks too: its `pi` is closed, but a file
-    // needs no writer to go, and the removal claim that used to need one is gone (#272, #335).
-    if (record.settled === false || record.persistSession || !sessionFile) return retired;
+    // needs no writer to go, and the removal claim that used to need one is gone (#272, #335). `keepFile` is the
+    // quit's: a restart rebuilds from the file, so it outlives the records (see `dispose`).
+    if (keepFile || record.settled === false || record.persistSession || !sessionFile) return retired;
     try {
       rmSync(sessionFile, { force: true });
     } catch { /* retention is best-effort — never fail a turn over it */ }
@@ -3020,16 +3137,32 @@ export class AgentManager {
   }
 
   /**
+   * Whether a record's ledger still owes state a restart would rebuild: its run has not settled, or its parent's end
+   * paused it. A pause writes no settle entry, so its spawn entry stays open and its file — or its parent's, for a
+   * nested run — is the only copy of that state (#333). This is the quit's rule alone: `dispose` keeps such a
+   * record's file, and every settled ancestor's that carries the entry, so the next process can rebuild it. An
+   * eviction does not consult it — a pause nobody continued goes with its subtree like any other record.
+   */
+  private owesLedger(record: AgentRecord): boolean {
+    return record.settled === false || record.endedBy === "pause";
+  }
+
+  /**
    * Removes a record and its nested descendants, parents first. The eviction and the session switch take a
    * subtree, never a lone child: a paused child is reachable only through its parent, so it goes with it. A member
-   * that is not yet settled is skipped — both callers select settled records, and `removeRecord` would retire a
-   * live session.
+   * whose run has not settled keeps the whole subtree and its files: a child's pause write resolves its parent's
+   * session file at write time, so unlinking it would drop an entry still being written (#333). A member that is
+   * merely paused does not: nothing was going to continue it, and the eviction takes the pause, the records and
+   * their files together, as it takes any record — an evicted pause is simply gone. Only a quit keeps them, so a
+   * restart can rebuild the pause (see `dispose`).
    */
   private removeSubtree(id: string): void {
     const record = this.agents.get(id);
     if (!record) return;
-    for (const member of this.subtree(record)) {
-      if (member.settled === false || !this.agents.has(member.id)) continue;
+    const members = this.subtree(record);
+    if (members.some((member) => member.settled === false)) return;
+    for (const member of members) {
+      if (!this.agents.has(member.id)) continue;
       this.removeRecord(member.id, member);
     }
   }
@@ -3038,10 +3171,12 @@ export class AgentManager {
     const cutoff = Date.now() - this.evictAfterMinutes * 60_000;
     for (const [id, record] of this.agents) {
       if (record.status === "running" || record.status === "queued") continue;
-      // Stopped but still unwinding: removing it would dispose a session a live
-      // run is still writing to, and the file has to outlive the run.
+      // Stopped but still unwinding: removing it would dispose a session a live run is still writing to. A paused
+      // child is not this case — the eviction takes it with its parent, and its files with it (#333).
       if (record.settled === false) continue;
-      if ((record.completedAt ?? 0) >= cutoff) continue;
+      // A recovered record's `completedAt` is the end its ledger recorded, which can be long past; its window runs
+      // from the adoption, so a restart does not evict a pause on the first tick (#333).
+      if (Math.max(record.completedAt ?? 0, record.adoptedAt ?? 0) >= cutoff) continue;
       // Listed as background work until delivered, so kept until then. Bounded: a top-level result is
       // delivered by its nudge, a nested one by its parent's pull or by the parent's settle.
       if (!record.resultDelivered) continue;
@@ -3058,11 +3193,8 @@ export class AgentManager {
   clearCompleted(skipUnconsumed = false): void {
     for (const [id, record] of this.agents) {
       if (record.status === "running" || record.status === "queued") continue;
-      // See cleanup(): an unwinding run keeps its record until it settles.
+      // See cleanup(): an unwinding run keeps its record and its file until it ends; a pause goes with its subtree.
       if (record.settled === false) continue;
-      // A paused child is removed only with its parent: its result may be pulled (`resultConsumed`) and still be
-      // continuable, so selecting it here would unlink its file with no `removeSubtree` involved.
-      if (record.endedBy === "pause" && record.parentAgentId !== undefined && this.agents.has(record.parentAgentId)) continue;
       if (skipUnconsumed && !record.resultConsumed) continue;
       this.removeSubtree(id);
     }
@@ -3203,8 +3335,9 @@ export class AgentManager {
 
   /**
    * Takes a record handed over by a reloaded activation. `notify` announces a run that settled while draining.
-   * Its settle writes through `writer`, this activation's session: the hand-over is keyed by that session, so it is
-   * the spawner session of every adopted record. The record's spawn entry stays with the old activation's session.
+   * A top-level record's settle writes through `writer`, this activation's session: the hand-over is keyed by that
+   * session, so it is the spawner session of every adopted top-level record. The record's spawn entry stays with the
+   * old activation's session; a nested one writes into its parent's file, adopted from the same hand-over (#333).
    */
   adopt(item: HandoverItem, notify: boolean, writer: LedgerWriter): AgentRecord {
     const record = fromDto(item.dto);
@@ -3220,7 +3353,7 @@ export class AgentManager {
     }
     record.settled = true;
     this.agents.set(record.id, record);
-    this.ledgerWriters.set(record.id, writer);
+    if (record.parentAgentId === undefined) this.rootLedgerWriters.set(record.id, writer);
     if (notify) this.notifyCompleted(record);
     return record;
   }
@@ -3295,9 +3428,18 @@ export class AgentManager {
     // An in-flight run keeps its session file for the crash-recovery follow-up;
     // a settled one is deleted here, because the manager's map is discarded and
     // nothing would ever revisit it.
+    // A run whose ledger is still owed keeps its file too, and so does every settled ancestor of it: a nested run's
+    // entries live in its parent's session file (#333), and a paused descendant's only ledger is that file.
+    const keepFiles = new Set<string>();
+    for (const record of this.agents.values()) {
+      if (!this.owesLedger(record)) continue;
+      for (let at: AgentRecord | undefined = record; at !== undefined; at = at.parentAgentId === undefined ? undefined : this.agents.get(at.parentAgentId)) {
+        keepFiles.add(at.id);
+      }
+    }
     const retiring: Promise<void>[] = [];
     for (const [id, record] of this.agents) {
-      retiring.push(this.removeRecord(id, record));
+      retiring.push(this.removeRecord(id, record, keepFiles.has(id)));
     }
     // Resolves once every child session has shut down, so a caller can announce the shutdown after it.
     await Promise.all(retiring);
