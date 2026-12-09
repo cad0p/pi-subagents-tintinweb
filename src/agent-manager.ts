@@ -2151,8 +2151,12 @@ export class AgentManager {
       if (record.parentAgentId !== parent.id) continue;
       // Already paused by an earlier settle: only a removal of this parent's whole subtree may remove it, and a
       // second settle must not mark it delivered — that flag would evict it before the parent, at its own older
-      // `completedAt`, while its spawn entry is still open.
-      if (record.endedBy === "pause") continue;
+      // `completedAt`, while its spawn entry is still open. A pause nobody can continue is ended here, at the
+      // parent's end: this is where the pause is found unreachable once, and no display or filter path writes (#341).
+      if (record.endedBy === "pause") {
+        if (!this.pauseResumable(record)) this.endPause(record);
+        continue;
+      }
       if (mode === "pause" && record.status === "running") {
         // Flagged before the abort: a settle the abort triggers must already see the pause.
         this.abort(id, "pause");
@@ -2726,20 +2730,26 @@ export class AgentManager {
   }
 
   /**
+   * Whether a paused child's owner can still continue it. This is the read `restoreSession` makes: a session, the
+   * entries captured at the settle, or a session file `openChildSession` can open. A paused child with none of them
+   * is one no resume can start (#341).
+   */
+  private pauseResumable(record: AgentRecord): boolean {
+    return record.session !== undefined
+      || record.memoryEntries !== undefined
+      || (record.sessionFile !== undefined && openChildSession(record.sessionFile) !== undefined);
+  }
+
+  /**
    * The nested children a parent's end paused and that parent can still continue: stopped, undelivered, and
    * reachable only through that parent. A pause is the promise that its owner can continue the child, and only a
-   * resume can keep it: `deliver` reopens a record from its session file or from the entries captured at its
-   * settle, so a paused child with neither is one nobody can act on. Its pause ends here — once, before any text
-   * names it — instead of being announced on every end of its parent (#341).
+   * resume can keep it, so one that `pauseResumable` refuses is not named. This is a read: the pause ends at the
+   * parent's end (`endOwnedChildren`), the one write point, not here (#341).
    */
   private pausedChildren(parentId: string): AgentRecord[] {
-    const named: AgentRecord[] = [];
-    for (const record of this.agents.values()) {
-      if (record.parentAgentId !== parentId || record.endedBy !== "pause") continue;
-      if (record.session !== undefined || record.sessionFile !== undefined || record.memoryEntries !== undefined) named.push(record);
-      else this.endPause(record);
-    }
-    return named;
+    return [...this.agents.values()].filter(
+      (record) => record.parentAgentId === parentId && record.endedBy === "pause" && this.pauseResumable(record),
+    );
   }
 
   /**

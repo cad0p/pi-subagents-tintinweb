@@ -1433,8 +1433,9 @@ describe("AgentManager — deliver()", () => {
       status: "stopped",
       endedBy: "pause",
       parentAgentId: parentId,
-      // A pause is only a pause while its child can still be resumed: the resume reopens this file.
-      sessionFile: "/sessions/paused-1.jsonl",
+      // A pause is only a pause while its child can still be resumed: the resume reopens these entries. A path that
+      // no file backs is not a transcript `openChildSession` would open, so the pause would not be named at all.
+      memoryEntries: [],
       toolUses: 0,
       startedAt: 1,
       lifetimeUsage: { input: 0, output: 0, cacheWrite: 0 },
