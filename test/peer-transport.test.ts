@@ -32,6 +32,8 @@ import { activePeer, listPeers, type PeerListener, peerRoster, sendToPeer, start
 const SESSION_ID = "01a23d7e-1111-7111-8111-000000000001";
 /** A different time bucket, so the two endpoints' file-name handles differ: one process, two sessions, in tests only. */
 const OTHER_ID = "01a251f9-2222-7222-8222-000000000002";
+/** A third bucket, for the target a sender reaches while a second listener in this module comes and goes. */
+const TARGET_ID = "01a2519c-3333-7333-8333-000000000003";
 
 /** One pi.sendMessage call as the transport makes it. */
 interface Sent {
@@ -221,6 +223,59 @@ describe("one endpoint per session", () => {
   });
 });
 
+describe("one endpoint per module", () => {
+  /**
+   * The module holds the sender state, and two listeners can live in one module: a reload whose old activation is
+   * stopped after the new one published, a stray activation that stops, and a bind that loses to a live endpoint.
+   * In all three the endpoint that answers is somebody else's publication, so only its owner may clear it.
+   */
+  it("keeps the newer endpoint's sender state when the older activation stops late", async () => {
+    const before = start({ name: "before" });
+    await bound(before.listener);
+    const after = start({ name: "after", sessionId: OTHER_ID });
+    const afterRef = await bound(after.listener);
+    // A reload's old activation stopping after the new one bound: its own entry goes, the published one stays.
+    before.listener.stop();
+    boundListeners.splice(boundListeners.indexOf(before.listener), 1);
+    expect(activePeer()).toEqual(afterRef);
+    expect(await peerRoster()).toMatchObject({ kind: "ok" });
+  });
+
+  it("still sends from the endpoint that answers when another listener in this module stops", async () => {
+    const target = start({ name: "target", sessionId: TARGET_ID });
+    await bound(target.listener);
+    const live = start({ name: "auditor" });
+    const liveRef = await bound(live.listener);
+    // A second activation of this session's process — a child, or a reload that never reached this session — bound
+    // its own endpoint and went away, leaving the session's own endpoint bound and answering.
+    const stray = start({ sessionId: OTHER_ID });
+    await bound(stray.listener);
+    stray.listener.stop();
+    boundListeners.splice(boundListeners.indexOf(stray.listener), 1);
+    expect(activePeer()).toEqual(liveRef);
+    const peer = (await listPeers({ refresh: true })).find((row) => row.sessionId === TARGET_ID) as PeerRef;
+    const answer = await sendToPeer(peer, "still here");
+    expect(answer.ok).toBe(true);
+    expect(target.sent).toHaveLength(1);
+    expect(target.sent[0].content).toContain("still here");
+  });
+
+  it("binds exactly one endpoint across a reload and reports that one", async () => {
+    const before = start({ name: "auditor" });
+    const beforeRef = await bound(before.listener);
+    before.listener.stop();
+    boundListeners.splice(boundListeners.indexOf(before.listener), 1);
+    const after = start({ name: "auditor" });
+    const afterRef = await bound(after.listener);
+    expect(afterRef.socket).toBe(beforeRef.socket);
+    const files = readdirSync(dir).filter((name) => name.endsWith(".json") || name.endsWith(".sock"));
+    expect(files.sort()).toEqual([SESSION_ID.slice(0, 8) + "-" + process.pid + ".json", SESSION_ID.slice(0, 8) + "-" + process.pid + ".sock"]);
+    expect(activePeer()).toEqual(afterRef);
+    expect(await peerRoster()).toMatchObject({ kind: "ok" });
+    expect((await listPeers({ refresh: true })).map((row) => row.sessionId)).toEqual([SESSION_ID]);
+  });
+});
+
 describe("what a frame is", () => {
   it("answers accept with the same custom message and a frame that names the sender's session", async () => {
     const { listener: started, sent } = start({ name: "auditor" });
@@ -401,12 +456,16 @@ describe("discovery and the sweep", () => {
     for (let attempt = 0; attempt < 200 && second.listener.ref() !== undefined; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+    // Its probe and its refusal land asynchronously: nothing else here can move once they have.
+    await new Promise((resolve) => setTimeout(resolve, 200));
     expect(second.listener.ref()).toBeUndefined();
     const stem = SESSION_ID.slice(0, 8) + "-" + process.pid;
     expect(existsSync(firstRef.socket as string)).toBe(true);
     expect(existsSync(join(dir, stem + ".json"))).toBe(true);
-    // The live endpoint still owns this process's identity and still answers.
+    // The live endpoint still owns this process's identity and still answers — and the roster still names it, because
+    // a bind that lost to it is not this session's state.
     expect(activePeer()?.sessionId).toBe(SESSION_ID);
+    expect(await peerRoster()).toMatchObject({ kind: "ok" });
     expect((await message(firstRef.socket as string, "still here")).ok).toBe(true);
     expect(first.sent).toHaveLength(1);
   });
