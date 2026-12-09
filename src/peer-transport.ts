@@ -567,15 +567,12 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
   };
 
   const fail = (reason: string): void => {
-    // Only a listener that owns what this module publishes may replace it with a failure: a bind that lost to a live
-    // endpoint is that endpoint's session, which answers, and the roster has to keep naming it (#343 review FIN5-adjacent).
-    const mineToFail = published || active === undefined;
+    sessionState = { kind: "error", reason };
     if (published) {
       current = undefined;
       active = undefined;
       published = false;
     }
-    if (mineToFail) sessionState = { kind: "error", reason };
     unlinkOwnFiles();
     if (!listening) server.close(() => {});
   };

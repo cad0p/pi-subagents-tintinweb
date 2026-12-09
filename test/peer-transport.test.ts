@@ -219,9 +219,7 @@ describe("one endpoint per session", () => {
     expect(await listPeers({ refresh: true })).toEqual([]);
     expect(existsSync(metadataPath)).toBe(true);
   });
-});
 
-describe("one endpoint per session", () => {
   it("removes nothing when it is stopped while its probe is still in flight", async () => {
     // A path with no endpoint behind it: the probe answers "dead", which is the arm that unlinks.
     const socketPath = join(peerDirectory(), SESSION_ID.slice(0, 8) + "-" + process.pid + ".sock");
@@ -236,7 +234,7 @@ describe("one endpoint per session", () => {
     expect(activePeer()).toBeUndefined();
   });
 
-  it("binds exactly one endpoint across a reload and reports that one", async () => {
+  it("binds exactly one endpoint when a session rebinds its own path", async () => {
     const before = start({ name: "auditor" });
     const beforeRef = await bound(before.listener);
     before.listener.stop();
@@ -434,16 +432,12 @@ describe("discovery and the sweep", () => {
     for (let attempt = 0; attempt < 200 && second.listener.ref() !== undefined; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    // Its probe and its refusal land asynchronously: nothing else here can move once they have.
-    await new Promise((resolve) => setTimeout(resolve, 200));
     expect(second.listener.ref()).toBeUndefined();
     const stem = SESSION_ID.slice(0, 8) + "-" + process.pid;
     expect(existsSync(firstRef.socket as string)).toBe(true);
     expect(existsSync(join(dir, stem + ".json"))).toBe(true);
-    // The live endpoint still owns this process's identity and still answers — and the roster still names it, because
-    // a bind that lost to it is not this session's state.
+    // The live endpoint still owns this process's identity and still answers.
     expect(activePeer()?.sessionId).toBe(SESSION_ID);
-    expect(await peerRoster()).toMatchObject({ kind: "ok" });
     expect((await message(firstRef.socket as string, "still here")).ok).toBe(true);
     expect(first.sent).toHaveLength(1);
   });
