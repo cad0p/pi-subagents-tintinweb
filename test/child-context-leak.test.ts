@@ -7,8 +7,13 @@
  * construction, so a SUBAGENT session's activation can take the process-wide root route (the manager registry and
  * `IMPL_KEY`) with its own empty manager and its own `pi`. Nested tools resolve that route per call, so every other
  * child would then list an empty roster and — once pi invalidates the leaked activation's runner — fail every
- * `SendMessage` to main with "This extension ctx is stale after session replacement or reload". The session's own
- * role entry is the fact that settles it, and it is written before the child's extensions bind.
+ * `SendMessage` to main with "This extension ctx is stale after session replacement or reload". The fact that
+ * settles the role is the process's own record of the sessions it built as children (child-sessions.ts), read at
+ * `session_start`: a transcript that merely records a role is not a child, and a session this process built as one
+ * is, whatever context its extensions loaded in.
+ *
+ * Retraction is by identity: the live publications are an ordered set, so the two leaked loads below give back the
+ * route in either start order instead of restoring the one that published last.
  */
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +24,7 @@ import {
   runInChildSessionContext,
   takeLeakedChildContextRead,
 } from "../src/child-context.js";
+import { registerChildSession } from "../src/child-sessions.js";
 import { IMPL_KEY, type ImplV1 } from "../src/impl-route.js";
 import subagentsExtension from "../src/index.js";
 import { activePeer } from "../src/peer-transport.js";
@@ -60,12 +66,28 @@ const ROLE_ENTRY = {
   data: { v: 1, role: "subagent", id: "5c27b4b9-a495-404", type: "general-purpose", depth: 2 },
 };
 
-/** A context whose session file records a subagent role, with the UI and the settings a start needs. */
+/** The context of a child this process built: the session manager was registered before its extensions loaded. */
 function childSessionCtx(cwd: string) {
   const ctx = spawnCtx(cwd);
-  ctx.sessionManager.getEntries = () => [ROLE_ENTRY];
+  registerChildSession(ctx.sessionManager);
+  ctx.sessionManager.getSessionId = () => "child-session";
   ctx.ui = { notify: () => {} };
   return ctx;
+}
+
+/** The context of a MAIN session that opened a subagent transcript: the file records a role, the process did not build it. */
+function resumedTranscriptCtx(cwd: string) {
+  const ctx = spawnCtx(cwd);
+  ctx.sessionManager.getEntries = () => [ROLE_ENTRY];
+  ctx.sessionManager.getSessionId = () => "child-transcript";
+  ctx.ui = { notify: () => {} };
+  return ctx;
+}
+
+/** A settings file for a start that needs the peer listener on, but not the scheduler. */
+function peerSettings(dir: string): void {
+  process.env.PI_AGENTS_DIR = join(dir, "peers");
+  writeFileSync(join(dir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false }));
 }
 
 let tmp: string;
@@ -86,6 +108,8 @@ beforeEach(() => {
   process.chdir(tmp);
   delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
   delete (globalThis as Record<symbol, unknown>)[IMPL_KEY];
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:root-publications")];
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:child-sessions")];
 });
 
 afterEach(() => {
@@ -97,6 +121,8 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
   delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
   delete (globalThis as Record<symbol, unknown>)[IMPL_KEY];
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:root-publications")];
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:child-sessions")];
   takeLeakedChildContextRead();
 });
 
@@ -145,7 +171,7 @@ describe("child-session context", () => {
     await fromTimerArmedDuringConstruction(() => subagentsExtension(child.pi));
     expect(publishedRoot().pi).toBe(child.pi);
 
-    // Its start is where the session's own role is a fact: a subagent gives the route back.
+    // Its start is where the process's own record of the session is a fact: a child gives the route back.
     await child.lifecycle.get("session_start")({ reason: "startup" }, childSessionCtx(tmp));
 
     expect((globalThis as Record<symbol, unknown>)[MANAGER_KEY]).toBe(rootManager);
@@ -163,12 +189,74 @@ describe("child-session context", () => {
     ).not.toThrow();
   });
 
+  it("a main session that resumes a subagent transcript stays the root", async () => {
+    peerSettings(tmp);
+    const root = makePi();
+    subagentsExtension(root.pi);
+    const ctx = resumedTranscriptCtx(tmp);
+    await root.lifecycle.get("session_start")({ reason: "startup" }, ctx);
+
+    // The transcript's role entry describes a child; this process's session is the main one.
+    expect((globalThis as Record<symbol, unknown>)[MANAGER_KEY]).toBeDefined();
+    expect(publishedRoot().pi).toBe(root.pi);
+    await vi.waitFor(() => expect(activePeer()?.sessionId).toBe("child-transcript"));
+  });
+
+  it("a child transcript and back keeps the root (#345 switchSession)", async () => {
+    peerSettings(tmp);
+    const root = makePi();
+    subagentsExtension(root.pi);
+    const rootCtx = spawnCtx(tmp);
+    await root.lifecycle.get("session_start")({ reason: "startup" }, rootCtx);
+    const rootManager = (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
+    const bound = activePeer();
+
+    // pi's /resume replaces the session and emits session_start again: the resumed file is a child transcript, but
+    // this process did not build it as a child, so the activation is still the root's.
+    await root.lifecycle.get("session_start")({ reason: "resume" }, resumedTranscriptCtx(tmp));
+    expect((globalThis as Record<symbol, unknown>)[MANAGER_KEY]).toBe(rootManager);
+    expect(publishedRoot().pi).toBe(root.pi);
+    expect(activePeer()?.socket).toBe(bound?.socket);
+
+    await root.lifecycle.get("session_start")({ reason: "resume" }, spawnCtx(tmp));
+    expect((globalThis as Record<symbol, unknown>)[MANAGER_KEY]).toBe(rootManager);
+    expect(publishedRoot().pi).toBe(root.pi);
+  });
+
+  it("two leaked loads give the route and the registry back in either start order", async () => {
+    const root = makePi();
+    subagentsExtension(root.pi);
+    await root.lifecycle.get("session_start")({ reason: "startup" }, spawnCtx(tmp));
+    const rootManager = (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
+    const rootPi = publishedRoot().pi;
+
+    // Two child sessions load from finished constructions concurrently, as two spawns in the same cwd can: each
+    // factory publishes over the last, so neither start is the LIFO end of the set. The set is what makes the
+    // retraction order irrelevant: a fresh pair per order, because a retracted activation stays retracted.
+    const leakedPair = async () => {
+      const first = makePi();
+      await fromTimerArmedDuringConstruction(() => subagentsExtension(first.pi));
+      const second = makePi();
+      await fromTimerArmedDuringConstruction(() => subagentsExtension(second.pi));
+      expect(publishedRoot().pi).toBe(second.pi);
+      return [first, second] as const;
+    };
+
+    for (const order of ["first then second", "second then first"]) {
+      const [first, second] = await leakedPair();
+      for (const child of order === "first then second" ? [first, second] : [second, first]) {
+        await child.lifecycle.get("session_start")({ reason: "startup" }, childSessionCtx(tmp));
+      }
+      expect((globalThis as Record<symbol, unknown>)[MANAGER_KEY]).toBe(rootManager);
+      expect(publishedRoot().pi).toBe(rootPi);
+    }
+  });
+
   it("a subagent session's start binds no peer endpoint, so the root's sender state survives its disposal (#342)", async () => {
     // The same-cwd child shares this activation's module instance (pi's extension cache is keyed by cwd), so a leaked
     // load's endpoint lives in the root's transport state: binding one, and stopping it at the child's dispose, is what
     // cleared the root's sender state and refused main's own sends with "no endpoint is bound".
-    process.env.PI_AGENTS_DIR = join(tmp, "peers");
-    writeFileSync(join(tmp, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false }));
+    peerSettings(tmp);
     const root = makePi();
     subagentsExtension(root.pi);
     await root.lifecycle.get("session_start")({ reason: "startup" }, spawnCtx(tmp));
@@ -178,7 +266,6 @@ describe("child-session context", () => {
     const child = makePi();
     await fromTimerArmedDuringConstruction(() => subagentsExtension(child.pi));
     const childCtx = childSessionCtx(tmp);
-    childCtx.sessionManager.getSessionId = () => "child-session";
     await child.lifecycle.get("session_start")({ reason: "startup" }, childCtx);
     // A bind is a probe plus a listen: give a listener that was started the time to land, so the count below is not
     // read before a second endpoint appears.

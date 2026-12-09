@@ -43,12 +43,13 @@ import {
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
 import { inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
+import { isChildSession } from "./child-sessions.js";
 import { type RpcHandle, registerRpcHandlers, type SpawnOutcome } from "./cross-extension-rpc.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from "./custom-agents.js";
 import { capDebugEnabled } from "./debug.js";
 import { deliveryText } from "./delivery-text.js";
 import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-keys.js";
-import { type ImplPublication, publishImpl, retractImpl, routedToolActivity } from "./impl-route.js";
+import { type ImplPublication, MANAGER_KEY, publishImpl, retireImpl, retractImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, shutdownStops, spawnsOf } from "./ledger.js";
@@ -64,7 +65,7 @@ import { ProgramStatusReporter } from "./program-status.js";
 import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
-import { ownEntries, readForkEntry, readRoleEntry } from "./session-role.js";
+import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
@@ -1123,13 +1124,8 @@ export default function (pi: ExtensionAPI) {
   // Expose manager via Symbol.for() global registry for cross-package access.
   // Standard Node.js pattern for cross-package singletons (used by OpenTelemetry, etc.).
   //
-  // Claim the slot only if it's free: subagent sessions re-activate this
-  // extension in the same process (session.bindExtensions in agent-runner.ts),
-  // and unconditionally overwriting would point the registry at a short-lived
-  // child manager — and the child's shutdown would then delete the root
-  // session's entry. The root activation claims it by role and overwrites the
-  // entry a reload left behind; child activations leave it alone.
-  const MANAGER_KEY = Symbol.for("pi-subagents:manager");
+  // The entry travels with the impl route (impl-route.ts): the root activation publishes both, and an activation
+  // whose session turns out to be a child's gives both back at its start. Child activations publish neither.
   // Every caller-supplied spawn that reaches the manager from outside the Agent
   // tool goes through here, so `fallbackSubagent` gates cross-extension callers
   // too (#183). The RPC layer already throws for an unresolvable model rather
@@ -1236,15 +1232,13 @@ export default function (pi: ExtensionAPI) {
   const slotsAdopted = new Promise<void>((resolve) => {
     openSlots = resolve;
   });
-  // What this activation put on the process-wide root route, and what was there before it, so a load that claimed
-  // it without being the root can give it back at its own start (see verifyRootRole).
-  let rootManagerBefore: unknown;
+  // What this activation put on the process-wide root route, so a load that claimed it without being the root can
+  // give it back at its own start (see verifyRootRole), and so its own shutdown can withdraw it.
   let publication: ImplPublication | undefined;
-  if (isRoot) {
-    rootManagerBefore = (globalThis as any)[MANAGER_KEY];
-    (globalThis as any)[MANAGER_KEY] = registryEntry;
+  /** Claims the process root route for this activation: the impl nested closures call and the manager registry. */
+  function claimRootRoute(): ImplPublication {
     // Children reloaded by the new code route their gate, onError and nested calls here.
-    publication = publishImpl(
+    return publishImpl(
       () => ({ manager, pi }),
       (agentId) => {
         const state = agentActivity.get(agentId);
@@ -1254,40 +1248,41 @@ export default function (pi: ExtensionAPI) {
         acquireSlot: (agentId, signal) => slotsAdopted.then(() => manager.acquireSlot(agentId, signal)),
         releaseSlot: (agentId) => void slotsAdopted.then(() => manager.releaseSlot(agentId)),
       },
+      registryEntry,
     );
   }
+  if (isRoot) publication = claimRootRoute();
 
   /**
-   * Whether this activation is the session's ROOT, as the session itself records it. The factory-time `isRoot` is an
-   * async-context hint: it reads ROOT for a load that runs inside a finished subagent construction (child-context.ts),
-   * and a subagent's load takes that path — it would claim the manager registry and the impl route with its own empty
-   * manager and its own pi. Every nested tool resolves that route per call, so the whole process would list an empty
-   * roster, and pi invalidating the leaked activation's runner at that session's dispose would fail every other child's
-   * SendMessage to main with "This extension ctx is stale after session replacement or reload".
+   * Whether this activation is its session's ROOT. The factory-time `isRoot` is an async-context hint: it reads ROOT
+   * for a load that runs inside a *finished* subagent construction (child-context.ts), and a subagent's load takes
+   * that path — it would claim the manager registry and the impl route with its own empty manager and its own pi.
+   * Every nested tool resolves that route per call, so the whole process would list an empty roster, and pi
+   * invalidating the leaked activation's runner at that session's dispose would fail every other child's SendMessage
+   * to main with "This extension ctx is stale after session replacement or reload".
    *
-   * The session's own role entry is the fact that settles it: a subagent writes it before its extensions bind (#310).
-   * So the hint is checked against it once per activation, at session_start, and a load that turns out to be a subagent
-   * gives the route and the registry back — the route it replaced is the live root's again.
+   * What settles the role is the process's own record of the sessions it built as children (child-sessions.ts): every
+   * child session is registered before its extensions bind, and a transcript that merely records a role is not one —
+   * a main session that opens a subagent transcript stays the root. The hint is checked against that record once per
+   * activation, at session_start, and a load that turns out to be a child's gives the route and the registry back.
+   *
+   * A later start that verifies root claims the route again when an earlier one gave it back: pi replaces a session
+   * without re-running the factory, so nothing else would republish.
    */
   let rootActivation = isRoot;
   function verifyRootRole(ctx: ExtensionContext): boolean {
     if (!isRoot) return false;
-    // A harness's context carries only what a start reads, as the peer listener's name read notes: no entry list is
-    // no role entry, and the activation keeps the factory-time answer.
-    const entries = typeof ctx.sessionManager.getEntries === "function" ? ctx.sessionManager.getEntries() : [];
-    const role = readRoleEntry(entries);
-    if (role === undefined) {
+    if (!isChildSession(ctx.sessionManager)) {
       rootActivation = true;
+      // A later start on this activation is the same process's session being replaced, and its factory does not run
+      // again: whatever an earlier start retracted is claimed again here, or the route would stay gone.
+      publication ??= claimRootRoute();
       return true;
     }
     rootActivation = false;
     if (publication !== undefined && retractImpl(publication)) publication = undefined;
-    if ((globalThis as any)[MANAGER_KEY] === registryEntry) {
-      if (rootManagerBefore === undefined) delete (globalThis as any)[MANAGER_KEY];
-      else (globalThis as any)[MANAGER_KEY] = rootManagerBefore;
-    }
     ctx.ui?.notify(
-      `pi-subagents: subagent session ${role.id ?? "(unnamed)"} loaded inside a finished construction's async context and claimed the main session's route; the route was given back. Please report this.`,
+      `pi-subagents: subagent session ${ctx.sessionManager.getSessionId()} loaded inside a finished construction's async context and claimed the main session's route; the route was given back. Please report this.`,
       "warning",
     );
     return false;
@@ -1593,6 +1588,9 @@ export default function (pi: ExtensionAPI) {
         // remainder (#335).
         publishHandovers(ctx.sessionManager.getSessionId(), [...held, manager.beginDrain(handoverNudges, new Map(agentActivity))]);
         held = [];
+        // This activation's route is handed over with them: it leaves the set so a later retraction cannot restore
+        // a root that is gone, while the keys keep naming it until the successor publishes.
+        if (publication !== undefined && retireImpl(publication)) publication = undefined;
       }
     } else {
       // A `usage` event that arrives after `stop` is spend the draining run read once this activation had begun
@@ -1603,8 +1601,8 @@ export default function (pi: ExtensionAPI) {
         h.draining.dispose();
       }
       held = [];
-      // Only the root activation owns the registry entry; a child's shutdown must not delete it.
-      if (rootActivation && (globalThis as any)[MANAGER_KEY] === registryEntry) delete (globalThis as any)[MANAGER_KEY];
+      // Only the root activation owns the registry entry and the route; a child's shutdown must not withdraw them.
+      if (rootActivation && publication !== undefined && retractImpl(publication)) publication = undefined;
       manager.abortAll();
       try {
         // A stop settles every run, and its settle flush books the tail.

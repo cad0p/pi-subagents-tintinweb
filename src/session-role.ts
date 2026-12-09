@@ -80,31 +80,6 @@ export function writeRoleEntry(sessionManager: SessionManager, role: SessionRole
   });
 }
 
-/**
- * The role a session recorded, or undefined for a session that recorded none (a main session). The LAST entry wins,
- * as in `writeRoleEntry`: a fork copies its parent's entry into the child, and a child's own follows it.
- *
- * This is the fact the extension's role is settled on at `session_start`: the factory runs before a session exists,
- * so its async-context read cannot tell a subagent session from the main one (child-context.ts). A session's own
- * entries can.
- */
-export function readRoleEntry(entries: readonly SessionEntry[]): SessionRole | undefined {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry.type !== "custom" || entry.customType !== ROLE_ENTRY_TYPE) continue;
-    const data = entry.data as Record<string, unknown> | undefined;
-    if (data?.role !== ROLE_SUBAGENT) return undefined;
-    return {
-      type: typeof data.type === "string" ? data.type : "",
-      ...(typeof data.id === "string" ? { id: data.id } : {}),
-      ...(typeof data.name === "string" ? { name: data.name } : {}),
-      ...(typeof data.depth === "number" ? { depth: data.depth } : {}),
-      ...(typeof data.parentAgentId === "string" ? { parentAgentId: data.parentAgentId } : {}),
-    };
-  }
-  return undefined;
-}
-
 /** What a fork records about itself, once, right after its role entry. */
 export interface ForkMarker {
   /** The parent's session file, which the fork's header already names as `parentSession`; kept for a reader of the entry alone. */

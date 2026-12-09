@@ -29,6 +29,7 @@ import { agentRef } from "./agent-name.js";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getBuiltinToolSnippets, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
+import { registerChildSession, releaseChildSession } from "./child-sessions.js";
 import { extractText } from "./context.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
@@ -911,6 +912,7 @@ export async function teardownChildSession(session: AgentSession, abortTimeoutMs
   await teardownStep("session_shutdown", () => session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }));
   if (session.isStreaming) await teardownStep("abort again", () => abortWithTimeout(session, abortTimeoutMs));
   await teardownStep("dispose", () => session.dispose());
+  releaseChildSession(session.sessionManager);
   // The record this session's dialog flag was written to may already be gone: stop the hook with it.
   const unsubscribe = dialogFlagHooks.get(session);
   dialogFlagHooks.delete(session);
@@ -999,6 +1001,9 @@ export async function createChildSession(
     fork,
     pinSelection,
   } = settings;
+  // This session's identity, recorded before its extensions load: a load that runs inside a finished construction
+  // reads as root at the factory (child-context.ts), and this is what tells its session_start otherwise.
+  registerChildSession(sessionManager);
   const agentDir = getAgentDir();
 
   // Extension loading:

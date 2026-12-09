@@ -30,6 +30,15 @@ export const IMPL_KEY = Symbol.for("pi-subagents:impl");
 /** Layout version this release publishes. Readers do not gate on it; see IMPL_KEY. */
 const IMPL_VERSION = 1;
 
+/**
+ * The manager registry a root publishes for cross-package callers. It travels with the impl: one activation claims
+ * both, and a claim that turns out not to be the root's gives both back (see `retractImpl`).
+ */
+export const MANAGER_KEY = Symbol.for("pi-subagents:manager");
+
+/** The process-wide ordered set of live publications; see `publishImpl`. */
+const PUBLICATIONS_KEY = Symbol.for("pi-subagents:root-publications");
+
 /** What nested children reach through the live root: its manager and its pi. */
 export interface RootRoute {
   manager: NestedAgentManager;
@@ -49,15 +58,46 @@ export interface ImplV1 {
   releaseSlot?(agentId: string): void;
 }
 
-type ImplHolder = typeof globalThis & { [IMPL_KEY]?: unknown };
+type ImplHolder = typeof globalThis & {
+  [IMPL_KEY]?: unknown;
+  [MANAGER_KEY]?: unknown;
+  [PUBLICATIONS_KEY]?: unknown;
+};
 
 /**
- * One activation's publication: what it put on %IMPL_KEY%, and what was there before it. `retractImpl` takes it
- * back — the route a load claimed by mistake (see `publishImpl`) must not be the one nested tools keep.
+ * One activation's publication: the impl nested closures call and the manager registry cross-package callers read.
+ * `retractImpl` takes both back — the route a load claimed by mistake (see `publishImpl`) must not be the one
+ * nested tools keep.
  */
 export interface ImplPublication {
   impl: ImplV1;
-  previous: unknown;
+  manager: unknown;
+}
+
+/**
+ * The live publications of the process, oldest first, and what the keys held before the first of them. Retraction
+ * removes its own entry and the newest survivor takes the keys, so a retraction that is not the last one published
+ * cannot put back a publication a later one superseded. Process-wide for the same reason the keys are: a child in
+ * another cwd loads a fresh module instance but publishes into the same process.
+ */
+interface RootRegistry {
+  entries: ImplPublication[];
+  below: { impl: unknown; manager: unknown };
+}
+
+/** The registry of live publications, or undefined before the first one. */
+function rootRegistry(): RootRegistry | undefined {
+  const value = (globalThis as ImplHolder)[PUBLICATIONS_KEY];
+  if (typeof value !== "object" || value === null) return undefined;
+  const registry = value as Partial<RootRegistry>;
+  return Array.isArray(registry.entries) && typeof registry.below === "object" ? (registry as RootRegistry) : undefined;
+}
+
+/** Writes one process-wide key, deleting it when the value is undefined. */
+function setRootValue(key: symbol, value: unknown): void {
+  const holder = globalThis as Record<symbol, unknown>;
+  if (value === undefined) delete holder[key];
+  else holder[key] = value;
 }
 
 function scopeBlockReason(gate: NestedCallGate, toolName: string): string | undefined {
@@ -76,24 +116,66 @@ export function publishImpl(
   root: () => RootRoute,
   activityOf: (agentId: string) => ActivitySink | undefined,
   slots: Pick<ImplV1, "acquireSlot" | "releaseSlot">,
+  manager: unknown,
 ): ImplPublication {
   const impl: ImplV1 = { version: IMPL_VERSION, scopeBlockReason, activityOf, root, ...slots };
-  const publication: ImplPublication = { impl, previous: (globalThis as ImplHolder)[IMPL_KEY] };
-  (globalThis as ImplHolder)[IMPL_KEY] = impl;
+  const publication: ImplPublication = { impl, manager };
+  const holder = globalThis as ImplHolder;
+  const live = rootRegistry();
+  if (live === undefined) {
+    holder[PUBLICATIONS_KEY] = {
+      entries: [publication],
+      below: { impl: holder[IMPL_KEY], manager: holder[MANAGER_KEY] },
+    } satisfies RootRegistry;
+  } else {
+    live.entries.push(publication);
+  }
+  holder[IMPL_KEY] = impl;
+  holder[MANAGER_KEY] = manager;
   wakePublishWaiters();
   return publication;
 }
 
 /**
- * Takes a publication back: current readers fall back to what it replaced, and a slot waiter asks again instead of
- * sleeping on a route that is gone. Only the publication still on the key is retracted — a newer activation's is
- * left alone. Returns whether this one was.
+ * Retires a publication whose activation is being replaced: it leaves the ordered set, so a later retraction cannot
+ * restore it, but the keys keep naming it until a successor publishes — the reload window the factory-time claim
+ * exists for. Returns whether this publication was still in the set.
+ */
+export function retireImpl(publication: ImplPublication): boolean {
+  const registry = rootRegistry();
+  const index = registry?.entries.indexOf(publication) ?? -1;
+  if (registry === undefined || index < 0) return false;
+  registry.entries.splice(index, 1);
+  return true;
+}
+
+/**
+ * Takes a publication back: its entry leaves the ordered set, the newest survivor takes both keys (or what the first
+ * publication replaced when none is left), and a slot waiter asks again instead of sleeping on a route that is gone.
+ * Removing by identity is what makes the order irrelevant — two leaked loads retract in any order and the root is
+ * what remains. Returns whether this publication was still in the set.
  */
 export function retractImpl(publication: ImplPublication): boolean {
+  const registry = rootRegistry();
+  const index = registry?.entries.indexOf(publication) ?? -1;
+  if (registry === undefined || index < 0) return false;
+  registry.entries.splice(index, 1);
   const holder = globalThis as ImplHolder;
-  if (holder[IMPL_KEY] !== publication.impl) return false;
-  if (publication.previous === undefined) delete holder[IMPL_KEY];
-  else holder[IMPL_KEY] = publication.previous;
+  const newest = registry.entries[registry.entries.length - 1];
+  const impl = newest === undefined ? registry.below.impl : newest.impl;
+  const manager = newest === undefined ? registry.below.manager : newest.manager;
+  // A key another publisher has taken since this set wrote it is not this set's to rewrite: the root shutdown
+  // leaves a successor's entry where it is, as it always did.
+  const published = [
+    publication.impl,
+    publication.manager,
+    registry.below.impl,
+    registry.below.manager,
+    ...registry.entries.flatMap((entry) => [entry.impl, entry.manager]),
+  ];
+  if (published.includes(holder[IMPL_KEY])) setRootValue(IMPL_KEY, impl);
+  if (published.includes(holder[MANAGER_KEY])) setRootValue(MANAGER_KEY, manager);
+  if (registry.entries.length === 0) delete holder[PUBLICATIONS_KEY];
   wakePublishWaiters();
   return true;
 }
