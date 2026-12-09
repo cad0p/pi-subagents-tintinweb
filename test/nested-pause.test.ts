@@ -386,10 +386,11 @@ describe("nested pause — eviction", () => {
     expect(manager.pausedChildrenNotice(parent)).toContain(`Resume ${parent} with SendMessage({ to: "${parent}", message: "continue" }) only if the user asks; they stopped it deliberately.`);
     expect(manager.pausedChildrenNotice(parent)).not.toContain("without asking the user");
 
-    // Still continuable by its parent.
+    // Still continuable by its parent, and by nothing else: the UI's own resume (no sender) is refused once the
+    // parent has ended (decision 3), and the parent's delivery is the one that continues it.
     vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
     vi.mocked(resumeAgent).mockResolvedValue({ text: "continued" } as never);
-    expect(await manager.deliver(child, "continue")).toBe("resumed");
+    expect(await manager.deliver(child, "continue", { sender: { agentId: parent } })).toBe("resumed");
   });
 
   it("clearCompleted(true) takes an unconsumed paused child with its consumed parent", async () => {

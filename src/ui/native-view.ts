@@ -416,7 +416,7 @@ export interface ChildProfiles {
 }
 
 export interface NativeViewOptions {
-  manager: Pick<AgentManager, "getRecord" | "recordSettledSelection" | "settledSessionManager" | "steer" | "abort">;
+  manager: Pick<AgentManager, "getRecord" | "recordSettledSelection" | "settledSessionManager" | "steer" | "abort" | "refusalOf">;
   /** The root session's latest context; `ctx.ui` is the footer/editor/theme surface. */
   getContext: () => NativeViewContext | undefined;
   /** The captured `InteractiveMode`, or undefined when the probe never fired. */
@@ -1188,7 +1188,9 @@ export class NativeTranscriptView {
     void this.options.manager.steer(state.id, trimmed).then(
       (outcome) => {
         if (!this.canPaint(im, state)) return;
-        if (outcome === false) this.notice(im, state, "could not deliver to " + state.id);
+        // A refusal carries the manager's own reason, which names the owner a nested record has to go through; only a
+        // bare refusal falls back to the id.
+        if (outcome === false) this.notice(im, state, this.options.manager.refusalOf(state.id) ?? "could not deliver to " + state.id);
         else this.repaint();
       },
       (error: unknown) => {

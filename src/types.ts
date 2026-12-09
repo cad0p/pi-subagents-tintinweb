@@ -252,6 +252,12 @@ export interface AgentRecord {
    * while the child's spawn entry is still open. With no endedAt there is no parent record of the end in this ledger.
    */
   pausedBy?: { parentId: string; endedAt?: number; description?: string };
+  /**
+   * Nested runs a quit stopped before their spawn entry, read from this record's own session file at recovery (#333):
+   * no transcript, so nothing can resume them, and only this record's context still holds their prompts. Its resume
+   * note names them; `askUser` carries the crash policy's decision for them. Cleared by the resume that delivers it.
+   */
+  stoppedChildren?: { stops: { id: string; type?: string; description?: string }[]; askUser: boolean };
   /** Worktree info if the agent is running in an isolated worktree. */
   worktree?: WorktreeRecord;
   /** Worktree cleanup result after agent completion. */

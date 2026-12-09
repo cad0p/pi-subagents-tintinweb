@@ -47,6 +47,25 @@ export function resumeOwnerText(record: AgentRecord, records: readonly AgentReco
   return `Agent "${agentLabel(record)}" (id ${record.id}) has finished; only its owner, ${owner}, can resume it. Send your instruction to "${owner}" instead.`;
 }
 
+/**
+ * The refusal for resuming a nested record once its parent has ended. A child never runs while its parent is
+ * finished (decision 3): the parent's own resume is the one path that continues it, and a parent with no record
+ * left cannot be resumed at all. This is what stops the UI — the one sender `canResume` lets through without an
+ * owner — from reopening a child under a finished parent. `undefined` when a resume may proceed.
+ */
+export function endedParentText(record: AgentRecord, parent: AgentRecord | undefined): string | undefined {
+  if (record.parentAgentId === undefined) return undefined;
+  // A parent that is still running is not finished: the record is the parent's own to continue, and the human at a
+  // UI surface may take that resume as it may any other.
+  if (parent?.status === "running" || parent?.status === "queued") return undefined;
+  const label = agentLabel(record);
+  if (!parent) {
+    return `Agent "${label}" (id ${record.id}) is nested under ${record.parentAgentId}, whose run ended and whose record is gone; only its parent can continue it, so nothing can resume it. Start a new Agent if its work is still needed.`;
+  }
+  const owner = `"${agentRef(parent)}"`;
+  return `Agent "${label}" (id ${record.id}) is nested under ${owner}; only its parent can continue it, and that parent has finished. Send your instruction to ${owner} instead: its resume continues this child.`;
+}
+
 /** The not-found text every surface answers with. */
 export function notFoundText(query: string): string {
   return `No agent "${query}" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.`;

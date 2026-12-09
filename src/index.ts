@@ -458,13 +458,7 @@ export default function (pi: ExtensionAPI) {
     /** Records recovered after a crash, with the decision that sets whether the batch takes a turn. */
     crash: Map<string, CrashRecoveryDecision>;
     /** Runs the quit stopped before their spawn entry: no record and no transcript, so the batch names them for a new Agent call. */
-    unstarted?: {
-      stops: ShutdownStop[];
-      decision: CrashRecoveryDecision;
-      /** The file each stop was read from: main's session (`parentId` absent), or the parent whose file recorded a
-       *  nested one. The marker goes into that file, so the next restart reads it beside the stop it names (#333). */
-      origins: { parentId?: string; ids: string[] }[];
-    };
+    unstarted?: { stops: ShutdownStop[]; decision: CrashRecoveryDecision };
     timer?: ReturnType<typeof setTimeout>;
     parked: boolean;
   }
@@ -799,13 +793,10 @@ export default function (pi: ExtensionAPI) {
         record.resultDelivered = true;
       }
       for (const record of interrupted) manager.ledgerSettle(record);
-      // The exactly-once record for the runs with no transcript: `shutdownStops` skips the ids its file's marker names.
-      // One marker per file that recorded a stop — main's, or a nested parent's — and `visible` tells the entry renderer
-      // this message already drew the notice; an idle pi appended it during the send, before this entry (#333).
-      for (const origin of unstarted?.origins ?? []) {
-        if (origin.parentId !== undefined) manager.ledgerShutdownNotice(origin.parentId, origin.ids);
-        else pi.appendEntry(SHUTDOWN_NOTICE_ENTRY, { v: LEDGER_VERSION, ids: origin.ids, visible: true });
-      }
+      // The exactly-once record for the runs with no transcript: `shutdownStops` skips the ids this marker names.
+      // `visible` tells the entry renderer this message already drew the notice; an idle pi appended it during the
+      // send, before this entry. A nested stop is marked by the resume that names it, in the file that recorded it.
+      if (unstarted) pi.appendEntry(SHUTDOWN_NOTICE_ENTRY, { v: LEDGER_VERSION, ids: unstarted.stops.map((stop) => stop.id), visible: true });
     }
   }
 
@@ -1727,12 +1718,12 @@ export default function (pi: ExtensionAPI) {
     if (adopted.length === 0 && stops.length === 0) return;
     const policy = readPolicy(ctx.cwd);
     // The quit interrupted it once, as it did a run it stopped mid-flight: the same first-interruption decision.
-    const unstartedDecision = crashRecoveryDecision(1, policy);
-    if (stops.length > 0) openNudgeBatch().unstarted = { stops, decision: unstartedDecision, origins: [{ ids: stops.map((stop) => stop.id) }] };
+    const stopsDecision = crashRecoveryDecision(1, policy);
+    if (stops.length > 0) openNudgeBatch().unstarted = { stops, decision: stopsDecision };
     for (const record of adopted) {
       seedRecoveredSelection(record, ctx);
       scheduleNudge(record, crashRecoveryDecision(record.crashCount ?? 1, policy));
-      listCrashedChildren(record, options, unstartedDecision);
+      listCrashedChildren(record, options, stopsDecision);
     }
     // No tool has run yet in a reopened session, so the surfaces have no UI context: give it here, so the
     // interrupted rows show at once instead of after the main agent's first tool call.
@@ -1744,10 +1735,11 @@ export default function (pi: ExtensionAPI) {
 
   /**
    * Lists the nested runs a crashed parent left in its own session file. They are reported when the parent resumes. A
-   * run the quit stopped before its spawn entry is in that file too, and no replay rebuilds it: it joins main's
-   * unstarted batch under the same decision, recursively at every depth (#333).
+   * run the quit stopped before its spawn entry is in that file too, and no replay rebuilds it: it is named in the
+   * parent's own resume note, recursively at every depth, because the parent is the only reader whose context still
+   * has its prompt (#333).
    */
-  function listCrashedChildren(parent: AgentRecord, options: ReplayOptions, decision: CrashRecoveryDecision): void {
+  function listCrashedChildren(parent: AgentRecord, options: ReplayOptions, stopsDecision: CrashRecoveryDecision): void {
     if (!parent.sessionFile) return;
     const childSessions = openChildSession(parent.sessionFile);
     if (!childSessions) {
@@ -1758,18 +1750,13 @@ export default function (pi: ExtensionAPI) {
     // recovers those runs, or two parents resume one child transcript (#267 D9).
     const entries = ownEntries(childSessions.getHeader(), childSessions.getEntries());
     const stops = shutdownStops(entries);
-    if (stops.length > 0) {
-      const batch = openNudgeBatch();
-      if (!batch.unstarted) batch.unstarted = { stops: [], decision, origins: [] };
-      batch.unstarted.stops.push(...stops);
-      batch.unstarted.origins.push({ parentId: parent.id, ids: stops.map((stop) => stop.id) });
-    }
+    if (stops.length > 0) parent.stoppedChildren = { stops: [...(parent.stoppedChildren?.stops ?? []), ...stops], askUser: !stopsDecision.triggerTurn };
     const children = replayLedger(entries, options);
     const spawnerSessionId = sessionKey(childSessions);
     for (const child of children) child.spawnerSessionId = spawnerSessionId;
     for (const child of manager.adoptInterrupted(children)) {
       if (currentCtx) seedRecoveredSelection(child, currentCtx);
-      listCrashedChildren(child, options, decision);
+      listCrashedChildren(child, options, stopsDecision);
     }
   }
 

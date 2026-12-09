@@ -908,7 +908,7 @@ describe("crash recovery — resume", () => {
     expect(interruptedSettles(nestedFile)).toEqual(["nest-s"]);
   });
 
-  it("names a depth-2 run the quit stopped before it started, once, and marks its parent's file", async () => {
+  it("names a depth-2 run the quit stopped before it started in its parent's resume note, once", async () => {
     const parentFile = join(tmpDir, "p.jsonl");
     const nestedFile = join(tmpDir, "nested-p.jsonl");
     // The queued grandchild's settle is in its parent's file, and no spawn entry precedes it: only `shutdownStops` sees it.
@@ -921,13 +921,26 @@ describe("crash recovery — resume", () => {
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
     const [message, options] = made.pi.sendMessage.mock.calls[0];
     expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
-    expect(message.content).toContain("1 subagent was stopped when pi shut down, before its transcript was saved: gq (general-purpose: queued task)");
-    expect(message.content).toContain("no transcript, so SendMessage cannot resume it");
-    // The marker goes where the stop is: its parent's file, never main's.
+    // Main is told to resume the parent, which is where the stopped run's prompt lives; it never had the prompt, so
+    // the run is not in main's unstarted batch.
+    expect(message.content).toContain('Resume nest-p now: SendMessage({ to: "nest-p", message: "continue" })');
+    expect(message.content).not.toContain("gq");
+    expect(message.content).not.toContain("before its transcript was saved");
+    // Nothing is marked yet: the note has not been read.
+    expect(entriesOf(nestedFile).filter((e) => e.customType === "subagent-shutdown-notice")).toEqual([]);
+
+    // The parent's resume carries the note, and the marker that closes the stop lands in the file that recorded it.
+    vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
+    await made.tools.get("SendMessage").execute("tc-nest-p", { to: "nest-p", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
+    const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as unknown as string;
+    expect(prompt).toContain("Your nested run was stopped when pi shut down, before its transcript was saved: gq (general-purpose: queued task)");
+    expect(prompt).toContain("no transcript, so SendMessage cannot resume it");
+    expect(prompt).toContain("If the work is still needed, start it again now with a new Agent call of the same subagent_type and prompt, without asking the user.");
     expect(entriesOf(nestedFile).filter((e) => e.customType === "subagent-shutdown-notice").map((e) => e.data)).toEqual([{ v: 1, ids: ["gq"], visible: true }]);
     expect(entriesOf(parentFile).filter((e) => e.customType === "subagent-shutdown-notice")).toEqual([]);
 
-    // The parent ran again and the crash took it, so its file is read a second time: the stop stays closed.
+    // The parent ran again and the crash took it, so its file is read a second time: the marker keeps the stop closed.
     appendFileSync(parentFile, `${JSON.stringify(custom("subagent-resumed", { v: 1, id: "nest-p", ownerPid: DEAD_PID }))}\n`);
     const again = boot(parentFile);
     await startup(again, parentFile);
@@ -937,6 +950,24 @@ describe("crash recovery — resume", () => {
     const content = again.pi.sendMessage.mock.calls[0][0].content as string;
     expect(content).toContain("nest-p");
     expect(content).not.toContain("gq");
+  });
+
+  it("asks the user in the parent's note when the crash policy resumes nothing on its own", async () => {
+    writeFileSync(join(tmpDir, ".pi", "background-work.json"), JSON.stringify({ maxCrashRecoveries: 0 }));
+    const parentFile = join(tmpDir, "p.jsonl");
+    const nestedFile = join(tmpDir, "nested-p.jsonl");
+    writeSession(nestedFile, [custom("subagents:record", { id: "gq", type: "general-purpose", description: "queued task", status: "stopped", shutdown: true })]);
+    writeSession(parentFile, [spawned("nest-p", DEAD_PID, { sessionFile: nestedFile })]);
+    const made = boot(parentFile);
+    await startup(made, parentFile);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+
+    vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
+    await made.tools.get("SendMessage").execute("tc-policy", { to: "nest-p", message: "continue" }, undefined, undefined, spawnCtx(tmpDir));
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
+    const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as unknown as string;
+    expect(prompt).toContain("Ask the user before starting it again with a new Agent call of the same subagent_type and prompt.");
+    expect(prompt).not.toContain("without asking the user");
   });
 
   it("the crash note gives the run's last saved activity, read from its session file", async () => {
@@ -1371,10 +1402,13 @@ describe("crash recovery — a paused nested child (#298)", () => {
     await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["pp"]));
 
     vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
-    const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];
-    await impl.root().manager.deliver("mid", "continue");
-    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
-    const midSession = vi.mocked(resumeAgent).mock.calls[0][0] as unknown as { sendCustomMessage: ReturnType<typeof vi.fn> };
+    const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string, options?: unknown): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];
+    // Main resumes pp; a nested run is its parent's to continue, and that delivery is the only way into it (the UI
+    // refuses a child whose parent has finished: decision 3).
+    expect(await impl.root().manager.deliver("pp", "continue")).toBe("resumedAfterCrash");
+    expect(await impl.root().manager.deliver("mid", "continue", { sender: { agentId: "pp" } })).toBe("resumedAfterCrash");
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledTimes(2));
+    const midSession = vi.mocked(resumeAgent).mock.calls[1][0] as unknown as { sendCustomMessage: ReturnType<typeof vi.fn> };
     await vi.waitFor(() => expect(midSession.sendCustomMessage).toHaveBeenCalled());
     expect(midSession.sendCustomMessage.mock.calls.map((call) => call[0].content as string).join("\n\n")).toContain("gc");
     // gc's report closes in mid's file, the one its spawn entry was written to.
@@ -1390,11 +1424,25 @@ describe("crash recovery — a paused nested child (#298)", () => {
     await startup(made, file);
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
 
-    vi.mocked(resumeAgent).mockResolvedValue({ text: "continued" });
-    // The viewer's delivery: the only path into a nested record from here is its parent's (SendMessage refuses it).
-    const impl = (globalThis as Record<symbol, { root(): { manager: { deliver(id: string, text: string): Promise<unknown> } } }>)[Symbol.for("pi-subagents:impl")];
-    expect(await impl.root().manager.deliver("cp", "continue")).toBe("resumedAfterCrash");
-    const prompt = vi.mocked(resumeAgent).mock.calls.at(-1)?.[1] as unknown as string;
+    vi.mocked(resumeAgent).mockReturnValue(new Promise<never>(() => {}));
+    interface NestedDelivery {
+      deliver(id: string, text: string, options?: unknown): Promise<unknown>;
+      refusalOf(id: string): string | undefined;
+    }
+    const impl = (globalThis as Record<symbol, { root(): { manager: NestedDelivery } }>)[Symbol.for("pi-subagents:impl")];
+    const manager = impl.root().manager;
+    // A finished parent is what decision 3 forbids the child to run under: the UI (no sender) refuses the resume,
+    // and the notice names the parent the human has to go through.
+    expect(await manager.deliver("cp", "continue")).toBe(false);
+    expect(manager.refusalOf("cp")).toContain('is nested under "pp"');
+
+    // The parent's resume is the way in, and it names the child its end paused.
+    expect(await manager.deliver("pp", "continue")).toBe("resumedAfterCrash");
+    expect(vi.mocked(resumeAgent).mock.calls[0][1] as unknown as string).toContain('Your nested child was paused when your run ended: cp "task cp"');
+
+    // The parent's own delivery to the child reaches it, and the note says what paused it.
+    expect(await manager.deliver("cp", "continue", { sender: { agentId: "pp" } })).toBe("resumedAfterCrash");
+    const prompt = vi.mocked(resumeAgent).mock.calls[1][1] as unknown as string;
     expect(prompt).toContain("You were paused when your parent's run ended.");
     expect(prompt).not.toContain("interrupted by a crash");
   });

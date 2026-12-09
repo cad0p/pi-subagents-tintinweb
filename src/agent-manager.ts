@@ -23,7 +23,7 @@ import {
   SessionManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { canResume, resumeOwnerText } from "./agent-access.js";
+import { canResume, endedParentText, resumeOwnerText } from "./agent-access.js";
 import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
 import { assertAgentName } from "./agent-name.js";
 import {
@@ -448,7 +448,8 @@ export type Sender = "main" | { agentId: string };
 export interface DeliverOptions {
   /** The sender's frame value: `main`, or an agent's name or short id. Absent = an untagged text. */
   from?: string;
-  /** Absent = the human at a UI surface, who may always resume. */
+  /** Absent = the human at a UI surface, who may resume unless the record is nested and its parent has ended
+   *  (`endedParentText`: a child never runs while its parent is finished, decision 3). */
   sender?: Sender;
   /** False for a wildcard target: steer it if it is running or queued, never reopen it. */
   allowResume?: boolean;
@@ -2610,7 +2611,15 @@ export class AgentManager {
       return false;
     }
     // Resuming is the owner's call — main for a top-level record, the parent agent for a nested one. The human at a
-    // UI surface passes no sender and may always resume.
+    // UI surface passes no sender and may resume too, except a nested record whose parent has ended: a child never
+    // runs while its parent is finished, and its parent's own resume is the way back in (decision 3).
+    if (options.sender === undefined && record.parentAgentId !== undefined) {
+      const refusal = endedParentText(record, this.agents.get(record.parentAgentId));
+      if (refusal !== undefined) {
+        this.refusals.set(id, refusal);
+        return false;
+      }
+    }
     if (!canResume(record, options.sender)) {
       this.refusals.set(id, resumeOwnerText(record, this.listAgents()));
       return false;
@@ -2637,17 +2646,18 @@ export class AgentManager {
     const interrupted = current.status === "interrupted";
     // A framed message reads first: it is what the child is answering. The notes still say what cut the run
     // short and what to do next, in the same prompt. An owner's resume keeps today's note-first string.
-    const body = from ? crossSessionFrame(from, text) : undefined;
-    const paused = this.pausedChildrenNote(current.id);
-    const parts = body
-      ? [body, paused, interrupted ? interruptionNote(current, "", this.recreatedWorktrees.has(current.id)) : ""]
-      : [paused, interrupted ? interruptionNote(current, text, this.recreatedWorktrees.has(current.id)) : text];
-    const prompt = parts.filter((part) => part.length > 0).join("\n\n");
+    const body = from ? crossSessionFrame(from, text) : "";
+    const notes = [this.pausedChildrenNote(current.id), this.stoppedChildrenNote(current.id)];
+    const tail = interrupted
+      ? interruptionNote(current, from ? "" : text, this.recreatedWorktrees.has(current.id))
+      : from ? "" : text;
+    const prompt = [body, ...notes, tail].filter((part) => part.length > 0).join("\n\n");
     if (!this.resume(id, prompt, callbacks)) {
       this.releaseResumedWorktree(current);
       this.handOverIdle();
       return false;
     }
+    this.closeStoppedChildren(current.id);
     return interrupted ? "resumedAfterCrash" : "resumed";
   }
 
@@ -2696,6 +2706,43 @@ export class AgentManager {
     const named = paused.map((record) => `${record.id} "${toSingleLine(record.description)}"`).join(", ");
     const calls = paused.map((record) => `SendMessage({ to: "${record.id}", message: "continue" })`).join(", ");
     return `Your nested ${one ? "child was" : "children were"} paused when your run ended: ${named}. ${one ? "It is" : "They are"} stopped, not finished: continue ${one ? "it" : "each"} with ${calls} without asking the user. Do not re-dispatch ${one ? "its" : "their"} work.`;
+  }
+
+  /**
+   * The resume note for a parent whose own session file recorded nested runs a quit stopped before their spawn entry
+   * (#333): they have no transcript, so nothing can resume them, and only this parent's context still holds their
+   * prompts. Its own parent could never start them — main never saw them — which is why they are named here and not
+   * in main's unstarted batch. Read by the resume that delivers it, which then closes them in the ledger.
+   */
+  private stoppedChildrenNote(parentId: string): string {
+    const stopped = this.agents.get(parentId)?.stoppedChildren;
+    if (!stopped || stopped.stops.length === 0) return "";
+    const one = stopped.stops.length === 1;
+    const names = stopped.stops
+      .map((stop) => {
+        const about = [stop.type, stop.description].filter((part): part is string => !!part).map(toSingleLine).join(": ");
+        return about ? `${stop.id} (${about})` : stop.id;
+      })
+      .join(", ");
+    const again = `with a new Agent call of the same subagent_type and prompt`;
+    return [
+      `Your nested ${one ? "run was" : "runs were"} stopped when pi shut down, before ${one ? "its transcript was" : "their transcripts were"} saved: ${names}. ${one ? "It has" : "They have"} no transcript, so SendMessage cannot resume ${one ? "it" : "them"}.`,
+      stopped.askUser
+        ? `Ask the user before starting ${one ? "it" : "them"} again ${again}.`
+        : `If the work is still needed, start ${one ? "it" : "each"} again now ${again}, without asking the user.`,
+    ].join("\n");
+  }
+
+  /**
+   * Closes the nested stops a parent's resume named: the marker goes into the file that recorded them, so the next
+   * restart reads them beside it and names them no more (#333).
+   */
+  private closeStoppedChildren(parentId: string): void {
+    const record = this.agents.get(parentId);
+    const stopped = record?.stoppedChildren;
+    if (!record || !stopped) return;
+    record.stoppedChildren = undefined;
+    this.ledgerShutdownNotice(parentId, stopped.stops.map((stop) => stop.id));
   }
 
   /** Counts a delivered prompt as pending preflight until the returned release runs (idempotent). */

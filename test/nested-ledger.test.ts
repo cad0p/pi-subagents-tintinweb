@@ -147,10 +147,11 @@ describe("nested ledger — placement", () => {
     const main = rootSession();
     const { parent, child, parentFile } = await pausedChild(main.pi);
 
-    // Continue the paused child: the reopen reads its own file, and the run then completes.
+    // Continue the paused child as its parent does: the reopen reads its own file, and the run then completes. The
+    // child's resume is its parent's alone (decision 3), so the delivery carries that sender, not the UI's.
     vi.mocked(createChildSession).mockImplementationOnce(async (_settings, sessionManager) => mockSession(sessionManager));
     vi.mocked(resumeAgent).mockResolvedValue({ text: "continued" } as never);
-    expect(await manager.deliver(child, "continue")).toBe("resumed");
+    expect(await manager.deliver(child, "continue", { sender: { agentId: parent } })).toBe("resumed");
     await manager.getRecord(child)!.promise;
 
     const childMentions = mentionsOf(fileEntries(parentFile), child);
@@ -167,7 +168,7 @@ describe("nested ledger — placement", () => {
 
     vi.mocked(createChildSession).mockImplementationOnce(async (_settings, sessionManager) => mockSession(sessionManager));
     vi.mocked(resumeAgent).mockResolvedValue({ text: "continued" } as never);
-    await manager.deliver(child, "continue");
+    await manager.deliver(child, "continue", { sender: { agentId: parent } });
     await manager.getRecord(child)!.promise;
 
     // Delivered and read: the eviction takes the parent's subtree, and both files with it.
