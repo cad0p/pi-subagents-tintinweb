@@ -25,7 +25,7 @@ import {
   takeLeakedChildContextRead,
 } from "../src/child-context.js";
 import { registerChildSession } from "../src/child-sessions.js";
-import { IMPL_KEY, type ImplV1 } from "../src/impl-route.js";
+import { IMPL_KEY, type ImplV1, livePublications, retractConstructionPublicationsSince } from "../src/impl-route.js";
 import subagentsExtension from "../src/index.js";
 import { activePeer } from "../src/peer-transport.js";
 import { ROLE_ENTRY_TYPE } from "../src/session-role.js";
@@ -158,6 +158,40 @@ describe("child-session context", () => {
     expect(child.tools.size).toBe(0);
   });
 
+  it("a worktree child's fresh module copy reads the construction as a child at the factory", async () => {
+    const root = makePi();
+    subagentsExtension(root.pi);
+    await root.lifecycle.get("session_start")({ reason: "startup" }, spawnCtx(tmp));
+    const rootPi = publishedRoot().pi;
+
+    // A worktree-isolated child's loader uses the worktree as cwd, so pi clears the extension cache and re-imports
+    // this graph: the factory below is a second module copy with its own state. The construction store is the
+    // process's, so the fresh copy must still read CHILD and claim nothing.
+    vi.resetModules();
+    const fresh = await import("../src/index.js");
+    const child = makePi();
+    await runInChildSessionContext(async () => fresh.default(child.pi));
+
+    expect(child.tools.size).toBe(0);
+    expect(publishedRoot().pi).toBe(rootPi);
+  });
+
+  it("a failed construction withdraws the route its leaked load claimed", async () => {
+    const root = makePi();
+    subagentsExtension(root.pi);
+    await root.lifecycle.get("session_start")({ reason: "startup" }, spawnCtx(tmp));
+    const rootPi = publishedRoot().pi;
+    const before = livePublications();
+
+    // A load that runs inside a finished construction publishes outside its session_start: the publication carries
+    // the closed construction. A construction that throws never gets that start, so its builder withdraws it.
+    await fromTimerArmedDuringConstruction(() => subagentsExtension(makePi().pi));
+    expect(publishedRoot().pi).not.toBe(rootPi);
+
+    retractConstructionPublicationsSince(before);
+    expect(publishedRoot().pi).toBe(rootPi);
+  });
+
   it("a subagent session loaded from a finished construction gives the process route back at its start", async () => {
     const root = makePi();
     subagentsExtension(root.pi);
@@ -244,9 +278,11 @@ describe("child-session context", () => {
 
     for (const order of ["first then second", "second then first"]) {
       const [first, second] = await leakedPair();
-      for (const child of order === "first then second" ? [first, second] : [second, first]) {
-        await child.lifecycle.get("session_start")({ reason: "startup" }, childSessionCtx(tmp));
-      }
+      const [a, b] = order === "first then second" ? [first, second] : [second, first];
+      await a.lifecycle.get("session_start")({ reason: "startup" }, childSessionCtx(tmp));
+      // Identity retraction drops a's own entry: the other leaked publication is the newest survivor.
+      expect(publishedRoot().pi).toBe(b.pi);
+      await b.lifecycle.get("session_start")({ reason: "startup" }, childSessionCtx(tmp));
       expect((globalThis as Record<symbol, unknown>)[MANAGER_KEY]).toBe(rootManager);
       expect(publishedRoot().pi).toBe(rootPi);
     }

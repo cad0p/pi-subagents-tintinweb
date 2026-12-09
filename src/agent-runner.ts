@@ -34,7 +34,7 @@ import { extractText } from "./context.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
 import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkPrefixMismatch, forkProjection, forkRefusal } from "./fork.js";
-import { routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
+import { livePublications, retractConstructionPublicationsSince, routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
@@ -973,6 +973,24 @@ export interface ChildSessionSettings {
  * loader, the tool allowlist and the session. The caller owns sessionManager.
  */
 export async function createChildSession(
+  settings: ChildSessionSettings,
+  sessionManager: SessionManager,
+  options: Pick<
+    RunOptions,
+    "agentId" | "onToolActivity" | "parentAgentId" | "onChildDialog" | "uiTheme" | "dialogsAnswerable" | "onModelFallback"
+  >,
+): Promise<AgentSession> {
+  const publications = livePublications();
+  try {
+    return await buildChildSession(settings, sessionManager, options);
+  } catch (error) {
+    // This construction has no session_start to correct a route its load claimed: withdraw the claim here.
+    retractConstructionPublicationsSince(publications);
+    throw error;
+  }
+}
+
+async function buildChildSession(
   settings: ChildSessionSettings,
   sessionManager: SessionManager,
   options: Pick<

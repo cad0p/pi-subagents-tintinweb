@@ -8,7 +8,7 @@ import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-wor
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
 import { attachSessionLifecycle, type ChildSessionSettings, runAgent, slotGateExtension } from "../src/agent-runner.js";
-import { IMPL_KEY, publishImpl, routedAcquireSlot, routedReleaseSlot } from "../src/impl-route.js";
+import { IMPL_KEY, type ImplPublication, publishImpl, retractImpl, routedAcquireSlot, routedReleaseSlot } from "../src/impl-route.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 
 vi.mock("../src/agent-runner.js", async () => {
@@ -107,16 +107,22 @@ function track<T>(pending: Promise<T>): Tracked<T> {
 }
 
 /** Publishes a root that owns `m` and its slot pair, as the root activation does. */
-function publishSlots(m: AgentManager): void {
-  publishImpl(() => ({ manager: m as unknown as NestedAgentManager, pi: mockPi }), () => undefined, {
-    acquireSlot: (id, signal) => m.acquireSlot(id, signal),
-    releaseSlot: (id) => m.releaseSlot(id),
-  });
+function publishSlots(m: AgentManager): ImplPublication {
+  return publishImpl(
+    () => ({ manager: m as unknown as NestedAgentManager, pi: mockPi }),
+    () => undefined,
+    {
+      acquireSlot: (id, signal) => m.acquireSlot(id, signal),
+      releaseSlot: (id) => m.releaseSlot(id),
+    },
+    undefined,
+  );
 }
 
 afterEach(() => {
   for (const m of managers.splice(0)) m.dispose();
   delete slot[IMPL_KEY];
+  delete slot[Symbol.for("pi-subagents:root-publications")];
 });
 
 describe("slot gate — feature detection", () => {
@@ -128,6 +134,28 @@ describe("slot gate — feature detection", () => {
     expect(await routedAcquireSlot("run", ac.signal)).toBe("granted");
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+
+  it("a waiter woken by a retraction waits for the successor instead of passing uncounted", async () => {
+    const first = { acquireSlot: vi.fn(async () => "reroute" as const), releaseSlot: vi.fn() };
+    const publication = publishImpl(
+      () => ({ manager: {} as NestedAgentManager, pi: mockPi }),
+      () => undefined,
+      first,
+      undefined,
+    );
+    const g = track(routedAcquireSlot("run", new AbortController().signal));
+    await flush();
+    expect(g.settled).toBe(false);
+    retractImpl(publication);
+    await flush();
+    // No route is not "no slot pool": the successor publishes next, and the run must reach its pool.
+    expect(g.settled).toBe(false);
+    const second = { acquireSlot: vi.fn(async () => "granted" as const), releaseSlot: vi.fn() };
+    publishImpl(() => ({ manager: {} as NestedAgentManager, pi: mockPi }), () => undefined, second, undefined);
+    await flush();
+    expect(second.acquireSlot).toHaveBeenCalledWith("run", expect.anything());
+    expect(g.value).toBe("granted");
   });
 
   it("a root without a slot pair passes runs and sends releases to the caller's pool", async () => {

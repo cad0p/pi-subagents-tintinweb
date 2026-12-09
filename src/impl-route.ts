@@ -10,6 +10,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { NestedCallGate, ToolActivity } from "./agent-runner.js";
+import { childConstruction } from "./child-context.js";
 import type { NestedAgentManager } from "./nested-tools.js";
 
 type ActivitySink = (activity: ToolActivity) => void;
@@ -72,6 +73,8 @@ type ImplHolder = typeof globalThis & {
 export interface ImplPublication {
   impl: ImplV1;
   manager: unknown;
+  /** The child construction the publishing load ran in, if any: such a publication is a leak, never a root's claim. */
+  construction: object | undefined;
 }
 
 /**
@@ -119,7 +122,7 @@ export function publishImpl(
   manager: unknown,
 ): ImplPublication {
   const impl: ImplV1 = { version: IMPL_VERSION, scopeBlockReason, activityOf, root, ...slots };
-  const publication: ImplPublication = { impl, manager };
+  const publication: ImplPublication = { impl, manager, construction: childConstruction() };
   const holder = globalThis as ImplHolder;
   const live = rootRegistry();
   if (live === undefined) {
@@ -159,25 +162,41 @@ export function retractImpl(publication: ImplPublication): boolean {
   const registry = rootRegistry();
   const index = registry?.entries.indexOf(publication) ?? -1;
   if (registry === undefined || index < 0) return false;
+  // The values this set wrote: a key outside this list belongs to another publisher and is left alone, as the root
+  // shutdown always did. Read before the removal, so every live publication is recognised.
+  const published = [
+    registry.below.impl,
+    registry.below.manager,
+    ...registry.entries.flatMap((entry) => [entry.impl, entry.manager]),
+  ];
   registry.entries.splice(index, 1);
   const holder = globalThis as ImplHolder;
   const newest = registry.entries[registry.entries.length - 1];
   const impl = newest === undefined ? registry.below.impl : newest.impl;
   const manager = newest === undefined ? registry.below.manager : newest.manager;
-  // A key another publisher has taken since this set wrote it is not this set's to rewrite: the root shutdown
-  // leaves a successor's entry where it is, as it always did.
-  const published = [
-    publication.impl,
-    publication.manager,
-    registry.below.impl,
-    registry.below.manager,
-    ...registry.entries.flatMap((entry) => [entry.impl, entry.manager]),
-  ];
   if (published.includes(holder[IMPL_KEY])) setRootValue(IMPL_KEY, impl);
   if (published.includes(holder[MANAGER_KEY])) setRootValue(MANAGER_KEY, manager);
   if (registry.entries.length === 0) delete holder[PUBLICATIONS_KEY];
   wakePublishWaiters();
   return true;
+}
+
+/** The publications live right now, for a child construction that must undo what its load claimed if it throws. */
+export function livePublications(): readonly ImplPublication[] {
+  return [...(rootRegistry()?.entries ?? [])];
+}
+
+/**
+ * Retracts every publication added since `before` that a child construction made. A construction that throws before
+ * its session starts never gets the `session_start` retraction, so its leaked claim — and a sibling's, which must not
+ * route either — is withdrawn here. A root activation's publication has no construction and is left alone.
+ */
+export function retractConstructionPublicationsSince(before: readonly ImplPublication[]): void {
+  const registry = rootRegistry();
+  if (registry === undefined) return;
+  for (const publication of [...registry.entries]) {
+    if (!before.includes(publication) && publication.construction !== undefined) retractImpl(publication);
+  }
 }
 
 /** Wakes every caller waiting for a route: one was published, or taken back. */
@@ -231,15 +250,23 @@ function nextPublish(signal: AbortSignal): Promise<void> {
  */
 export async function routedAcquireSlot(agentId: string, signal: AbortSignal): Promise<SlotOutcome> {
   let asked: unknown;
+  // A route that was retracted after this call saw one is not the same as a process that never had one: the
+  // successor publishes next, so wait for it instead of passing the run uncounted.
+  let waited = false;
   for (;;) {
     if (signal.aborted) return "aborted";
     const impl = liveImpl();
+    if (impl === undefined && waited) {
+      await nextPublish(signal);
+      continue;
+    }
     if (typeof impl?.acquireSlot !== "function") {
       if (!degradeLogged) console.warn("[pi-subagents] no live slot pool; a gated run continues without a slot");
       degradeLogged = true;
       return "granted";
     }
     if (impl === asked) {
+      waited = true;
       await nextPublish(signal);
       continue;
     }

@@ -1265,18 +1265,12 @@ export default function (pi: ExtensionAPI) {
    * child session is registered before its extensions bind, and a transcript that merely records a role is not one —
    * a main session that opens a subagent transcript stays the root. The hint is checked against that record once per
    * activation, at session_start, and a load that turns out to be a child's gives the route and the registry back.
-   *
-   * A later start that verifies root claims the route again when an earlier one gave it back: pi replaces a session
-   * without re-running the factory, so nothing else would republish.
    */
   let rootActivation = isRoot;
   function verifyRootRole(ctx: ExtensionContext): boolean {
     if (!isRoot) return false;
     if (!isChildSession(ctx.sessionManager)) {
       rootActivation = true;
-      // A later start on this activation is the same process's session being replaced, and its factory does not run
-      // again: whatever an earlier start retracted is claimed again here, or the route would stay gone.
-      publication ??= claimRootRoute();
       return true;
     }
     rootActivation = false;
