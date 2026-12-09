@@ -669,6 +669,9 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     // session, whose files are not this listener's to remove; a probe that could not tell leaves both alone rather
     // than destroying an endpoint that may be answering.
     const ownProbe = await probeSocket(socketPath);
+    // Nothing is removed for an activation that stopped while this probe was in flight: the path may already hold the
+    // socket a successor bound, and an unlink here would leave that session unreachable on disk while it reports ok.
+    if (stopped) return;
     if (ownProbe === "alive") {
       fail("another endpoint answers on " + socketPath);
       return;
@@ -678,7 +681,6 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
       return;
     }
     if (ownProbe === "dead") rmSync(socketPath, { force: true });
-    if (stopped) return;
     server.listen(socketPath, () => {
       // The path exists and is ours from here on, whatever happens next.
       boundSocket = true;
