@@ -18,6 +18,7 @@ import {
   type ManagerHandle,
   type PrintModeRun,
   runPrintMode,
+  sendMessageCall,
 } from "./helpers/print-mode-runner.js";
 import { MANAGER_KEY } from "./helpers/subagents-harness.js";
 
@@ -231,55 +232,57 @@ describe("nested child at maxConcurrent 1", () => {
     expect(rootRoute()?.manager.runningCount()).toBe(0);
   });
 
-  it("a nested child resumed while a sibling holds the slot waits at the gate, and is recorded only after release", async () => {
+  it("a nested child its parent resumes waits for the slot the parent's turn holds, and is recorded only after release", async () => {
     const events: string[] = [];
-    const holdB = oneShot();
+    const holdNester = oneShot();
     const pending = runPrintMode({
       prompt: "P-TASK. Delegate.",
       cwd,
       persistSession: true,
       awaitPayload: true,
       hold: false,
-      respond: async (context) => {
+      respond: (context) => {
         if (mentions(context, "P-TASK")) {
-          if (!mentions(context, "NEST-TASK")) {
-            return agentCall({ description: "nester", subagent_type: "nester", prompt: "NEST-TASK. Delegate." });
-          }
-          // B starts only after the nester has finished, so the nested child is resumed while B holds the only slot.
-          if (!mentions(context, "B-TASK")) {
-            await waitForSettle(() => {
-              expect(liveRecord("nester")?.status).toBe("completed");
-            });
-            return agentCall({ description: "b-child", subagent_type: "general-purpose", prompt: "B-TASK. Work." });
-          }
-          return "parent done";
+          if (mentions(context, "NEST-TASK")) return "parent done";
+          return agentCall({ description: "nester", subagent_type: "nester", prompt: "NEST-TASK. Delegate." });
         }
         if (mentions(context, "NEST-TASK")) {
-          if (mentions(context, "A-TASK")) return "nester done";
-          return agentCall({ description: "a-child", subagent_type: "general-purpose", prompt: "A-TASK. Work." });
+          if (!mentions(context, "A-TASK")) {
+            return agentCall({ description: "a-child", subagent_type: "general-purpose", prompt: "A-TASK. Work." });
+          }
+          // The spawn's own turn ends before the child settles; only the wake that carries its reply may resume it.
+          if (!mentions(context, "a reply")) return "waiting for a-child";
+          // The only resume a nested record takes is its parent's (decision 3), and the parent's turn is the slot the
+          // resumed child then waits for.
+          if (!mentions(context, "A-AGAIN")) {
+            return sendMessageCall({ to: String(liveRecord("a-child")?.id), message: "A-AGAIN. Again." });
+          }
+          return holdNester.released.then(() => {
+            events.push("N:done");
+            return "nester done" as const;
+          });
         }
-        return childReply(context, events, holdB.released);
+        return childReply(context, events, Promise.resolve());
       },
     });
-    let resumed: Promise<unknown> | undefined;
     try {
-      await waitForSettle(() => {
-        expect(events).toContain("B:sent");
-      });
-      resumed = rootRoute()?.manager.deliver(String(liveRecord("a-child")?.id), "A-AGAIN. Again.");
+      // The child's provider request waits: its parent's turn still holds the only slot.
       await waitForSettle(() => {
         expect(liveRecord("a-child")?.gated).toBe(true);
       });
       expect(events).not.toContain("A:2");
 
-      holdB.open();
+      // Releasing the parent's turn is what admits the child: its request is recorded only after that.
+      holdNester.open();
       await waitForSettle(() => {
         expect(events).toContain("A:2");
       });
-      expect(events.indexOf("B:returned")).toBeLessThan(events.indexOf("A:2"));
+      expect(events.indexOf("N:done")).toBeLessThan(events.indexOf("A:2"));
+      await waitForSettle(() => {
+        expect(liveRecord("a-child")?.status).toBe("completed");
+      });
     } finally {
-      holdB.open();
-      await withinLimit(resumed ?? Promise.resolve());
+      holdNester.open();
       run = await pending.catch(() => undefined);
     }
     expect(run?.responseText).toBe("parent done");
