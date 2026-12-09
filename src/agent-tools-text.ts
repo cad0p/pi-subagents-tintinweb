@@ -53,10 +53,11 @@ export const SEND_MESSAGE_TOOL = {
 /** `TaskStop`'s description, snippet and parameter texts. */
 export const TASK_STOP_TOOL = {
   description:
-    "Stop a running or queued agent in your own subtree: an agent you spawned, or any agent below it. " +
-    "Its run unwinds now, and the children it spawned are stopped with it. The main session may stop any agent. " +
-    "An agent outside your subtree is refused, and the refusal names its owner. The agent's owner receives the " +
-    "stopped notification.",
+    "Stop an agent in your own subtree that is running, queued, or paused by its parent: an agent you spawned, " +
+    "or any agent below it. A run unwinds now, and the children it spawned are stopped with it; a paused child's " +
+    "pause is cleared, so its parent is no longer told to continue it. " +
+    "The main session may stop any agent. An agent outside your subtree is refused, and the refusal names its " +
+    "owner. For a run, the agent's owner receives the stopped notification.",
   snippet: "Stop an agent you own by name or id",
   taskId:
     "The agent to stop: a name, an exact id, or a unique id prefix of at least 4 characters. ListAgents shows the agents in this process.",

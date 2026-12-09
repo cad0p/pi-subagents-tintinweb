@@ -30,9 +30,10 @@ const sibling = record({ id: "44444444-sib", name: "sibling" });
 const twinA = record({ id: "abcdef01-a" });
 const twinB = record({ id: "abcdef02-b" });
 const settled = record({ id: "55555555-done", name: "done", status: "completed", completedAt: Date.now() });
+const paused = record({ id: "88888888-paused", name: "paused", status: "stopped", endedBy: "pause", parentAgentId: lead.id, completedAt: Date.now() });
 const orphan = record({ id: "66666666-orphan", name: "orphan", parentAgentId: "gone-parent" });
 
-const records = [lead, leaf, grandchild, sibling, twinA, twinB, settled, orphan];
+const records = [lead, leaf, grandchild, sibling, twinA, twinB, settled, paused, orphan];
 const noAdopting = () => [];
 
 describe("resolveStopTarget", () => {
@@ -112,13 +113,13 @@ describe("resolveStopTarget", () => {
     });
   });
 
-  it("lists the caller's running and queued subtree on a miss, and never a settled record or the caller", () => {
+  it("lists the caller's running, queued and paused subtree on a miss, and never another settled record or the caller", () => {
     const miss = resolveStopTarget("nope", records, { agentId: lead.id }, noAdopting);
     expect(miss.kind === "refused" && miss.reason).toBe(
-      'No agent "nope" exists in this process: it was evicted, or the process that owned it exited. Nothing was stopped. Agents you can stop: leaf, grandchild.',
+      'No agent "nope" exists in this process: it was evicted, or the process that owned it exited. Nothing was stopped. Agents you can stop: leaf, grandchild, paused.',
     );
     const empty = resolveStopTarget("nope", records, { agentId: grandchild.id }, noAdopting);
-    expect(empty.kind === "refused" && empty.reason).toContain("Nothing in your subtree is running or queued.");
+    expect(empty.kind === "refused" && empty.reason).toContain("Nothing in your subtree is running, queued or paused.");
     const settledIsNotListed = resolveStopTarget("nope", records, "main", noAdopting);
     expect(settledIsNotListed.kind === "refused" && settledIsNotListed.reason).not.toContain("done");
   });
@@ -145,6 +146,24 @@ describe("TaskStop tool", () => {
       text: 'Stopped "leaf (general-purpose)" (id 33333333-leaf): the stop was accepted; it unwinds now and its owner, lead, is notified.',
     });
     expect(result.isError).toBeFalsy();
+  });
+
+  it("takes a paused child, and says the pause is cleared rather than that a run unwinds", async () => {
+    // The record a stop takes is read before the stop, which clears it: the answer describes the pause, not the stop.
+    const stop = vi.fn(() => {
+      paused.endedBy = "stop";
+      return true;
+    });
+    const tool = toolWith({ stop });
+    const result = await tool.execute("tc", { task_id: "paused" }, undefined, undefined, undefined as never);
+
+    expect(stop).toHaveBeenCalledWith(paused.id, "main");
+    expect(result.content[0]).toEqual({
+      type: "text",
+      text: 'Stopped "paused (general-purpose)" (id 88888888-paused): its pause is cleared, so lead is no longer told to continue it; its result stays in the record until it is evicted.',
+    });
+    expect(result.isError).toBeFalsy();
+    paused.endedBy = "pause";
   });
 
   it("answers the not-running line when abort did not take the stop, as a FAILED result", async () => {

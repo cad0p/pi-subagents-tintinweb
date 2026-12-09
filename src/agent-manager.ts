@@ -2151,8 +2151,12 @@ export class AgentManager {
       if (record.parentAgentId !== parent.id) continue;
       // Already paused by an earlier settle: only a removal of this parent's whole subtree may remove it, and a
       // second settle must not mark it delivered — that flag would evict it before the parent, at its own older
-      // `completedAt`, while its spawn entry is still open.
-      if (record.endedBy === "pause") continue;
+      // `completedAt`, while its spawn entry is still open. A pause nobody can continue is ended here, at the
+      // parent's end: this is where the pause is found unreachable once, and no display or filter path writes (#341).
+      if (record.endedBy === "pause") {
+        if (!this.pauseResumable(record)) this.endPause(record);
+        continue;
+      }
       if (mode === "pause" && record.status === "running") {
         // Flagged before the abort: a settle the abort triggers must already see the pause.
         this.abort(id, "pause");
@@ -2725,9 +2729,27 @@ export class AgentManager {
     return sender === undefined ? endedParentText(record, parent) : parentEndedResumeText(record, parent);
   }
 
-  /** The nested children a parent's end paused: stopped, undelivered, and reachable only through that parent. */
+  /**
+   * Whether a paused child's owner can still continue it. This is the read `restoreSession` makes: a session, the
+   * entries captured at the settle, or a session file `openChildSession` can open. A paused child with none of them
+   * is one no resume can start (#341).
+   */
+  private pauseResumable(record: AgentRecord): boolean {
+    return record.session !== undefined
+      || record.memoryEntries !== undefined
+      || (record.sessionFile !== undefined && openChildSession(record.sessionFile) !== undefined);
+  }
+
+  /**
+   * The nested children a parent's end paused and that parent can still continue: stopped, undelivered, and
+   * reachable only through that parent. A pause is the promise that its owner can continue the child, and only a
+   * resume can keep it, so one that `pauseResumable` refuses is not named. This is a read: the pause ends at the
+   * parent's end (`endOwnedChildren`), the one write point, not here (#341).
+   */
   private pausedChildren(parentId: string): AgentRecord[] {
-    return [...this.agents.values()].filter((record) => record.parentAgentId === parentId && record.endedBy === "pause");
+    return [...this.agents.values()].filter(
+      (record) => record.parentAgentId === parentId && record.endedBy === "pause" && this.pauseResumable(record),
+    );
   }
 
   /**
@@ -2736,7 +2758,8 @@ export class AgentManager {
    * resume the parent — the only agent that can continue them. A parent stopped explicitly is not resumed on this
    * section's say-so: the stop was deliberate, and the report in the same message names who made it. One the user
    * stopped waits for the user's word; one a model or an extension stopped waits for its work to be needed again. Derived from the
-   * records, so it is drawn only while a paused child is still there. Empty when the parent paused none.
+   * records, so it is drawn only while a paused child is still there and its owner can still continue it. Empty when
+   * the parent paused none.
    */
   pausedChildrenNotice(parentId: string): string {
     const paused = this.pausedChildren(parentId);
@@ -3046,9 +3069,10 @@ export class AgentManager {
 
   /**
    * Ends a run: `mode` records how. `stop` is a deliberate stop (user, RPC, `TaskStop`, parent cascade, quit) and
-   * kills the record's own children; `pause` is a parent's settle, and its children are paused in turn. Never set on
-   * a record that is already settled — an explicit stop of a parent does not relabel the paused children it can no
-   * longer kill. `by` names a stop's actor when it is not the user, for the status note its owner reads.
+   * kills the record's own children; `pause` is a parent's settle, and its children are paused in turn. A record
+   * that is already settled is taken by a stop only when its parent's end paused it, and that stop ends the pause;
+   * a parent's own stop never relabels the paused children it can no longer kill. `by` names a stop's actor when it
+   * is not the user, for the status note its owner reads.
    */
   abort(id: string, mode: "stop" | "pause" = "stop", by?: AgentRecord["stoppedBy"]): boolean {
     const record = this.getRecord(id);
@@ -3067,7 +3091,14 @@ export class AgentManager {
       return true;
     }
 
-    if (record.status !== "running") return false;
+    if (record.status !== "running") {
+      // The one settled state a stop owns: a child its parent's end paused. Nothing else could end that pause —
+      // the parent's next settle skips a child it already paused, and eviction waits for the parent — so a stop
+      // ends it here (#341).
+      if (mode !== "stop" || record.endedBy !== "pause") return false;
+      this.endPause(record, by);
+      return true;
+    }
     record.endedBy = mode;
     record.stoppedBy = by;
     record.abortController?.abort();
@@ -3077,6 +3108,27 @@ export class AgentManager {
     const life = this.lives.get(id);
     if (life) setImmediate(() => this.decide(record, life));
     return true;
+  }
+
+  /**
+   * End a pause: the child becomes an ordinary settled record whose run was stopped. `by` is the actor that
+   * stopped it, absent when the pause went stale because its child can no longer be continued. The result is
+   * marked delivered, so the rule keeping an undelivered child (the pause's own) no longer holds it and the
+   * eviction may take it on its own schedule; the settle entry closes the spawn entry the pause left open, so a
+   * replay rebuilds a finished run instead of the pause (#298, #341).
+   */
+  private endPause(record: AgentRecord, by?: AgentRecord["stoppedBy"]): void {
+    // A recovered pause carries recovery's status; the stop is what it ended as, and the settle entry says so — a
+    // replay has to read a closed run, not a crash victim (#341). `completedAt` stays at the pause: it is when the
+    // run ended, and a recovered record already dates its row there.
+    record.status = "stopped";
+    record.endedBy = "stop";
+    record.stoppedBy = by;
+    record.pausedBy = undefined;
+    record.resultDelivered = true;
+    // The routed write lands in the file the pause entry went to: a nested record's entries are resolved from its
+    // parent at each write, so the settle closes the open spawn entry where it was written (#333, #341).
+    this.ledgerSettle(record);
   }
 
   /**

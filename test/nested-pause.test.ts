@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AgentSession, type ExtensionContext, type SessionEntry, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveAgentRecord } from "../src/agent-id.js";
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
+import { createTaskStopTool, resolveStopTarget } from "../src/agent-stop.js";
 import { listSubagentWork } from "../src/background-work.js";
-import { openChildSession, replayLedger } from "../src/ledger.js";
+import { openChildSession, replayLedger, settledRecord, settledRuns } from "../src/ledger.js";
 import { createNestedSubagentTools } from "../src/nested-tools.js";
 import { getStatusNote } from "../src/status-note.js";
 import { finishedStatus } from "../src/ui/agent-display.js";
@@ -446,3 +448,206 @@ describe("nested pause — eviction", () => {
   });
 });
 
+describe("nested pause — ending a pause (#341)", () => {
+  /** A `TaskStop` over this manager's records: main's, or a nested agent's own twin. */
+  const taskStop = (caller: "main" | { agentId: string } = "main") =>
+    createTaskStopTool({
+      records: () => manager.listAgents(),
+      caller: () => caller,
+      adopting: () => [],
+      stop: (id, by) => manager.abort(id, "stop", by),
+    });
+
+  const textOf = (result: { content: Array<{ text: string }> }) => result.content[0].text;
+
+  it("TaskStop takes a paused child, and the parent's next settle stops naming it", async () => {
+    const { parent, child } = await parentAndChild();
+    const record = manager.getRecord(child)!;
+    expect(manager.pausedChildrenNotice(parent)).toContain(child);
+
+    const stopped = await taskStop().execute("tc-stop", { task_id: child.slice(0, 8) });
+    expect(stopped.isError).toBeFalsy();
+    expect(textOf(stopped)).toContain("its pause is cleared");
+    // The pause is gone: the record is an ordinary settled stop, and the actor keeps #337's wording.
+    expect(record).toMatchObject({ status: "stopped", endedBy: "stop", stoppedBy: "main", resultDelivered: true });
+    expect(record.pausedBy).toBeUndefined();
+    expect(getStatusNote(record)).toContain("STOPPED BY main WITH TaskStop");
+
+    // No text names it again, and the parent's next end does not bring the pointer back.
+    expect(manager.pausedChildrenNotice(parent)).toBe("");
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "again" } as never);
+    expect(await manager.deliver(parent, "continue")).toBe("resumed");
+    expect(vi.mocked(resumeAgent).mock.calls.at(-1)![1]).not.toContain(child);
+    await manager.getRecord(parent)!.promise;
+    expect(manager.pausedChildrenNotice(parent)).toBe("");
+    expect(manager.getRecord(parent)!.result ?? "").not.toContain(child);
+  });
+
+  it("a paused child that can no longer be resumed is not named, and its pause ends at the parent's next end", async () => {
+    const { parent, child } = await parentAndChild();
+    const record = manager.getRecord(child)!;
+    // Nothing to reopen: no session file was reported and the settle captured no entries, which is exactly the
+    // case `deliver` refuses.
+    record.sessionFile = undefined;
+    record.memoryEntries = undefined;
+
+    // The reads filter and write nothing: the pointer drops the child, and asking did not end the pause.
+    expect(manager.pausedChildrenNotice(parent)).toBe("");
+    expect(record).toMatchObject({ endedBy: "pause" });
+    expect(await manager.deliver(child, "continue")).toBe(false);
+    expect(manager.pausedChildrenNotice(parent)).toBe("");
+
+    // The parent's own end is the one write point: the pause nobody can continue ends there, and neither its
+    // resume note nor the completion section its end draws names the child.
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "again" } as never);
+    expect(await manager.deliver(parent, "continue")).toBe("resumed");
+    expect(vi.mocked(resumeAgent).mock.calls.at(-1)![1]).not.toContain(child);
+    await manager.getRecord(parent)!.promise;
+    expect(record).toMatchObject({ endedBy: "stop", resultDelivered: true });
+    expect(manager.pausedChildrenNotice(parent)).toBe("");
+  });
+
+  it("a paused child whose transcript vanished is not named at the parent's next end", async () => {
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    const { parent, child } = await parentAndChild(parentSession.session, childSession.session);
+    const record = manager.getRecord(child)!;
+    expect(record.endedBy).toBe("pause");
+    expect(manager.pausedChildrenNotice(parent)).toContain(child);
+
+    // The transcript is gone. A resume reads the file through `openChildSession`, which refuses a missing or empty
+    // one, so this pause is one nobody can act on — and a set `sessionFile` was all this check used to require.
+    rmSync(record.sessionFile!, { force: true });
+    expect(manager.pausedChildrenNotice(parent)).toBe("");
+    expect(record.endedBy).toBe("pause");
+
+    // The parent's next end is the write point: the pause ends there, and the note that leads to the resume does
+    // not name the child either.
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "again" } as never);
+    expect(await manager.deliver(parent, "continue")).toBe("resumed");
+    expect(vi.mocked(resumeAgent).mock.calls.at(-1)![1]).not.toContain(child);
+    await manager.getRecord(parent)!.promise;
+    expect(record).toMatchObject({ endedBy: "stop", resultDelivered: true });
+    expect(manager.pausedChildrenNotice(parent)).toBe("");
+    expect(manager.getRecord(parent)!.result ?? "").not.toContain(child);
+  });
+
+  it("the paused children a text names are the ones both tools resolve and take", async () => {
+    const { parent, child } = await parentAndChild();
+    const roster = manager.listAgents();
+
+    // What the owner's SendMessage resolves over, and what TaskStop resolves over: the pointer names only a child
+    // in both rosters, so neither tool can answer "no agent" for an id the pointer just offered.
+    expect(resolveAgentRecord(roster, child.slice(0, 8))).toMatchObject({ record: { id: child } });
+    expect(resolveStopTarget(child.slice(0, 8), roster, "main", () => [])).toMatchObject({ kind: "stop" });
+    expect(manager.pausedChildrenNotice(parent)).toContain(child);
+    // Only a running parent may continue its child (decision 3), so the pointer's own instruction comes first: the
+    // parent is resumed, and its delivery is the one that takes the child.
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    vi.mocked(resumeAgent).mockImplementation((() => new Promise(() => {})) as never);
+    expect(await manager.deliver(parent, "continue")).toBe("resumed");
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    vi.mocked(resumeAgent).mockImplementation((() => new Promise(() => {})) as never);
+    expect(await manager.deliver(child, "continue", { from: "main", sender: { agentId: parent } })).toBe("resumed");
+  });
+
+  it("a stop closes the paused run in the ledger, so a replay rebuilds no pause", async () => {
+    manager = new AgentManager(() => {});
+    const appendEntry = vi.fn();
+    const pi = { appendEntry } as unknown as Parameters<AgentManager["spawn"]>[0];
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    resolvedRun(parentSession.session);
+    const parent = manager.spawn(pi, ctx, "general-purpose", "p", { description: "p" });
+    hangingRun(childSession.session);
+    const child = manager.spawn(pi, ctx, "general-purpose", "c", { description: "child", parentAgentId: parent, depth: 2 });
+    await manager.getRecord(parent)!.promise;
+    await manager.getRecord(child)!.promise?.catch(() => {});
+    expect(manager.getRecord(child)!.endedBy).toBe("pause");
+
+    await taskStop().execute("tc-stop", { task_id: child });
+
+    // The settle entry the pause never wrote: it closes the open spawn entry a replay would have rebuilt as paused.
+    // It joins the child's own ledger — its parent's session file (#333) — and never main's.
+    expect(appendEntry).not.toHaveBeenCalledWith("subagents:record", expect.objectContaining({ id: child }));
+    const entries = fileEntries(parentSession.file);
+    expect(entriesFor(entries, child, "subagents:record")).toMatchObject([{ data: expect.objectContaining({ status: "stopped" }) }]);
+    const recovered = replayLedger(entries, {
+      host: { bootId: undefined, startTime: () => undefined, pidAlive: () => false },
+      isLiveHere: () => false,
+      lastActivity: () => undefined,
+      now: Date.now(),
+    });
+    expect(recovered).toEqual([]);
+  });
+
+  it("a pause recovered at restart is cleared in the parent's file, and a second restart rebuilds no pause", async () => {
+    // The ledger entries are written from the completion surface, so this manager needs one.
+    manager = new AgentManager(() => {});
+    // Main's own ledger writes into a real file, as the extension's does: the restart reads the settled parent from it.
+    const mainSessions = SessionManager.create(root, join(root, "sessions"));
+    mainSessions.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.now() });
+    const mainPi = { appendEntry: (customType: string, data: object) => mainSessions.appendCustomEntry(customType, data) } as unknown as Parameters<AgentManager["spawn"]>[0];
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    resolvedRun(parentSession.session);
+    const parent = manager.spawn(mainPi, ctx, "general-purpose", "p", { description: "p" });
+    hangingRun(childSession.session);
+    const child = manager.spawn(mainPi, ctx, "general-purpose", "c", { description: "child", parentAgentId: parent, depth: 2 });
+    await manager.getRecord(parent)!.promise;
+    await manager.getRecord(child)!.promise?.catch(() => {});
+    expect(manager.getRecord(child)!.endedBy).toBe("pause");
+    const pausedAt = manager.getRecord(child)!.completedAt!;
+    const parentEndedAt = manager.getRecord(parent)!.completedAt!;
+    // The pause entry lands in the parent's session file, and nothing closes it yet (#333).
+    expect(entriesFor(fileEntries(parentSession.file), child, "subagents:record")).toEqual([]);
+
+    // A clean quit keeps both files; the restart rebuilds the pause from the parent's file, which is the only one
+    // that names the child.
+    await manager.dispose(false);
+    expect(existsSync(parentSession.file)).toBe(true);
+    const restarted = new AgentManager(() => {});
+    try {
+      const options = {
+        host: { bootId: undefined, startTime: () => undefined, pidAlive: () => false },
+        isLiveHere: () => false,
+        lastActivity: () => undefined,
+        now: pausedAt + 3_600_000,
+      };
+      restarted.adoptInterrupted([settledRecord(settledRuns(mainSessions.getEntries()).get(parent)!)], mainPi);
+      const found = replayLedger(fileEntries(parentSession.file), {
+        ...options,
+        parentEnd: { parentId: parent, endedAt: parentEndedAt, description: "p" },
+      }).filter((record) => record.endedBy === "pause");
+      expect(found).toMatchObject([{ id: child, endedBy: "pause", completedAt: pausedAt }]);
+      restarted.adoptInterrupted(found);
+      expect(restarted.pausedChildrenNotice(parent)).toContain(child);
+
+      // The stop ends the recovered pause: the settle entry has to land in the file that holds the open pause entry,
+      // so the next start closes the run instead of rebuilding the pause.
+      const stopped = await createTaskStopTool({
+        records: () => restarted.listAgents(),
+        caller: () => "main",
+        adopting: () => [],
+        stop: (id, by) => restarted.abort(id, "stop", by),
+      }).execute("tc-stop", { task_id: child });
+      expect(stopped.isError).toBeFalsy();
+      expect(textOf(stopped)).toContain("its pause is cleared");
+      expect(restarted.getRecord(child)).toMatchObject({ endedBy: "stop", stoppedBy: "main", resultDelivered: true });
+      expect(entriesFor(fileEntries(parentSession.file), child, "subagents:record")).toMatchObject([
+        { data: expect.objectContaining({ status: "stopped", completedAt: pausedAt }) },
+      ]);
+
+      // The second restart rebuilds no pause from the file, and the settled run is a closed one now.
+      const second = fileEntries(parentSession.file);
+      expect(settledRuns(second).get(child)?.status).toBe("stopped");
+      expect(replayLedger(second, options).filter((record) => record.endedBy === "pause")).toEqual([]);
+    } finally {
+      await restarted.dispose(false);
+    }
+  });
+
+});
