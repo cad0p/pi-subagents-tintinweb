@@ -171,8 +171,9 @@ describe("nested Agent tool", () => {
       prompt: "Find them",
       options: { depth: 2, parentAgentId: "parent-1", maxSubagentDepth: 2, configCwd: cwd, rootSessionId: "root-session" },
     });
-    // The result names the child's session file, the path the record holds.
-    expect(textOf(result)).toContain("Session: " + join(cwd, "sessions", "child-1.jsonl") + "\n");
+    // The result names the child's planned session file, the path the record holds, and says the file appears
+    // with the child's first message: the result is built before it exists.
+    expect(textOf(result)).toContain("Session: " + join(cwd, "sessions", "child-1.jsonl") + " (written with the child's first message)\n");
   });
 
   it("names the child's type by its id, not its display name", async () => {

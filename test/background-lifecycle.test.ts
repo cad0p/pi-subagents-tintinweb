@@ -429,6 +429,23 @@ describe("background lifecycle — pooling and the completion tail", () => {
     expect(leftoverWorktrees(repo)).toEqual(before);
   });
 
+  // The other half of that rollback: the session-file agreement is created in `spawn()` beside the record, so
+  // the catch that drops the record has to drop it too — and answer it, or a caller that saw the id (a started
+  // listener) parks on a run that will never exist.
+  it("settles and drops the session-file agreement when the start throws", async () => {
+    let parked: Promise<string | undefined> | undefined;
+    manager = new AgentManager(undefined, 1, (record) => {
+      parked = manager.sessionFileOf(record.id);
+      throw new Error("stale extension context");
+    });
+
+    expect(() => manager.spawn(mockPi, mockCtx, "X", "p", { description: "throwing" })).toThrow("stale extension context");
+
+    expect((manager as unknown as { sessionFiles: Map<string, unknown> }).sessionFiles.size).toBe(0);
+    expect(parked).toBeDefined();
+    expect(await parked).toBeUndefined();
+  }, 1000);
+
   it("a queued worktree start that fails in the started listener reclaims the worktree", async () => {
     const repo = initGitRepo();
     let seenWorktree: string | undefined;
@@ -1006,7 +1023,7 @@ describe("background lifecycle — model-visible surfaces", () => {
     expect(record.sessionFile).toBe("/sessions/child-run.jsonl");
     expect(textOf(spawn)).toBe(
       `Agent started in background.\nAgent ID: ${id}\nType: Explore\nDescription: d\n` +
-        `Session: /sessions/child-run.jsonl\n` +
+        `Session: /sessions/child-run.jsonl (written with the child's first message)\n` +
         `\nYou will be notified on subagent completion/failure.\n` +
         `Use ListAgents to see what is still running, or SendMessage to message one.\n` +
         `Do not duplicate this agent's work.`,
@@ -1057,7 +1074,7 @@ describe("background lifecycle — model-visible surfaces", () => {
     );
 
     const id = agentIdOf(spawn);
-    const report = /Session: (\S+\.jsonl)\n/.exec(textOf(spawn));
+    const report = /Session: (\S+\.jsonl) /.exec(textOf(spawn));
     expect(report?.[1]).toMatch(/^\/sessions\/.*\.jsonl$/);
     expect((globalThis as Record<symbol, any>)[MANAGER_KEY].getRecord(id).sessionFile).toBe(report?.[1]);
   });
@@ -1074,6 +1091,60 @@ describe("background lifecycle — model-visible surfaces", () => {
 
     expect(textOf(spawn)).toContain("Agent started in background.");
     expect(textOf(spawn)).not.toContain("Session:");
+  });
+
+  // #334: `record.sessionFile` is pi's planned path and pi writes the file with the child's first message, so a
+  // run stopped between the runner's report and that message settles with a path and nothing on disk.
+  it("omits the Session line from a stopped child's notification when pi never wrote the file", async () => {
+    const planned = join(tmpDir, "never-written.jsonl");
+    let finish!: (run: any) => void;
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => {
+      opts.onSessionFile?.(planned);
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    const { pi, tools, lifecycle, busHandlers } = registerExtension();
+    const bindCtx = { ...spawnCtx(tmpDir), sessionManager: { getSessionId: () => undefined, getSessionFile: () => undefined, getSessionDir: () => "/sessions", getBranch: () => [] } };
+    await lifecycle.get("session_start")({}, bindCtx);
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-planned",
+      { prompt: "go", description: "stopped early", subagent_type: "general-purpose" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+    const id = agentIdOf(spawn);
+    // The spawn result names the planned path by design: it is built before the first message.
+    expect(textOf(spawn)).toContain(`Session: ${planned} (written with the child's first message)`);
+    expect(existsSync(planned)).toBe(false);
+
+    // Stopped before its first prompt: the run unwinds having written nothing. No transcript was ever saved, so
+    // the completion notification has no path to name.
+    await busHandlers.get("subagents:rpc:stop")!({ requestId: "stop-planned", agentId: id });
+    finish({ responseText: "", session: mockSession([], planned), aborted: true, steered: false });
+
+    await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [payload] = pi.sendMessage.mock.calls[0];
+    expect(payload.content).toContain("Agent stopped: stopped early");
+    // No dead path: pi gates every `getSessionFile()` consumer on the file existing.
+    expect(payload.content).not.toContain("Session:");
+  });
+
+  it("names the session file in a completed child's notification once pi has written it", async () => {
+    const file = join(tmpDir, "written.jsonl");
+    writeFileSync(file, "");
+    resolvedRun("done", file);
+    const { pi, tools } = registerExtension();
+
+    const spawn = await tools.get("Agent").execute(
+      "tc-written",
+      { prompt: "go", description: "finished", subagent_type: "general-purpose" },
+      undefined, undefined, spawnCtx(tmpDir),
+    );
+    expect(agentIdOf(spawn)).toBeTruthy();
+
+    await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [payload] = pi.sendMessage.mock.calls[0];
+    expect(payload.content).toContain("Agent completed: finished");
+    expect(payload.content).toContain(`Session: ${file}`);
   });
 
   it("names the spawned agent's type by its id, not its display name", async () => {

@@ -338,7 +338,10 @@ export function formatTaskNotification(record: AgentRecord, settings: SubagentsS
   if (stats.length > 0) header += ` · ${stats.join(" · ")}`;
 
   const metadata = [`Agent: ${sanitizeHeaderText(String(record.id))}`];
-  if (record.sessionFile) metadata.push(`Session: ${sanitizeHeaderText(String(record.sessionFile))}`);
+  // Named only when pi wrote it: `record.sessionFile` is pi's planned path, and a run stopped before its first
+  // message leaves no file behind — a dead path here is worse than none (#334).
+  const sessionFile = record.sessionFile ? String(record.sessionFile) : "";
+  if (sessionFile && existsSync(sessionFile)) metadata.push(`Session: ${sanitizeHeaderText(sessionFile)}`);
   const body = buildResultPreview(record, settings);
   // The header only previews the error. When a partial result replaces the error
   // in the body, carry the full sanitized error here so its tail is not lost.
@@ -2296,7 +2299,7 @@ export default function (pi: ExtensionAPI) {
           // The type id, not `displayName`: it is the value the caller can pass back as `subagent_type`.
           `Type: ${subagentType}\n` +
           `Description: ${params.description}\n` +
-          (sessionFile ? `Session: ${sessionFile}\n` : "") +
+          (sessionFile ? `Session: ${sessionFile} (written with the child's first message)\n` : "") +
           (isQueued ? `Position: queued (max ${manager.getMaxConcurrent()} concurrent)\n` : "") +
           `\nYou will be notified on subagent completion/failure.\n` +
           `Use ListAgents to see what is still running, or SendMessage to message one.\n` +

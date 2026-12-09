@@ -391,7 +391,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         (record?.name ? `Name: ${record.name}\n` : "") +
         `Type: ${resolvedType}\n` +
         `Description: ${params.description}\n` +
-        (sessionFile ? `Session: ${sessionFile}\n` : "") +
+        (sessionFile ? `Session: ${sessionFile} (written with the child's first message)\n` : "") +
         (scopeWarning ? `Warning: ${scopeWarning}\n` : "") +
         (pinWarning ? `Warning: ${pinWarning}\n` : "") +
         `\nUse ListAgents to see what is still running, or SendMessage to message one. Do not duplicate its work.`,

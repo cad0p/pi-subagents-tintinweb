@@ -777,6 +777,10 @@ export class AgentManager {
       this.reclaimWorktree(record);
       this.agents.delete(id);
       this.ledgerWriters.delete(id);
+      // Nothing will report for this id, so answer the session-file agreement before dropping it: a caller that
+      // saw the record (a started listener) must not park on a run that will never exist.
+      this.reportSessionFile(record, record.sessionFile);
+      this.sessionFiles.delete(id);
       throw err;
     }
     return id;
