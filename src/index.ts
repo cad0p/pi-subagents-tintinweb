@@ -56,7 +56,6 @@ import { MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
-import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { localOwnerHost } from "./owner-identity.js";
 import { resolveAddress } from "./peer-protocol.js";
 import { activePeer, listPeers, notePeerMessagingOff, type PeerListener, peerRoster, sendToPeer, startPeerListener } from "./peer-transport.js";
@@ -339,7 +338,10 @@ export function formatTaskNotification(record: AgentRecord, settings: SubagentsS
   if (stats.length > 0) header += ` · ${stats.join(" · ")}`;
 
   const metadata = [`Agent: ${sanitizeHeaderText(String(record.id))}`];
-  if (record.outputFile) metadata.push(`Transcript: ${sanitizeHeaderText(String(record.outputFile))}`);
+  // Named only when pi wrote it: `record.sessionFile` is pi's planned path, and a run stopped before its first
+  // message leaves no file behind — a dead path here is worse than none (#334).
+  const sessionFile = record.sessionFile ? String(record.sessionFile) : "";
+  if (sessionFile && existsSync(sessionFile)) metadata.push(`Session: ${sanitizeHeaderText(sessionFile)}`);
   const body = buildResultPreview(record, settings);
   // The header only previews the error. When a partial result replaces the error
   // in the body, carry the full sanitized error here so its tail is not lost.
@@ -534,13 +536,16 @@ export default function (pi: ExtensionAPI) {
   }
 
   /**
-   * Books one read's spend into the parent session as pi usage entries (#272).
+   * Books an agent's accumulated spend into the parent session as pi usage entries (#272).
    *
    * Subagents run in their own pi sessions, so none of what they spend is in the parent's totals. pi
    * counts a `usage` entry in the footer, `getSessionStats()` and the `/session` breakdown by
-   * `provider/model`, so one entry per account at the moment a read sees it is the whole channel: no
-   * latency waiting for a tool result, no stranded tail for a run that finishes between calls, and
-   * the entries themselves are what recovery reads back as already booked.
+   * `provider/model`, so one entry per account is the whole channel — and the entries themselves are
+   * what recovery reads back as already booked. Reads accumulate per agent and are written at most
+   * once a minute, plus once at its settle (#335): appending per read made a busy session's file
+   * mostly usage entries, and pi loads and parses every one of them on resume. The footer may lag a
+   * running child by up to a minute; a settled child's spend is exact. A crash between bookings loses
+   * nothing: recovery books the difference between the child's file and the entries already written.
    *
    * A child's spend with no account — a compaction or branch summary's usage — and any residual its
    * breakdown cannot account for are filed under the model the run is on, with an `unattributed`
@@ -578,6 +583,73 @@ export default function (pi: ExtensionAPI) {
     const account = record.invocation?.modelId ? splitAccount(record.invocation.modelId) : { provider: "subagents", model: UNATTRIBUTED_USAGE_KEY };
     append(account.provider, account.model, unattributed, `${record.id} ${UNATTRIBUTED_NOTE}`);
   }
+
+  /** How long one agent's reads accumulate before they are booked together (#335). */
+  const SPEND_BOOK_INTERVAL_MS = 60_000;
+
+  /**
+   * Spend read since each agent's last booking, with the timer that books it (#335). Coalescing changes
+   * only how fresh the footer is: recovery books the difference between a child's file and the entries
+   * this session already wrote, so a crash between bookings cannot double-count or lose the gap.
+   */
+  const pendingSpend = new Map<string, { record: SpendRecord; delta: LifetimeUsage; timer: ReturnType<typeof setTimeout> }>();
+
+  /** Books one agent's pending spend now: its interval, its settle, its removal, the shutdown or a hand-over. */
+  function flushSpend(id: string): void {
+    const pending = pendingSpend.get(id);
+    if (!pending) return;
+    pendingSpend.delete(id);
+    clearTimeout(pending.timer);
+    bookSpend(pending.record, pending.delta);
+  }
+
+  /** Books every agent's pending spend: a shutdown or hand-over has no later read to wait for. */
+  function flushPendingSpend(): void {
+    for (const id of [...pendingSpend.keys()]) flushSpend(id);
+  }
+
+  /**
+   * Merge one read into an agent's pending spend, keeping the accounts it can name. Unlike `addUsage`,
+   * a read without a breakdown does not erase the accounts an earlier read named: what the totals cannot
+   * account for is the residual `bookSpend` files as unattributed.
+   */
+  function mergeSpend(into: LifetimeUsage, delta: LifetimeUsage): void {
+    into.input += delta.input;
+    into.output += delta.output;
+    into.cacheWrite += delta.cacheWrite;
+    into.cacheRead = (into.cacheRead ?? 0) + (delta.cacheRead ?? 0);
+    into.cost = (into.cost ?? 0) + (delta.cost ?? 0);
+    if (!delta.byModel) return;
+    const byModel = into.byModel ?? {};
+    into.byModel = byModel;
+    for (const [account, share] of Object.entries(delta.byModel)) {
+      const total = byModel[account] ?? { input: 0, output: 0, cacheWrite: 0 };
+      byModel[account] = total;
+      addUsage(total, share);
+    }
+  }
+
+  /** Accumulates a read's growth for its agent, to be booked at most once a minute (#335). */
+  function queueSpend(record: SpendRecord, delta: LifetimeUsage): void {
+    // Root only, for the same reason bookSpend is: a child-side entry would be booked again from the
+    // intermediate child's own total.
+    if (!isRoot) return;
+    const pending = pendingSpend.get(record.id);
+    if (pending) {
+      mergeSpend(pending.delta, delta);
+      return;
+    }
+    const entry = {
+      record,
+      delta: { input: 0, output: 0, cacheWrite: 0 },
+      timer: setTimeout(() => flushSpend(record.id), SPEND_BOOK_INTERVAL_MS),
+    };
+    // A pending booking must not hold the process open; the shutdown flush is what books it then.
+    entry.timer.unref();
+    mergeSpend(entry.delta, delta);
+    pendingSpend.set(record.id, entry);
+  }
+
   pi.on("tool_execution_end", () => { releaseParkedNudges(); });
   pi.on("turn_end", () => {
     mainTurnActive = false;
@@ -845,17 +917,11 @@ export default function (pi: ExtensionAPI) {
     };
   }
 
-  // The one resume subscribe site: a resumed record is the only record that reaches onStart with a session, and
-  // its transcript is record-scoped. A fresh or queued spawn has no session yet, so this is a no-op there and the
-  // spawn paths' own onSessionCreated subscribes instead (`src/index.ts`'s Agent tool, `src/nested-tools.ts`).
-  const subscribeTranscript = (record: AgentRecord) => {
-    if (record.session && record.outputFile && record.childSettings) {
-      record.outputCleanup = streamToOutputFile(record.session, record.outputFile, record.id, record.childSettings.effectiveCwd, record.session.messages.length);
-    }
-  };
-
   // Background completion: send one notification per agent
   const manager = new AgentManager((record) => {
+    // The settle flush (#335): the manager read the run's own tail just before this callback, so what
+    // is pending now completes the run's spend, and a settled child's booking equals its session total.
+    flushSpend(record.id);
     // A settle replays a shown transcript once; the live repaints come from the child's own bus, which the
     // view taps on the session it shows. Every record reaches this callback, nested ones included; the
     // lifecycle events this callback emits are top-level only.
@@ -894,14 +960,9 @@ export default function (pi: ExtensionAPI) {
     sendIndividualNudge(record);
   }, undefined, (record) => {
     if (record.parentAgentId) {
-      // A nested record has no session-scoped work here. Its transcript is record-scoped: a resume must keep
-      // appending to the same .output file its completion notification names.
-      subscribeTranscript(record);
       // Nothing else paints a nested resume: the started event below is top-level only, and `deliver` never
       // reports one. This paint is what attaches the view's tap on the reopened session, so the resumed turn
-      // shows as it lands. After the subscribe, so a throwing child entry renderer cannot skip the output
-      // stream; it also widens `onStart`'s window, where a throw refuses the resume and retires the reopened
-      // session — the same shape a top-level resume already has through `subagents:started`.
+      // shows as it lands.
       nativeView?.onRecordEvent(record.id);
       return;
     }
@@ -914,9 +975,7 @@ export default function (pi: ExtensionAPI) {
     // A run that starts drops the nudge its prior run left armed. Here, after the emit: a throwing
     // listener refuses the resume and must keep that nudge.
     cancelNudge(record.id);
-    // A resumed run starts from a session that already exists: stream it from where its transcript ends and
-    // mark its row running. A fresh spawn has no session yet; onSessionCreated streams it.
-    subscribeTranscript(record);
+    // A resumed run starts from a session that already exists: mark its row running.
     if (record.session) {
       fleet.ensureTimer();
       fleet.update();
@@ -935,9 +994,10 @@ export default function (pi: ExtensionAPI) {
     });
   }, (record, delta, source) => {
     // Every agent's growth of its own session totals — nested included, exactly once — booked into
-    // the parent session as it is read (#272). A seed read (a first bind, nothing before it was
-    // watched) books nothing: its history was never seen, and recovery seeds it rather than bills it.
-    if (source === "growth") bookSpend(record, delta);
+    // the parent session (#272), accumulated per agent and written at most once a minute (#335). A
+    // seed read (a first bind, nothing before it was watched) books nothing: its history was never
+    // seen, and recovery seeds it rather than bills it.
+    if (source === "growth") queueSpend(record, delta);
 
     // The same delta, live, for anyone keeping their own ledger — a footer that breaks spend down by
     // agent type and thinking level, say. This is the one place every agent's spend passes through,
@@ -947,8 +1007,9 @@ export default function (pi: ExtensionAPI) {
     // this event is what a listener asked for, not what pi's footer shows.
     //
     // What a reading reports: everything pi counted in the subagent's session since the previous
-    // reading — an assistant message, a tool result's usage, a compaction summary, a cache warm. Both
-    // the booking and this event take the same delta, so the entries and a listener's ledger agree.
+    // reading — an assistant message, a tool result's usage, a compaction summary, a cache warm. This
+    // event stays per reading while the booking is the merged window (#335): a ledger summing the
+    // events and the entries agrees on the total, but the two no longer pair one event to one entry.
     //
     // `model` and `thinking` are the record's current invocation, read per reading rather than
     // captured at spawn: the record is authoritative only once the session exists and pi has clamped
@@ -986,6 +1047,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   manager.resolveSettings = recoveredSettings;
+  // A removal is the last moment a pending remainder can be booked: the record's session file goes with it (#335).
+  manager.onRemove = (record) => flushSpend(record.id);
   // The warning sink every child owns, live or reopened: pi's "Could not restore model …" from a reopen
   // (#264) and a fork's pre-flight warning at spawn (#267), shown as pi shows its own on main — a TUI
   // warning whether or not the child's view is open.
@@ -1078,8 +1141,8 @@ export default function (pi: ExtensionAPI) {
   // Cross-package callers may supply arbitrary options. Nested ownership and
   // config-root metadata are internal capabilities issued only by the scoped
   // nested tools — a forged `parentAgentId` would hide a top-level agent from
-  // every surface, and `rootSessionId` names a transcript directory, so a
-  // forged value is a path-traversal primitive.
+  // every surface, and `rootSessionId` names the branch's root run, so a
+  // forged value would make a record claim a tree it is not part of.
   /** What `prepareTopLevel` hands to a spawner: the canonical type, the sanitized options, an unauthed pin if any, and the warning a pin's resolution carried. */
   interface PreparedTopLevel {
     type: SubagentType;
@@ -1337,7 +1400,7 @@ export default function (pi: ExtensionAPI) {
           spawn: spawnTopLevelChecked,
           resolveRecord: (idOrPrefix) => manager.resolveRecord(idOrPrefix),
           refusalOf: (id) => manager.refusalOf(id),
-          abort: (id) => manager.abort(id),
+          abort: (id, mode, by) => manager.abort(id, mode, by),
           // A caller that already showed the model a settled agent's result —
           // pi-tasks' TaskOutput is the one in practice — marks it read here, so
           // the completion notification is not delivered on top of it and does not
@@ -1477,10 +1540,15 @@ export default function (pi: ExtensionAPI) {
       // Nothing is aborted: runs still going move to the reloaded activation (reload-handover.ts).
       if (isRoot) {
         for (const h of held) h.detach();
+        // Everything read so far is booked before the session is replaced (#335): a delta still pending in
+        // this activation would otherwise be read by an append that lands in the successor's file, or lost
+        // when the old pi goes stale. Reads after the hand-over are relayed as `usage` events instead.
+        flushPendingSpend();
         // Nested results still waiting in a batch ride the hand-over as targeted nudges, so the new activation delivers them.
         const handoverNudges = [...nudged, ...manager.takeNestedPending()];
-        // No spend rides along: every read was booked into this session as it happened, in this activation
-        // or the draining one that still owns the run (#272).
+        // No pooled spend rides along: every read was booked into this session, in this activation or the
+        // draining one that still owns the run (#272), and the settle and hand-over flush cover the batched
+        // remainder (#335).
         publishHandovers(ctx.sessionManager.getSessionId(), [...held, manager.beginDrain(handoverNudges, new Map(agentActivity))]);
         held = [];
       }
@@ -1496,7 +1564,14 @@ export default function (pi: ExtensionAPI) {
       // Only the root activation owns the registry entry; a child's shutdown must not delete it.
       if (isRoot && (globalThis as any)[MANAGER_KEY] === registryEntry) delete (globalThis as any)[MANAGER_KEY];
       manager.abortAll();
-      await manager.dispose(isRoot);
+      try {
+        // A stop settles every run, and its settle flush books the tail.
+        await manager.dispose(isRoot);
+      } finally {
+        // A remainder no settle reached (a read that landed after its record settled) is booked before the
+        // session is replaced, even if the dispose threw (#335).
+        flushPendingSpend();
+      }
     }
     // After the abort: a completion the abort settles arms a nudge, and the shutdown must clear it.
     clearTimeout(nudgeBatch?.timer);
@@ -1527,8 +1602,9 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Reload hand-over (root activation; see reload-handover.ts) ----
   // Every handover is taken before any is attached: a pool retired during the
-  // replay would otherwise drop items that were not taken yet. Spend does not
-  // cross this boundary: each read booked its own entry when it happened.
+  // replay would otherwise drop items that were not taken yet. No pooled spend
+  // crosses this boundary: the shutdown flushed every batched remainder (#335),
+  // and a read after the hand-over reaches the new activation as a `usage` event.
   async function adoptHandovers(ctx: ExtensionContext): Promise<void> {
     held = takeHandovers(ctx.sessionManager.getSessionId());
     for (const h of held) manager.adoptSlotHolders(slotHoldersOf(h));
@@ -1612,6 +1688,10 @@ export default function (pi: ExtensionAPI) {
     } finally {
       manager.endAdoption(item.dto.id);
     }
+    // The item's relayed tail is already in this activation's pending spend (#335), and a nested child the
+    // draining activation announced is `notified`, so the adopt's completion callback is suppressed: flush
+    // the remainder here, at the adoption, instead of leaving it to the 60-second window.
+    flushSpend(item.dto.id);
     agentActivity.delete(item.dto.id);
     fleet.onAgentFinished(item.dto.id);
     return true;
@@ -1836,11 +1916,6 @@ export default function (pi: ExtensionAPI) {
   const fleet = new FleetList(manager, agentActivity, isShowCostEnabled, isShowModelEnabled, fleetKeys);
   fleet.setNativeView(nativeView);
 
-  // Project/global default for writing the subagent .output transcript lives in
-  // output-file.ts (both spawn paths read it). A custom agent's
-  // `output_transcript` frontmatter overrides it per spawn; when the frontmatter
-  // is silent, that default applies. Read live at spawn time.
-
   // Master switch for the schedule subagent feature. Defaults to enabled.
   // Read once at extension init (before tool registration) so the Agent tool's
   // param schema reflects the persisted setting. Runtime toggles via /agents
@@ -1913,7 +1988,6 @@ export default function (pi: ExtensionAPI) {
       setFailurePreviewMaxChars,
       setDisableDefaultAgents: setDisableDefaultAgents,
       setToolDescriptionMode: setToolDescriptionMode,
-      setOutputTranscript: setOutputTranscriptDefault,
       setMaxSubagentDepth: setMaxSubagentDepth,
       setWorktreeIsolation: setWorktreeIsolationEnabled,
       setFallbackSubagent: setFallbackSubagent,
@@ -2149,18 +2223,6 @@ export default function (pi: ExtensionAPI) {
       const leafId = inheritContext && !params.schedule ? ctx.sessionManager.getLeafId() : null;
       const forkAnchor = leafId === null ? undefined : { leafId, toolCallId };
       const isolation = resolvedConfig.isolation;
-      // Whether this spawn writes its .output transcript. Per-agent
-      // frontmatter (`output_transcript`) wins; otherwise the project/global
-      // default applies. `attachTranscript` below is the SOLE gate — every
-      // downstream consumer keys off record.outputFile being set, so no spawn
-      // path can re-enable the transcript by accident.
-      const outputTranscript = customConfig?.outputTranscript ?? getOutputTranscriptDefault();
-      const attachTranscript = (rec: AgentRecord | undefined, agentId: string): void => {
-        if (!rec || !outputTranscript) return;
-        rec.outputFile = createOutputFilePath(ctx.cwd, agentId, ctx.sessionManager.getSessionId());
-        writeInitialEntry(rec.outputFile, agentId, params.prompt, ctx.cwd);
-      };
-
       const effectiveMaxTurns = normalizeMaxTurns(resolvedConfig.maxTurns ?? getDefaultMaxTurns());
 
       // Resolve the call's model from agent frontmatter only (no LLM-authored
@@ -2280,21 +2342,12 @@ export default function (pi: ExtensionAPI) {
 
         const { state: bgState, callbacks: bgCallbacks } = createActivityTracker(() => id, effectiveMaxTurns);
 
-        // Wrap onSessionCreated to wire output file streaming.
-        // The callback lazily reads record.outputFile (set right after spawn)
-        // rather than closing over a value that doesn't exist yet.
         let id: string;
-        // Read now: a run can outlive a /reload, and the captured ctx is stale when onSessionCreated fires.
-        const sessionCwd = ctx.cwd;
         const origBgOnSession = bgCallbacks.onSessionCreated;
-        bgCallbacks.onSessionCreated = (session: any) => {
+        bgCallbacks.onSessionCreated = (session) => {
           origBgOnSession(session);
           // FleetView lists a fresh run only once its session exists, and nothing else redraws at that point.
           fleet.update();
-          const rec = manager.getRecord(id);
-          if (rec?.outputFile) {
-            rec.outputCleanup = streamToOutputFile(session, rec.outputFile, id, sessionCwd);
-          }
         };
 
         try {
@@ -2314,12 +2367,10 @@ export default function (pi: ExtensionAPI) {
         } catch (err) {
           return refusal(err instanceof Error ? err.message : String(err));
         }
-        // Set the output file synchronously after spawn, before the event loop
-        // yields — onSessionCreated is async so this is safe. The scope warning
-        // is awaited AFTER this: awaiting before it yields the loop, and a spawn
-        // that reports its session in that window would find no transcript.
         const record = manager.getRecord(id);
-        if (record) attachTranscript(record, id);
+        // The run reports its session file one await after spawn (after `resolveChildSettings`, before the
+        // session exists), so ask the manager for it rather than read the record and race that microtask.
+        const sessionFile = await manager.sessionFileOf(id);
 
         await warnOnOutOfScopeModel();
         notifyPinWarning();
@@ -2352,7 +2403,7 @@ export default function (pi: ExtensionAPI) {
           // The type id, not `displayName`: it is the value the caller can pass back as `subagent_type`.
           `Type: ${subagentType}\n` +
           `Description: ${params.description}\n` +
-          (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +
+          (sessionFile ? `Session: ${sessionFile} (written with the child's first message)\n` : "") +
           (isQueued ? `Position: queued (max ${manager.getMaxConcurrent()} concurrent)\n` : "") +
           `\nYou will be notified on subagent completion/failure.\n` +
           `Use ListAgents to see what is still running, or SendMessage to message one.\n` +
@@ -2537,7 +2588,7 @@ export default function (pi: ExtensionAPI) {
       records: () => manager.listAgents(),
       caller: () => "main",
       adopting: (query) => manager.adoptingIdsFor(query),
-      stop: (id) => manager.abort(id),
+      stop: (id, by) => manager.abort(id, "stop", by),
     }),
   );
 
@@ -2845,7 +2896,6 @@ export default function (pi: ExtensionAPI) {
     else if (Array.isArray(cfg.skills)) fmFields.push(`skills: ${cfg.skills.join(", ")}`);
     if (cfg.disallowedTools?.length) fmFields.push(`disallowed_tools: ${cfg.disallowedTools.join(", ")}`);
     if (cfg.inheritContext) fmFields.push("inherit_context: true");
-    if (cfg.outputTranscript === false) fmFields.push("output_transcript: false");
     if (cfg.memory) fmFields.push(`memory: ${cfg.memory}`);
     if (cfg.isolation) fmFields.push(`isolation: ${cfg.isolation}`);
     if (cfg.allowedSubagents !== undefined) {
@@ -2989,7 +3039,6 @@ extensions: <true (inherit all MCP/extension tools), false (none), or comma-sepa
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
 disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
 inherit_context: <true to fork the parent conversation into the agent: the child is pi's own fork of this session, so it sees the chat history with its tool calls and results and its first request repeats the parent's prefix (the provider cache hits). Default: false. Only for a child that would get the parent's tools and prompt: it is refused for a child at the depth cap, an agent with its own tools: or prompt, and a worktree or different cwd.>
-output_transcript: <false to write no transcript file or path for this agent. Independent of persist_session. Default: true>
 memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
       // request that is refused at spawn time into a file that outlives the
@@ -3012,7 +3061,6 @@ Guidelines for choosing settings:
 - Use prompt_mode: replace for fully custom agents with their own personality/instructions
 - Set inherit_context: true only if the agent needs the parent's conversation (tool calls and results included) and would keep the parent's tools and prompt; a restricted tools: list or its own prompt makes the call refused. It runs on the parent's model and thinking level unless the agent pins them; a model: pin resolves its own thinking level too, as a non-fork spawn does
 - To keep an agent hermetic (no MCP/extension tools, no skills), set extensions: false and skills: false, and omit allowed_subagents
-- Set output_transcript: false to skip writing this agent's transcript; it doesn't keep the run off disk — every run writes a pi session file while it runs (kept after it settles only with persist_session: true), and isolation: worktree commits and memory still write
 - Only include frontmatter fields that differ from defaults — omit fields where the default is fine
 
 Write the file using the write tool. Only write the file, nothing else.`;
@@ -3156,7 +3204,6 @@ ${systemPrompt}
       failurePreviewMaxChars,
       disableDefaultAgents: isDefaultsDisabled(),
       toolDescriptionMode: getToolDescriptionMode(),
-      outputTranscript: getOutputTranscriptDefault(),
       worktreeIsolation: isWorktreeIsolationEnabled(),
       // Deliberately NOT `?? "general-purpose"`: every settings change writes the
       // whole snapshot, and materializing the implicit default would turn it into
@@ -3266,13 +3313,6 @@ ${systemPrompt}
           label: "Disable defaults",
           description: "Hide built-in agents (general-purpose, Explore, Plan) — custom agents are unaffected",
           currentValue: isDefaultsDisabled() ? "on" : "off",
-          values: ["on", "off"],
-        },
-        {
-          id: "outputTranscript",
-          label: "Output transcript",
-          description: "Write each subagent's .output transcript by default. A custom agent's output_transcript frontmatter overrides this.",
-          currentValue: getOutputTranscriptDefault() ? "on" : "off",
           values: ["on", "off"],
         },
         {
@@ -3437,10 +3477,6 @@ ${systemPrompt}
               ? ` Fallback agent "${fallback}" no longer resolves — unknown agent types will be refused until it is changed.`
               : ""),
         );
-      } else if (id === "outputTranscript") {
-        const enabled = value === "on";
-        setOutputTranscriptDefault(enabled);
-        notifyApplied(ctx, `Output transcript ${enabled ? "enabled" : "disabled"} by default`);
       } else if (id === "toolDescriptionMode") {
         setToolDescriptionMode(value as ToolDescriptionMode);
         notifyApplied(ctx, `Tool description set to ${value}. Takes effect on next pi session.`);

@@ -29,7 +29,7 @@ import { runInChildSessionContext } from "../src/child-context.js";
 import subagentsExtension from "../src/index.js";
 import { spawnedEntry } from "../src/ledger.js";
 import type { AgentRecord } from "../src/types.js";
-import { agentIdOf, MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx } from "./helpers/subagents-harness.js";
 
 setQuietMs(20);
 
@@ -1121,7 +1121,7 @@ describe("crash recovery — a recovered parent's nested transcript", () => {
 
   /** Resume the recovered parent, then let its own nested Agent tool spawn one child. */
   async function spawnNestedChild(made: ReturnType<typeof makePi>, parentId: string) {
-    vi.mocked(runAgent).mockReturnValue(new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const agentTool = (await resolvedNestedTools(made, parentId)).find((tool) => tool.name === "Agent");
     expect(agentTool).toBeDefined();
     const result = await agentTool!.execute(
@@ -1136,26 +1136,7 @@ describe("crash recovery — a recovered parent's nested transcript", () => {
     return { text, isError: (result as { isError?: boolean }).isError === true, child: handle().listAgents().find((record) => record.id === childId) };
   }
 
-  it("files the nested child under the root session the parent entry recorded", async () => {
-    writeNester();
-    const file = join(tmpDir, "parent.jsonl");
-    writeSession(file, [parentEntry("rooted", { rootSessionId: "root-session" })]);
-    writeChildFiles("rooted");
-    const made = boot(file);
-    await startup(made, file);
-    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
-
-    const spawned = await spawnNestedChild(made, "rooted");
-
-    expect(spawned.isError).toBe(false);
-    const child = spawned.child;
-    expect(child).toBeDefined();
-    expect(spawned.text).toContain("Output file:");
-    expect(child!.outputFile).toContain(join("root-session", "tasks", `${child!.id}.output`));
-    expect(existsSync(child!.outputFile!)).toBe(true);
-  });
-
-  it("a parent entry with no rootSessionId spawns its nested child without a transcript and without an error", async () => {
+  it("a parent entry with no rootSessionId spawns its nested child without an error", async () => {
     writeNester();
     const file = join(tmpDir, "parent.jsonl");
     writeSession(file, [parentEntry("rootless")]);
@@ -1169,8 +1150,9 @@ describe("crash recovery — a recovered parent's nested transcript", () => {
     expect(spawned.isError).toBe(false);
     expect(spawned.text).toContain("Agent ID:");
     expect(spawned.child).toBeDefined();
-    expect(spawned.text).not.toContain("Output file:");
-    expect(spawned.child?.outputFile).toBeUndefined();
+    // The run reports its planned session file before it awaits, and the result names it.
+    expect(spawned.text).toContain("Session: /sessions/child-run.jsonl");
+    expect(spawned.child?.sessionFile).toBe("/sessions/child-run.jsonl");
   });
 });
 

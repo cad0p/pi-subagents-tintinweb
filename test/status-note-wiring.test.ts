@@ -16,7 +16,7 @@ import { setQuietMs } from "../src/agent-manager.js";
 import { runAgent } from "../src/agent-runner.js";
 import subagentsExtension, { formatTaskNotification } from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
-import { MANAGER_KEY, makePi, settledRecord, textOf } from "./helpers/subagents-harness.js";
+import { MANAGER_KEY, makePi, pendingRun, settledRecord, textOf } from "./helpers/subagents-harness.js";
 
 setQuietMs(20);
 
@@ -78,9 +78,9 @@ describe("status note reaches the parent through the real handlers", () => {
     expect(out).not.toContain("STOPPED BY THE USER"); // not mislabelled as a user stop
   });
 
-  it("background user-stop → the notification flags STOPPED BY THE USER (not completed)", async () => {
+  it("background RPC stop → the notification names another extension as the stopper (not completed)", async () => {
     // A background agent that never settles on its own — only a stop ends it.
-    vi.mocked(runAgent).mockReturnValue(new Promise<never>(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     const { pi, tools, busHandlers, lifecycle } = makePi();
     subagentsExtension(pi);
     await bind(lifecycle); // register RPC channels via session_start (#142)
@@ -93,11 +93,12 @@ describe("status note reaches the parent through the real handlers", () => {
     const id = textOf(spawn).match(/Agent ID: (\S+)/)?.[1];
     expect(id, "background spawn should surface an agent id").toBeTruthy();
 
-    // The user stops it — same path the viewer's stop key uses (manager.abort).
+    // Another extension stops it over the RPC: manager.abort, as the viewer's stop key, but the note names the RPC.
     busHandlers.get("subagents:rpc:stop")?.({ requestId: "r1", agentId: id });
 
     const out = notificationOf(id as string);
-    expect(out).toContain("STOPPED BY THE USER");
+    expect(out).toContain("STOPPED BY ANOTHER EXTENSION (subagents:rpc:stop)");
+    expect(out).not.toContain("THE USER");
     expect(out).toContain("the task was NOT finished");
     expect(out).not.toContain("Done"); // not surfaced as a normal completion
   });

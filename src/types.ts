@@ -73,8 +73,6 @@ export interface AgentConfig {
    *  is deleted when the agent record is removed — the eviction (`evictAfterMinutes`) or a
    *  session switch. */
   persistSession?: boolean;
-  /** Write the subagent's .output transcript. Defaults to true; false suppresses only that transcript. */
-  outputTranscript?: boolean;
   /** Optional directory for the run's pi session file. Omitted = pi's normal session location. */
   sessionDir?: string;
   /**
@@ -245,6 +243,9 @@ export interface AgentRecord {
   /** How this run ended when it was not its own finish: `stop` = a deliberate stop (user, RPC, `TaskStop`, parent
    *  cascade, quit), `pause` = its parent's settle paused it. Cleared by `resume`. */
   endedBy?: "stop" | "pause";
+  /** Who stopped the run when it was not a person: the model of `main` or of an agent (by id) with `TaskStop`, or another
+   *  extension over `subagents:rpc:stop`. Absent = the user (a UI surface, or interrupting main). Cleared by `resume`. */
+  stoppedBy?: "main" | "rpc" | { agentId: string };
   /**
    * Set on a nested run recovered as paused (#298): the parent whose end paused it, when that parent's run ended and
    * the description it settled with, read from the same ledger. A pause writes no settle entry of its own, so recovery
@@ -262,10 +263,6 @@ export interface AgentRecord {
   worktree?: WorktreeRecord;
   /** Worktree cleanup result after agent completion. */
   worktreeResult?: { hasChanges: boolean; branch?: string };
-  /** Path to the streaming output transcript file. */
-  outputFile?: string;
-  /** Cleanup function for the output file stream subscription. */
-  outputCleanup?: () => void;
   /**
    * Lifetime usage breakdown: this session's own cumulative spend (read from pi's
    * `getSessionStats()`) plus what descendants folded in. Total = input + output +

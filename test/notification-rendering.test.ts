@@ -7,13 +7,31 @@
  * intact, markdown constructs render, legacy XML replay does not crash, and
  * a ~100 KB body renders.
  */
+
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CustomMessageComponent, getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { formatTaskNotification } from "../src/index.js";
 import type { SubagentsSettings } from "../src/settings.js";
 import type { AgentRecord } from "../src/types.js";
 
 const settings: SubagentsSettings = { failurePreviewMaxChars: 65536 };
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A file pi wrote: the `Session:` line names only a path that exists. */
+function writtenSession(name: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "pi-render-"));
+  tempDirs.push(dir);
+  const file = join(dir, name);
+  writeFileSync(file, "");
+  return file;
+}
 
 function createRecord(overrides: Partial<AgentRecord> = {}): AgentRecord {
   return {
@@ -68,17 +86,19 @@ describe("default custom-message rendering", () => {
     expect(stripped).not.toContain("more lines");
   });
 
-  it("keeps Agent/Transcript/Result lines intact with a ---/#/unbalanced-fence body", () => {
+  it("keeps Agent/Session/Result lines intact with a ---/#/unbalanced-fence body", () => {
+    const sessionFile = writtenSession("56493b20-4d5d-4de.jsonl");
     const report = formatTaskNotification(
       createRecord({
-        outputFile: "/tmp/tasks/56493b20-4d5d-4de.output",
+        sessionFile,
         result: "---\n# Heading\n```\nunclosed fence",
       }),
       settings,
     );
-    const rendered = renderCustomMessage(report);
+    // Wider than the default box so the temp path stays on one line: the point is the metadata line, not wrapping.
+    const rendered = renderCustomMessage(report, 200);
     expect(rendered).toContain("Agent: 56493b20-4d5d-4de");
-    expect(rendered).toContain("Transcript: /tmp/tasks/56493b20-4d5d-4de.output");
+    expect(rendered).toContain(`Session: ${sessionFile}`);
     expect(rendered).toContain("Heading");
     const stripped = stripAnsi(rendered);
     expect(stripped).toContain("✓ Agent completed: Find auth files");

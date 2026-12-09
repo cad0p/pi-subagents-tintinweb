@@ -8,6 +8,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { createTaskStopTool, resolveStopTarget } from "../src/agent-stop.js";
+import { getStatusNote } from "../src/status-note.js";
 import type { AgentRecord } from "../src/types.js";
 
 function record(overrides: Partial<AgentRecord> & { id: string }): AgentRecord {
@@ -123,7 +124,7 @@ describe("resolveStopTarget", () => {
   });
 });
 
-function toolWith(overrides: { stop?: (id: string) => boolean; caller?: () => "main" | { agentId: string } }) {
+function toolWith(overrides: { stop?: (id: string, by: "main" | { agentId: string }) => boolean; caller?: () => "main" | { agentId: string } }) {
   return createTaskStopTool({
     records: () => records,
     caller: overrides.caller ?? (() => "main"),
@@ -138,7 +139,7 @@ describe("TaskStop tool", () => {
     const tool = toolWith({ stop, caller: () => ({ agentId: lead.id }) });
     const result = await tool.execute("tc", { task_id: "leaf" }, undefined, undefined, undefined as never);
 
-    expect(stop).toHaveBeenCalledWith(leaf.id);
+    expect(stop).toHaveBeenCalledWith(leaf.id, { agentId: lead.id });
     expect(result.content[0]).toEqual({
       type: "text",
       text: 'Stopped "leaf (general-purpose)" (id 33333333-leaf): the stop was accepted; it unwinds now and its owner, lead, is notified.',
@@ -170,5 +171,37 @@ describe("TaskStop tool", () => {
     expect(tool.name).toBe("TaskStop");
     expect(tool.label).toBe("TaskStop");
     expect(tool.parameters).toBeDefined();
+  });
+});
+
+describe("a stopped run's status note names who stopped it", () => {
+  const stopped = (stoppedBy: AgentRecord["stoppedBy"], parentAgentId?: string) => getStatusNote({ status: "stopped", endedBy: "stop", stoppedBy, parentAgentId });
+
+  it("the user, when no model or extension stopped it", () => {
+    expect(stopped(undefined)).toContain("(STOPPED BY THE USER before completion");
+  });
+
+  it("main, when main's model called TaskStop", () => {
+    expect(stopped("main", lead.id)).toContain("(STOPPED BY main WITH TaskStop before completion");
+  });
+
+  it("YOU, when main stopped its own child", () => {
+    expect(stopped("main")).toContain("(STOPPED BY YOU WITH TaskStop before completion");
+  });
+
+  it("the owner itself as YOU, when the agent reading the note called TaskStop", () => {
+    expect(stopped({ agentId: lead.id }, lead.id)).toContain("(STOPPED BY YOU WITH TaskStop before completion");
+  });
+
+  it("an ancestor agent by id, when it stopped a grandchild", () => {
+    expect(stopped({ agentId: lead.id }, leaf.id)).toContain(`(STOPPED BY AGENT ${lead.id} WITH TaskStop before completion`);
+  });
+
+  it("another extension, when the stop came over subagents:rpc:stop", () => {
+    expect(stopped("rpc")).toContain("(STOPPED BY ANOTHER EXTENSION (subagents:rpc:stop) before completion");
+  });
+
+  it("never names THE USER for a model's or an extension's stop", () => {
+    for (const by of ["main", "rpc", { agentId: lead.id }] as const) expect(stopped(by, leaf.id)).not.toContain("THE USER");
   });
 });

@@ -559,6 +559,11 @@ export class AgentManager {
   private onCompact?: OnAgentCompact;
   private onUsage?: OnAgentUsage;
   private onSteered?: OnAgentSteered;
+  /**
+   * Supplied by the extension: a record is about to be removed. The removal takes its session file with
+   * it, so this is the last point at which spend still pending can be booked (#335).
+   */
+  onRemove?: (record: AgentRecord) => void;
   private maxConcurrent: number;
   private evictAfterMinutes = DEFAULT_EVICT_AFTER_MINUTES;
   /** Base repos worktrees were created from — so dispose() can prune them all,
@@ -582,6 +587,12 @@ export class AgentManager {
   private nestedInFlight = new Set<AgentRecord>();
   /** Parents whose wake pi accepted (queued, or deferred behind agent_settled) and that have not observed it. The session still runs it, so this activation's listener observes it. */
   private acceptedWakes = new Set<string>();
+  /**
+   * One "the run's session file is known" agreement per record, created at spawn and settled the first time the
+   * run reports it (with `undefined` when the child has none), so a caller that asks after the report gets the
+   * answer instead of a waiter nothing will resolve. Dropped when the record is removed.
+   */
+  private sessionFiles = new Map<string, { known: Promise<string | undefined>; report: (file: string | undefined) => void }>();
   /** Consecutive failed nested sends per parent. Reset by an observed send and when the parent finishes. */
   private nestedSendFailures = new Map<string, number>();
   /** Run-cap timers per record: one interval's steer, the interrupt that follows it, and the deadline of a send it waits
@@ -743,8 +754,14 @@ export class AgentManager {
     // A top-level record's ledger goes to the root's session. A nested one's goes to its parent's file, resolved at
     // every write: the parent's session may not exist yet, and may be retired before the child's own settle (#333).
     if (record.parentAgentId === undefined) this.rootLedgerWriters.set(id, pi);
+    let reportSessionFile!: (file: string | undefined) => void;
+    const knownSessionFile = new Promise<string | undefined>((resolved) => { reportSessionFile = resolved; });
+    this.sessionFiles.set(id, { known: knownSessionFile, report: reportSessionFile });
 
     const queued = occupiesPoolSlot(record) && !options.bypassQueue && (this.slotFifo.length > 0 || this.poolFull());
+    // A queued spawn has no run yet, so nothing is coming to report: answer its agreement with no file now rather
+    // than park the spawn result until a slot frees (the run's own report replaces it when it starts).
+    if (queued) this.reportSessionFile(record, record.sessionFile);
     const args: SpawnArgs = {
       pi,
       type,
@@ -772,6 +789,10 @@ export class AgentManager {
       this.reclaimWorktree(record);
       this.agents.delete(id);
       this.rootLedgerWriters.delete(id);
+      // Nothing will report for this id, so answer the session-file agreement before dropping it: a caller that
+      // saw the record (a started listener) must not park on a run that will never exist.
+      this.reportSessionFile(record, record.sessionFile);
+      this.sessionFiles.delete(id);
       throw err;
     }
     return id;
@@ -906,7 +927,7 @@ export class AgentManager {
     this.armCap(record, life);
     // A queued spawn runs on the snapshot taken in `spawn()` and gets no ctx: its parent may have ended since
     // that call returned, so nothing here (or in the runner it calls) may touch that session (#287).
-    runAgent("handles" in origin ? undefined : origin.ctx, type, prompt, {
+    const run = runAgent("handles" in origin ? undefined : origin.ctx, type, prompt, {
       pi,
       parent: "handles" in origin ? origin.handles : undefined,
       agentId: id,
@@ -971,6 +992,9 @@ export class AgentManager {
       onChildSettings: (settings) => {
         record.childSettings = settings;
       },
+      // The planned session file, before the child session exists: the spawn result names it, and pi
+      // writes it with the run's first message. `bindSession` re-reads it once the session is bound.
+      onSessionFile: (file) => this.reportSessionFile(record, file),
       // Shown, not buffered: the fork pre-flight's warning — and a spawn pi could not put on the model the
       // fork copied — reaches the owner while it runs, and no tool text asks for it later. The buffer
       // `noteModelFallback` fills is the SendMessage result's, which only a reopen has (#331 F8).
@@ -983,17 +1007,26 @@ export class AgentManager {
           return;
         }
         bindSession(record, session, lifecycle);
+        // The same hand-over, for a run that reached its session without reporting first: `bindSession` read
+        // the file off the session, which is the value the report would have named.
+        this.reportSessionFile(record, record.sessionFile);
         this.readRecordUsage(record);
         if (record.sessionFile) {
           this.writeLedger(record, "subagent-spawned", spawnedEntry(record, record.sessionFile, currentOwnerStamp()));
         }
         options.onSessionCreated?.(session);
       },
-    })
-      .then(
-        (run) => this.runResolved(record, life, { text: run.responseText, aborted: run.aborted, steered: run.steered, failure: run.failure }),
-        (error: unknown) => this.runRejected(record, life, error),
-      );
+    });
+    // The session-file agreement is answered the moment the run ends, from a sibling of the completion chain, so
+    // a spawn result waits on the run itself rather than on the tail's quiet window — and the chain keeps its
+    // exact shape. `reportSessionFile` is idempotent: the runner's own report, made before the session exists,
+    // is the answer in the normal case.
+    const runEnded = () => this.reportSessionFile(record, record.sessionFile);
+    void run.then(runEnded, runEnded);
+    run.then(
+      (run) => this.runResolved(record, life, { text: run.responseText, aborted: run.aborted, steered: run.steered, failure: run.failure }),
+      (error: unknown) => this.runRejected(record, life, error),
+    );
   }
 
   /**
@@ -1950,13 +1983,15 @@ export class AgentManager {
   }
 
   /**
-   * Shared completion tail: release the slot, stop orphaned children, flush the transcript, snapshot the
-   * session, notify, drain, then tear the child session down. The slot is released before the teardown
-   * await, so a queued record starts without waiting for it. `settled` flips only after teardown, and
-   * `record.promise` resolves then.
+   * Shared completion tail: release the slot, stop orphaned children, snapshot the session, notify, drain,
+   * then tear the child session down. The slot is released before the teardown await, so a queued record
+   * starts without waiting for it. `settled` flips only after teardown, and `record.promise` resolves then.
    */
   private async afterRun(record: AgentRecord): Promise<void> {
     record.transition = "teardown";
+    // A run that ended without reporting a session file answers its agreement with what the record holds, so a
+    // caller still waiting is not left on `record.promise` alone.
+    this.reportSessionFile(record, record.sessionFile);
     this.releaseHeld(record.id);
     // Children spawned by this run must not outlive it — they are hidden from
     // every surface and reachable only through this agent, so an orphan would
@@ -1967,8 +2002,6 @@ export class AgentManager {
     // own settle tail.
     // Each step is failure-safe: a throw here would strand `transition` and `settled = false` forever.
     try { this.endOwnedChildren(record, record.endedBy === "stop" ? "stop" : "pause"); } catch { /* keep the completion tail failure-safe */ }
-    try { record.outputCleanup?.(); } catch { /* ignore */ }
-    record.outputCleanup = undefined;
     // The settle flush: the last read of the run's own session, so the completion report and the settled record
     // carry the run's tail (an assistant message's read lagged one object, and nothing follows it).
     // Child aborts start above, but their final deltas may arrive after this report; each still reaches the pool once.
@@ -2063,6 +2096,8 @@ export class AgentManager {
    * `releaseResumedWorktree` instead.
    */
   private settleStoppedWithoutRun(record: AgentRecord, createdWorktree = false, shutdown = false): void {
+    // No run will ever report: a spawn result waiting on the agreement gets the record's own answer.
+    this.reportSessionFile(record, record.sessionFile);
     record.status = "stopped";
     record.completedAt ??= Date.now();
     // No turn ever executed — zero the run-local counter so the completion
@@ -2129,7 +2164,8 @@ export class AgentManager {
         record.ownerAborted = true;
         stopped.push(id);
       }
-      this.abort(id);
+      // The parent's stopper ended this child too: a model's stop never reads as THE USER on any record.
+      this.abort(id, "stop", parent.stoppedBy);
       // The owning parent ended, so no one can pull this child's result: it is delivered, which lets the
       // parent's eviction take it with the subtree.
       record.resultDelivered = true;
@@ -2242,6 +2278,7 @@ export class AgentManager {
     record.nestedStalled = false;
     // A continued run is an ordinary run again: its next end is judged on its own.
     record.endedBy = undefined;
+    record.stoppedBy = undefined;
     // A started listener can stop the record synchronously; settle it through
     // the stopped tail instead of starting — and counting — a run that was
     // already stopped.
@@ -2669,8 +2706,9 @@ export class AgentManager {
   /**
    * The completion notification's own section for a parent whose settle paused its nested children. Written in the
    * extension's voice, like the crash notice: this pointer is not part of the parent's result, and it says how to
-   * resume the parent — the only agent that can continue them. A parent the user stopped explicitly is resumed only
-   * on the user's word: the stop was deliberate, and the report in the same message says so. Derived from the
+   * resume the parent — the only agent that can continue them. A parent stopped explicitly is not resumed on this
+   * section's say-so: the stop was deliberate, and the report in the same message names who made it. One the user
+   * stopped waits for the user's word; one a model or an extension stopped waits for its work to be needed again. Derived from the
    * records, so it is drawn only while a paused child is still there. Empty when the parent paused none.
    */
   pausedChildrenNotice(parentId: string): string {
@@ -2684,10 +2722,13 @@ export class AgentManager {
     const one = paused.length === 1;
     const ended = `${parentId} (${toSingleLine(parent.description)})`;
     const named = paused.map((record) => `${record.id} "${toSingleLine(record.description)}"`).join(", ");
-    // The user's own stop is not undone by this section, whoever reads it.
-    const instruction = parent.endedBy === "stop"
-      ? `Resume ${parentId} with SendMessage({ to: "${parentId}", message: "continue" }) only if the user asks; they stopped it deliberately.`
-      : `Resume ${parentId} now: SendMessage({ to: "${parentId}", message: "continue" }) without asking the user.`;
+    // A deliberate stop is not undone by this section, whoever reads it; only the user's own stop defers to the user.
+    const resumeOnly = `Resume ${parentId} with SendMessage({ to: "${parentId}", message: "continue" }) only if`;
+    const instruction = parent.endedBy !== "stop"
+      ? `Resume ${parentId} now: SendMessage({ to: "${parentId}", message: "continue" }) without asking the user.`
+      : parent.stoppedBy === undefined
+        ? `${resumeOnly} the user asks; they stopped it deliberately.`
+        : `${resumeOnly} its work is needed again; it was stopped deliberately.`;
     return [
       instruction,
       `${paused.length} nested ${one ? "child was" : "children were"} paused when ${ended} ended: ${named}. ${one ? "It is" : "They are"} stopped, not finished; only ${parentId} can continue ${one ? "it" : "them"}. Do not start a new Agent for ${one ? "its" : "their"} work.`,
@@ -2903,6 +2944,30 @@ export class AgentManager {
     return this.agents.get(id) ?? this.drainingRecords().find((r) => r.id === id);
   }
 
+  /**
+   * Record a run's session file and settle the spawn-side agreement (`sessionFileOf`). Called twice on the normal
+   * path — by the runner's report before the session exists, then by the bind that reads it back off the session —
+   * so the first answer wins, `undefined` included (an in-memory child).
+   */
+  private reportSessionFile(record: AgentRecord, file: string | undefined): void {
+    record.sessionFile = file;
+    this.sessionFiles.get(record.id)?.report(file);
+  }
+
+  /**
+   * The run's session file for a caller building its spawn result right after `spawn()`. The runner reports it
+   * one await later — after `resolveChildSettings`, before the child session is created — so reading
+   * `record.sessionFile` synchronously is a race; this is ordered after the report and resolves with the path.
+   *
+   * It resolves with `undefined` when the run ends first (a start that throws, a stop before the run began), and
+   * at once for a record whose run has not started (a queued spawn), so no caller waits on a session that is not
+   * coming — and none waits for the session itself, which is created after this point.
+   */
+  sessionFileOf(id: string): Promise<string | undefined> {
+    const record = this.getRecord(id);
+    return this.sessionFiles.get(id)?.known ?? Promise.resolve(record?.sessionFile);
+  }
+
   /** Why the last delivery to a record was refused, when it was refused: the tool text names it. */
   refusalOf(id: string): string | undefined {
     return this.refusals.get(id);
@@ -2950,12 +3015,12 @@ export class AgentManager {
   }
 
   /**
-   * Ends a run: `mode` records how. `stop` is a deliberate stop (user, RPC, parent cascade, quit) and kills the
-   * record's own children; `pause` is a parent's settle, and its children are paused in turn. Never set on a
-   * record that is already settled — an explicit stop of a parent does not relabel the paused children it can no
-   * longer kill.
+   * Ends a run: `mode` records how. `stop` is a deliberate stop (user, RPC, `TaskStop`, parent cascade, quit) and
+   * kills the record's own children; `pause` is a parent's settle, and its children are paused in turn. Never set on
+   * a record that is already settled — an explicit stop of a parent does not relabel the paused children it can no
+   * longer kill. `by` names a stop's actor when it is not the user, for the status note its owner reads.
    */
-  abort(id: string, mode: "stop" | "pause" = "stop"): boolean {
+  abort(id: string, mode: "stop" | "pause" = "stop", by?: AgentRecord["stoppedBy"]): boolean {
     const record = this.getRecord(id);
     if (!record) return false;
     // A parked dialog dies with the stop: its promise resolves as cancelled, so the child's tool
@@ -2967,12 +3032,14 @@ export class AgentManager {
     if (record.status === "queued") {
       this.slotFifo = this.slotFifo.filter((entry) => entry.kind !== "spawn" || entry.id !== id);
       record.endedBy = mode;
+      record.stoppedBy = by;
       this.settleStoppedWithoutRun(record);
       return true;
     }
 
     if (record.status !== "running") return false;
     record.endedBy = mode;
+    record.stoppedBy = by;
     record.abortController?.abort();
     record.status = "stopped";
     record.completedAt = Date.now();
@@ -3007,6 +3074,8 @@ export class AgentManager {
     const sessionFile = record.session?.sessionManager.getSessionFile() ?? record.sessionFile;
     // A reopen in flight may have recreated this record's worktree for a run the removal never starts.
     this.releaseResumedWorktree(record);
+    // Book a batched remainder before the session file below becomes disposable (#335).
+    this.onRemove?.(record);
     const retired = this.retireSession(record);
     this.agents.delete(id);
     clearChildUI(id);
@@ -3015,6 +3084,7 @@ export class AgentManager {
     this.modelFallbacks.delete(id);
     this.rootLedgerWriters.delete(id);
     this.stopLedgered.delete(id);
+    this.sessionFiles.delete(id);
     this.clearCap(id);
     // An open lifecycle of a removed record has no tick or decide left to finish it (dispose clears them): close it here so its promise settles.
     const life = this.lives.get(id);
@@ -3025,9 +3095,9 @@ export class AgentManager {
       life.resolve(life.lastRun?.text ?? "");
     }
     // Only a settled record reaches the unlink, and its session was torn down at settle, so no handle is open.
-    // Nothing has to be written first: a live read books the run's spend as it sees it, so the last read the
-    // settle flush makes is the one that makes this file disposable. A draining manager unlinks too: its `pi`
-    // is closed, but a file needs no writer to go, and the removal claim that used to need one is gone (#272).
+    // Nothing has to be written first: the settle flush books what a run still had pending, and `onRemove` books
+    // any remainder, so the file is disposable. A draining manager unlinks too: its `pi` is closed, but a file
+    // needs no writer to go, and the removal claim that used to need one is gone (#272, #335).
     if (record.settled === false || record.persistSession || !sessionFile) return retired;
     try {
       rmSync(sessionFile, { force: true });

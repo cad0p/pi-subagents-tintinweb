@@ -61,6 +61,9 @@ function makeManager(): NestedAgentManager {
         parentAgentId: options.parentAgentId,
         depth: options.depth,
         rootSessionId: options.rootSessionId,
+        // What the real manager reports for every started run: the planned session file, known before the
+        // session exists, so the spawn result can name it.
+        sessionFile: join(cwd, "sessions", `${id}.jsonl`),
       });
       return id;
     },
@@ -71,6 +74,7 @@ function makeManager(): NestedAgentManager {
     sendToMain: vi.fn(() => "Message handed to the main session."),
     noteOwnerReport: vi.fn(),
     getRecord: (id: string) => records.get(id),
+    sessionFileOf: async (id: string) => records.get(id)?.sessionFile,
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord([...records.values()], idOrPrefix),
     isDraining: () => false,
     listAgents: () => [...records.values()],
@@ -94,6 +98,7 @@ function makeRoot(listed: AgentRecord[]): NestedAgentManager {
     sendToMain: vi.fn(() => "Message handed to the main session."),
     noteOwnerReport: vi.fn(),
     getRecord: (id: string) => listed.find((record) => record.id === id),
+    sessionFileOf: async (id: string) => listed.find((record) => record.id === id)?.sessionFile,
     resolveRecord: (idOrPrefix: string) => resolveAgentRecord(listed, idOrPrefix),
     isDraining: () => false,
     listAgents: () => listed,
@@ -166,8 +171,9 @@ describe("nested Agent tool", () => {
       prompt: "Find them",
       options: { depth: 2, parentAgentId: "parent-1", maxSubagentDepth: 2, configCwd: cwd, rootSessionId: "root-session" },
     });
-    // Transcript filed under the ROOT session, in the branch's config root.
-    expect(records.get("child-1")!.outputFile).toContain(join("root-session", "tasks", "child-1.output"));
+    // The result names the child's planned session file, the path the record holds, and says the file appears
+    // with the child's first message: the result is built before it exists.
+    expect(textOf(result)).toContain("Session: " + join(cwd, "sessions", "child-1.jsonl") + " (written with the child's first message)\n");
   });
 
   it("names the child's type by its id, not its display name", async () => {
@@ -754,7 +760,7 @@ describe("nested tool set shape", () => {
     const stop = tools().find((tool) => tool.name === "TaskStop");
 
     const accepted = await stop!.execute("call-1", { task_id: "grand" }, undefined, undefined, ctx() as never);
-    expect(manager.abort).toHaveBeenCalledWith("grand");
+    expect(manager.abort).toHaveBeenCalledWith("grand", "stop", { agentId: "parent-1" });
     expect(textOf(accepted)).toContain("the stop was accepted");
 
     const refused = await stop!.execute("call-1", { task_id: "peer" }, undefined, undefined, ctx() as never);

@@ -501,6 +501,24 @@ describe("AgentManager — Bug 3 clearCompleted", () => {
     expect(manager.listAgents()).toHaveLength(0);
   });
 
+  it("tells the extension before removing a settled record, so a pending remainder is booked", async () => {
+    // Removal is the last moment a batched remainder can be booked: it takes the record's session file
+    // with it (#335). The callback must run for every record clearCompleted removes.
+    manager = new AgentManager();
+    resolvedRun();
+    const removed: string[] = [];
+    manager.onRemove = (record) => removed.push(record.id);
+
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
+      description: "test",
+    });
+    await manager.getRecord(id)!.promise;
+
+    manager.clearCompleted();
+
+    expect(removed).toEqual([id]);
+  });
+
   it("clearCompleted does not remove running or queued agents", async () => {
     // Concurrency=1 keeps the second spawn queued behind the first.
     manager = new AgentManager(undefined, 1);
@@ -1854,6 +1872,25 @@ describe("AgentManager — deliver()", () => {
     vi.mocked(resumeAgent).mockResolvedValue({ text: "again" });
     vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
     expect(await manager.deliver(finished, "again")).toBe("resumed");
+  });
+
+  it("a child stopped with its owner carries the owner's stopper, not THE USER", async () => {
+    manager = new AgentManager();
+    vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) =>
+      new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }) as never,
+    );
+    const running = manager.spawn(mockPi, mockCtx, "general-purpose", "r", {
+      description: "running",
+      parentAgentId: "parent-x",
+      depth: 2,
+    });
+
+    (manager as unknown as { endOwnedChildren(parent: AgentRecord, mode: "stop" | "pause"): void }).endOwnedChildren({ id: "parent-x", stoppedBy: "main" } as AgentRecord, "stop");
+    await manager.getRecord(running)!.promise?.catch(() => {});
+
+    expect(manager.getRecord(running)!.stoppedBy).toBe("main");
   });
 
   it("refuses a finished agent that is still settling", async () => {

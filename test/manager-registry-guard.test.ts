@@ -22,7 +22,7 @@ import type { SpawnOptions } from "../src/agent-manager.js";
 import { runAgent } from "../src/agent-runner.js";
 import { runInChildSessionContext } from "../src/child-context.js";
 import subagentsExtension from "../src/index.js";
-import { MANAGER_KEY, textOf } from "./helpers/subagents-harness.js";
+import { MANAGER_KEY, pendingRun, textOf } from "./helpers/subagents-harness.js";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -55,7 +55,7 @@ function ctx() {
 }
 
 async function spawnBackground(tools: Map<string, any>): Promise<string> {
-  vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}) as any); // never resolves
+  vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never resolves
   const r = await tools.get("Agent").execute(
     "tc-spawn",
     { prompt: "go", description: "registry test agent", subagent_type: "general-purpose" },
@@ -110,7 +110,7 @@ describe("Symbol.for manager registry across activations", () => {
     const root = makePi();
     subagentsExtension(root.pi);
     const entry = (globalThis as any)[MANAGER_KEY];
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}) as any);
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
     // spawnTopLevel is not exported — the activation registry is the only door a
     // cross-package caller has, and it forwards options unvalidated. A root base

@@ -31,8 +31,8 @@ export interface TaskStopDeps {
   caller: () => Sender;
   /** Ids a reload is handing over, for a query that resolves to no record. */
   adopting: (query: string) => string[];
-  /** `AgentManager.abort(id)`: true when the stop was taken. */
-  stop: (id: string) => boolean;
+  /** `AgentManager.abort(id, "stop", by)`: true when the stop was taken. `by` is the caller, named in the owner's notification. */
+  stop: (id: string, by: Sender) => boolean;
 }
 
 /** What a `task_id` resolved to. `refused` carries the text the tool shows as its error. */
@@ -172,10 +172,11 @@ export function createTaskStopTool(deps: TaskStopDeps): ToolDefinition {
     }),
     execute: async (_toolCallId, params) => {
       const records = deps.records();
-      const target = resolveStopTarget(params.task_id, records, deps.caller(), deps.adopting);
+      const caller = deps.caller();
+      const target = resolveStopTarget(params.task_id, records, caller, deps.adopting);
       if (target.kind === "refused") return textResult(target.reason, true);
       const record = target.record;
-      if (!deps.stop(record.id)) return textResult(notRunningText(record), true);
+      if (!deps.stop(record.id, caller)) return textResult(notRunningText(record), true);
       return textResult(stoppedText(record, records));
     },
   });

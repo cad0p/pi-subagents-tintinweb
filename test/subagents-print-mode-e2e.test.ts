@@ -146,11 +146,11 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
         : agentCall({ description: "bg work", prompt: "Do background work." });
     };
 
-    // Control: no hold → the child hasn't run by the time the parent turn ends.
-    // `modelCalls` is snapshotted at that moment (it's a plain number on the
-    // result), so draining afterwards to tear down cleanly doesn't change it.
+    // Control: no hold → the parent's turn ends before the child's answer, and no report reaches the
+    // conversation. The call count, not the delivery, is what moves here: the spawn result waits for the
+    // child's prelude (`AgentManager.sessionFileOf`), so the child's provider call lands while the parent's
+    // turn is still open — 3 calls, not 2. The #35 case below pins the delivery side.
     const noHold = await runPrintMode({ prompt: "go", hold: false, respond });
-    const abandonedCalls = noHold.modelCalls;
     await noHold.manager?.waitForAll(); // let the orphan finish before dispose (avoids stale-ctx)
     await noHold.dispose();
 
@@ -159,9 +159,8 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 
     // Background spawn returns its envelope synchronously either way.
     expect(agentToolResults(run.parentSession)[0]).toMatch(/background/i);
-    // The hold is load-bearing: only with it does the child's turn actually run.
-    expect(abandonedCalls).toBe(2); // parent tool-call + summary; child never streamed
-    expect(run.modelCalls).toBeGreaterThan(abandonedCalls);
+    // The hold is load-bearing: only with it does the child's answer reach the parent.
+    expect(noHold.modelCalls).toBe(3); // parent's two turns + the child's call
     expect(run.modelCalls).toBeGreaterThanOrEqual(3);
   });
 

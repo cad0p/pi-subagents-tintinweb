@@ -84,6 +84,17 @@ export function settledRecord(id: string): Promise<string> | undefined {
   return manager?.getRecord(id)?.promise;
 }
 
+/**
+ * A run that is still in flight, as the real runner's is: it reports its planned session file before it can
+ * await anything else, then never settles. A mocked `runAgent` that models a running agent must make that
+ * report — the Agent tool's spawn result waits for it (`AgentManager.sessionFileOf`), so a run that neither
+ * reports nor settles parks the tool call.
+ */
+export function pendingRun(opts: { onSessionFile?: (file: string | undefined) => void }, sessionFile = "/sessions/child-run.jsonl"): Promise<never> {
+  opts.onSessionFile?.(sessionFile);
+  return new Promise(() => {});
+}
+
 /** Extract the Agent ID from a background-spawn tool result, asserting it's present. */
 export function agentIdOf(spawn: any): string {
   const id = textOf(spawn).match(/Agent ID: (\S+)/)?.[1];
@@ -98,27 +109,6 @@ export function childCtx(sessionId: string) {
   return {
     sessionManager: { getSessionId: vi.fn(() => sessionId), getSessionName: vi.fn(() => undefined) },
   } as any;
-}
-
-/** Give a stub child session the projection `streamToOutputFile` reads: one
- *  entry per message, an id per message object, as pi's session entries keep
- *  theirs across every projection rebuild. */
-export function withStubProjection<
-  T extends { messages: unknown[]; sessionManager: { buildSessionProjection?: unknown } },
->(session: T): T {
-  let n = 0;
-  const ids = new WeakMap<object, string>();
-  session.sessionManager.buildSessionProjection = () => ({
-    entries: session.messages.map((message) => {
-      let id = ids.get(message as object);
-      if (id === undefined) {
-        id = `stub-entry-${++n}`;
-        ids.set(message as object, id);
-      }
-      return { sourceEntry: { id }, messages: [message] };
-    }),
-  });
-  return session;
 }
 
 /** Build the spawn `ExtensionContext` the `Agent` tool reads. Identical shape

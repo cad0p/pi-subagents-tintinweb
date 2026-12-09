@@ -385,6 +385,12 @@ describe("nested pause — eviction", () => {
     // instead of telling its owner to undo the stop.
     expect(manager.pausedChildrenNotice(parent)).toContain(`Resume ${parent} with SendMessage({ to: "${parent}", message: "continue" }) only if the user asks; they stopped it deliberately.`);
     expect(manager.pausedChildrenNotice(parent)).not.toContain("without asking the user");
+    // A model's TaskStop (or an extension's) is deliberate too, but not the user's: the pointer neither resumes on
+    // its own nor defers to a user who never acted.
+    manager.getRecord(parent)!.stoppedBy = "main";
+    expect(manager.pausedChildrenNotice(parent)).toContain(`Resume ${parent} with SendMessage({ to: "${parent}", message: "continue" }) only if its work is needed again; it was stopped deliberately.`);
+    expect(manager.pausedChildrenNotice(parent)).not.toContain("the user");
+    manager.getRecord(parent)!.stoppedBy = undefined;
 
     // Still continuable by its parent, and by nothing else: the UI's own resume (no sender) is refused once the
     // parent has ended (decision 3), and the parent's delivery is the one that continues it.
