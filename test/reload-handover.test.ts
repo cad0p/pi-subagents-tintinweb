@@ -595,10 +595,15 @@ describe("AgentManager hand-over", () => {
     next.adoptSlotHolders(handover.slotHolders);
     next.setDrainingPools([handover.draining]);
     // The live root holds the slot pair: the old run's release reaches the new manager.
-    publishImpl(() => ({ manager: next as unknown as NestedAgentManager, pi: mockPi }), () => undefined, {
-      acquireSlot: (id, signal) => next.acquireSlot(id, signal),
-      releaseSlot: (id) => next.releaseSlot(id),
-    });
+    publishImpl(
+      () => ({ manager: next as unknown as NestedAgentManager, pi: mockPi }),
+      () => undefined,
+      {
+        acquireSlot: (id, signal) => next.acquireSlot(id, signal),
+        releaseSlot: (id) => next.releaseSlot(id),
+      },
+      next,
+    );
     vi.mocked(runAgent).mockResolvedValueOnce(finishedRun("waited"));
     const waiting = next.spawn(mockPi, mockCtx, "general-purpose", "waits", { description: "waits" });
     expect(next.getRecord(waiting)?.status).toBe("queued");

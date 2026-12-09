@@ -40,6 +40,13 @@ export const MANAGER_KEY = Symbol.for("pi-subagents:manager");
 /** The process-wide ordered set of live publications; see `publishImpl`. */
 const PUBLICATIONS_KEY = Symbol.for("pi-subagents:root-publications");
 
+/**
+ * The waiters parked for the next publish, process-wide for the same reason the keys are: a worktree spawn leaves
+ * pi's extension cache on the worktree, so the next root `/reload` re-imports this graph — a gated run that waited
+ * in the copy that answered `reroute` must be woken by the successor's publication in the new one.
+ */
+const PUBLISH_WAITERS_KEY = Symbol.for("pi-subagents:publish-waiters");
+
 /** What nested children reach through the live root: its manager and its pi. */
 export interface RootRoute {
   manager: NestedAgentManager;
@@ -63,6 +70,7 @@ type ImplHolder = typeof globalThis & {
   [IMPL_KEY]?: unknown;
   [MANAGER_KEY]?: unknown;
   [PUBLICATIONS_KEY]?: unknown;
+  [PUBLISH_WAITERS_KEY]?: unknown;
 };
 
 /**
@@ -187,9 +195,11 @@ export function livePublications(): readonly ImplPublication[] {
 }
 
 /**
- * Retracts every publication added since `before` that a child construction made. A construction that throws before
- * its session starts never gets the `session_start` retraction, so its leaked claim — and a sibling's, which must not
- * route either — is withdrawn here. A root activation's publication has no construction and is left alone.
+ * Retracts every publication added since `before` that carries a construction. A construction that throws before its
+ * session starts never gets the `session_start` retraction; the only publications such a build can leave are leaks,
+ * because a load of its own runs in the open token and reads CHILD at the factory, so it publishes nothing. A
+ * sibling's load that outlived its construction reads ROOT and publishes with its own empty manager, and a root
+ * activation's publication has no construction and is left alone.
  */
 export function retractConstructionPublicationsSince(before: readonly ImplPublication[]): void {
   const registry = rootRegistry();
@@ -199,11 +209,19 @@ export function retractConstructionPublicationsSince(before: readonly ImplPublic
   }
 }
 
-/** Wakes every caller waiting for a route: one was published, or taken back. */
+/** The waiters parked for the next publish, created on first use: every module copy resolves the same set. */
+function publishWaiters(): Set<() => void> {
+  const holder = globalThis as ImplHolder;
+  const existing = holder[PUBLISH_WAITERS_KEY];
+  if (existing instanceof Set) return existing as Set<() => void>;
+  const created = new Set<() => void>();
+  holder[PUBLISH_WAITERS_KEY] = created;
+  return created;
+}
+
+/** Wakes every caller waiting for a route: one was published, or taken back, in any module copy. */
 function wakePublishWaiters(): void {
-  const woken = publishWaiters;
-  publishWaiters = [];
-  for (const wake of woken) wake();
+  for (const wake of [...publishWaiters()]) wake();
 }
 
 /** The members every reader calls. Feature-detected, so a newer layout that keeps them is read too. */
@@ -228,17 +246,17 @@ function liveImpl(): LiveImpl | undefined {
 }
 
 let degradeLogged = false;
-let publishWaiters: Array<() => void> = [];
 
 /** Resolves at the next publish, or when the signal aborts. */
 function nextPublish(signal: AbortSignal): Promise<void> {
   return new Promise((wake) => {
+    const waiters = publishWaiters();
     const done = () => {
-      publishWaiters = publishWaiters.filter((waiter) => waiter !== done);
+      waiters.delete(done);
       signal.removeEventListener("abort", done);
       wake();
     };
-    publishWaiters.push(done);
+    waiters.add(done);
     signal.addEventListener("abort", done, { once: true });
   });
 }

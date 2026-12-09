@@ -115,7 +115,7 @@ function publishSlots(m: AgentManager): ImplPublication {
       acquireSlot: (id, signal) => m.acquireSlot(id, signal),
       releaseSlot: (id) => m.releaseSlot(id),
     },
-    undefined,
+    m,
   );
 }
 
@@ -159,7 +159,8 @@ describe("slot gate — feature detection", () => {
   });
 
   it("a root without a slot pair passes runs and sends releases to the caller's pool", async () => {
-    publishImpl(() => ({ manager: {} as NestedAgentManager, pi: mockPi }), () => undefined, {});
+    const root = { manager: {} as NestedAgentManager, pi: mockPi };
+    publishImpl(() => root, () => undefined, {}, root.manager);
     const fallback = vi.fn();
     expect(await routedAcquireSlot("run", new AbortController().signal)).toBe("granted");
     routedReleaseSlot("run", fallback);

@@ -6,12 +6,14 @@
  * closures read on every call.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   IMPL_KEY,
   type ImplV1,
+  MANAGER_KEY,
   publishImpl,
   type RootRoute,
+  routedAcquireSlot,
   routedExtensionError,
   routedManagerFor,
   routedRoot,
@@ -30,6 +32,9 @@ function rootWith(label: string): RootRoute {
 
 afterEach(() => {
   delete slot[IMPL_KEY];
+  delete slot[MANAGER_KEY];
+  delete slot[Symbol.for("pi-subagents:root-publications")];
+  delete slot[Symbol.for("pi-subagents:publish-waiters")];
 });
 
 describe("impl-route fallback", () => {
@@ -115,9 +120,34 @@ describe("impl-route published root", () => {
   });
 
   it("replaces the earlier publication when a later activation publishes", () => {
-    publishImpl(() => rootWith("first"), () => undefined);
-    publishImpl(() => rootWith("second"), () => undefined);
+    const first = rootWith("first");
+    const second = rootWith("second");
+    publishImpl(() => first, () => undefined, {}, first.manager);
+    publishImpl(() => second, () => undefined, {}, second.manager);
     expect(routedRoot(rootWith("local")).manager).toEqual({ label: "second" });
+    // One claim, both keys: the manager registry travels with the impl the later activation published.
+    expect(slot[MANAGER_KEY]).toBe(second.manager);
+  });
+
+  it("wakes a slot waiter parked in another module copy", async () => {
+    // A worktree spawn leaves pi's extension cache on the worktree cwd, so the next root /reload re-imports this
+    // graph: a gated run waits in the copy that answered "reroute", and the successor publishes from the new one.
+    const draining = { acquireSlot: vi.fn(async () => "reroute" as const), releaseSlot: vi.fn() };
+    const drainingRoot = rootWith("draining");
+    publishImpl(() => drainingRoot, () => undefined, draining, drainingRoot.manager);
+    const waiting = routedAcquireSlot("run", new AbortController().signal);
+    await new Promise((done) => setImmediate(done));
+    expect(draining.acquireSlot).toHaveBeenCalledTimes(1);
+
+    vi.resetModules();
+    const fresh = await import("../src/impl-route.js");
+    const successor = { acquireSlot: vi.fn(async () => "granted" as const), releaseSlot: vi.fn() };
+    const successorRoot = rootWith("successor");
+    fresh.publishImpl(() => successorRoot, () => undefined, successor, successorRoot.manager);
+
+    // The waiter was woken by a publication it cannot see in its own module's state, and the run reaches the pool.
+    await expect(waiting).resolves.toBe("granted");
+    expect(successor.acquireSlot).toHaveBeenCalledWith("run", expect.anything());
   });
 
   it("routes nested tool access and extension errors through the published root", () => {

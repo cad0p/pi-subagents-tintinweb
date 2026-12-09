@@ -984,7 +984,9 @@ export async function createChildSession(
   try {
     return await buildChildSession(settings, sessionManager, options);
   } catch (error) {
-    // This construction has no session_start to correct a route its load claimed: withdraw the claim here.
+    // This construction never gets its session_start retraction. Its own loads publish nothing (they run in the open
+    // token and read CHILD at the factory), but a sibling's load that outlived its construction reads ROOT and can
+    // publish while this build is in flight, and this sweep is what withdraws that claim.
     retractConstructionPublicationsSince(publications);
     throw error;
   }
