@@ -97,6 +97,7 @@ All notable changes to this project will be documented in this file.
 - *(peers)* Cap accepted connections, sweep a stale temp, keep the local miss (closes #326) ([#329](https://github.com/cad0p/pi-subagents-tintinweb/pull/329))
 - *(cap)* Settle a notice queued behind an ended run and time only an unstarted send (closes #328) ([#330](https://github.com/cad0p/pi-subagents-tintinweb/pull/330))
 - *(stop)* A stopped agent's report names who stopped it (closes #336)
+- *(peers)* Stop the endpoint first and never unlink a successor's socket (closes #347)
 
 ### 🚜 Refactor
 
