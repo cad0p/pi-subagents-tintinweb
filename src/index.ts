@@ -534,13 +534,16 @@ export default function (pi: ExtensionAPI) {
   }
 
   /**
-   * Books one read's spend into the parent session as pi usage entries (#272).
+   * Books an agent's accumulated spend into the parent session as pi usage entries (#272).
    *
    * Subagents run in their own pi sessions, so none of what they spend is in the parent's totals. pi
    * counts a `usage` entry in the footer, `getSessionStats()` and the `/session` breakdown by
-   * `provider/model`, so one entry per account at the moment a read sees it is the whole channel: no
-   * latency waiting for a tool result, no stranded tail for a run that finishes between calls, and
-   * the entries themselves are what recovery reads back as already booked.
+   * `provider/model`, so one entry per account is the whole channel — and the entries themselves are
+   * what recovery reads back as already booked. Reads accumulate per agent and are written at most
+   * once a minute, plus once at its settle (#335): appending per read made a busy session's file
+   * mostly usage entries, and pi loads and parses every one of them on resume. The footer may lag a
+   * running child by up to a minute; a settled child's spend is exact. A crash between bookings loses
+   * nothing: recovery books the difference between the child's file and the entries already written.
    *
    * A child's spend with no account — a compaction or branch summary's usage — and any residual its
    * breakdown cannot account for are filed under the model the run is on, with an `unattributed`
@@ -578,6 +581,73 @@ export default function (pi: ExtensionAPI) {
     const account = record.invocation?.modelId ? splitAccount(record.invocation.modelId) : { provider: "subagents", model: UNATTRIBUTED_USAGE_KEY };
     append(account.provider, account.model, unattributed, `${record.id} ${UNATTRIBUTED_NOTE}`);
   }
+
+  /** How long one agent's reads accumulate before they are booked together (#335). */
+  const SPEND_BOOK_INTERVAL_MS = 60_000;
+
+  /**
+   * Spend read since each agent's last booking, with the timer that books it (#335). Coalescing changes
+   * only how fresh the footer is: recovery books the difference between a child's file and the entries
+   * this session already wrote, so a crash between bookings cannot double-count or lose the gap.
+   */
+  const pendingSpend = new Map<string, { record: SpendRecord; delta: LifetimeUsage; timer: ReturnType<typeof setTimeout> }>();
+
+  /** Books one agent's pending spend now: its interval, its settle, its removal, the shutdown or a hand-over. */
+  function flushSpend(id: string): void {
+    const pending = pendingSpend.get(id);
+    if (!pending) return;
+    pendingSpend.delete(id);
+    clearTimeout(pending.timer);
+    bookSpend(pending.record, pending.delta);
+  }
+
+  /** Books every agent's pending spend: a shutdown or hand-over has no later read to wait for. */
+  function flushPendingSpend(): void {
+    for (const id of [...pendingSpend.keys()]) flushSpend(id);
+  }
+
+  /**
+   * Merge one read into an agent's pending spend, keeping the accounts it can name. Unlike `addUsage`,
+   * a read without a breakdown does not erase the accounts an earlier read named: what the totals cannot
+   * account for is the residual `bookSpend` files as unattributed.
+   */
+  function mergeSpend(into: LifetimeUsage, delta: LifetimeUsage): void {
+    into.input += delta.input;
+    into.output += delta.output;
+    into.cacheWrite += delta.cacheWrite;
+    into.cacheRead = (into.cacheRead ?? 0) + (delta.cacheRead ?? 0);
+    into.cost = (into.cost ?? 0) + (delta.cost ?? 0);
+    if (!delta.byModel) return;
+    const byModel = into.byModel ?? {};
+    into.byModel = byModel;
+    for (const [account, share] of Object.entries(delta.byModel)) {
+      const total = byModel[account] ?? { input: 0, output: 0, cacheWrite: 0 };
+      byModel[account] = total;
+      addUsage(total, share);
+    }
+  }
+
+  /** Accumulates a read's growth for its agent, to be booked at most once a minute (#335). */
+  function queueSpend(record: SpendRecord, delta: LifetimeUsage): void {
+    // Root only, for the same reason bookSpend is: a child-side entry would be booked again from the
+    // intermediate child's own total.
+    if (!isRoot) return;
+    const pending = pendingSpend.get(record.id);
+    if (pending) {
+      mergeSpend(pending.delta, delta);
+      return;
+    }
+    const entry = {
+      record,
+      delta: { input: 0, output: 0, cacheWrite: 0 },
+      timer: setTimeout(() => flushSpend(record.id), SPEND_BOOK_INTERVAL_MS),
+    };
+    // A pending booking must not hold the process open; the shutdown flush is what books it then.
+    entry.timer.unref();
+    mergeSpend(entry.delta, delta);
+    pendingSpend.set(record.id, entry);
+  }
+
   pi.on("tool_execution_end", () => { releaseParkedNudges(); });
   pi.on("turn_end", () => {
     mainTurnActive = false;
@@ -855,6 +925,9 @@ export default function (pi: ExtensionAPI) {
 
   // Background completion: send one notification per agent
   const manager = new AgentManager((record) => {
+    // The settle flush (#335): the manager read the run's own tail just before this callback, so what
+    // is pending now completes the run's spend, and a settled child's booking equals its session total.
+    flushSpend(record.id);
     // A settle replays a shown transcript once; the live repaints come from the child's own bus, which the
     // view taps on the session it shows. Every record reaches this callback, nested ones included; the
     // lifecycle events this callback emits are top-level only.
@@ -934,9 +1007,10 @@ export default function (pi: ExtensionAPI) {
     });
   }, (record, delta, source) => {
     // Every agent's growth of its own session totals — nested included, exactly once — booked into
-    // the parent session as it is read (#272). A seed read (a first bind, nothing before it was
-    // watched) books nothing: its history was never seen, and recovery seeds it rather than bills it.
-    if (source === "growth") bookSpend(record, delta);
+    // the parent session (#272), accumulated per agent and written at most once a minute (#335). A
+    // seed read (a first bind, nothing before it was watched) books nothing: its history was never
+    // seen, and recovery seeds it rather than bills it.
+    if (source === "growth") queueSpend(record, delta);
 
     // The same delta, live, for anyone keeping their own ledger — a footer that breaks spend down by
     // agent type and thinking level, say. This is the one place every agent's spend passes through,
@@ -985,6 +1059,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   manager.resolveSettings = recoveredSettings;
+  // A removal is the last moment a pending remainder can be booked: the record's session file goes with it (#335).
+  manager.onRemove = (record) => flushSpend(record.id);
   // The warning sink every child owns, live or reopened: pi's "Could not restore model …" from a reopen
   // (#264) and a fork's pre-flight warning at spawn (#267), shown as pi shows its own on main — a TUI
   // warning whether or not the child's view is open.
@@ -1476,10 +1552,15 @@ export default function (pi: ExtensionAPI) {
       // Nothing is aborted: runs still going move to the reloaded activation (reload-handover.ts).
       if (isRoot) {
         for (const h of held) h.detach();
+        // Everything read so far is booked before the session is replaced (#335): a delta still pending in
+        // this activation would otherwise be read by an append that lands in the successor's file, or lost
+        // when the old pi goes stale. Reads after the hand-over are relayed as `usage` events instead.
+        flushPendingSpend();
         // Nested results still waiting in a batch ride the hand-over as targeted nudges, so the new activation delivers them.
         const handoverNudges = [...nudged, ...manager.takeNestedPending()];
-        // No spend rides along: every read was booked into this session as it happened, in this activation
-        // or the draining one that still owns the run (#272).
+        // No pooled spend rides along: every read was booked into this session, in this activation or the
+        // draining one that still owns the run (#272), and the settle and hand-over flush cover the batched
+        // remainder (#335).
         publishHandovers(ctx.sessionManager.getSessionId(), [...held, manager.beginDrain(handoverNudges, new Map(agentActivity))]);
         held = [];
       }
@@ -1495,7 +1576,10 @@ export default function (pi: ExtensionAPI) {
       // Only the root activation owns the registry entry; a child's shutdown must not delete it.
       if (isRoot && (globalThis as any)[MANAGER_KEY] === registryEntry) delete (globalThis as any)[MANAGER_KEY];
       manager.abortAll();
+      // A stop settles every run, and its settle flush books the tail; this covers a remainder no settle
+      // reached (a read that landed after its record settled), before the session is replaced (#335).
       await manager.dispose(isRoot);
+      flushPendingSpend();
     }
     // After the abort: a completion the abort settles arms a nudge, and the shutdown must clear it.
     clearTimeout(nudgeBatch?.timer);
@@ -1526,8 +1610,9 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Reload hand-over (root activation; see reload-handover.ts) ----
   // Every handover is taken before any is attached: a pool retired during the
-  // replay would otherwise drop items that were not taken yet. Spend does not
-  // cross this boundary: each read booked its own entry when it happened.
+  // replay would otherwise drop items that were not taken yet. No pooled spend
+  // crosses this boundary: the shutdown flushed every batched remainder (#335),
+  // and a read after the hand-over reaches the new activation as a `usage` event.
   async function adoptHandovers(ctx: ExtensionContext): Promise<void> {
     held = takeHandovers(ctx.sessionManager.getSessionId());
     for (const h of held) manager.adoptSlotHolders(slotHoldersOf(h));
