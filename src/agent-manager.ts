@@ -2959,7 +2959,11 @@ export class AgentManager {
    */
   adoptInterrupted(records: AgentRecord[], writer?: LedgerWriter): AgentRecord[] {
     const adopted = records.filter((record) => !this.agents.has(record.id));
+    const now = Date.now();
     for (const record of adopted) {
+      // The row keeps the end the ledger recorded; the eviction clock starts with this adoption, so a run whose end
+      // is already past the cutoff still gets a full window in this process (#333).
+      record.adoptedAt = now;
       this.agents.set(record.id, record);
       if (writer && record.parentAgentId === undefined) this.rootLedgerWriters.set(record.id, writer);
     }
@@ -3170,7 +3174,9 @@ export class AgentManager {
       // Stopped but still unwinding: removing it would dispose a session a live run is still writing to. A paused
       // child is not this case — the eviction takes it with its parent, and its files with it (#333).
       if (record.settled === false) continue;
-      if ((record.completedAt ?? 0) >= cutoff) continue;
+      // A recovered record's `completedAt` is the end its ledger recorded, which can be long past; its window runs
+      // from the adoption, so a restart does not evict a pause on the first tick (#333).
+      if (Math.max(record.completedAt ?? 0, record.adoptedAt ?? 0) >= cutoff) continue;
       // Listed as background work until delivered, so kept until then. Bounded: a top-level result is
       // delivered by its nudge, a nested one by its parent's pull or by the parent's settle.
       if (!record.resultDelivered) continue;

@@ -1381,6 +1381,63 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(entriesOf(bFile).filter((entry) => entry.customType === "subagents:record")).toEqual([]);
   });
 
+  /**
+   * A pause rebuilt from a ledger keeps the end it recorded, which can be hours old. Its eviction window has to start
+   * at the restart, or the first cleanup tick after it takes the pause, its settled ancestors and their files before
+   * anything could continue it (#333).
+   */
+  it("gives a recovered pause a full eviction window from the restart, not from its pause (#333)", async () => {
+    const pausedAt = Date.now() - 6 * 60 * 60_000;
+    const cStartedAt = pausedAt - 600;
+    const bFinished = pausedAt + 100;
+    const aFinished = pausedAt + 400;
+    const file = join(tmpDir, "parent.jsonl");
+    const aFile = join(tmpDir, "old-a.jsonl");
+    const bFile = join(tmpDir, "old-b.jsonl");
+    const cFile = join(tmpDir, "old-c.jsonl");
+    writeSession(file, [
+      spawned("old-a", DEAD_PID, { sessionFile: aFile, spawnedAt: pausedAt - 5_000 }),
+      custom("subagents:record", { id: "old-a", type: "general-purpose", description: "task old-a", status: "completed", completedAt: aFinished }),
+    ]);
+    writeSession(aFile, [
+      spawned("old-b", DEAD_PID, { parentId: "old-a", sessionFile: bFile }),
+      custom("subagents:record", { id: "old-b", type: "general-purpose", description: "task old-b", status: "completed", completedAt: bFinished }),
+    ]);
+    writeSession(bFile, [
+      spawned("old-c", DEAD_PID, { parentId: "old-b", sessionFile: cFile, spawnedAt: cStartedAt }),
+      spawned("old-c", DEAD_PID, { parentId: "old-b", sessionFile: cFile, spawnedAt: cStartedAt, endedBy: "pause", pausedAt }),
+    ]);
+    writeSession(cFile);
+    const made = boot(file);
+    await startup(made, file);
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+
+    interface Sweeper {
+      cleanup(): void;
+      getRecord(id: string): AgentRecord | undefined;
+      setEvictAfterMinutes(minutes: number): void;
+    }
+    const impl = (globalThis as Record<symbol, { root(): { manager: Sweeper } }>)[Symbol.for("pi-subagents:impl")];
+    const manager = impl.root().manager;
+    manager.setEvictAfterMinutes(1);
+    // The first tick after the restart must leave the chain alone: its end is hours old, its adoption is not.
+    manager.cleanup();
+    for (const id of ["old-a", "old-b", "old-c"]) expect(manager.getRecord(id)).toBeDefined();
+    expect(existsSync(aFile)).toBe(true);
+    expect(existsSync(cFile)).toBe(true);
+
+    // Past the window measured from the adoption, the eviction takes the whole chain and its files.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+      manager.cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+    for (const id of ["old-a", "old-b", "old-c"]) expect(manager.getRecord(id)).toBeUndefined();
+    for (const kept of [aFile, bFile, cFile]) expect(existsSync(kept)).toBe(false);
+  });
+
   it("releases a recovered pause the normal way: the parent continues the child, whose settle closes the entry", async () => {
     const { file, parentFile, childFile } = stepTwoLedger();
     const made = boot(file);

@@ -139,6 +139,13 @@ export interface AgentRecord {
   toolUses: number;
   startedAt: number;
   completedAt?: number;
+  /**
+   * When this process adopted the record from a ledger (`adoptInterrupted`). A recovered record keeps the time its
+   * run actually ended in `completedAt`, because the row and its elapsed time show that end (#333); the eviction
+   * window starts here instead, so a pause or a crash older than `evictAfterMinutes` is not swept on the first
+   * cleanup tick after the restart.
+   */
+  adoptedAt?: number;
   /** Set on a run recovered from a crash: when the crash was detected. */
   interruptedAt?: number;
   /** Set on a run recovered from a crash: when its session file last saved anything (the crash came after it); unset when unreadable. */

@@ -154,6 +154,10 @@ describe("name uniqueness", () => {
       }),
     ]);
     expect(freeName("audit", manager.listAgents())).toBe(false);
+    // An adopted record's window starts at the adoption, not at the end its ledger recorded: the first tick, one
+    // evictAfterMinutes after the adoption, must still find it.
+    vi.advanceTimersByTime(60_000);
+    expect(freeName("audit", manager.listAgents())).toBe(false);
     vi.advanceTimersByTime(60_000);
     expect(freeName("audit", manager.listAgents())).toBe(true);
     expect(existsSync(file)).toBe(true);
