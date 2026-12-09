@@ -142,8 +142,15 @@ export function resolveStopTarget(
   return { kind: "stop", record };
 }
 
-/** The one success line: the target, the full id, and the fact that the stop was taken. */
-function stoppedText(record: AgentRecord, records: readonly AgentRecord[]): string {
+/**
+ * The one success line: the target, the full id, and what this stop did. A live run unwinds and its owner is
+ * notified; a paused child is settled already, so nothing unwinds — the stop ends its pause, and the parent's
+ * next completion notice no longer names it (#341).
+ */
+function stoppedText(record: AgentRecord, records: readonly AgentRecord[], paused: boolean): string {
+  if (paused) {
+    return `Stopped "${agentLabel(record)}" (id ${record.id}): its pause is cleared, so ${ownerRef(record, records)} is no longer told to continue it; its result stays in the record.`;
+  }
   return `Stopped "${agentLabel(record)}" (id ${record.id}): the stop was accepted; it unwinds now and its owner, ${ownerRef(record, records)}, is notified.`;
 }
 
@@ -176,8 +183,10 @@ export function createTaskStopTool(deps: TaskStopDeps): ToolDefinition {
       const target = resolveStopTarget(params.task_id, records, caller, deps.adopting);
       if (target.kind === "refused") return textResult(target.reason, true);
       const record = target.record;
+      // Read before the stop: a paused child is the one settled record a stop takes, and its pause is gone after.
+      const paused = record.endedBy === "pause";
       if (!deps.stop(record.id, caller)) return textResult(notRunningText(record), true);
-      return textResult(stoppedText(record, records));
+      return textResult(stoppedText(record, records, paused));
     },
   });
 }
