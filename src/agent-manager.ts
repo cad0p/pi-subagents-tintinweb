@@ -448,7 +448,7 @@ export type Sender = "main" | { agentId: string };
 export interface DeliverOptions {
   /** The sender's frame value: `main`, or an agent's name or short id. Absent = an untagged text. */
   from?: string;
-  /** A named agent sender's short id, written as the frame's `from-id`. */
+  /** The sending agent's short id, written as the frame's `from-id`; `from` is left out when it repeats this value. */
   fromId?: string;
   /** Absent = the human at a UI surface, who may resume unless the record is nested and its parent has ended
    *  (`endedParentText`: a child never runs while its parent is finished, decision 3). */

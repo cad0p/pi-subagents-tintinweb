@@ -56,8 +56,8 @@ const MAX_SESSION = 64;
  *
  * An in-process frame from an agent carries `from-id`, the sender's short id, so a
  * search for the id finds its messages next to its spawn and its notification
- * (#356); `from` then names the agent only when it has a name, and an unnamed
- * agent's frame carries `from-id` alone. A cross-process frame adds
+ * (#356); `from` is written unless it repeats the id, so an unnamed agent, whose
+ * `from` is its short id, is named by `from-id` alone. A cross-process frame adds
  * `from-session` (the sender's full session id, which is stable across renames and
  * unique by construction) and, when a subagent sent it, `from-agent`.
  */

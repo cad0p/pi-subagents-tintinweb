@@ -119,7 +119,7 @@ export interface AgentConfig {
  */
 export type DeliverOutcome = "delivered" | "queued" | "resumed" | "resumedAfterCrash" | "held" | false;
 
-/** One input parked for later: the text, who sent it (absent = the owner), and a named agent sender's short id. */
+/** One input parked for later: the text, who sent it (absent = the owner), and the sending agent's short id. */
 export type QueuedInput = { text: string; from?: string; fromId?: string };
 
 export interface AgentRecord {
