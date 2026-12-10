@@ -4,12 +4,19 @@
  * default renderer drew the frame's opening tag and the body's first paragraph as raw text, because the tag starts
  * a CommonMark HTML block. The content itself, which the model reads and the session file keeps, is not touched.
  */
-import { initTheme } from "@earendil-works/pi-coding-agent";
-import { beforeAll, describe, expect, it } from "vitest";
+import { getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import subagentsExtension from "../src/index.js";
 import { AGENT_MESSAGE_TYPE, crossSessionFrame, readCrossSessionFrame } from "../src/message-frame.js";
 import { renderAgentMessage } from "../src/ui/agent-message.js";
 import { makePi } from "./helpers/subagents-harness.js";
+
+/** The interactive instance the extension captured, if any: its settings-aware markdown theme is the one pi's box uses. */
+const captured = vi.hoisted(() => ({ mode: undefined as undefined | { getMarkdownThemeWithSettings(): unknown } }));
+vi.mock("../src/ui/native-view.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/ui/native-view.js")>()),
+  capturedInteractiveMode: () => captured.mode,
+}));
 
 /** A theme that keeps the text and drops the styling, so lines compare as plain text. */
 const theme = { fg: (_color: string, s: string) => s, bg: (_color: string, s: string) => s, bold: (s: string) => s } as never;
@@ -24,6 +31,10 @@ function draw(content: unknown): string[] | undefined {
 
 beforeAll(() => {
   initTheme();
+});
+
+afterEach(() => {
+  captured.mode = undefined;
 });
 
 describe("readCrossSessionFrame", () => {
@@ -59,6 +70,11 @@ describe("renderAgentMessage", () => {
     expect(lines).toContain("   sleep 40");
     expect(text).not.toContain("**");
     expect(text).not.toContain("cross-session-message");
+  });
+
+  it("indents a code block by pi's markdown.codeBlockIndent setting when the interactive instance is captured", () => {
+    captured.mode = { getMarkdownThemeWithSettings: () => ({ ...getMarkdownTheme(), codeBlockIndent: "      " }) };
+    expect(draw(crossSessionFrame("worker", BODY))).toContain("       sleep 40");
   });
 
   it("reads the text parts of an array content", () => {

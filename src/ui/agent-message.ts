@@ -13,6 +13,7 @@ import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-codin
 import { Box, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { readCrossSessionFrame } from "../message-frame.js";
 import { stripControlChars } from "../text-safety.js";
+import { capturedInteractiveMode } from "./native-view.js";
 
 /** Draws a framed agent message; content that is not a frame gets pi's default rendering. */
 export const renderAgentMessage: MessageRenderer = (message, options, theme) => {
@@ -24,7 +25,9 @@ export const renderAgentMessage: MessageRenderer = (message, options, theme) => 
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
   box.addChild(new Text(theme.fg("customMessageLabel", theme.bold(`[Message from ${frame.from}]`)), 0, 0));
   box.addChild(new Spacer(1));
-  box.addChild(new Markdown(stripControlChars(frame.body), 0, 0, getMarkdownTheme(), {
+  // pi's settings-aware theme (`markdown.codeBlockIndent`), as its default box uses; the plain theme without the capture.
+  const markdownTheme = capturedInteractiveMode()?.getMarkdownThemeWithSettings() ?? getMarkdownTheme();
+  box.addChild(new Markdown(stripControlChars(frame.body), 0, 0, markdownTheme, {
     color: (text) => theme.fg("customMessageText", text),
   }));
   return box;
