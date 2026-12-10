@@ -47,6 +47,7 @@ All notable changes to this project will be documented in this file.
 - *(peers)* Message another pi session over its own Unix socket (closes #306) ([#323](https://github.com/cad0p/pi-subagents-tintinweb/pull/323))
 - *(fork)* Inherit_context forks the parent session so the child shares its cache prefix (closes #267) ([#331](https://github.com/cad0p/pi-subagents-tintinweb/pull/331))
 - *(spawn)* Name the child's pi session file and drop the .output transcript (closes #334)
+- *(frame)* An agent message names its sender's short id in from-id (closes #356)
 
 ### 🐛 Bug Fixes
 
