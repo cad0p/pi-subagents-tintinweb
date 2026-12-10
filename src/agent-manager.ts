@@ -141,7 +141,7 @@ const CONTINUE_NOTICE =
 
 /** The cap's first stage: the report it asks for goes to the owner, and the run continues either way. */
 const CAP_REPORT_STEER =
-  "Time cap: send your report to @parent now with SendMessage. Say what is done, what is left and how to continue. Your run continues after this; nothing here ends it.";
+  "Time cap: send your report to @parent now with SendMessage. Say what is done, what is left and what you are doing next. Your run continues.";
 
 /** The cap's second stage, after the tool in flight was cut: the same report, and the command is not restarted. */
 const CAP_REPORT_NOTICE =
