@@ -296,7 +296,7 @@ describe("run cap", () => {
       vi.advanceTimersByTime(1);
       expect(wakeCount(child)).toBe(1);
       expect(lastWake(child)?.content).toContain("Time cap: send your report to @parent now with SendMessage.");
-      expect(lastWake(child)?.content).toContain("nothing here ends it");
+      expect(lastWake(child)?.content).toContain("what you are doing next. Your run continues.");
       expect(lastWake(child)?.content).not.toContain("interrupted");
       expect(child.abort).not.toHaveBeenCalled();
       expect(record).toMatchObject({ status: "running" });
