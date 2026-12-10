@@ -102,6 +102,7 @@ All notable changes to this project will be documented in this file.
 - *(pause)* A stop ends a pause, and a pause nobody can act on is not announced (closes #341)
 - *(route)* A subagent session's activation gives the process root route back (closes #345, closes #342)
 - *(cap)* The steer asks what the agent is doing next, not how to continue (closes #352)
+- *(ui)* Draw an agent message's body as markdown, without its frame tags (closes #354)
 
 ### 🚜 Refactor
 
