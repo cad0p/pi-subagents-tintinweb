@@ -42,6 +42,10 @@ describe("readCrossSessionFrame", () => {
     expect(readCrossSessionFrame(crossSessionFrame("worker", BODY))).toEqual({ from: "worker", body: BODY });
   });
 
+  it("reads back a named sender's from-id", () => {
+    expect(readCrossSessionFrame(crossSessionFrame("worker", BODY, { id: "4d602738" }))).toEqual({ from: "worker", fromId: "4d602738", body: BODY });
+  });
+
   it("reads back a cross-process frame, whose extra attributes are not the sender", () => {
     const frame = crossSessionFrame("planner", "hi", { session: "01a25d65-aaf9-72b6", agent: "child" });
     expect(readCrossSessionFrame(frame)).toEqual({ from: "planner", body: "hi" });
@@ -70,6 +74,10 @@ describe("renderAgentMessage", () => {
     expect(lines).toContain("   sleep 40");
     expect(text).not.toContain("**");
     expect(text).not.toContain("cross-session-message");
+  });
+
+  it("names a named sender's short id next to its name in the label", () => {
+    expect(draw(crossSessionFrame("worker", "hi", { id: "4d602738" }))).toContain(" [Message from worker · 4d602738]");
   });
 
   it("indents a code block by pi's markdown.codeBlockIndent setting when the interactive instance is captured", () => {

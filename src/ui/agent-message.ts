@@ -5,8 +5,8 @@
  * `<cross-session-message>` frame, and a line that opens with a tag starts a CommonMark HTML block that runs to
  * the first blank line, which pi-tui draws as plain text: the opening tag and the body's first paragraph showed
  * raw, and the closing tag trailed the last paragraph (#354). This renderer draws the same box as pi's default,
- * under a label naming the sender, with only the body through markdown. Display only: the model and the session
- * file keep the frame as written.
+ * under a label naming the sender, and its short id when the frame carries one (#356), with only the body through
+ * markdown. Display only: the model and the session file keep the frame as written.
  */
 
 import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
@@ -23,7 +23,7 @@ export const renderAgentMessage: MessageRenderer = (message, options, theme) => 
   const frame = readCrossSessionFrame(content);
   if (!frame) return undefined;
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
-  box.addChild(new Text(theme.fg("customMessageLabel", theme.bold(`[Message from ${frame.from}]`)), 0, 0));
+  box.addChild(new Text(theme.fg("customMessageLabel", theme.bold(`[Message from ${frame.fromId ? `${frame.from} · ${frame.fromId}` : frame.from}]`)), 0, 0));
   box.addChild(new Spacer(1));
   // pi's settings-aware theme (`markdown.codeBlockIndent`), as its default box uses; the plain theme without the capture.
   const markdownTheme = capturedInteractiveMode()?.getMarkdownThemeWithSettings() ?? getMarkdownTheme();

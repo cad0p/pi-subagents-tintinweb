@@ -202,7 +202,7 @@ describe("nested SendMessage", () => {
 
     expect(result.isError).toBe(false);
     // No usage callback: the manager reads its own records' sessions and folds each delta itself.
-    expect(manager.deliver).toHaveBeenCalledWith(A_ID, "go on", { from: "parent-1", sender: { agentId: "parent-1" } });
+    expect(manager.deliver).toHaveBeenCalledWith(A_ID, "go on", { from: "parent-1", fromId: "parent-1", sender: { agentId: "parent-1" } });
   });
 });
 

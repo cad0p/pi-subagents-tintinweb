@@ -312,7 +312,7 @@ function bindSession(record: AgentRecord, session: AgentSession, lifecycle: Sess
   // Flush any steers that arrived before the session was ready
   if (record.pendingSteers?.length) {
     for (const input of record.pendingSteers) {
-      if (input.from) queueCustom(record, session, input.text, input.from);
+      if (input.from) queueCustom(record, session, input.text, input.from, input.fromId);
       else session.steer(input.text).catch(() => {});
     }
     record.pendingSteers = undefined;
@@ -448,6 +448,8 @@ export type Sender = "main" | { agentId: string };
 export interface DeliverOptions {
   /** The sender's frame value: `main`, or an agent's name or short id. Absent = an untagged text. */
   from?: string;
+  /** A named agent sender's short id, written as the frame's `from-id`. */
+  fromId?: string;
   /** Absent = the human at a UI surface, who may resume unless the record is nested and its parent has ended
    *  (`endedParentText`: a child never runs while its parent is finished, decision 3). */
   sender?: Sender;
@@ -458,7 +460,7 @@ export interface DeliverOptions {
 
 /** One parked input as it reaches pi: framed when an agent sent it, plain when the owner typed it. */
 function renderInput(input: QueuedInput): string {
-  return input.from ? crossSessionFrame(input.from, input.text) : input.text;
+  return input.from ? crossSessionFrame(input.from, input.text, { id: input.fromId }) : input.text;
 }
 
 /**
@@ -467,11 +469,11 @@ function renderInput(input: QueuedInput): string {
  * before the task. The cost is that pi does not list the message in its queued-input display; the loop still
  * pulls it before the next request.
  */
-function queueCustom(record: AgentRecord, session: AgentSession, text: string, from: string): void {
+function queueCustom(record: AgentRecord, session: AgentSession, text: string, from: string, fromId?: string): void {
   session.agent.steer({
     role: "custom",
     customType: AGENT_MESSAGE_TYPE,
-    content: crossSessionFrame(from, text),
+    content: crossSessionFrame(from, text, { id: fromId }),
     display: true,
     details: { from, batch: `${record.id}:${randomUUID()}` },
     timestamp: Date.now(),
@@ -2066,7 +2068,7 @@ export class AgentManager {
   private flushParked(id: string, parked: QueuedInput[]): void {
     const reasons: string[] = [];
     const deliveries = parked.map((input) =>
-      this.deliver(id, input.text, { from: input.from }).then(
+      this.deliver(id, input.text, { from: input.from, fromId: input.fromId }).then(
         (outcome) => {
           if (outcome === false) reasons.push("refused after the hand-over ended");
         },
@@ -2589,20 +2591,20 @@ export class AgentManager {
    * `options.sender` decides who may resume a settled record; `options.callbacks` observe a resumed run.
    */
   async deliver(id: string, text: string, options: DeliverOptions = {}): Promise<DeliverOutcome> {
-    const { from, callbacks } = options;
+    const { from, fromId, callbacks } = options;
     // A refusal answers one delivery: the next one reports its own outcome. A model fallback clears
     // where its reopen starts instead, so a re-entry cannot consume it before its caller reads it.
     this.refusals.delete(id);
     const parked = this.adopting.get(id);
     if (parked) {
-      parked.push({ text, from });
+      parked.push({ text, from, fromId });
       return "held";
     }
     if (!this.agents.has(id)) return this.deliverToDraining(id, text, options);
     const record = this.agents.get(id);
     if (!record || record.ownerAborted) return false;
     if (record.transition) {
-      record.pendingInput = [...(record.pendingInput ?? []), { text, from }];
+      record.pendingInput = [...(record.pendingInput ?? []), { text, from, fromId }];
       return "held";
     }
     if (record.ending) {
@@ -2613,17 +2615,17 @@ export class AgentManager {
       const session = record.session;
       const busy = session !== undefined && (session.isStreaming || session.agent.state.isStreaming);
       if (record.status !== "running" || !busy) {
-        record.held = [...(record.held ?? []), { text, from }];
+        record.held = [...(record.held ?? []), { text, from, fromId }];
         return "held";
       }
     }
     if (record.status === "queued" || (record.status === "running" && !record.session)) {
-      record.pendingSteers = [...(record.pendingSteers ?? []), { text, from }];
+      record.pendingSteers = [...(record.pendingSteers ?? []), { text, from, fromId }];
       return "queued";
     }
     if (record.status === "running" && record.session) {
       if (from) {
-        this.sendAgentMessage(record, id, record.session, text, from);
+        this.sendAgentMessage(record, id, record.session, text, from, fromId);
         return "delivered";
       }
       // Not awaited: the tool answers at once. Pending (`preflight`) until pi reports the disposition, the prompt
@@ -2636,7 +2638,7 @@ export class AgentManager {
           report();
           const message = err instanceof Error ? err.message : String(err);
           if (message.includes("already processing")) {
-            record.held = [...(record.held ?? []), { text, from }];
+            record.held = [...(record.held ?? []), { text, from, fromId }];
             return;
           }
           console.warn(`[pi-subagents] steer ${id} failed: ${message}`);
@@ -2702,7 +2704,7 @@ export class AgentManager {
     const interrupted = current.status === "interrupted";
     // A framed message reads first: it is what the child is answering. The notes still say what cut the run
     // short and what to do next, in the same prompt. An owner's resume keeps today's note-first string.
-    const body = from ? crossSessionFrame(from, text) : "";
+    const body = from ? crossSessionFrame(from, text, { id: fromId }) : "";
     const notes = [this.pausedChildrenNote(current.id), this.stoppedChildrenNote(current.id)];
     const tail = interrupted
       ? interruptionNote(current, from ? "" : text, this.recreatedWorktrees.has(current.id))
@@ -2860,13 +2862,13 @@ export class AgentManager {
    * (pi queues into the same steering queue there), and an observed `message_start` otherwise: an idle session
    * starts a run, and a send deferred behind `agent_settled` emits the message only when it re-runs.
    */
-  private sendAgentMessage(record: AgentRecord, id: string, session: AgentSession, text: string, from: string): void {
+  private sendAgentMessage(record: AgentRecord, id: string, session: AgentSession, text: string, from: string, fromId?: string): void {
     const release = this.countPreflight(record, id);
     const batch = `${id}:${randomUUID()}`;
     const streaming = session.isStreaming || session.agent.state.isStreaming;
     // Until pi announces this message, nothing else can name it: it is not in the session's prompt queue. Keep the frame
     // here so a finish that stops the run before pi starts it reports the text instead of dropping it silently.
-    const sent = { batch, content: crossSessionFrame(from, text) };
+    const sent = { batch, content: crossSessionFrame(from, text, { id: fromId }) };
     record.sentFramed = [...(record.sentFramed ?? []), sent];
     const started = () => {
       record.sentFramed = record.sentFramed?.filter((entry) => entry !== sent);
@@ -2896,7 +2898,7 @@ export class AgentManager {
         started();
         const message = err instanceof Error ? err.message : String(err);
         if (message.includes("already processing")) {
-          record.held = [...(record.held ?? []), { text, from }];
+          record.held = [...(record.held ?? []), { text, from, fromId }];
           return;
         }
         console.warn(`[pi-subagents] steer ${id} failed: ${message}`);
@@ -2915,7 +2917,7 @@ export class AgentManager {
     const record = pool?.ownAgents().find((r) => r.id === id);
     if (record?.status !== "running" || !record.session) return false;
     if (options.from) {
-      this.sendAgentMessage(record, id, record.session, text, options.from);
+      this.sendAgentMessage(record, id, record.session, text, options.from, options.fromId);
       return "delivered";
     }
     record.session.steer(text).catch((err: unknown) => {
@@ -2962,8 +2964,8 @@ export class AgentManager {
    * be read only when the user next typed. Returns the tool text: pi reports a failed send only to its own error
    * channel, and no turn outcome is observable here.
    */
-  sendToMain(pi: ExtensionAPI, from: string, text: string): string {
-    frameSendToMain(pi, from, text, true);
+  sendToMain(pi: ExtensionAPI, from: string, text: string, fromId?: string): string {
+    frameSendToMain(pi, from, text, true, fromId);
     return "Message handed to the main session.";
   }
 

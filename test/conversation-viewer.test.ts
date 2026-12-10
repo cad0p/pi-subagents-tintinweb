@@ -330,6 +330,22 @@ describe("ConversationViewer", () => {
       expect(joined).toContain("hello");
     });
 
+    it("names a named sender's short id next to its name, as the transcript does (#356)", () => {
+      const messages = [{
+        role: "custom",
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="worker" from-id="4d602738">\nhello\n</cross-session-message>',
+        display: true,
+        details: { from: "worker" },
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      expect((viewer as any).buildContentLines(W).join("\n")).toContain("[Message from worker · 4d602738]");
+    });
+
     it("renders another displayed custom type by its type name", () => {
       const messages = [{
         role: "custom",

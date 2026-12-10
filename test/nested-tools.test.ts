@@ -474,6 +474,7 @@ describe("nested Agent tool", () => {
     // ancestors itself, so a nested tool has nothing to hand over.
     expect(manager.deliver).toHaveBeenCalledWith("sibling", "more", {
       from: "parent-1",
+      fromId: "parent-1",
       sender: { agentId: "parent-1" },
     });
   });
@@ -493,7 +494,7 @@ describe("nested Agent tool", () => {
   it("hands a message addressed to main to the manager's main-session delivery", async () => {
     const result = await run(2, { to: "main", message: "report" });
     expect(textOf(result)).toBe("Message handed to the main session.");
-    expect(manager.sendToMain).toHaveBeenCalledWith(expect.anything(), "parent-1", "report");
+    expect(manager.sendToMain).toHaveBeenCalledWith(expect.anything(), "parent-1", "report", "parent-1");
     expect(manager.deliver).not.toHaveBeenCalled();
   });
 
@@ -506,6 +507,7 @@ describe("nested Agent tool", () => {
     expect(textOf(result)).toContain("Message sent to agent root-1.");
     expect(manager.deliver).toHaveBeenCalledWith("root-1", "status", {
       from: "lead",
+      fromId: "parent-1",
       sender: { agentId: "parent-1" },
     });
   });
@@ -532,6 +534,7 @@ describe("nested Agent tool", () => {
     expect(manager.deliver).toHaveBeenCalledTimes(2);
     expect(manager.deliver).toHaveBeenLastCalledWith("queued-1", "status", {
       from: "lead",
+      fromId: "parent-1",
       sender: { agentId: "parent-1" },
       allowResume: false,
     });
@@ -578,6 +581,7 @@ describe("nested roster / steer / stop tools", () => {
     expect(textOf(await run(2, { to: "ready", message: "focus" }))).toContain("Message sent to agent ready.");
     expect(manager.deliver).toHaveBeenLastCalledWith("ready", "focus", {
       from: "parent-1",
+      fromId: "parent-1",
       sender: { agentId: "parent-1" },
     });
     expect(textOf(await run(2, { to: "pending", message: "focus" }))).toContain("queued");
@@ -590,6 +594,7 @@ describe("nested roster / steer / stop tools", () => {
     expect(textOf(result)).toContain("Message sent to agent run-1.");
     expect(manager.deliver).toHaveBeenLastCalledWith("run-1", "focus", {
       from: "parent-1",
+      fromId: "parent-1",
       sender: { agentId: "parent-1" },
     });
   });
@@ -610,6 +615,7 @@ describe("nested roster / steer / stop tools", () => {
     await scoped[2].execute("call-1", { to: "child-9", message: "focus" }, undefined, undefined, ctx() as never);
     expect(manager.deliver).toHaveBeenLastCalledWith("child-9", "focus", {
       from: "parent-0",
+      fromId: "parent-0",
       sender: { agentId: ownerId },
     });
   });
@@ -637,7 +643,7 @@ describe("nested roster / steer / stop tools", () => {
 
     const sent = textOf(await draining[2].execute("call-1", { to: "fresh", message: "go" }, undefined, undefined, ctx() as never));
     expect(sent).toBe("Message sent to agent fresh-1.");
-    expect(root.deliver).toHaveBeenCalledWith("fresh-1", "go", { from: "lead", sender: { agentId: "parent-1" } });
+    expect(root.deliver).toHaveBeenCalledWith("fresh-1", "go", { from: "lead", fromId: "parent-1", sender: { agentId: "parent-1" } });
     expect(manager.deliver).not.toHaveBeenCalled();
 
     // The spawn stays with the manager that owns the parent, so the child is paused, stopped and resumed with it.

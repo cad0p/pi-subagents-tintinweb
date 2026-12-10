@@ -33,9 +33,9 @@ const FRAME_TAG = /<\/?cross-session-message/gi;
  * the main session; without it the message is queued and delivered at its next boundary. pi's `sendMessage`
  * is `void` and reports a failed send only to its own error channel, so no outcome is observable here.
  */
-export function sendToMain(pi: ExtensionAPI, from: string, text: string, triggerTurn: boolean): void {
+export function sendToMain(pi: ExtensionAPI, from: string, text: string, triggerTurn: boolean, fromId?: string): void {
   pi.sendMessage(
-    { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text), display: true, details: { from } },
+    { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text, { id: fromId }), display: true, details: { from } },
     { triggerTurn, deliverAs: "steer" },
   );
 }
@@ -54,16 +54,24 @@ const MAX_SESSION = 64;
  * reads `unknown` rather than an empty attribute. A body that contains the
  * frame's own tag has its `<` escaped, so it cannot open or close a frame.
  *
- * A cross-process frame adds `from-session` (the sender's full session id, which
- * is stable across renames and unique by construction) and, when a subagent sent
- * it, `from-agent`. In-process frames pass no sender and stay byte-identical.
+ * An in-process frame from a named agent adds `from-id`, the sender's short id, so a
+ * search for the id finds its messages next to its spawn and its notification
+ * (#356); it is left out when it would repeat `from`. A cross-process frame adds
+ * `from-session` (the sender's full session id, which is stable across renames and
+ * unique by construction) and, when a subagent sent it, `from-agent`.
  */
-export function crossSessionFrame(from: string, text: string, sender?: { session: string; agent?: string }): string {
+export function crossSessionFrame(
+  from: string,
+  text: string,
+  sender?: { id?: string; session?: string; agent?: string },
+): string {
   const normalised = safeTruncate(toSingleLine(from).replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
   const value = normalised.length > 0 ? normalised : "unknown";
-  const session = sender === undefined ? "" : safeTruncate(sender.session.replace(DISALLOWED_SESSION_CHARS, "-"), MAX_SESSION);
+  const id = sender?.id === undefined ? "" : safeTruncate(sender.id.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
+  const session = sender?.session === undefined ? "" : safeTruncate(sender.session.replace(DISALLOWED_SESSION_CHARS, "-"), MAX_SESSION);
   const agent = sender?.agent === undefined ? "" : safeTruncate(sender.agent.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
   const attributes =
+    (id.length > 0 && id !== value ? ` from-id="${id}"` : "") +
     (session.length > 0 ? ` from-session="${session}"` : "") +
     (agent.length > 0 ? ` from-agent="${agent}"` : "");
   const body = text.replace(FRAME_TAG, (tag) => `&lt;${tag.slice(1)}`);
@@ -71,13 +79,15 @@ export function crossSessionFrame(from: string, text: string, sender?: { session
 }
 
 /** A frame as `crossSessionFrame` writes it: the attributes in their fixed order and charsets, then the body. */
-const FRAME = /^<cross-session-message from="([A-Za-z0-9_-]{1,64})"(?: from-session="[A-Za-z0-9._-]{1,64}")?(?: from-agent="[A-Za-z0-9_-]{1,64}")?>\n([\s\S]*)\n<\/cross-session-message>$/;
+const FRAME = /^<cross-session-message from="([A-Za-z0-9_-]{1,64})"(?: from-id="([A-Za-z0-9_-]{1,64})")?(?: from-session="[A-Za-z0-9._-]{1,64}")?(?: from-agent="[A-Za-z0-9_-]{1,64}")?>\n([\s\S]*)\n<\/cross-session-message>$/;
 
 /**
- * Read back a frame `crossSessionFrame` wrote: its `from` value and the body between the tags, as framed (a frame tag
- * in the body stays escaped). Anything else, a frame whose attributes are out of shape included, reads as undefined.
+ * Read back a frame `crossSessionFrame` wrote: its `from` value, its `from-id` when it has one, and the body between
+ * the tags, as framed (a frame tag in the body stays escaped). Anything else, a frame whose attributes are out of shape
+ * included, reads as undefined.
  */
-export function readCrossSessionFrame(content: string): { from: string; body: string } | undefined {
+export function readCrossSessionFrame(content: string): { from: string; fromId?: string; body: string } | undefined {
   const match = FRAME.exec(content);
-  return match ? { from: match[1]!, body: match[2]! } : undefined;
+  if (!match) return undefined;
+  return match[2] === undefined ? { from: match[1]!, body: match[3]! } : { from: match[1]!, fromId: match[2], body: match[3]! };
 }

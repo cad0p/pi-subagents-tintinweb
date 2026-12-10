@@ -23,6 +23,15 @@ describe("crossSessionFrame", () => {
     expect(crossSessionFrame("0b4ffed0", "x")).toContain('from="0b4ffed0"');
   });
 
+  it("writes a named sender's short id as from-id after from, and leaves it out when it would repeat from (#356)", () => {
+    expect(crossSessionFrame("worker", "hi", { id: "4d602738" })).toBe(
+      '<cross-session-message from="worker" from-id="4d602738">\nhi\n</cross-session-message>',
+    );
+    expect(crossSessionFrame("4d602738", "hi", { id: "4d602738" })).toBe('<cross-session-message from="4d602738">\nhi\n</cross-session-message>');
+    expect(crossSessionFrame("worker", "hi", { id: undefined })).toBe('<cross-session-message from="worker">\nhi\n</cross-session-message>');
+    expect(crossSessionFrame("worker", "hi", { id: 'a"b>' })).toContain('from-id="a-b-"');
+  });
+
   it("normalises every character outside the attribute charset", () => {
     expect(crossSessionFrame('a"b>c', "x")).toContain('from="a-b-c"');
     expect(crossSessionFrame("a\nb", "x")).toContain('from="a-b"');
