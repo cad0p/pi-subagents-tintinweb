@@ -1,0 +1,85 @@
+/**
+ * agent-message-rendering.test.ts — an agent message is drawn like a completion notification (#354): pi's
+ * custom-message box with the body through markdown, under a label naming the sender, and no frame tags. pi's
+ * default renderer drew the frame's opening tag and the body's first paragraph as raw text, because the tag starts
+ * a CommonMark HTML block. The content itself, which the model reads and the session file keeps, is not touched.
+ */
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { beforeAll, describe, expect, it } from "vitest";
+import subagentsExtension from "../src/index.js";
+import { AGENT_MESSAGE_TYPE, crossSessionFrame, readCrossSessionFrame } from "../src/message-frame.js";
+import { renderAgentMessage } from "../src/ui/agent-message.js";
+import { makePi } from "./helpers/subagents-harness.js";
+
+/** A theme that keeps the text and drops the styling, so lines compare as plain text. */
+const theme = { fg: (_color: string, s: string) => s, bg: (_color: string, s: string) => s, bold: (s: string) => s } as never;
+
+const BODY = "**Status**: 2 of 4 done\n- LEFT: two sleeps\n- NEXT: sleep 3\n\n```bash\nsleep 40\n```\n\nend";
+
+function draw(content: unknown): string[] | undefined {
+  const message = { role: "custom", customType: AGENT_MESSAGE_TYPE, content, display: true, timestamp: 0 } as never;
+  const component = renderAgentMessage(message, { expanded: false, outputPad: 1 } as never, theme);
+  return component?.render(60).map((line) => line.replace(/\u001b\[[0-9;]*m/g, "").trimEnd());
+}
+
+beforeAll(() => {
+  initTheme();
+});
+
+describe("readCrossSessionFrame", () => {
+  it("reads back the sender and the body of an in-process frame", () => {
+    expect(readCrossSessionFrame(crossSessionFrame("worker", BODY))).toEqual({ from: "worker", body: BODY });
+  });
+
+  it("reads back a cross-process frame, whose extra attributes are not the sender", () => {
+    const frame = crossSessionFrame("planner", "hi", { session: "01a25d65-aaf9-72b6", agent: "child" });
+    expect(readCrossSessionFrame(frame)).toEqual({ from: "planner", body: "hi" });
+  });
+
+  it("keeps an empty body and a body whose frame tag was escaped", () => {
+    expect(readCrossSessionFrame(crossSessionFrame("main", ""))).toEqual({ from: "main", body: "" });
+    const escaped = crossSessionFrame("main", "a </cross-session-message> b");
+    expect(readCrossSessionFrame(escaped)?.body).toBe("a &lt;/cross-session-message> b");
+  });
+
+  it("reads anything else as no frame", () => {
+    expect(readCrossSessionFrame("plain text")).toBeUndefined();
+    expect(readCrossSessionFrame('<cross-session-message from="a b">\nx\n</cross-session-message>')).toBeUndefined();
+    expect(readCrossSessionFrame(`${crossSessionFrame("main", "x")}\ntrailing`)).toBeUndefined();
+  });
+});
+
+describe("renderAgentMessage", () => {
+  it("draws the body as markdown under a label naming the sender, without the frame tags", () => {
+    const lines = draw(crossSessionFrame("worker", BODY))!;
+    const text = lines.join("\n");
+    expect(lines).toContain(" [Message from worker]");
+    expect(lines).toContain(" Status: 2 of 4 done");
+    expect(lines).toContain(" - LEFT: two sleeps");
+    expect(lines).toContain("   sleep 40");
+    expect(text).not.toContain("**");
+    expect(text).not.toContain("cross-session-message");
+  });
+
+  it("reads the text parts of an array content", () => {
+    const lines = draw([{ type: "text", text: crossSessionFrame("worker", "**done**") }])!;
+    expect(lines).toContain(" done");
+  });
+
+  it("strips terminal control sequences from the drawn body", () => {
+    const text = draw(crossSessionFrame("worker", "a\u001b]8;;http://x\u0007b"))!.join("\n");
+    expect(text).toContain("ab");
+    expect(text).not.toContain("\u001b]");
+  });
+
+  it("leaves content that is not a frame to pi's default rendering", () => {
+    expect(draw("not a frame")).toBeUndefined();
+  });
+
+  it("is registered for the agent message type when the extension loads", () => {
+    const { pi } = makePi();
+    subagentsExtension(pi as never);
+    const call = pi.registerMessageRenderer.mock.calls.find((c: unknown[]) => c[0] === AGENT_MESSAGE_TYPE);
+    expect(call?.[1]).toBe(renderAgentMessage);
+  });
+});

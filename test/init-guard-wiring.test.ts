@@ -72,6 +72,7 @@ function makePi() {
     registerCommand: vi.fn(),
     registerShortcut: vi.fn(),
     registerEntryRenderer: vi.fn(),
+    registerMessageRenderer: vi.fn(),
     on: vi.fn((event: string, handler: any) => lifecycle.set(event, handler)),
     events: { emit: vi.fn(), on: vi.fn(() => vi.fn()) },
     appendEntry: vi.fn(),
