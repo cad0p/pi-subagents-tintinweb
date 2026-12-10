@@ -2021,15 +2021,15 @@ describe("AgentManager — deliver()", () => {
     vi.mocked(createChildSession).mockResolvedValueOnce(child);
     record.transition = "teardown";
 
-    expect(await manager.deliver(id, "first", { from: "main" })).toBe("held");
+    expect(await manager.deliver(id, "first", { from: "worker", fromId: "4d602738" })).toBe("held");
     expect(await manager.deliver(id, "second")).toBe("held");
-    expect(record.pendingInput).toEqual([{ text: "first", from: "main" }, { text: "second" }]);
+    expect(record.pendingInput).toEqual([{ text: "first", from: "worker", fromId: "4d602738" }, { text: "second" }]);
     expect(resumeAgent).not.toHaveBeenCalled();
 
     (manager as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
     await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledTimes(1));
     expect(vi.mocked(resumeAgent).mock.calls[0][1]).toMatch(
-      /^<cross-session-message from="main">\nfirst\n<\/cross-session-message>$/,
+      /^<cross-session-message from="worker" from-id="4d602738">\nfirst\n<\/cross-session-message>$/,
     );
     // The owner's item never lands in a user turn wrapped in the agent's frame.
     await vi.waitFor(() => expect(child.prompt).toHaveBeenCalledWith("second", expect.objectContaining({ streamingBehavior: "steer" })));
@@ -2145,6 +2145,24 @@ describe("AgentManager — deliver()", () => {
     manager.endAdoption(id);
     expect(manager.isAdopting(id)).toBe(false);
     await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledWith(expect.anything(), "during", expect.anything()));
+  });
+
+  it("keeps a named agent's short id on input parked for an adoption, and frames it when the window closes (#356)", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    await manager.getRecord(id)?.promise;
+    vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "adopted" });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    manager.beginAdoption(id);
+    expect(await manager.deliver(id, "during", { from: "worker", fromId: "4d602738" })).toBe("held");
+    manager.endAdoption(id);
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledWith(
+      expect.anything(),
+      '<cross-session-message from="worker" from-id="4d602738">\nduring\n</cross-session-message>',
+      expect.anything(),
+    ));
   });
 
   it("flushes input parked during a refused resume's teardown once that teardown ends", async () => {
@@ -2417,13 +2435,13 @@ describe("AgentManager — deliver()", () => {
       manager.setDrainingPools([old]);
 
       // The owning activation parks it with its sender, where main parked every message.
-      expect(await manager.deliver(id, "framed", { from: "main" })).toBe("held");
-      expect(record.pendingInput).toEqual([{ text: "framed", from: "main" }]);
+      expect(await manager.deliver(id, "framed", { from: "worker", fromId: "4d602738" })).toBe("held");
+      expect(record.pendingInput).toEqual([{ text: "framed", from: "worker", fromId: "4d602738" }]);
       expect(resumeAgent).not.toHaveBeenCalled();
 
       (old as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
       await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledTimes(1));
-      expect(vi.mocked(resumeAgent).mock.calls[0][1]).toBe('<cross-session-message from="main">\nframed\n</cross-session-message>');
+      expect(vi.mocked(resumeAgent).mock.calls[0][1]).toBe('<cross-session-message from="worker" from-id="4d602738">\nframed\n</cross-session-message>');
     } finally {
       await old.dispose();
     }

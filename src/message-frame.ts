@@ -63,13 +63,15 @@ const MAX_SESSION = 64;
 export function crossSessionFrame(
   from: string,
   text: string,
-  sender?: { id?: string; session?: string; agent?: string },
+  sender?: { id?: string } | { session: string; agent?: string },
 ): string {
   const normalised = safeTruncate(toSingleLine(from).replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
   const value = normalised.length > 0 ? normalised : "unknown";
-  const id = sender?.id === undefined ? "" : safeTruncate(sender.id.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
-  const session = sender?.session === undefined ? "" : safeTruncate(sender.session.replace(DISALLOWED_SESSION_CHARS, "-"), MAX_SESSION);
-  const agent = sender?.agent === undefined ? "" : safeTruncate(sender.agent.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
+  const peer = sender !== undefined && "session" in sender ? sender : undefined;
+  const local = sender !== undefined && !("session" in sender) ? sender : undefined;
+  const id = local?.id === undefined ? "" : safeTruncate(local.id.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
+  const session = peer === undefined ? "" : safeTruncate(peer.session.replace(DISALLOWED_SESSION_CHARS, "-"), MAX_SESSION);
+  const agent = peer?.agent === undefined ? "" : safeTruncate(peer.agent.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
   const attributes =
     (id.length > 0 && id !== value ? ` from-id="${id}"` : "") +
     (session.length > 0 ? ` from-session="${session}"` : "") +
@@ -88,6 +90,5 @@ const FRAME = /^<cross-session-message from="([A-Za-z0-9_-]{1,64})"(?: from-id="
  */
 export function readCrossSessionFrame(content: string): { from: string; fromId?: string; body: string } | undefined {
   const match = FRAME.exec(content);
-  if (!match) return undefined;
-  return match[2] === undefined ? { from: match[1]!, body: match[3]! } : { from: match[1]!, fromId: match[2], body: match[3]! };
+  return match ? { from: match[1]!, fromId: match[2], body: match[3]! } : undefined;
 }
