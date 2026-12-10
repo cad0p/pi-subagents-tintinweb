@@ -53,7 +53,7 @@ import { type ImplPublication, MANAGER_KEY, publishImpl, retireImpl, retractImpl
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, type ClosedRun, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, settledRecord, settledRuns, shutdownStops, spawnsOf } from "./ledger.js";
-import { MAIN_SENDER } from "./message-frame.js";
+import { AGENT_MESSAGE_TYPE, MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
@@ -71,6 +71,7 @@ import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
 import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatLifetimeTokens, formatMs, formatTokens, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
+import { renderAgentMessage } from "./ui/agent-message.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
 import { isProfileEditorFactory, markProfileEditorFactory, ProfileEditor, profilePicker } from "./ui/profile-editor.js";
@@ -2137,6 +2138,12 @@ export default function (pi: ExtensionAPI) {
       }
     };
     pi.registerEntryRenderer(SHUTDOWN_NOTICE_ENTRY, renderer);
+  });
+
+  guardInitVoid("agent-message-renderer", () => {
+    // Registered at factory time, like the entry renderers above, so a reopened session draws its stored agent
+    // messages with its first paint (#354).
+    pi.registerMessageRenderer(AGENT_MESSAGE_TYPE, renderAgentMessage);
   });
 
   // ---- Agent tool ----

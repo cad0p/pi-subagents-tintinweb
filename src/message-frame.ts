@@ -69,3 +69,15 @@ export function crossSessionFrame(from: string, text: string, sender?: { session
   const body = text.replace(FRAME_TAG, (tag) => `&lt;${tag.slice(1)}`);
   return `<cross-session-message from="${value}"${attributes}>\n${body}\n</cross-session-message>`;
 }
+
+/** A frame as `crossSessionFrame` writes it: the attributes in their fixed order and charsets, then the body. */
+const FRAME = /^<cross-session-message from="([A-Za-z0-9_-]{1,64})"(?: from-session="[A-Za-z0-9._-]{1,64}")?(?: from-agent="[A-Za-z0-9_-]{1,64}")?>\n([\s\S]*)\n<\/cross-session-message>$/;
+
+/**
+ * Read back a frame `crossSessionFrame` wrote: its `from` value and the body between the tags, as framed (a frame tag
+ * in the body stays escaped). Anything else, a frame whose attributes are out of shape included, reads as undefined.
+ */
+export function readCrossSessionFrame(content: string): { from: string; body: string } | undefined {
+  const match = FRAME.exec(content);
+  return match ? { from: match[1]!, body: match[2]! } : undefined;
+}

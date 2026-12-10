@@ -42,6 +42,7 @@ export function makePi() {
     registerCommand: vi.fn((name: string, opts: any) => commands.set(name, opts)),
     registerShortcut: vi.fn((key: string, opts: any) => shortcuts.set(key, opts)),
     registerEntryRenderer: vi.fn(),
+    registerMessageRenderer: vi.fn(),
     on: vi.fn((event: string, handler: any) => lifecycle.set(event, handler)),
     events: {
       emit: vi.fn(),
