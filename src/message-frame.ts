@@ -54,9 +54,10 @@ const MAX_SESSION = 64;
  * reads `unknown` rather than an empty attribute. A body that contains the
  * frame's own tag has its `<` escaped, so it cannot open or close a frame.
  *
- * An in-process frame from a named agent adds `from-id`, the sender's short id, so a
+ * An in-process frame from an agent carries `from-id`, the sender's short id, so a
  * search for the id finds its messages next to its spawn and its notification
- * (#356); it is left out when it would repeat `from`. A cross-process frame adds
+ * (#356); `from` then names the agent only when it has a name, and an unnamed
+ * agent's frame carries `from-id` alone. A cross-process frame adds
  * `from-session` (the sender's full session id, which is stable across renames and
  * unique by construction) and, when a subagent sent it, `from-agent`.
  */
@@ -73,22 +74,25 @@ export function crossSessionFrame(
   const session = peer === undefined ? "" : safeTruncate(peer.session.replace(DISALLOWED_SESSION_CHARS, "-"), MAX_SESSION);
   const agent = peer?.agent === undefined ? "" : safeTruncate(peer.agent.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
   const attributes =
-    (id.length > 0 && id !== value ? ` from-id="${id}"` : "") +
+    (id.length > 0 && id === value ? "" : ` from="${value}"`) +
+    (id.length > 0 ? ` from-id="${id}"` : "") +
     (session.length > 0 ? ` from-session="${session}"` : "") +
     (agent.length > 0 ? ` from-agent="${agent}"` : "");
   const body = text.replace(FRAME_TAG, (tag) => `&lt;${tag.slice(1)}`);
-  return `<cross-session-message from="${value}"${attributes}>\n${body}\n</cross-session-message>`;
+  return `<cross-session-message${attributes}>\n${body}\n</cross-session-message>`;
 }
 
 /** A frame as `crossSessionFrame` writes it: the attributes in their fixed order and charsets, then the body. */
-const FRAME = /^<cross-session-message from="([A-Za-z0-9_-]{1,64})"(?: from-id="([A-Za-z0-9_-]{1,64})")?(?: from-session="[A-Za-z0-9._-]{1,64}")?(?: from-agent="[A-Za-z0-9_-]{1,64}")?>\n([\s\S]*)\n<\/cross-session-message>$/;
+const FRAME = /^<cross-session-message(?: from="([A-Za-z0-9_-]{1,64})")?(?: from-id="([A-Za-z0-9_-]{1,64})")?(?: from-session="[A-Za-z0-9._-]{1,64}")?(?: from-agent="[A-Za-z0-9_-]{1,64}")?>\n([\s\S]*)\n<\/cross-session-message>$/;
 
 /**
- * Read back a frame `crossSessionFrame` wrote: its `from` value, its `from-id` when it has one, and the body between
- * the tags, as framed (a frame tag in the body stays escaped). Anything else, a frame whose attributes are out of shape
- * included, reads as undefined.
+ * Read back a frame `crossSessionFrame` wrote: the sender a transcript names (`worker · 4d602738` for a named agent,
+ * the one value otherwise) and the body between the tags, as framed (a frame tag in the body stays escaped). Anything
+ * else, a frame with neither `from` nor `from-id` and one whose attributes are out of shape included, reads as undefined.
  */
-export function readCrossSessionFrame(content: string): { from: string; fromId?: string; body: string } | undefined {
+export function readCrossSessionFrame(content: string): { sender: string; body: string } | undefined {
   const match = FRAME.exec(content);
-  return match ? { from: match[1]!, fromId: match[2], body: match[3]! } : undefined;
+  const [, from, id, body] = match ?? [];
+  const sender = from !== undefined && id !== undefined ? `${from} · ${id}` : (from ?? id);
+  return sender === undefined || body === undefined ? undefined : { sender, body };
 }

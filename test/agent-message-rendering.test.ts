@@ -39,20 +39,21 @@ afterEach(() => {
 
 describe("readCrossSessionFrame", () => {
   it("reads back the sender and the body of an in-process frame", () => {
-    expect(readCrossSessionFrame(crossSessionFrame("worker", BODY))).toEqual({ from: "worker", body: BODY });
+    expect(readCrossSessionFrame(crossSessionFrame("worker", BODY))).toEqual({ sender: "worker", body: BODY });
   });
 
-  it("reads back a named sender's from-id", () => {
-    expect(readCrossSessionFrame(crossSessionFrame("worker", BODY, { id: "4d602738" }))).toEqual({ from: "worker", fromId: "4d602738", body: BODY });
+  it("names a named agent by name and short id, and an unnamed one by its from-id", () => {
+    expect(readCrossSessionFrame(crossSessionFrame("worker", BODY, { id: "4d602738" }))).toEqual({ sender: "worker · 4d602738", body: BODY });
+    expect(readCrossSessionFrame(crossSessionFrame("4d602738", BODY, { id: "4d602738" }))).toEqual({ sender: "4d602738", body: BODY });
   });
 
   it("reads back a cross-process frame, whose extra attributes are not the sender", () => {
     const frame = crossSessionFrame("planner", "hi", { session: "01a25d65-aaf9-72b6", agent: "child" });
-    expect(readCrossSessionFrame(frame)).toEqual({ from: "planner", body: "hi" });
+    expect(readCrossSessionFrame(frame)).toEqual({ sender: "planner", body: "hi" });
   });
 
   it("keeps an empty body and a body whose frame tag was escaped", () => {
-    expect(readCrossSessionFrame(crossSessionFrame("main", ""))).toEqual({ from: "main", body: "" });
+    expect(readCrossSessionFrame(crossSessionFrame("main", ""))).toEqual({ sender: "main", body: "" });
     const escaped = crossSessionFrame("main", "a </cross-session-message> b");
     expect(readCrossSessionFrame(escaped)?.body).toBe("a &lt;/cross-session-message> b");
   });
@@ -60,6 +61,8 @@ describe("readCrossSessionFrame", () => {
   it("reads anything else as no frame", () => {
     expect(readCrossSessionFrame("plain text")).toBeUndefined();
     expect(readCrossSessionFrame('<cross-session-message from="a b">\nx\n</cross-session-message>')).toBeUndefined();
+    expect(readCrossSessionFrame('<cross-session-message>\nx\n</cross-session-message>')).toBeUndefined();
+    expect(readCrossSessionFrame('<cross-session-message from-session="s1">\nx\n</cross-session-message>')).toBeUndefined();
     expect(readCrossSessionFrame(`${crossSessionFrame("main", "x")}\ntrailing`)).toBeUndefined();
   });
 });
@@ -78,6 +81,7 @@ describe("renderAgentMessage", () => {
 
   it("names a named sender's short id next to its name in the label", () => {
     expect(draw(crossSessionFrame("worker", "hi", { id: "4d602738" }))).toContain(" [Message from worker · 4d602738]");
+    expect(draw(crossSessionFrame("4d602738", "hi", { id: "4d602738" }))).toContain(" [Message from 4d602738]");
   });
 
   it("indents a code block by pi's markdown.codeBlockIndent setting when the interactive instance is captured", () => {

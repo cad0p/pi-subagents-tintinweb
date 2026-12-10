@@ -335,11 +335,9 @@ export class ConversationViewer implements Component {
           : extractText(msg.content));
         if (!text.trim()) continue;
         if (needsSeparator) lines.push(th.fg("dim", "───"));
-        const from = msg.customType === AGENT_MESSAGE_TYPE ? senderOf(msg.details) : undefined;
-        // A named agent's short id rides in the frame only (#356), as in the transcript's label.
-        const fromId = from === undefined ? undefined : readCrossSessionFrame(text)?.fromId;
-        const sender = from === undefined ? undefined : fromId ? `${toSingleLine(from)} · ${fromId}` : toSingleLine(from);
-        lines.push(th.fg("accent", sender ? `[Message from ${sender}]` : `[${toSingleLine(msg.customType) || "custom"}]`));
+        // The frame names the sender as the transcript's label does, by name and short id for a named agent (#356).
+        const from = msg.customType === AGENT_MESSAGE_TYPE ? (readCrossSessionFrame(text)?.sender ?? senderOf(msg.details)) : undefined;
+        lines.push(th.fg("accent", from ? `[Message from ${toSingleLine(from)}]` : `[${toSingleLine(msg.customType) || "custom"}]`));
         for (const line of wrapTextWithAnsi(text.trim(), width)) {
           lines.push(line);
         }
