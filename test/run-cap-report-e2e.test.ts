@@ -102,7 +102,7 @@ describe("run cap — a child that reports instead of ending (#305)", () => {
 
     // The owner's transcript holds the child's frame, in the extension's own message type.
     const parentText = conversationText(run.parentSession);
-    expect(parentText).toContain("<cross-session-message from=");
+    expect(parentText).toContain("<cross-session-message from-id=");
     expect(parentText).toContain(REPORT);
 
     // The child's own transcript: the long command, then the steer, then the notice after the abort, then the report.

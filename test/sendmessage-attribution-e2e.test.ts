@@ -267,7 +267,7 @@ describe("SendMessage attribution — real child sessions (faux provider)", () =
     const respond: FauxResponder = async (context) => {
       if (mentions(context, "You are the leaf.")) {
         if (!mentions(context, "Say ACK")) return bashCall("sleep 3");
-        leafSawFrame = mentions(context, '<cross-session-message from="');
+        leafSawFrame = mentions(context, '<cross-session-message from-id="');
         return "ACK";
       }
       if (mentions(context, "You are the lead.")) {
@@ -300,7 +300,7 @@ describe("SendMessage attribution — real child sessions (faux provider)", () =
     const custom = entriesOf(String(leaf?.sessionFile)).find((entry) => entry.type === "custom_message");
     expect(custom?.details).toMatchObject({ from: leadShort });
     expect(((custom?.details ?? {}) as { from?: string }).from).not.toBe("main");
-    expect(String(custom?.content).startsWith(`<cross-session-message from="${leadShort}">`)).toBe(true);
+    expect(String(custom?.content).startsWith(`<cross-session-message from-id="${leadShort}">`)).toBe(true);
   });
 
   it("opens a resumed child's run with the frame", async () => {

@@ -1469,6 +1469,38 @@ describe("AgentManager — deliver()", () => {
     );
   });
 
+  it("frames a named agent's short id as from-id when it steers the run (#356)", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
+
+    expect(await manager.deliver(id, "note", { from: "worker", fromId: "4d602738" })).toBe("delivered");
+    expect(session.sendCustomMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ content: '<cross-session-message from="worker" from-id="4d602738">\nnote\n</cross-session-message>' }),
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+  });
+
+  it("keeps a named agent's short id on input the ending window holds, and frames it at the flush (#356)", async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    const id = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(id)?.session).toBe(session));
+    const record = manager.getRecord(id) as AgentRecord;
+    record.ending = true;
+
+    expect(await manager.deliver(id, "note", { from: "worker", fromId: "4d602738" })).toBe("held");
+    expect(record.held).toEqual([{ text: "note", from: "worker", fromId: "4d602738" }]);
+    record.ending = false;
+    settleRun(manager, id);
+    await vi.waitFor(() => expect(session.sendCustomMessage).toHaveBeenCalledTimes(1));
+    expect(session.sendCustomMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ content: '<cross-session-message from="worker" from-id="4d602738">\nnote\n</cross-session-message>' }),
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+  });
+
   it("keeps the owner's own text a plain prompt, with no custom message", async () => {
     manager = new AgentManager();
     const session = liveSession();
@@ -1915,6 +1947,16 @@ describe("AgentManager — deliver()", () => {
     expect(sendMessage.mock.calls[2][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
   });
 
+  it("writes a named agent's short id into the frame it hands to main (#356)", () => {
+    manager = new AgentManager();
+    const sendMessage = vi.fn();
+    manager.sendToMain({ sendMessage } as unknown as ExtensionAPI, "worker", "done", "4d602738");
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({
+      content: '<cross-session-message from="worker" from-id="4d602738">\ndone\n</cross-session-message>',
+      details: { from: "worker" },
+    });
+  });
+
   it("a resumed agent reads the frame first, then the paused note, then the interruption notice", async () => {
     manager = new AgentManager();
     resolvedRun();
@@ -1934,6 +1976,19 @@ describe("AgentManager — deliver()", () => {
     expect(pausedAt).toBeGreaterThan(0);
     expect(noticeAt).toBeGreaterThan(pausedAt);
     expect(prompt.endsWith("check state before continuing.")).toBe(true);
+  });
+
+  it("a resumed agent's frame carries a named sender's short id (#356)", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    await manager.getRecord(id)!.promise;
+    vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "again" });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    expect(await manager.deliver(id, "more", { from: "worker", fromId: "4d602738" })).toBe("resumed");
+    const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as string;
+    expect(prompt.startsWith('<cross-session-message from="worker" from-id="4d602738">\nmore\n</cross-session-message>')).toBe(true);
   });
 
   it("an owner's resume keeps the paused note first and the text inside the interruption note", async () => {
@@ -1966,15 +2021,15 @@ describe("AgentManager — deliver()", () => {
     vi.mocked(createChildSession).mockResolvedValueOnce(child);
     record.transition = "teardown";
 
-    expect(await manager.deliver(id, "first", { from: "main" })).toBe("held");
+    expect(await manager.deliver(id, "first", { from: "worker", fromId: "4d602738" })).toBe("held");
     expect(await manager.deliver(id, "second")).toBe("held");
-    expect(record.pendingInput).toEqual([{ text: "first", from: "main" }, { text: "second" }]);
+    expect(record.pendingInput).toEqual([{ text: "first", from: "worker", fromId: "4d602738" }, { text: "second" }]);
     expect(resumeAgent).not.toHaveBeenCalled();
 
     (manager as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
     await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledTimes(1));
     expect(vi.mocked(resumeAgent).mock.calls[0][1]).toMatch(
-      /^<cross-session-message from="main">\nfirst\n<\/cross-session-message>$/,
+      /^<cross-session-message from="worker" from-id="4d602738">\nfirst\n<\/cross-session-message>$/,
     );
     // The owner's item never lands in a user turn wrapped in the agent's frame.
     await vi.waitFor(() => expect(child.prompt).toHaveBeenCalledWith("second", expect.objectContaining({ streamingBehavior: "steer" })));
@@ -2090,6 +2145,24 @@ describe("AgentManager — deliver()", () => {
     manager.endAdoption(id);
     expect(manager.isAdopting(id)).toBe(false);
     await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledWith(expect.anything(), "during", expect.anything()));
+  });
+
+  it("keeps a named agent's short id on input parked for an adoption, and frames it when the window closes (#356)", async () => {
+    manager = new AgentManager();
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "x" });
+    await manager.getRecord(id)?.promise;
+    vi.mocked(resumeAgent).mockClear().mockResolvedValue({ text: "adopted" });
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+
+    manager.beginAdoption(id);
+    expect(await manager.deliver(id, "during", { from: "worker", fromId: "4d602738" })).toBe("held");
+    manager.endAdoption(id);
+    await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledWith(
+      expect.anything(),
+      '<cross-session-message from="worker" from-id="4d602738">\nduring\n</cross-session-message>',
+      expect.anything(),
+    ));
   });
 
   it("flushes input parked during a refused resume's teardown once that teardown ends", async () => {
@@ -2362,13 +2435,13 @@ describe("AgentManager — deliver()", () => {
       manager.setDrainingPools([old]);
 
       // The owning activation parks it with its sender, where main parked every message.
-      expect(await manager.deliver(id, "framed", { from: "main" })).toBe("held");
-      expect(record.pendingInput).toEqual([{ text: "framed", from: "main" }]);
+      expect(await manager.deliver(id, "framed", { from: "worker", fromId: "4d602738" })).toBe("held");
+      expect(record.pendingInput).toEqual([{ text: "framed", from: "worker", fromId: "4d602738" }]);
       expect(resumeAgent).not.toHaveBeenCalled();
 
       (old as unknown as { endTransition(r: AgentRecord): void }).endTransition(record);
       await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalledTimes(1));
-      expect(vi.mocked(resumeAgent).mock.calls[0][1]).toBe('<cross-session-message from="main">\nframed\n</cross-session-message>');
+      expect(vi.mocked(resumeAgent).mock.calls[0][1]).toBe('<cross-session-message from="worker" from-id="4d602738">\nframed\n</cross-session-message>');
     } finally {
       await old.dispose();
     }
@@ -2447,13 +2520,21 @@ describe("AgentManager — finish waits for idle and pending work", () => {
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "r" });
     expect(await manager.deliver(id, "first", { from: "main" })).toBe("queued");
     expect(await manager.deliver(id, "second")).toBe("queued");
-    expect(manager.getRecord(id)?.pendingSteers).toEqual([{ text: "first", from: "main" }, { text: "second" }]);
+    expect(await manager.deliver(id, "third", { from: "worker", fromId: "4d602738" })).toBe("queued");
+    expect(manager.getRecord(id)?.pendingSteers).toEqual([
+      { text: "first", from: "main" },
+      { text: "second" },
+      { text: "third", from: "worker", fromId: "4d602738" },
+    ]);
     host?.();
     // An agent's queued message stays a custom message through the bind; the owner's stays a plain steer.
     expect(session.agent.steer).toHaveBeenCalledWith(expect.objectContaining({
       role: "custom",
       content: '<cross-session-message from="main">\nfirst\n</cross-session-message>',
       details: { from: "main", batch: expect.any(String) },
+    }));
+    expect(session.agent.steer).toHaveBeenCalledWith(expect.objectContaining({
+      content: '<cross-session-message from="worker" from-id="4d602738">\nthird\n</cross-session-message>',
     }));
     expect(session.steer).toHaveBeenCalledWith("second");
   });

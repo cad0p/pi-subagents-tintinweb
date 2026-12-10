@@ -230,7 +230,7 @@ describe("nested pause — continuing a paused child", () => {
     expect(sendCustomMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         customType: "pi-subagents-message",
-        content: `<cross-session-message from="${ownerId}">\nmore\n</cross-session-message>`,
+        content: `<cross-session-message from-id="${ownerId}">\nmore\n</cross-session-message>`,
         display: true,
         details: { from: ownerId, batch: expect.any(String) },
       }),

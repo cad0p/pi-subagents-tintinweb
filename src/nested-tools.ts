@@ -99,7 +99,7 @@ export interface NestedAgentManager {
   /** Ids a reload is handing over, for a query that resolves to no record. */
   adoptingIdsFor(idOrPrefix: string): string[];
   /** Hand a message to the main session, waking it when it is idle. Returns the tool text. */
-  sendToMain(pi: ExtensionAPI, from: string, text: string): string;
+  sendToMain(pi: ExtensionAPI, from: string, text: string, fromId?: string): string;
   /** Count a message this agent sent to its owner as the report the run cap asks for. */
   noteOwnerReport(senderAgentId: string): void;
 }
@@ -155,7 +155,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     parameters: SEND_MESSAGE_TOOL.parameters,
     execute: async (_toolCallId, params) => {
       const senderRecord = context.manager.getRecord(context.parentAgentId);
-      const from = senderRecord ? agentRef(senderRecord) : shortAgentId(context.parentAgentId);
+      const fromId = shortAgentId(context.parentAgentId);
+      const from = senderRecord ? agentRef(senderRecord) : fromId;
       // The run cap asks for a report to this agent's owner: main for a top-level child, its parent agent for a nested
       // one. Any address that resolves to the owner counts, "@parent" and "main" included; a message to a sibling or to
       // a grandchild is not the report the cap waits for.
@@ -186,6 +187,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         for (const record of target.targets) {
           const outcome = await context.root.deliver(record.id, params.message, {
             from,
+            fromId,
             sender: { agentId: context.parentAgentId },
             allowResume: false,
           });
@@ -196,13 +198,14 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         return textResult(broadcast.text, broadcast.isError);
       }
       if (target.kind === "main") {
-        const text = context.root.sendToMain(context.pi, from, params.message);
+        const text = context.root.sendToMain(context.pi, from, params.message, fromId);
         if (isOwner(undefined)) context.manager.noteOwnerReport(context.parentAgentId);
         return textResult(text);
       }
       const record = target.record;
       const outcome = await context.root.deliver(record.id, params.message, {
         from,
+        fromId,
         sender: { agentId: context.parentAgentId },
       });
       if (outcome !== false && isOwner(record.id)) context.manager.noteOwnerReport(context.parentAgentId);

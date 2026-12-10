@@ -9,7 +9,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { type Component, Input, matchesKey, type TUI, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getConfig } from "../agent-types.js";
 import { extractText } from "../context.js";
-import { AGENT_MESSAGE_TYPE } from "../message-frame.js";
+import { AGENT_MESSAGE_TYPE, readCrossSessionFrame } from "../message-frame.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
 import type { AgentRecord } from "../types.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
@@ -335,7 +335,8 @@ export class ConversationViewer implements Component {
           : extractText(msg.content));
         if (!text.trim()) continue;
         if (needsSeparator) lines.push(th.fg("dim", "───"));
-        const from = msg.customType === AGENT_MESSAGE_TYPE ? senderOf(msg.details) : undefined;
+        // The frame names the sender as the transcript's label does, by name and short id for a named agent (#356).
+        const from = msg.customType === AGENT_MESSAGE_TYPE ? (readCrossSessionFrame(text)?.sender ?? senderOf(msg.details)) : undefined;
         lines.push(th.fg("accent", from ? `[Message from ${toSingleLine(from)}]` : `[${toSingleLine(msg.customType) || "custom"}]`));
         for (const line of wrapTextWithAnsi(text.trim(), width)) {
           lines.push(line);
