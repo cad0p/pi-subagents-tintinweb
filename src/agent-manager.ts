@@ -585,7 +585,10 @@ export class AgentManager {
   private waking = new Map<string, string | undefined>();
   /** Nested results queued per parent. `flushNested` sends a parent's batch when its window closes or its decide runs. */
   private nestedBatches = new Map<string, NestedBatch>();
-  /** Child records whose result is in a sent nested batch that the parent has not yet observed. */
+  /**
+   * Child records whose result is in a sent nested batch that the parent has not yet observed. A child that runs again
+   * leaves the set while its earlier run's batch is still unobserved (`dropNestedNotice`), so that batch lands unmarked.
+   */
   private nestedInFlight = new Set<AgentRecord>();
   /** Parents whose wake pi accepted (queued, or deferred behind agent_settled) and that have not observed it. The session still runs it, so this activation's listener observes it. */
   private acceptedWakes = new Set<string>();
@@ -1694,6 +1697,8 @@ export class AgentManager {
     const content = entries.map((entry) => entry.content).join("\n\n");
     void this.deliver(parentId, content).then((outcome) => {
       if (outcome) {
+        // No child here ran again before this mark: a nested child is not resumed while its parent is not live
+        // (`endedParentRefusal`), so the mark cannot land on a later run (#358).
         for (const entry of entries) entry.child.resultDelivered = true;
         return;
       }
@@ -1704,11 +1709,28 @@ export class AgentManager {
   }
 
   /**
+   * Forgets the nested notice of a child's earlier run once the child runs again. One still in its parent's batch is
+   * dropped, as the main session's batch drops a resumed record. One already sent stays in the parent's session and
+   * lands there, but no longer marks the child delivered, so the new run stays the parent's background work.
+   */
+  private dropNestedNotice(child: AgentRecord): void {
+    this.nestedInFlight.delete(child);
+    const parentId = child.parentAgentId;
+    const batch = parentId ? this.nestedBatches.get(parentId) : undefined;
+    if (!parentId || !batch) return;
+    batch.entries = batch.entries.filter((entry) => entry.child !== child);
+    if (batch.entries.length > 0) return;
+    clearTimeout(batch.timer);
+    this.nestedBatches.delete(parentId);
+  }
+
+  /**
    * Takes the nested results still waiting for a reload hand-over: those debounced in a batch and those in a wake sent but not
    * observed here. The timers are cleared. A wake pi accepted for a streaming parent sits in that session's queue or is the run it just
    * started; one deferred behind the parent's agent_settled is accepted at once. The session outlives this activation, so this
    * activation's listener still observes either. Such a child
-   * stays in flight, since a nudge would deliver it twice. Each other one comes back as a `{ id, target }` nudge, so the adopter
+   * stays in flight, since a nudge would deliver it twice. A child that ran again after its batch was sent is in neither
+   * structure: its new run reports on its own. Each other one comes back as a `{ id, target }` nudge, so the adopter
    * delivers it to its parent exactly once.
    */
   takeNestedPending(): NudgeEntry[] {
@@ -2282,6 +2304,8 @@ export class AgentManager {
     record.notified = false;
     record.resultDelivered = false;
     record.nestedStalled = false;
+    // An earlier run's nested notice that has not landed must not mark this run delivered when it does (#358).
+    this.dropNestedNotice(record);
     // A continued run is an ordinary run again: its next end is judged on its own.
     record.endedBy = undefined;
     record.stoppedBy = undefined;

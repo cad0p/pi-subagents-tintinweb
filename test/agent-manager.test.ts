@@ -2637,6 +2637,41 @@ describe("AgentManager — finish waits for idle and pending work", () => {
     expect(child.resultDelivered).toBe(true);
   });
 
+  /** A finished nested child of a running parent, reopened so it can be resumed; the parent's session is the test's to observe. */
+  const finishedNestedChild = async () => {
+    manager = new AgentManager();
+    const session = liveSession();
+    const parentId = spawnHosted(manager, session);
+    await vi.waitFor(() => expect(manager.getRecord(parentId)?.session).toBe(session));
+    resolvedRun();
+    const childId = manager.spawn(mockPi, mockCtx, "X", "p", { description: "child", parentAgentId: parentId });
+    const child = manager.getRecord(childId) as AgentRecord;
+    await child.promise;
+    await reopen(manager, childId);
+    vi.mocked(resumeAgent).mockImplementationOnce(() => new Promise(() => {}));
+    return { session, child };
+  };
+
+  it("an earlier run's nested notice that lands after the child resumed leaves the new run undelivered (#358)", async () => {
+    const { session, child } = await finishedNestedChild();
+    manager.deliverNested(child, "first run's result");
+    await vi.waitFor(() => expect(session.sendCustomMessage).toHaveBeenCalledTimes(1));
+    expect(manager.resume(child.id, "more")).toBe(child);
+    // The notice was already handed to the parent's session, so it still lands there.
+    observeLastCustom(session);
+    expect(child.status).toBe("running");
+    expect(child.resultDelivered).toBe(false);
+  });
+
+  it("drops an earlier run's nested notice still held for the parent when the child resumes (#358)", async () => {
+    const { session, child } = await finishedNestedChild();
+    manager.deliverNested(child, "first run's result");
+    expect(manager.resume(child.id, "more")).toBe(child);
+    await new Promise((resolve) => setTimeout(resolve, NUDGE_HOLD_MS + 50));
+    expect(session.sendCustomMessage).not.toHaveBeenCalled();
+    expect(child.resultDelivered).toBe(false);
+  });
+
   it("sends a nested result as the subagent-notification message, never as a prompt", async () => {
     manager = new AgentManager();
     const session = liveSession();
