@@ -104,6 +104,7 @@ All notable changes to this project will be documented in this file.
 - *(route)* A subagent session's activation gives the process root route back (closes #345, closes #342)
 - *(cap)* The steer asks what the agent is doing next, not how to continue (closes #352)
 - *(ui)* Draw an agent message's body as markdown, without its frame tags (closes #354)
+- *(nested)* A resumed child stays its parent's background work until its new run is delivered (closes #358)
 
 ### 🚜 Refactor
 
