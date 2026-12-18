@@ -669,7 +669,7 @@ export default function (pi: ExtensionAPI) {
    *
    * `audience` decides which resume a named record can actually take: "main" is the root batch, where a nested child
    * is reachable only through its parent — a nested spawn writes its ledger into the parent's session file (#333), so
-   * this release recovers no nested child here, and one an older file still names can only be reported. "parent" is
+   * this release recovers no nested child from main's own file, not even one an older release wrote there (#350). "parent" is
    * the single record delivered to its own parent, the one session that can reach it.
    *
    * A paused child is not a crash victim (#298): its parent's end paused it, and a pause writes no settle entry, so
@@ -1833,7 +1833,10 @@ export default function (pi: ExtensionAPI) {
     const spawnerSessionId = sessionKey(ctx.sessionManager);
     // A fork's copied ledger is its source session's: only the source recovers those runs.
     const entries = ownEntries(ctx.sessionManager.getHeader(), ctx.sessionManager.getEntries());
-    const crashed = replayLedger(entries, options);
+    // A nested run's ledger is its parent's file (#333). A nested entry in this one was written by an older release,
+    // whose later entries went to the parent's file: nothing here ever closes it, so it would come back at every start
+    // (#350). It is not main's to rebuild, as `adoptSettledPauses` rules for the settled ones.
+    const crashed = replayLedger(entries, options).filter((record) => record.parentAgentId === undefined);
     for (const record of crashed) record.spawnerSessionId = spawnerSessionId;
     // A run the quit stopped before its spawn entry has no transcript, so replayLedger cannot recover it: the batch names it.
     const stops = shutdownStops(entries);
