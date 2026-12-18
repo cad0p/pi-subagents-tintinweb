@@ -1514,7 +1514,7 @@ describe("crash recovery — a paused nested child (#298)", () => {
   });
 
   it("names a recovered pause whose transcript is gone as one nothing can continue, not as its parent's to resume", async () => {
-    const { file, childFile } = stepTwoLedger();
+    const { file, parentFile, childFile } = stepTwoLedger();
     rmSync(childFile);
     const made = boot(file);
     await startup(made, file);
@@ -1522,8 +1522,29 @@ describe("crash recovery — a paused nested child (#298)", () => {
     await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
     const [message, options] = made.pi.sendMessage.mock.calls[0];
     expect(options).toEqual({ triggerTurn: false });
+    // The cause stays: the end that paused it.
+    expect(message.content).toContain("1 nested child was paused when parent3 (task parent3) ended, which finished at 2026-12-09T06:56:47.883Z: child3 (task child3).");
     expect(message.content).toContain(`1 subagent cannot be resumed, because its session file is missing or unreadable: child3 (task child3) at ${childFile}.`);
     expect(message.content).not.toContain("Resume parent3");
+    // Nothing can continue it, so its settle closes the pause in the parent's file, and the next start is silent.
+    await vi.waitFor(() => expect(interruptedSettles(parentFile)).toEqual(["child3"]));
+    const again = boot(file);
+    await startup(again, file);
+    await quiet();
+    expect(again.pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("a run nothing can resume does not switch off the turn a run with no transcript asks for", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("gone", DEAD_PID), custom("subagents:record", { id: "never", type: "general-purpose", description: "queued task", status: "stopped", shutdown: true })]);
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(message.content).toContain("1 subagent cannot be resumed, because its session file is missing or unreadable: gone (task gone)");
+    expect(message.content).toContain("start it again now with a new Agent call of the same subagent_type and prompt, without asking the user");
   });
 
   it("a paused child does not veto the turn of a resumable run in the same batch", async () => {
