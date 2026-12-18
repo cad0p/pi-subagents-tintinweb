@@ -663,18 +663,19 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Completion notification ----
   /**
-   * One notice for the recovered records of a batch: their ids by cause (a crash, a quit that stopped them, a pause,
-   * or work whose parent is gone), the resume each one allows, then each note the policy gave. A first interruption is
+   * One notice for the recovered records of a batch: their ids by cause (a crash, a quit that stopped them, or a
+   * pause), the resume each one allows, then each note the policy gave. A first interruption is
    * resumed by the main agent at once; a crash loop waits for the user, and its note says so.
    *
    * `audience` decides which resume a named record can actually take: "main" is the root batch, where a nested child
    * is reachable only through its parent — a nested spawn writes its ledger into the parent's session file (#333), so
-   * this release recovers no nested child here, and one an older file still names can only be reported. "parent" is
+   * this release recovers no nested child from main's own file, not even one an older release wrote there (#350). "parent" is
    * the single record delivered to its own parent, the one session that can reach it.
    *
    * A paused child is not a crash victim (#298): its parent's end paused it, and a pause writes no settle entry, so
-   * the ledger carries the cause. When the parent is recovered in the same batch its own resume names the children;
-   * otherwise this notice names them and offers no resume — a parent whose work is over is never woken for them.
+   * the ledger carries the cause. A crashed parent's own resume names the children it paused; the root batch holds only
+   * the pauses a settled parent's file gave back, which this notice names and offers no resume for — a parent whose
+   * work is over is never woken for them.
    *
    * A record whose transcript is gone keeps its cause but is offered no resume, which could only fail: it is named with
    * the session file a resume would have opened, so a deleted file reads as the error it is.
@@ -691,19 +692,12 @@ export default function (pi: ExtensionAPI) {
     ];
     /** The records this notice resumes: only a record whose resume can actually be taken. */
     const resumable: string[] = [];
-    /** Nested records this notice can only report: nothing here can reach them, and the user decides. */
-    const lost: AgentRecord[] = [];
-    // A nested child whose parent is a live record is reached by that parent's resume, never by a SendMessage of its
-    // own, which the tool refuses.
-    const reachable = (record: AgentRecord) => record.parentAgentId !== undefined && manager.getRecord(record.parentAgentId) !== undefined;
-    // A paused child defers to the parent's resume only when this notice announces that parent too: its prompt is what
-    // carries the paused-children note. A parent that is back only to own the file its children's ledger is in (#333)
-    // is resumed by nobody here, so its children are named below with the end it left.
-    const announced = (record: AgentRecord) => record.parentAgentId !== undefined && records.some((named) => named.id === record.parentAgentId);
+    // A nested child is resumed by its parent, never by a SendMessage of its own, which the tool refuses. The root
+    // batch holds no interrupted nested child: main's replay keeps only its own runs (#350), and a settled parent's
+    // file gives back only its pauses (`adoptSettledPauses`).
     for (const record of interrupted) {
       if (gone.includes(record) || !crash.get(record.id)?.triggerTurn) continue;
       if (audience === "parent" || record.parentAgentId === undefined) resumable.push(record.id);
-      else if (!reachable(record)) lost.push(record);
     }
     // The children one parent's end paused, by parent: the end is one event, so it is named once (#298 case 2).
     const pausedByParent = new Map<string, { endedAt?: number; description?: string; records: AgentRecord[] }>();
@@ -713,17 +707,11 @@ export default function (pi: ExtensionAPI) {
         continue;
       }
       const parentId = record.parentAgentId;
-      // Case 1: this notice resumes the parent, whose prompt carries the paused-children note.
-      if (announced(record)) continue;
-      const end = record.pausedBy;
-      if (parentId !== undefined && end) {
-        const group = pausedByParent.get(parentId) ?? { endedAt: end.endedAt, description: end.description, records: [] };
-        group.records.push(record);
-        pausedByParent.set(parentId, group);
-        continue;
-      }
-      // Case 3: paused, but its parent left no record of its end, or no parent at all.
-      if (!gone.includes(record)) lost.push(record);
+      // Only a parent's end pauses a run, so every pause has one.
+      if (parentId === undefined) continue;
+      const group = pausedByParent.get(parentId) ?? { endedAt: record.pausedBy?.endedAt, description: record.pausedBy?.description, records: [] };
+      group.records.push(record);
+      pausedByParent.set(parentId, group);
     }
     for (const [parentId, group] of pausedByParent) {
       const one = group.records.length === 1;
@@ -733,10 +721,6 @@ export default function (pi: ExtensionAPI) {
       // Its work is over: resuming it is the user's call, never this notice's. A child whose transcript is gone keeps
       // the end that paused it, but no resume of the parent can continue it.
       if (group.records.some((record) => !gone.includes(record))) lines.push(`Resume ${parentId} only if ${one ? "its" : "their"} work is still needed.`);
-    }
-    if (lost.length > 0) {
-      const one = lost.length === 1;
-      lines.push(`${lost.length} nested ${one ? "child is" : "children are"} unreachable: ${named(lost)}. Only ${one ? "its owner" : "their owners"} can resume ${one ? "it" : "them"}, and ${one ? "its owner is" : "their owners are"} gone, so that work is lost; whether to redo it is the user's call.`);
     }
     if (gone.length > 0) {
       const one = gone.length === 1;
@@ -842,11 +826,10 @@ export default function (pi: ExtensionAPI) {
     // if it carries a normal completion, or if every recovered record and the runs with no transcript allow one.
     const interrupted = records.filter((record) => batch.crash.has(record.id));
     const completed = records.filter((record) => !batch.crash.has(record.id));
-    // Only a record this notice can actually resume votes on the batch's turn: a top-level run, or a nested child
-    // whose parent this notice names (that parent's resume reports it). A pause, or a child whose parent is not here,
-    // is reported without a turn of its own, and must not switch the turn off for a run that can be resumed (#298). So
-    // is a run whose transcript is gone: there is nothing to resume it from.
-    const actionable = (record: AgentRecord) => record.endedBy !== "pause" && manager.reopenable(record) && (record.parentAgentId === undefined || records.some((named) => named.id === record.parentAgentId));
+    // Only a record this notice can actually resume votes on the batch's turn: a top-level run. A pause is reported
+    // without a turn of its own, and must not switch the turn off for a run that can be resumed (#298). So is a run
+    // whose transcript is gone: there is nothing to resume it from.
+    const actionable = (record: AgentRecord) => record.endedBy !== "pause" && manager.reopenable(record);
     const voting = interrupted.filter(actionable);
     // With no record to vote, the runs with no transcript decide alone: a reported pause or a run nothing can resume
     // must not switch off the turn their restart asks for, nor take one of its own.
@@ -1850,7 +1833,10 @@ export default function (pi: ExtensionAPI) {
     const spawnerSessionId = sessionKey(ctx.sessionManager);
     // A fork's copied ledger is its source session's: only the source recovers those runs.
     const entries = ownEntries(ctx.sessionManager.getHeader(), ctx.sessionManager.getEntries());
-    const crashed = replayLedger(entries, options);
+    // A nested run's ledger is its parent's file (#333). A nested entry in this one was written by an older release,
+    // whose later entries went to the parent's file: nothing here ever closes it, so it would come back at every start
+    // (#350). It is not main's to rebuild, as `adoptSettledPauses` rules for the settled ones.
+    const crashed = replayLedger(entries, options).filter((record) => record.parentAgentId === undefined);
     for (const record of crashed) record.spawnerSessionId = spawnerSessionId;
     // A run the quit stopped before its spawn entry has no transcript, so replayLedger cannot recover it: the batch names it.
     const stops = shutdownStops(entries);
