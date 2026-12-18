@@ -2176,7 +2176,8 @@ export class AgentManager {
       // Already paused by an earlier settle: only a removal of this parent's whole subtree may remove it, and a
       // second settle must not mark it delivered — that flag would evict it before the parent, at its own older
       // `completedAt`, while its spawn entry is still open. A pause nobody can continue is ended here, at the
-      // parent's end: this is where the pause is found unreachable once, and no display or filter path writes (#341).
+      // parent's end, unless a resume of that parent already ended it with its note (#361); no display or filter path
+      // writes (#341).
       if (record.endedBy === "pause") {
         if (!this.reopenable(record)) this.endPause(record);
         continue;
@@ -2729,7 +2730,9 @@ export class AgentManager {
     // A framed message reads first: it is what the child is answering. The notes still say what cut the run
     // short and what to do next, in the same prompt. An owner's resume keeps today's note-first string.
     const body = from ? crossSessionFrame(from, text, { id: fromId }) : "";
-    const notes = [this.pausedChildrenNote(current.id), this.stoppedChildrenNote(current.id)];
+    // Read once: the note names exactly the pauses this resume ends below.
+    const gone = this.gonePauses(current.id);
+    const notes = [this.pausedChildrenNote(current.id, gone), this.stoppedChildrenNote(current.id)];
     const tail = interrupted
       ? interruptionNote(current, from ? "" : text, this.recreatedWorktrees.has(current.id))
       : from ? "" : text;
@@ -2740,6 +2743,10 @@ export class AgentManager {
       return false;
     }
     this.closeStoppedChildren(current.id);
+    // A pause nothing can continue is reported by this note, so it ends with the delivery, as the nested stops above
+    // do: waiting for the parent's end would let a crash or a quit before it bring the pause, and the note, back at
+    // the next start (#361).
+    for (const record of gone) this.endPause(record);
     return interrupted ? "resumedAfterCrash" : "resumed";
   }
 
@@ -2778,6 +2785,13 @@ export class AgentManager {
     );
   }
 
+  /** The nested children a parent's end paused that nothing can continue: `reopenable` refuses them (#341, #361). */
+  private gonePauses(parentId: string): AgentRecord[] {
+    return [...this.agents.values()].filter(
+      (record) => record.parentAgentId === parentId && record.endedBy === "pause" && !this.reopenable(record),
+    );
+  }
+
   /**
    * The completion notification's own section for a parent whose settle paused its nested children. Written in the
    * extension's voice, like the crash notice: this pointer is not part of the parent's result, and it says how to
@@ -2813,15 +2827,25 @@ export class AgentManager {
   /**
    * The resume note for a parent whose settle paused its nested children: they are stopped, not finished, and only
    * this parent can continue them. Derived from the records, so it repeats on every resume until each child is
-   * continued and disappears by itself once none is left.
+   * continued and disappears by itself once none is left. A paused child whose transcript is gone (`gone`) is named
+   * too, as one nothing can continue (#361): this note is the only report a pause under a crashed and resumed parent
+   * gets, and the resume that delivers it ends that pause, so it is named once.
    */
-  private pausedChildrenNote(parentId: string): string {
+  private pausedChildrenNote(parentId: string, gone: AgentRecord[]): string {
     const paused = this.pausedChildren(parentId);
-    if (paused.length === 0) return "";
-    const one = paused.length === 1;
-    const named = paused.map((record) => `${record.id} "${toSingleLine(record.description)}"`).join(", ");
-    const calls = paused.map((record) => `SendMessage({ to: "${record.id}", message: "continue" })`).join(", ");
-    return `Your nested ${one ? "child was" : "children were"} paused when your run ended: ${named}. ${one ? "It is" : "They are"} stopped, not finished: continue ${one ? "it" : "each"} with ${calls} without asking the user. Do not re-dispatch ${one ? "its" : "their"} work.`;
+    const lines: string[] = [];
+    if (paused.length > 0) {
+      const one = paused.length === 1;
+      const named = paused.map((record) => `${record.id} "${toSingleLine(record.description)}"`).join(", ");
+      const calls = paused.map((record) => `SendMessage({ to: "${record.id}", message: "continue" })`).join(", ");
+      lines.push(`Your nested ${one ? "child was" : "children were"} paused when your run ended: ${named}. ${one ? "It is" : "They are"} stopped, not finished: continue ${one ? "it" : "each"} with ${calls} without asking the user. Do not re-dispatch ${one ? "its" : "their"} work.`);
+    }
+    if (gone.length > 0) {
+      const one = gone.length === 1;
+      const where = gone.map((record) => `${record.id} "${toSingleLine(record.description)}"${record.sessionFile ? ` at ${record.sessionFile}` : ""}`).join(", ");
+      lines.push(`Your nested ${one ? "child was" : "children were"} paused when your run ended, but ${one ? "its session file is" : "their session files are"} missing or unreadable: ${where}. Nothing can continue ${one ? "it" : "them"}, SendMessage included; whether to redo ${one ? "its" : "their"} work is the user's call.`);
+    }
+    return lines.join("\n");
   }
 
   /**
