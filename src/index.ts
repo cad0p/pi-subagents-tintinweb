@@ -676,10 +676,14 @@ export default function (pi: ExtensionAPI) {
    * the ledger carries the cause. A crashed parent's own resume names the children it paused; the root batch holds only
    * the pauses a settled parent's file gave back, which this notice names and offers no resume for — a parent whose
    * work is over is never woken for them.
+   *
+   * A record whose transcript is gone keeps its cause but is offered no resume, which could only fail: it is named with
+   * the session file a resume would have opened, so a deleted file reads as the error it is.
    */
   function formatInterruptedNotice(records: AgentRecord[], crash: Map<string, CrashRecoveryDecision>, audience: "main" | "parent" = "main"): string {
     const named = (group: AgentRecord[]) => group.map((record) => `${record.id} (${sanitizeHeaderText(record.description)})`).join(", ");
     const headline = (group: AgentRecord[], cause: string) => (group.length === 0 ? [] : [`${group.length} ${group.length === 1 ? "subagent was" : "subagents were"} ${cause}: ${named(group)}`]);
+    const gone = records.filter((record) => !manager.reopenable(record));
     const paused = records.filter((record) => record.endedBy === "pause");
     const interrupted = records.filter((record) => record.endedBy !== "pause");
     const lines = [
@@ -692,14 +696,14 @@ export default function (pi: ExtensionAPI) {
     // batch holds no interrupted nested child: main's replay keeps only its own runs (#350), and a settled parent's
     // file gives back only its pauses (`adoptSettledPauses`).
     for (const record of interrupted) {
-      if (!crash.get(record.id)?.triggerTurn) continue;
+      if (gone.includes(record) || !crash.get(record.id)?.triggerTurn) continue;
       if (audience === "parent" || record.parentAgentId === undefined) resumable.push(record.id);
     }
     // The children one parent's end paused, by parent: the end is one event, so it is named once (#298 case 2).
     const pausedByParent = new Map<string, { endedAt?: number; description?: string; records: AgentRecord[] }>();
     for (const record of paused) {
       if (audience === "parent") {
-        resumable.push(record.id);
+        if (!gone.includes(record)) resumable.push(record.id);
         continue;
       }
       const parentId = record.parentAgentId;
@@ -714,21 +718,27 @@ export default function (pi: ExtensionAPI) {
       const parent = `${parentId}${group.description ? ` (${sanitizeHeaderText(group.description)})` : ""}`;
       const finished = group.endedAt === undefined ? "" : `, which finished at ${new Date(group.endedAt).toISOString()}`;
       lines.push(`${group.records.length} nested ${one ? "child was" : "children were"} paused when ${parent} ended${finished}: ${named(group.records)}.`);
-      // Its work is over: resuming it is the user's call, never this notice's.
-      lines.push(`Resume ${parentId} only if ${one ? "its" : "their"} work is still needed.`);
+      // Its work is over: resuming it is the user's call, never this notice's. A child whose transcript is gone keeps
+      // the end that paused it, but no resume of the parent can continue it.
+      if (group.records.some((record) => !gone.includes(record))) lines.push(`Resume ${parentId} only if ${one ? "its" : "their"} work is still needed.`);
+    }
+    if (gone.length > 0) {
+      const one = gone.length === 1;
+      const where = gone.map((record) => `${record.id} (${sanitizeHeaderText(record.description)})${record.sessionFile ? ` at ${record.sessionFile}` : ""}`).join(", ");
+      lines.push(`${gone.length} ${one ? "subagent" : "subagents"} cannot be resumed, because ${one ? "its session file is" : "their session files are"} missing or unreadable: ${where}. Nothing can continue ${one ? "it" : "them"}; whether to redo ${one ? "its" : "their"} work is the user's call.`);
     }
     if (resumable.length > 0) {
       const calls = resumable.map((id) => `SendMessage({ to: "${id}", message: "continue" })`).join(", ");
       lines.push(`Resume ${resumable.join(", ")} now: ${calls} without asking the user; each resumes from its transcript with a note on what interrupted it. Do not start a new Agent for them.`);
     }
     // Only a resume this session can take is offered: a nested child's resume belongs to its owner.
-    if (records.some((record) => audience === "parent" || record.parentAgentId === undefined)) {
+    if (records.some((record) => !gone.includes(record) && (audience === "parent" || record.parentAgentId === undefined))) {
       lines.push("SendMessage to any of them with a real instruction resumes it from its transcript first, and its answer says so.");
     }
     for (const record of records) {
       const note = crash.get(record.id)?.note;
       // The policy's note counts crashes; a pause is not one, and a shutdown stop is held by a policy that resumes nothing.
-      if (!note || record.endedBy === "pause") continue;
+      if (!note || record.endedBy === "pause" || gone.includes(record)) continue;
       lines.push(`${record.id}: ${record.stoppedAtShutdown ? "ask the user before resuming" : note}`);
     }
     return lines.join("\n");
@@ -817,10 +827,13 @@ export default function (pi: ExtensionAPI) {
     const interrupted = records.filter((record) => batch.crash.has(record.id));
     const completed = records.filter((record) => !batch.crash.has(record.id));
     // Only a record this notice can actually resume votes on the batch's turn: a top-level run. A pause is reported
-    // without a turn of its own, and must not switch the turn off for a run that can be resumed (#298).
-    const actionable = (record: AgentRecord) => record.endedBy !== "pause";
+    // without a turn of its own, and must not switch the turn off for a run that can be resumed (#298). So is a run
+    // whose transcript is gone: there is nothing to resume it from.
+    const actionable = (record: AgentRecord) => record.endedBy !== "pause" && manager.reopenable(record);
     const voting = interrupted.filter(actionable);
-    const resumes = voting.length > 0 ? voting.every((record) => batch.crash.get(record.id)?.triggerTurn) : interrupted.length === 0;
+    // With no record to vote, the runs with no transcript decide alone: a reported pause or a run nothing can resume
+    // must not switch off the turn their restart asks for, nor take one of its own.
+    const resumes = voting.length > 0 ? voting.every((record) => batch.crash.get(record.id)?.triggerTurn) : unstarted !== undefined || interrupted.length === 0;
     const triggerTurn = completed.length > 0 || (resumes && (unstarted?.decision.triggerTurn ?? true));
     const sections = [
       ...(interrupted.length > 0 ? [formatInterruptedNotice(interrupted, batch.crash)] : []),
@@ -854,8 +867,12 @@ export default function (pi: ExtensionAPI) {
         record.resultDelivered = true;
       }
       // A pause keeps its entry open: the run has not ended, its parent's file is the only place that state lives,
-      // and a settle here would close it while the row still reads paused (#333).
-      for (const record of interrupted) if (record.endedBy !== "pause") manager.ledgerSettle(record);
+      // and a settle here would close it while the row still reads paused (#333). A pause whose transcript is gone is
+      // one nothing can continue: it ends here, as #341 ends one at its parent's end, or every start reports it again.
+      for (const record of interrupted) {
+        if (record.endedBy !== "pause") manager.ledgerSettle(record);
+        else if (!manager.reopenable(record)) manager.endPause(record);
+      }
       // The exactly-once record for the runs with no transcript: `shutdownStops` skips the ids this marker names.
       // `visible` tells the entry renderer this message already drew the notice; an idle pi appended it during the
       // send, before this entry. A nested stop is marked by the resume that names it, in the file that recorded it.

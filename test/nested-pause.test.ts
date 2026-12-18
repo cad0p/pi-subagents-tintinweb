@@ -484,7 +484,7 @@ describe("nested pause — ending a pause (#341)", () => {
     expect(manager.getRecord(parent)!.result ?? "").not.toContain(child);
   });
 
-  it("a paused child that can no longer be resumed is not named, and its pause ends at the parent's next end", async () => {
+  it("a paused child that can no longer be resumed is named once in the parent's resume note, as one nothing can continue", async () => {
     const { parent, child } = await parentAndChild();
     const record = manager.getRecord(child)!;
     // Nothing to reopen: no session file was reported and the settle captured no entries, which is exactly the
@@ -498,18 +498,25 @@ describe("nested pause — ending a pause (#341)", () => {
     expect(await manager.deliver(child, "continue")).toBe(false);
     expect(manager.pausedChildrenNotice(parent)).toBe("");
 
-    // The parent's own end is the one write point: the pause nobody can continue ends there, and neither its
-    // resume note nor the completion section its end draws names the child.
+    // The parent's resume note names it as one nothing can continue, with no resume call for it (#361), and that
+    // resume ends the pause, before the parent's run ends: the next resume does not name it again.
     vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
     vi.mocked(resumeAgent).mockResolvedValue({ text: "again" } as never);
     expect(await manager.deliver(parent, "continue")).toBe("resumed");
+    const note = vi.mocked(resumeAgent).mock.calls.at(-1)![1];
+    expect(note).toContain(`${child} "${record.description}"`);
+    expect(note).toContain("missing or unreadable");
+    expect(note).not.toContain(`SendMessage({ to: "${child}"`);
+    expect(record).toMatchObject({ endedBy: "stop", resultDelivered: true });
+    await manager.getRecord(parent)!.promise;
+    expect(manager.pausedChildrenNotice(parent)).toBe("");
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
+    expect(await manager.deliver(parent, "continue")).toBe("resumed");
     expect(vi.mocked(resumeAgent).mock.calls.at(-1)![1]).not.toContain(child);
     await manager.getRecord(parent)!.promise;
-    expect(record).toMatchObject({ endedBy: "stop", resultDelivered: true });
-    expect(manager.pausedChildrenNotice(parent)).toBe("");
   });
 
-  it("a paused child whose transcript vanished is not named at the parent's next end", async () => {
+  it("a paused child whose transcript vanished is named with its path in the parent's resume note, not in the pointer", async () => {
     const parentSession = sessionWithFile();
     const childSession = sessionWithFile();
     const { parent, child } = await parentAndChild(parentSession.session, childSession.session);
@@ -523,16 +530,47 @@ describe("nested pause — ending a pause (#341)", () => {
     expect(manager.pausedChildrenNotice(parent)).toBe("");
     expect(record.endedBy).toBe("pause");
 
-    // The parent's next end is the write point: the pause ends there, and the note that leads to the resume does
-    // not name the child either.
+    // The resume note names the file a resume would have opened, so a deleted transcript reads as the error it is
+    // (#361), and that resume ends the pause, before the parent's run ends.
+    const file = record.sessionFile!;
     vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
     vi.mocked(resumeAgent).mockResolvedValue({ text: "again" } as never);
     expect(await manager.deliver(parent, "continue")).toBe("resumed");
-    expect(vi.mocked(resumeAgent).mock.calls.at(-1)![1]).not.toContain(child);
-    await manager.getRecord(parent)!.promise;
+    const note = vi.mocked(resumeAgent).mock.calls.at(-1)![1];
+    expect(note).toContain(`${child} "${record.description}" at ${file}`);
+    expect(note).not.toContain(`SendMessage({ to: "${child}"`);
     expect(record).toMatchObject({ endedBy: "stop", resultDelivered: true });
+    await manager.getRecord(parent)!.promise;
     expect(manager.pausedChildrenNotice(parent)).toBe("");
     expect(manager.getRecord(parent)!.result ?? "").not.toContain(child);
+  });
+
+  it("the resume that names a gone pause closes it in the ledger, so a crash before the parent's end does not bring it back", async () => {
+    const parentSession = sessionWithFile();
+    const childSession = sessionWithFile();
+    const { parent, child } = await parentAndChild(parentSession.session, childSession.session);
+    const record = manager.getRecord(child)!;
+    rmSync(record.sessionFile!, { force: true });
+
+    // The parent's resumed run never ends here: a crash or a quit would cut it short, and no end would write anything.
+    // A resume reopens the parent's own file, so its live session writes there.
+    vi.mocked(createChildSession).mockResolvedValueOnce(mockSession(SessionManager.open(parentSession.file)));
+    vi.mocked(resumeAgent).mockImplementation((() => new Promise(() => {})) as never);
+    expect(await manager.deliver(parent, "continue")).toBe("resumed");
+    expect(vi.mocked(resumeAgent).mock.calls.at(-1)![1]).toContain("missing or unreadable");
+
+    // The delivery ended the pause and wrote its settle into the parent's file: the next start rebuilds nothing, so
+    // the note is not drawn again.
+    expect(record).toMatchObject({ status: "stopped", endedBy: "stop", resultDelivered: true });
+    const entries = fileEntries(parentSession.file);
+    expect(entriesFor(entries, child, "subagents:record")).toMatchObject([{ data: expect.objectContaining({ status: "stopped" }) }]);
+    const recovered = replayLedger(entries, {
+      host: { bootId: undefined, startTime: () => undefined, pidAlive: () => false },
+      isLiveHere: () => false,
+      lastActivity: () => undefined,
+      now: Date.now(),
+    });
+    expect(recovered.map((run) => run.id)).not.toContain(child);
   });
 
   it("the paused children a text names are the ones both tools resolve and take", async () => {

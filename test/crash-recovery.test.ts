@@ -169,6 +169,43 @@ describe("crash recovery — startup report", () => {
     await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["a1", "a2"]));
   });
 
+  it("names a run whose transcript is gone with its file, offers it no resume, and reports it once", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("kept", DEAD_PID), spawned("gone", DEAD_PID)]);
+    // gone's session file was deleted: a resume could only fail.
+    writeChildFiles("kept");
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    // The run that can be resumed still takes the turn.
+    expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(message.content).toContain("2 subagents were interrupted by a crash: kept (task kept), gone (task gone)");
+    expect(message.content).toContain(`1 subagent cannot be resumed, because its session file is missing or unreadable: gone (task gone) at ${join(tmpDir, "gone.jsonl")}. Nothing can continue it; whether to redo its work is the user's call.`);
+    expect(message.content).toContain('Resume kept now: SendMessage({ to: "kept", message: "continue" })');
+    expect(message.content).not.toContain('to: "gone"');
+    // Reported once, like any recovered run: its settle closes it.
+    await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["gone", "kept"]));
+    const again = boot(file);
+    await startup(again, file);
+    await quiet();
+    expect(again.pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("takes no turn when no recovered run has a transcript to resume from", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("gone", DEAD_PID)]);
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ triggerTurn: false });
+    expect(message.content).toContain(`gone (task gone) at ${join(tmpDir, "gone.jsonl")}`);
+    expect(message.content).not.toContain("SendMessage(");
+  });
+
   it("restores a recovered run's name, restores none for an older entry, and refuses another holder", async () => {
     const file = join(tmpDir, "parent.jsonl");
     writeSession(file, [spawned("n1", DEAD_PID, { name: "audit" }), spawned("n2", DEAD_PID)]);
@@ -1462,6 +1499,67 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(manager.getRecord("child3")).toBeUndefined();
     expect(existsSync(parentFile)).toBe(false);
     expect(existsSync(childFile)).toBe(false);
+  });
+
+  it("names a recovered pause whose transcript is gone as one nothing can continue, not as its parent's to resume", async () => {
+    const { file, parentFile, childFile } = stepTwoLedger();
+    rmSync(childFile);
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ triggerTurn: false });
+    // The cause stays: the end that paused it.
+    expect(message.content).toContain("1 nested child was paused when parent3 (task parent3) ended, which finished at 2026-12-09T06:56:47.883Z: child3 (task child3).");
+    expect(message.content).toContain(`1 subagent cannot be resumed, because its session file is missing or unreadable: child3 (task child3) at ${childFile}.`);
+    expect(message.content).not.toContain("Resume parent3");
+    // Nothing can continue it, so the notice ends the pause: the record reads stopped, its settle closes the pause in
+    // the parent's file, and the next start is silent.
+    await vi.waitFor(() => expect(recordOf("child3")).toMatchObject({ status: "stopped", endedBy: "stop", resultDelivered: true }));
+    expect(entriesOf(parentFile).filter((e) => e.customType === "subagents:record").map((e) => [e.data?.id, e.data?.status])).toEqual([["child3", "stopped"]]);
+    const again = boot(file);
+    await startup(again, file);
+    await quiet();
+    expect(again.pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the parent's resume pointer for a paused sibling whose transcript survives one that is gone", async () => {
+    const { file, parentFile, childFile, startedAt, pausedAt } = stepTwoLedger();
+    // A second child the same end paused, whose transcript is still on disk.
+    appendFileSync(parentFile, `${[
+      spawned("child4", DEAD_PID, { parentId: "parent3", spawnedAt: startedAt }),
+      spawned("child4", DEAD_PID, { parentId: "parent3", spawnedAt: startedAt, endedBy: "pause", pausedAt }),
+    ].map((line) => JSON.stringify(line)).join("\n")}\n`);
+    writeChildFiles("child4");
+    rmSync(childFile);
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ triggerTurn: false });
+    expect(message.content).toContain("2 nested children were paused when parent3 (task parent3) ended, which finished at 2026-12-09T06:56:47.883Z: child3 (task child3), child4 (task child4).");
+    // child4 can still be continued through its parent, so the pointer stays; only child3 is named as gone.
+    expect(message.content).toContain("Resume parent3 only if their work is still needed.");
+    expect(message.content).toContain(`1 subagent cannot be resumed, because its session file is missing or unreadable: child3 (task child3) at ${childFile}.`);
+    expect(message.content).not.toContain("child4 (task child4) at");
+    // Only the gone pause is ended; the one its parent can continue stays paused.
+    await vi.waitFor(() => expect(recordOf("child3")).toMatchObject({ status: "stopped", endedBy: "stop" }));
+    expect(recordOf("child4")).toMatchObject({ status: "interrupted", endedBy: "pause", parentAgentId: "parent3" });
+  });
+
+  it("a run nothing can resume does not switch off the turn a run with no transcript asks for", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("gone", DEAD_PID), custom("subagents:record", { id: "never", type: "general-purpose", description: "queued task", status: "stopped", shutdown: true })]);
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(message.content).toContain("1 subagent cannot be resumed, because its session file is missing or unreadable: gone (task gone)");
+    expect(message.content).toContain("start it again now with a new Agent call of the same subagent_type and prompt, without asking the user");
   });
 
   it("a paused child does not veto the turn of a resumable run in the same batch", async () => {
