@@ -663,8 +663,8 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Completion notification ----
   /**
-   * One notice for the recovered records of a batch: their ids by cause (a crash, a quit that stopped them, a pause,
-   * or work whose parent is gone), the resume each one allows, then each note the policy gave. A first interruption is
+   * One notice for the recovered records of a batch: their ids by cause (a crash, a quit that stopped them, or a
+   * pause), the resume each one allows, then each note the policy gave. A first interruption is
    * resumed by the main agent at once; a crash loop waits for the user, and its note says so.
    *
    * `audience` decides which resume a named record can actually take: "main" is the root batch, where a nested child
@@ -687,19 +687,16 @@ export default function (pi: ExtensionAPI) {
     ];
     /** The records this notice resumes: only a record whose resume can actually be taken. */
     const resumable: string[] = [];
-    /** Nested records this notice can only report: nothing here can reach them, and the user decides. */
-    const lost: AgentRecord[] = [];
-    // A nested child whose parent is a live record is reached by that parent's resume, never by a SendMessage of its
-    // own, which the tool refuses.
-    const reachable = (record: AgentRecord) => record.parentAgentId !== undefined && manager.getRecord(record.parentAgentId) !== undefined;
     // A paused child defers to the parent's resume only when this notice announces that parent too: its prompt is what
     // carries the paused-children note. A parent that is back only to own the file its children's ledger is in (#333)
     // is resumed by nobody here, so its children are named below with the end it left.
     const announced = (record: AgentRecord) => record.parentAgentId !== undefined && records.some((named) => named.id === record.parentAgentId);
+    // A nested child is resumed by its parent, never by a SendMessage of its own, which the tool refuses. The root
+    // batch holds no interrupted nested child: main's replay keeps only its own runs (#350), and a settled parent's
+    // file gives back only its pauses (`adoptSettledPauses`).
     for (const record of interrupted) {
       if (!crash.get(record.id)?.triggerTurn) continue;
       if (audience === "parent" || record.parentAgentId === undefined) resumable.push(record.id);
-      else if (!reachable(record)) lost.push(record);
     }
     // The children one parent's end paused, by parent: the end is one event, so it is named once (#298 case 2).
     const pausedByParent = new Map<string, { endedAt?: number; description?: string; records: AgentRecord[] }>();
@@ -709,17 +706,12 @@ export default function (pi: ExtensionAPI) {
         continue;
       }
       const parentId = record.parentAgentId;
-      // Case 1: this notice resumes the parent, whose prompt carries the paused-children note.
-      if (announced(record)) continue;
-      const end = record.pausedBy;
-      if (parentId !== undefined && end) {
-        const group = pausedByParent.get(parentId) ?? { endedAt: end.endedAt, description: end.description, records: [] };
-        group.records.push(record);
-        pausedByParent.set(parentId, group);
-        continue;
-      }
-      // Case 3: paused, but its parent left no record of its end, or no parent at all.
-      lost.push(record);
+      // Case 1: this notice resumes the parent, whose prompt carries the paused-children note. Only a parent's end
+      // pauses a run, so every pause has one.
+      if (parentId === undefined || announced(record)) continue;
+      const group = pausedByParent.get(parentId) ?? { endedAt: record.pausedBy?.endedAt, description: record.pausedBy?.description, records: [] };
+      group.records.push(record);
+      pausedByParent.set(parentId, group);
     }
     for (const [parentId, group] of pausedByParent) {
       const one = group.records.length === 1;
@@ -728,10 +720,6 @@ export default function (pi: ExtensionAPI) {
       lines.push(`${group.records.length} nested ${one ? "child was" : "children were"} paused when ${parent} ended${finished}: ${named(group.records)}.`);
       // Its work is over: resuming it is the user's call, never this notice's.
       lines.push(`Resume ${parentId} only if ${one ? "its" : "their"} work is still needed.`);
-    }
-    if (lost.length > 0) {
-      const one = lost.length === 1;
-      lines.push(`${lost.length} nested ${one ? "child is" : "children are"} unreachable: ${named(lost)}. Only ${one ? "its owner" : "their owners"} can resume ${one ? "it" : "them"}, and ${one ? "its owner is" : "their owners are"} gone, so that work is lost; whether to redo it is the user's call.`);
     }
     if (resumable.length > 0) {
       const calls = resumable.map((id) => `SendMessage({ to: "${id}", message: "continue" })`).join(", ");
