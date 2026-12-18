@@ -106,6 +106,7 @@ All notable changes to this project will be documented in this file.
 - *(ui)* Draw an agent message's body as markdown, without its frame tags (closes #354)
 - *(nested)* A resumed child stays its parent's background work until its new run is delivered (closes #358)
 - *(recovery)* Main's replay skips a nested entry an older release wrote into its file (closes #350)
+- *(recovery)* A recovered run whose session file is gone is reported, not offered a resume (closes #361)
 
 ### 🚜 Refactor
 
