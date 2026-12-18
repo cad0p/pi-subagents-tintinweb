@@ -105,6 +105,7 @@ All notable changes to this project will be documented in this file.
 - *(cap)* The steer asks what the agent is doing next, not how to continue (closes #352)
 - *(ui)* Draw an agent message's body as markdown, without its frame tags (closes #354)
 - *(nested)* A resumed child stays its parent's background work until its new run is delivered (closes #358)
+- *(recovery)* Main's replay skips a nested entry an older release wrote into its file (closes #350)
 
 ### 🚜 Refactor
 
