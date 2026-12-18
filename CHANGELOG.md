@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **A nested run an older release ledgered in main's session file no longer comes back at every start** (closes [#350](https://github.com/cad0p/pi-subagents-tintinweb/issues/350)). Releases before the parent-file ledger ([#333](https://github.com/cad0p/pi-subagents-tintinweb/issues/333)) wrote a nested run's spawn entry, and any pause rewrite, into main's file, and its later resume and settle entries into its parent's file. Main's copy of the run therefore never closed: every start of that session rebuilt it from main's file and named it again — as paused when its parent ended, as unreachable, or, for a nested run a quit stopped after its parent's shutdown settle, as paused by that shutdown — even after its transcript and its parent's file were gone. Main's recovery now skips every nested entry in its own file, as the settled-pause walk already did: since #333 a nested run's ledger is its parent's file, and that is where its recovery reads it. A nested run that an older release left open only in main's file is no longer recovered; its parent's resume still reports what its own file holds.
-
 ### Changed
 
 - **A completion report separates its metadata from the body with a `---` rule instead of a `Result:` label.** The report is a markdown document, not a labelled field: the horizontal rule marks where the metadata (`Agent:`, `Transcript:`, `Error:`) ends and the child's own output begins, renders as a rule in pi's custom-message box rather than as prose, and holds its meaning even when the body itself opens with `---`, a heading or an unbalanced fence. Nothing else about the report changed — same header, same metadata lines, body still last.
