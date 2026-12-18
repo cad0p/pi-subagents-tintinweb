@@ -673,8 +673,9 @@ export default function (pi: ExtensionAPI) {
    * the single record delivered to its own parent, the one session that can reach it.
    *
    * A paused child is not a crash victim (#298): its parent's end paused it, and a pause writes no settle entry, so
-   * the ledger carries the cause. When the parent is recovered in the same batch its own resume names the children;
-   * otherwise this notice names them and offers no resume — a parent whose work is over is never woken for them.
+   * the ledger carries the cause. A crashed parent's own resume names the children it paused; the root batch holds only
+   * the pauses a settled parent's file gave back, which this notice names and offers no resume for — a parent whose
+   * work is over is never woken for them.
    */
   function formatInterruptedNotice(records: AgentRecord[], crash: Map<string, CrashRecoveryDecision>, audience: "main" | "parent" = "main"): string {
     const named = (group: AgentRecord[]) => group.map((record) => `${record.id} (${sanitizeHeaderText(record.description)})`).join(", ");
@@ -687,10 +688,6 @@ export default function (pi: ExtensionAPI) {
     ];
     /** The records this notice resumes: only a record whose resume can actually be taken. */
     const resumable: string[] = [];
-    // A paused child defers to the parent's resume only when this notice announces that parent too: its prompt is what
-    // carries the paused-children note. A parent that is back only to own the file its children's ledger is in (#333)
-    // is resumed by nobody here, so its children are named below with the end it left.
-    const announced = (record: AgentRecord) => record.parentAgentId !== undefined && records.some((named) => named.id === record.parentAgentId);
     // A nested child is resumed by its parent, never by a SendMessage of its own, which the tool refuses. The root
     // batch holds no interrupted nested child: main's replay keeps only its own runs (#350), and a settled parent's
     // file gives back only its pauses (`adoptSettledPauses`).
@@ -706,9 +703,8 @@ export default function (pi: ExtensionAPI) {
         continue;
       }
       const parentId = record.parentAgentId;
-      // Case 1: this notice resumes the parent, whose prompt carries the paused-children note. Only a parent's end
-      // pauses a run, so every pause has one.
-      if (parentId === undefined || announced(record)) continue;
+      // Only a parent's end pauses a run, so every pause has one.
+      if (parentId === undefined) continue;
       const group = pausedByParent.get(parentId) ?? { endedAt: record.pausedBy?.endedAt, description: record.pausedBy?.description, records: [] };
       group.records.push(record);
       pausedByParent.set(parentId, group);
@@ -820,10 +816,9 @@ export default function (pi: ExtensionAPI) {
     // if it carries a normal completion, or if every recovered record and the runs with no transcript allow one.
     const interrupted = records.filter((record) => batch.crash.has(record.id));
     const completed = records.filter((record) => !batch.crash.has(record.id));
-    // Only a record this notice can actually resume votes on the batch's turn: a top-level run, or a nested child
-    // whose parent this notice names (that parent's resume reports it). A pause, or a child whose parent is not here,
-    // is reported without a turn of its own, and must not switch the turn off for a run that can be resumed (#298).
-    const actionable = (record: AgentRecord) => record.endedBy !== "pause" && (record.parentAgentId === undefined || records.some((named) => named.id === record.parentAgentId));
+    // Only a record this notice can actually resume votes on the batch's turn: a top-level run. A pause is reported
+    // without a turn of its own, and must not switch the turn off for a run that can be resumed (#298).
+    const actionable = (record: AgentRecord) => record.endedBy !== "pause";
     const voting = interrupted.filter(actionable);
     const resumes = voting.length > 0 ? voting.every((record) => batch.crash.get(record.id)?.triggerTurn) : interrupted.length === 0;
     const triggerTurn = completed.length > 0 || (resumes && (unstarted?.decision.triggerTurn ?? true));

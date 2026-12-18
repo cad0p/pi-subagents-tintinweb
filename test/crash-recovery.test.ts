@@ -1296,7 +1296,6 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(message.content).toContain("1 nested child was paused when parent3 (task parent3) ended, which finished at 2026-12-09T06:56:47.883Z: child3 (task child3).");
     expect(message.content).toContain("Resume parent3 only if its work is still needed.");
     expect(message.content).not.toContain("SendMessage(");
-    expect(message.content).not.toContain("unreachable");
 
     // The row the restart shows: paused, and its elapsed time ends at the pause 0.422 s after its start.
     const child = recordOf("child3");
