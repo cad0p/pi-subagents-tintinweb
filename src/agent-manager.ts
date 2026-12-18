@@ -272,6 +272,12 @@ interface GateEntry {
 /** A pool member waiting for a slot: a queued spawn, or a run at the gate. */
 type SlotEntry = { kind: "spawn"; id: string; args: SpawnArgs } | GateEntry;
 
+/** A parent's paused children: the ones it can still continue, and the ones whose transcript is gone (#361). */
+interface PausedChildren {
+  open: AgentRecord[];
+  gone: AgentRecord[];
+}
+
 /**
  * Write a session's resolved model and thinking level back to its record, so every surface reads
  * one place instead of re-deriving "session, else the request". Extracted because the native view
@@ -2776,11 +2782,12 @@ export class AgentManager {
   /**
    * The nested children a parent's end paused, split by whether that parent can still continue them: stopped,
    * undelivered, and reachable only through that parent. A pause is the promise that its owner can continue the
-   * child, and only a resume can keep it, so one that `reopenable` refuses is `gone`: no pointer names it, and only
-   * the parent's resume note reports it (#361). This is a read: a gone pause ends at the resume that reports it, or
-   * at the parent's end (`endOwnedChildren`), never here (#341).
+   * child, and only a resume can keep it, so one that `reopenable` refuses is `gone`: no pointer names it. A live
+   * parent's resume note reports it (#361); a pause a settled parent's file gives back at a restart is reported by
+   * main's notice instead. This is a read: a gone pause ends where it is reported, or at the parent's end
+   * (`endOwnedChildren`), never here (#341).
    */
-  private pausedChildren(parentId: string): { open: AgentRecord[]; gone: AgentRecord[] } {
+  private pausedChildren(parentId: string): PausedChildren {
     const open: AgentRecord[] = [];
     const gone: AgentRecord[] = [];
     for (const record of this.agents.values()) {
@@ -2829,7 +2836,7 @@ export class AgentManager {
    * one nothing can continue (#361): this note is the only report a pause under a crashed and resumed parent gets,
    * and the resume that delivers it ends that pause, so it is named once.
    */
-  private pausedChildrenNote({ open: paused, gone }: { open: AgentRecord[]; gone: AgentRecord[] }): string {
+  private pausedChildrenNote({ open: paused, gone }: PausedChildren): string {
     const lines: string[] = [];
     if (paused.length > 0) {
       const one = paused.length === 1;
