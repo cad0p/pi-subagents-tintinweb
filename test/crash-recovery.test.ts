@@ -1253,6 +1253,8 @@ describe("crash recovery — a paused nested child (#298)", () => {
       await quiet();
       expect(made.pi.sendMessage, `${start} start`).not.toHaveBeenCalled();
       expect(handle().listAgents(), `${start} start`).toEqual([]);
+      // Never rebuilt, so never settled either: main's file keeps only the settle the older start wrote for "plan".
+      expect(interruptedSettles(file), `${start} start`).toEqual(["plan"]);
     }
   });
 
