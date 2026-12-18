@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **A recovered run whose transcript is gone is reported as one nothing can resume** (closes [#361](https://github.com/cad0p/pi-subagents-tintinweb/issues/361)). Crash recovery rebuilds a run from the ledger alone, so a run whose session file had been deleted came back like any other: the notice told the main agent to resume it at once — or, for a paused child, to resume the parent that paused it — and the resume could only fail with `its session file ... is missing or unreadable`. The notice now names such a run once, with its cause and the path of the file a resume would have opened, offers no resume, and does not take a turn for it; whether to redo its work is the user's call. A deleted file is reported rather than dropped because it can be an error the user needs to see. The check is the one a paused child's pointer already makes ([#341](https://github.com/cad0p/pi-subagents-tintinweb/issues/341)): a live session, the entries captured at the settle, or a session file a resume can open.
-
 ### Changed
 
 - **A completion report separates its metadata from the body with a `---` rule instead of a `Result:` label.** The report is a markdown document, not a labelled field: the horizontal rule marks where the metadata (`Agent:`, `Transcript:`, `Error:`) ends and the child's own output begins, renders as a rule in pi's custom-message box rather than as prose, and holds its meaning even when the body itself opens with `---`, a heading or an unbalanced fence. Nothing else about the report changed — same header, same metadata lines, body still last.
