@@ -2178,7 +2178,7 @@ export class AgentManager {
       // `completedAt`, while its spawn entry is still open. A pause nobody can continue is ended here, at the
       // parent's end: this is where the pause is found unreachable once, and no display or filter path writes (#341).
       if (record.endedBy === "pause") {
-        if (!this.pauseResumable(record)) this.endPause(record);
+        if (!this.reopenable(record)) this.endPause(record);
         continue;
       }
       if (mode === "pause" && record.status === "running") {
@@ -2756,11 +2756,11 @@ export class AgentManager {
   }
 
   /**
-   * Whether a paused child's owner can still continue it. This is the read `restoreSession` makes: a session, the
-   * entries captured at the settle, or a session file `openChildSession` can open. A paused child with none of them
-   * is one no resume can start (#341).
+   * Whether a resume can start the record again. This is the read `restoreSession` makes: a session, the entries
+   * captured at the settle, or a session file `openChildSession` can open. A paused child with none of them is one
+   * its owner cannot continue (#341), and a recovered record with none of them is one no notice may offer to resume.
    */
-  private pauseResumable(record: AgentRecord): boolean {
+  reopenable(record: AgentRecord): boolean {
     return record.session !== undefined
       || record.memoryEntries !== undefined
       || (record.sessionFile !== undefined && openChildSession(record.sessionFile) !== undefined);
@@ -2769,12 +2769,12 @@ export class AgentManager {
   /**
    * The nested children a parent's end paused and that parent can still continue: stopped, undelivered, and
    * reachable only through that parent. A pause is the promise that its owner can continue the child, and only a
-   * resume can keep it, so one that `pauseResumable` refuses is not named. This is a read: the pause ends at the
+   * resume can keep it, so one that `reopenable` refuses is not named. This is a read: the pause ends at the
    * parent's end (`endOwnedChildren`), the one write point, not here (#341).
    */
   private pausedChildren(parentId: string): AgentRecord[] {
     return [...this.agents.values()].filter(
-      (record) => record.parentAgentId === parentId && record.endedBy === "pause" && this.pauseResumable(record),
+      (record) => record.parentAgentId === parentId && record.endedBy === "pause" && this.reopenable(record),
     );
   }
 

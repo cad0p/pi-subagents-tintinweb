@@ -169,6 +169,43 @@ describe("crash recovery — startup report", () => {
     await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["a1", "a2"]));
   });
 
+  it("names a run whose transcript is gone with its file, offers it no resume, and reports it once", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("kept", DEAD_PID), spawned("gone", DEAD_PID)]);
+    // gone's session file was deleted: a resume could only fail.
+    writeChildFiles("kept");
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    // The run that can be resumed still takes the turn.
+    expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
+    expect(message.content).toContain("2 subagents were interrupted by a crash: kept (task kept), gone (task gone)");
+    expect(message.content).toContain(`1 subagent cannot be resumed, because its session file is missing or unreadable: gone (task gone) at ${join(tmpDir, "gone.jsonl")}. Nothing can continue it; whether to redo its work is the user's call.`);
+    expect(message.content).toContain('Resume kept now: SendMessage({ to: "kept", message: "continue" })');
+    expect(message.content).not.toContain('to: "gone"');
+    // Reported once, like any recovered run: its settle closes it.
+    await vi.waitFor(() => expect(interruptedSettles(file)).toEqual(["gone", "kept"]));
+    const again = boot(file);
+    await startup(again, file);
+    await quiet();
+    expect(again.pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("takes no turn when no recovered run has a transcript to resume from", async () => {
+    const file = join(tmpDir, "parent.jsonl");
+    writeSession(file, [spawned("gone", DEAD_PID)]);
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ triggerTurn: false });
+    expect(message.content).toContain(`gone (task gone) at ${join(tmpDir, "gone.jsonl")}`);
+    expect(message.content).not.toContain("SendMessage(");
+  });
+
   it("restores a recovered run's name, restores none for an older entry, and refuses another holder", async () => {
     const file = join(tmpDir, "parent.jsonl");
     writeSession(file, [spawned("n1", DEAD_PID, { name: "audit" }), spawned("n2", DEAD_PID)]);
@@ -1474,6 +1511,19 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(manager.getRecord("child3")).toBeUndefined();
     expect(existsSync(parentFile)).toBe(false);
     expect(existsSync(childFile)).toBe(false);
+  });
+
+  it("names a recovered pause whose transcript is gone as one nothing can continue, not as its parent's to resume", async () => {
+    const { file, childFile } = stepTwoLedger();
+    rmSync(childFile);
+    const made = boot(file);
+    await startup(made, file);
+
+    await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
+    const [message, options] = made.pi.sendMessage.mock.calls[0];
+    expect(options).toEqual({ triggerTurn: false });
+    expect(message.content).toContain(`1 subagent cannot be resumed, because its session file is missing or unreadable: child3 (task child3) at ${childFile}.`);
+    expect(message.content).not.toContain("Resume parent3");
   });
 
   it("a paused child does not veto the turn of a resumable run in the same batch", async () => {
