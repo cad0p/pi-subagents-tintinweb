@@ -498,8 +498,8 @@ describe("nested pause — ending a pause (#341)", () => {
     expect(await manager.deliver(child, "continue")).toBe(false);
     expect(manager.pausedChildrenNotice(parent)).toBe("");
 
-    // The parent's resume note names it as one nothing can continue, with no resume call for it (#361). The parent's
-    // own end is the one write point: the pause ends there, so the next resume does not name it again (#341).
+    // The parent's resume note names it as one nothing can continue, with no resume call for it (#361), and that
+    // resume ends the pause, before the parent's run ends: the next resume does not name it again.
     vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
     vi.mocked(resumeAgent).mockResolvedValue({ text: "again" } as never);
     expect(await manager.deliver(parent, "continue")).toBe("resumed");
@@ -507,8 +507,8 @@ describe("nested pause — ending a pause (#341)", () => {
     expect(note).toContain(`${child} "${record.description}"`);
     expect(note).toContain("missing or unreadable");
     expect(note).not.toContain(`SendMessage({ to: "${child}"`);
-    await manager.getRecord(parent)!.promise;
     expect(record).toMatchObject({ endedBy: "stop", resultDelivered: true });
+    await manager.getRecord(parent)!.promise;
     expect(manager.pausedChildrenNotice(parent)).toBe("");
     vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
     expect(await manager.deliver(parent, "continue")).toBe("resumed");
@@ -531,7 +531,7 @@ describe("nested pause — ending a pause (#341)", () => {
     expect(record.endedBy).toBe("pause");
 
     // The resume note names the file a resume would have opened, so a deleted transcript reads as the error it is
-    // (#361). The parent's next end is the write point: the pause ends there.
+    // (#361), and that resume ends the pause, before the parent's run ends.
     const file = record.sessionFile!;
     vi.mocked(createChildSession).mockResolvedValueOnce(mockSession());
     vi.mocked(resumeAgent).mockResolvedValue({ text: "again" } as never);
@@ -539,8 +539,8 @@ describe("nested pause — ending a pause (#341)", () => {
     const note = vi.mocked(resumeAgent).mock.calls.at(-1)![1];
     expect(note).toContain(`${child} "${record.description}" at ${file}`);
     expect(note).not.toContain(`SendMessage({ to: "${child}"`);
-    await manager.getRecord(parent)!.promise;
     expect(record).toMatchObject({ endedBy: "stop", resultDelivered: true });
+    await manager.getRecord(parent)!.promise;
     expect(manager.pausedChildrenNotice(parent)).toBe("");
     expect(manager.getRecord(parent)!.result ?? "").not.toContain(child);
   });

@@ -2730,9 +2730,9 @@ export class AgentManager {
     // A framed message reads first: it is what the child is answering. The notes still say what cut the run
     // short and what to do next, in the same prompt. An owner's resume keeps today's note-first string.
     const body = from ? crossSessionFrame(from, text, { id: fromId }) : "";
-    // Read once: the note names exactly the pauses this resume ends below.
-    const gone = this.gonePauses(current.id);
-    const notes = [this.pausedChildrenNote(current.id, gone), this.stoppedChildrenNote(current.id)];
+    // Read once: the note names exactly the gone pauses this resume ends below.
+    const pauses = this.pausedChildren(current.id);
+    const notes = [this.pausedChildrenNote(pauses), this.stoppedChildrenNote(current.id)];
     const tail = interrupted
       ? interruptionNote(current, from ? "" : text, this.recreatedWorktrees.has(current.id))
       : from ? "" : text;
@@ -2746,7 +2746,7 @@ export class AgentManager {
     // A pause nothing can continue is reported by this note, so it ends with the delivery, as the nested stops above
     // do: waiting for the parent's end would let a crash or a quit before it bring the pause, and the note, back at
     // the next start (#361).
-    for (const record of gone) this.endPause(record);
+    for (const record of pauses.gone) this.endPause(record);
     return interrupted ? "resumedAfterCrash" : "resumed";
   }
 
@@ -2774,22 +2774,20 @@ export class AgentManager {
   }
 
   /**
-   * The nested children a parent's end paused and that parent can still continue: stopped, undelivered, and
-   * reachable only through that parent. A pause is the promise that its owner can continue the child, and only a
-   * resume can keep it, so one that `reopenable` refuses is not named. This is a read: the pause ends at the
-   * parent's end (`endOwnedChildren`), the one write point, not here (#341).
+   * The nested children a parent's end paused, split by whether that parent can still continue them: stopped,
+   * undelivered, and reachable only through that parent. A pause is the promise that its owner can continue the
+   * child, and only a resume can keep it, so one that `reopenable` refuses is `gone`: no pointer names it, and only
+   * the parent's resume note reports it (#361). This is a read: a gone pause ends at the resume that reports it, or
+   * at the parent's end (`endOwnedChildren`), never here (#341).
    */
-  private pausedChildren(parentId: string): AgentRecord[] {
-    return [...this.agents.values()].filter(
-      (record) => record.parentAgentId === parentId && record.endedBy === "pause" && this.reopenable(record),
-    );
-  }
-
-  /** The nested children a parent's end paused that nothing can continue: `reopenable` refuses them (#341, #361). */
-  private gonePauses(parentId: string): AgentRecord[] {
-    return [...this.agents.values()].filter(
-      (record) => record.parentAgentId === parentId && record.endedBy === "pause" && !this.reopenable(record),
-    );
+  private pausedChildren(parentId: string): { open: AgentRecord[]; gone: AgentRecord[] } {
+    const open: AgentRecord[] = [];
+    const gone: AgentRecord[] = [];
+    for (const record of this.agents.values()) {
+      if (record.parentAgentId !== parentId || record.endedBy !== "pause") continue;
+      (this.reopenable(record) ? open : gone).push(record);
+    }
+    return { open, gone };
   }
 
   /**
@@ -2802,7 +2800,7 @@ export class AgentManager {
    * the parent paused none.
    */
   pausedChildrenNotice(parentId: string): string {
-    const paused = this.pausedChildren(parentId);
+    const paused = this.pausedChildren(parentId).open;
     if (paused.length === 0) return "";
     // A paused child leaves only with its parent's subtree, in one removal, so this lookup cannot miss while the
     // child is here. If it ever did, name nothing: a pointer would offer an id no record can answer.
@@ -2827,12 +2825,11 @@ export class AgentManager {
   /**
    * The resume note for a parent whose settle paused its nested children: they are stopped, not finished, and only
    * this parent can continue them. Derived from the records, so it repeats on every resume until each child is
-   * continued and disappears by itself once none is left. A paused child whose transcript is gone (`gone`) is named
-   * too, as one nothing can continue (#361): this note is the only report a pause under a crashed and resumed parent
-   * gets, and the resume that delivers it ends that pause, so it is named once.
+   * continued and disappears by itself once none is left. A paused child whose transcript is gone is named too, as
+   * one nothing can continue (#361): this note is the only report a pause under a crashed and resumed parent gets,
+   * and the resume that delivers it ends that pause, so it is named once.
    */
-  private pausedChildrenNote(parentId: string, gone: AgentRecord[]): string {
-    const paused = this.pausedChildren(parentId);
+  private pausedChildrenNote({ open: paused, gone }: { open: AgentRecord[]; gone: AgentRecord[] }): string {
     const lines: string[] = [];
     if (paused.length > 0) {
       const one = paused.length === 1;
