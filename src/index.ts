@@ -885,8 +885,11 @@ export default function (pi: ExtensionAPI) {
       }
       // A pause keeps its entry open: the run has not ended, its parent's file is the only place that state lives,
       // and a settle here would close it while the row still reads paused (#333). A pause whose transcript is gone is
-      // one nothing can continue: its settle closes it, or every start would report it again.
-      for (const record of interrupted) if (record.endedBy !== "pause" || !manager.reopenable(record)) manager.ledgerSettle(record);
+      // one nothing can continue: it ends here, as #341 ends one at its parent's end, or every start reports it again.
+      for (const record of interrupted) {
+        if (record.endedBy !== "pause") manager.ledgerSettle(record);
+        else if (!manager.reopenable(record)) manager.endPause(record);
+      }
       // The exactly-once record for the runs with no transcript: `shutdownStops` skips the ids this marker names.
       // `visible` tells the entry renderer this message already drew the notice; an idle pi appended it during the
       // send, before this entry. A nested stop is marked by the resume that names it, in the file that recorded it.

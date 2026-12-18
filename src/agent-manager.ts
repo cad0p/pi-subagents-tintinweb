@@ -3143,7 +3143,7 @@ export class AgentManager {
    * eviction may take it on its own schedule; the settle entry closes the spawn entry the pause left open, so a
    * replay rebuilds a finished run instead of the pause (#298, #341).
    */
-  private endPause(record: AgentRecord, by?: AgentRecord["stoppedBy"]): void {
+  endPause(record: AgentRecord, by?: AgentRecord["stoppedBy"]): void {
     // A recovered pause carries recovery's status; the stop is what it ended as, and the settle entry says so — a
     // replay has to read a closed run, not a crash victim (#341). `completedAt` stays at the pause: it is when the
     // run ended, and a recovered record already dates its row there.

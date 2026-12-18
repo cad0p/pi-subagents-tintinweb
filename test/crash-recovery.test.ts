@@ -1526,8 +1526,10 @@ describe("crash recovery — a paused nested child (#298)", () => {
     expect(message.content).toContain("1 nested child was paused when parent3 (task parent3) ended, which finished at 2026-12-09T06:56:47.883Z: child3 (task child3).");
     expect(message.content).toContain(`1 subagent cannot be resumed, because its session file is missing or unreadable: child3 (task child3) at ${childFile}.`);
     expect(message.content).not.toContain("Resume parent3");
-    // Nothing can continue it, so its settle closes the pause in the parent's file, and the next start is silent.
-    await vi.waitFor(() => expect(interruptedSettles(parentFile)).toEqual(["child3"]));
+    // Nothing can continue it, so the notice ends the pause: the record reads stopped, its settle closes the pause in
+    // the parent's file, and the next start is silent.
+    await vi.waitFor(() => expect(recordOf("child3")).toMatchObject({ status: "stopped", endedBy: "stop", resultDelivered: true }));
+    expect(entriesOf(parentFile).filter((e) => e.customType === "subagents:record").map((e) => [e.data?.id, e.data?.status])).toEqual([["child3", "stopped"]]);
     const again = boot(file);
     await startup(again, file);
     await quiet();
