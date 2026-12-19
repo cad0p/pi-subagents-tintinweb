@@ -53,6 +53,7 @@ import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } 
 import { describeModel } from "./model-resolver.js";
 import { getMaxSubagentDepth } from "./nested-tools.js";
 import { currentOwnerStamp } from "./owner-identity.js";
+import { targetTrustRefusal } from "./project-trust.js";
 import {
   type DrainingPool,
   fromDto,
@@ -69,7 +70,6 @@ import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, Effecti
 import type { AgentActivity } from "./ui/agent-display.js";
 import { clearChildUI, dropChildDialogs } from "./ui/child-ui.js";
 import { addUsage, excessUsage, isEmptyUsage, type LifetimeUsage, readSessionUsage, type SessionLike } from "./usage.js";
-import { targetTrustRefusal } from "./project-trust.js";
 import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, realOrSelf, recreateWorktree, validateWorktree, type WorktreeCleanupResult, } from "./worktree.js";
 
 /** Quiet time the finish check needs, observed on two ticks, before it finishes an idle record. Tests shorten it. */
@@ -983,6 +983,8 @@ export class AgentManager {
       worktree: worktreePromptInfo,
       configCwd: customCwd !== undefined ? undefined : options.configCwd,
       cwdRoot: record.cwdRoot,
+      // The agent file is the spawning session's: its relative `extensions:` resolve at that session's config root.
+      typeRoot: customCwd !== undefined ? (options.configCwd ?? base.cwd) : undefined,
       signal: record.abortController!.signal,
       turnBudget: record.turnBudget,
       observer: this.observerFor(record, life),
@@ -2442,7 +2444,7 @@ export class AgentManager {
       // keeps it readable until its caller does: a second delivery that shares this reopen and
       // re-enters `deliver` must not wipe it before the first one reads it.
       this.modelFallbacks.delete(id);
-      const refusal = this.ensureResumeWorktree(record);
+      const refusal = this.ensureResumeWorktree(record) ?? (record.cwdRoot !== undefined ? targetTrustRefusal(record.cwdRoot) : undefined);
       if (refusal) throw new Error(`Cannot resume ${id}: ${refusal}`);
       // Settings are resolved inside the shared promise, so concurrent callers share one resolution and one reopen.
       reopen = this.childSettingsOf(record)

@@ -72,6 +72,9 @@ function sanitizeJob(raw: unknown): ScheduledSubagent | undefined {
     thinking: typeof raw.thinking === "string" ? (raw.thinking as ThinkingLevel) : undefined,
     max_turns: typeof raw.max_turns === "number" && Number.isFinite(raw.max_turns) ? raw.max_turns : undefined,
     isolation: typeof raw.isolation === "string" && ISOLATION_MODES.includes(raw.isolation) ? (raw.isolation as IsolationMode) : undefined,
+    // Kept as stored, never dropped: a job without its `cwd` would run in this session's directory. A non-string value
+    // reaches `spawn()`, whose refusal fails the fire and tells the main session (#360).
+    ...(raw.cwd !== undefined ? { cwd: raw.cwd as string } : {}),
     // A non-boolean flag cannot be trusted to mean "arm me": load disabled and
     // keep the record visible so the user can fix or cancel it.
     enabled: raw.enabled === true,
