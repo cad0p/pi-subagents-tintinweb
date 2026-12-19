@@ -109,7 +109,6 @@ max_turns: 30
 persist_session: true
 session_dir: .seams/pi-sessions/seam-plan-reviewer
 prompt_mode: replace
-inherit_context: true
 run_in_background: true
 ---
 
@@ -128,7 +127,6 @@ You are a security auditor.`);
     expect(agent.persistSession).toBe(true);
     expect(agent.sessionDir).toBe(".seams/pi-sessions/seam-plan-reviewer");
     expect(agent.promptMode).toBe("replace");
-    expect(agent.inheritContext).toBe(true);
     // `run_in_background` is no longer a recognized key — the parser reads
     // frontmatter field-by-field and ignores it (with a load-time warning).
     expect((agent as { runInBackground?: unknown }).runInBackground).toBeUndefined();
@@ -155,7 +153,6 @@ Just a prompt.`);
     expect(agent.persistSession).toBeUndefined();
     expect(agent.sessionDir).toBeUndefined();
     expect(agent.promptMode).toBe("append");
-    expect(agent.inheritContext).toBeUndefined();
     expect((agent as { runInBackground?: unknown }).runInBackground).toBeUndefined();
     expect(agent.systemPrompt).toBe("Just a prompt.");
   });
@@ -1130,6 +1127,82 @@ Mentions.`);
     }
   });
 
+  // #366: the key became a type, so a file still setting it loads a fresh agent the author
+  // believes carries the conversation. Report the recipe — the Agent call's subagent_type — and
+  // refuse the file under `strictAgentFiles`.
+  it("reports the removed inherit_context key with its fork migration, and refuses it when strict", () => {
+    const path = join(tmpDir, ".pi", "agents", "continuation.md");
+    writeAgent("continuation", `---
+description: Wanted the parent conversation
+inherit_context: true
+---
+
+Continuation.`);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const loaded = loadCustomAgents(tmpDir);
+      expect(loaded.get("continuation")?.description).toBe("Wanted the parent conversation");
+      // The field is gone from the config, not merely ignored.
+      expect((loaded.get("continuation") as { inheritContext?: unknown } | undefined)?.inheritContext).toBeUndefined();
+
+      const messages = warn.mock.calls.map(args => String(args[0]));
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain(path);
+      expect(messages[0]).toContain('removed frontmatter key "inherit_context"');
+      expect(messages[0]).not.toContain("unknown frontmatter key");
+      expect(messages[0]).toContain('subagent_type: "fork"');
+
+      // Strict refuses the file rather than run an agent with no conversation.
+      expect(() => loadCustomAgents(tmpDir, true)).toThrow(path);
+      expect(() => loadCustomAgents(tmpDir, true)).toThrow('frontmatter key "inherit_context" was removed');
+
+      // One-time, like every other load warning.
+      loadCustomAgents(tmpDir);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // #366: "fork" is a reserved type — the caller's own fork, not a file. A file under that
+  // name is skipped with a warning, in any case, so it cannot take the name or shadow the type.
+  it("skips an agent file named fork, in any case, and says why", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // One per project location: the two spellings cannot share a directory on a
+      // case-insensitive filesystem, and each location is read on its own.
+      writeAgent("Fork", `---
+description: My own fork
+---
+
+Pretend fork.`);
+      writeWorkspaceAgent("fork", `---
+description: My other fork
+---
+
+Pretend fork, lower case.`);
+
+      const loaded = loadCustomAgents(tmpDir);
+      expect(loaded.has("fork")).toBe(false);
+      expect(loaded.has("Fork")).toBe(false);
+
+      const messages = warn.mock.calls.map(args => String(args[0]));
+      expect(messages).toHaveLength(2);
+      for (const path of [join(tmpDir, ".pi", "agents", "Fork.md"), join(tmpDir, ".agents", "agents", "fork.md")]) {
+        const warning = messages.find(m => m.includes(path));
+        expect(warning).toContain("Skipping agent file");
+        expect(warning).toContain('"fork" is reserved');
+      }
+
+      // One-time per file, like every other load warning.
+      loadCustomAgents(tmpDir);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   // The known-key set has to cover every field the parser reads, or a documented
   // field starts warning. Written as a full frontmatter rather than one key per
   // test so a field added to the parser and forgotten in the set fails here.
@@ -1156,7 +1229,6 @@ session_dir: .seams/sessions
 allowed_subagents: general-purpose, Explore
 max_subagent_depth: 2
 prompt_mode: append
-inherit_context: true
 memory: project
 isolation: off
 enabled: true

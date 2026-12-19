@@ -45,7 +45,8 @@ import {
   teardownChildSession,
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
-import { type ForkAnchor, inheritContextRefusal } from "./fork.js";
+import { isForkType } from "./default-agents.js";
+import { type ForkAnchor, forkSpawnRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, resumedEntry, SHUTDOWN_NOTICE_ENTRY, spawnedEntry } from "./ledger.js";
 import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
@@ -363,9 +364,8 @@ export interface SpawnOptions {
   description: string;
   model?: Model<any>;
   maxTurns?: number;
-  inheritContext?: boolean;
   /**
-   * The fork point of an `inherit_context` spawn, captured by the calling tool before it awaits
+   * The fork point of a `fork` spawn, captured by the calling tool before it awaits
    * anything (#267): the parent's leaf and the spawn's own tool call. Undefined for a caller that
    * has no live session, which a fork refuses rather than guessing a cut.
    */
@@ -686,11 +686,9 @@ export class AgentManager {
     // can fix and retry; the RPC layer converts throws into error envelopes.
     assertValidSpawnCwd(options.cwd);
     // The fork gate: before the queue branch, the name reservation and any record, so a
-    // refused inherit_context leaves nothing behind and every caller gets one text.
-    if (options.inheritContext) {
-      const refusal = inheritContextRefusal({
-        type,
-        agentConfig: options.agentConfig ?? getAgentConfig(type),
+    // refused fork leaves nothing behind and every caller gets one text.
+    if (isForkType(type)) {
+      const refusal = forkSpawnRefusal({
         childDepth: options.depth ?? 1,
         maxSubagentDepth: options.maxSubagentDepth ?? getMaxSubagentDepth(),
         isolation: options.isolation,
@@ -947,7 +945,7 @@ export class AgentManager {
       sessionName: record.name,
       model: options.model,
       maxTurns: options.maxTurns,
-      inheritContext: options.inheritContext,
+      inheritContext: isForkType(type),
       forkAnchor: options.forkAnchor,
       thinkingLevel: options.thinkingLevel,
       // Resolved by the caller's own registry (a nested spawn reads its branch's

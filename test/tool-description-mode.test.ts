@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EXCLUDED_TOOL_NAMES } from "../src/agent-runner.js";
 import { AGENT_TOOL_GUIDELINES, LIST_AGENTS_TOOL, SEND_MESSAGE_TOOL, TASK_STOP_TOOL } from "../src/agent-tools-text.js";
+import { registerAgents, setDefaultsDisabled } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 
@@ -163,10 +164,45 @@ describe("toolDescriptionMode", () => {
         "- To continue a previously spawned agent, use SendMessage with the agent's name or ID as the `to` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.",
         "- Use SendMessage to send mid-run messages to a running subagent.",
         "- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.",
-        "- Use inherit_context when the agent needs this conversation: the child is a fork of this session, so it sees the tool calls and results too and its first request repeats this session's prefix (the provider cache hits). It only works for an agent that keeps this session's tools and prompt, and it runs on this session's model and thinking level unless the agent pins them — a `model:` pin resolves its own thinking level too, as a non-fork spawn does.",
         '- Use isolation: "worktree" to give the agent its own git worktree (safe parallel file modifications); leave it unset, or pass "off", for none. The worktree is removed when the agent finishes; if it made changes, they are committed to a branch and the branch is named in the result.',
       ].join("\n"),
     );
+  });
+
+  // #366: the fork is a type, so it is listed with the others — and it is the only type
+  // available on a project that turned the default agents off.
+  it("lists the fork type in both description modes", () => {
+    for (const mode of [undefined, "compact"] as const) {
+      const desc: string = setup(mode === undefined ? undefined : { toolDescriptionMode: mode }).get("Agent").description;
+      const line = desc.split("\n").find(l => l.startsWith("- fork:"));
+      expect(line, mode).toBeDefined();
+      expect(line).toContain("A fork of you");
+    }
+    // Only the full list carries the whole description: compact keeps the first sentence.
+    const full = setup().get("Agent").description;
+    expect(full.split("\n").find((l: string) => l.startsWith("- fork:"))).toContain("A fork cannot start another fork.");
+  });
+
+  it("lists the fork type when the default agents are disabled", () => {
+    // The flag is module state and only applied when the settings carry it: restore it or
+    // every later setup in this file inherits "defaults off".
+    try {
+      const desc: string = setup({ disableDefaultAgents: true }).get("Agent").description;
+      const types = desc.slice(desc.indexOf("Available agent types")).split("\n\n")[0] ?? "";
+      expect(types).toContain("- fork:");
+      expect(types).not.toContain("- general-purpose:");
+      expect(types).not.toContain("- Explore:");
+      expect(desc).not.toContain("inherit_context");
+    } finally {
+      setDefaultsDisabled(false);
+      registerAgents(new Map());
+    }
+  });
+
+  it("the subagent_type parameter documents the fork", () => {
+    const tool = setup().get("Agent");
+    expect(tool.parameters.properties.subagent_type.description).toContain('"fork" starts a fork of you with this conversation');
+    expect(tool.parameters.properties).not.toHaveProperty("inherit_context");
   });
 
   it("the full Agent description no longer advertises the removed execution knobs", () => {
@@ -247,7 +283,7 @@ describe("toolDescriptionMode", () => {
       "Opt-in only — fire later instead of now. Omit to run immediately (the default, almost always correct). " +
         'Formats: 6-field cron ("0 0 9 * * 1" = 9am Mon), interval ("5m"/"1h"), one-shot ("+10m" or ISO). ' +
         "Interval delays are capped by the JS timer ceiling (~24.8 days); one-shot dates further out stay scheduled and arm at a later session start once closer. " +
-        "Incompatible with inherit_context. Returns job ID.",
+        "Returns job ID.",
     );
   });
 

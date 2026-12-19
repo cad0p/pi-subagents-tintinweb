@@ -250,7 +250,7 @@ describe("AgentManager — completion callbacks", () => {
   });
 });
 
-describe("AgentManager — inherit_context gate (#304)", () => {
+describe("AgentManager — fork gate (#304, #366)", () => {
   let manager: AgentManager;
   afterEach(() => {
     manager?.dispose();
@@ -261,46 +261,51 @@ describe("AgentManager — inherit_context gate (#304)", () => {
     const before = manager.listAgents().length;
 
     expect(() =>
-      manager.spawn(mockPi, mockCtx, "Explore", "go", {
-        description: "restricted tools",
-        inheritContext: true,
-        agentConfig: {
-          name: "Explore",
-          description: "read-only",
-          builtinToolNames: ["read"],
-          extensions: true,
-          skills: true,
-          systemPrompt: "",
-          promptMode: "append",
-        } as never,
+      manager.spawn(mockPi, mockCtx, "fork", "go", {
+        description: "fork in a worktree",
+        isolation: "worktree",
         depth: 1,
         maxSubagentDepth: 2,
       }),
-    ).toThrow(/^Cannot use inherit_context: agent "Explore" declares its own tool set \(tools:\)/);
+    ).toThrow(/^Cannot start a fork: the fork would run in a worktree/);
     // No id, no name reservation, no queue entry: the roster is exactly as it was.
     expect(manager.listAgents()).toHaveLength(before);
   });
 
-  it("admits a child that would keep the parent's tools and prompt", () => {
+  // The gate keys off the TYPE (#366), so every spelling of it is the fork.
+  it("refuses a fork at the depth cap, in any spelling of the type", () => {
+    manager = new AgentManager();
+    for (const type of ["fork", "Fork", "FORK"]) {
+      expect(() =>
+        manager.spawn(mockPi, mockCtx, type, "go", { description: "leaf", depth: 2, maxSubagentDepth: 2 }),
+      ).toThrow(/^Cannot start a fork: the fork would be at the nesting depth cap \(depth 2 of 2\)/);
+    }
+    expect(manager.listAgents()).toHaveLength(0);
+  });
+
+  it("admits a fork whose spawn shape is the caller's, and starts it as a fork", async () => {
     manager = new AgentManager();
     vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
 
-    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", {
-      description: "unrestricted",
-      inheritContext: true,
+    const id = manager.spawn(mockPi, mockCtx, "fork", "go", {
+      description: "same shape",
+      depth: 1,
+      maxSubagentDepth: 2,
       agentConfig: {
-        name: "general-purpose",
-        description: "general",
+        name: "fork",
+        description: "a fork of you",
         extensions: true,
         skills: true,
         systemPrompt: "",
         promptMode: "append",
       } as never,
-      depth: 1,
-      maxSubagentDepth: 2,
     });
     expect(id).toBeTruthy();
     expect(manager.listAgents().map((record) => record.id)).toContain(id);
+
+    // The flag the runner forks on comes from the type, never from the caller.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(vi.mocked(runAgent).mock.calls.at(-1)?.[3]).toMatchObject({ inheritContext: true });
   });
 });
 

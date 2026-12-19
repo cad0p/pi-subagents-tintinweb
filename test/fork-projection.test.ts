@@ -184,10 +184,10 @@ describe("forkProjection", () => {
 
   it("refuses a file it cannot read and a branch it cannot cut", () => {
     expect(() => forkProjection(join(root, "missing.jsonl"), childDir, root, { leafId: "x", toolCallId: "y" })).toThrow(
-      /^Cannot use inherit_context: your session file cannot be read/,
+      /^Cannot start a fork: your session file cannot be read/,
     );
     expect(() => forkProjection(parentFile, childDir, root, { leafId: "no-such-entry", toolCallId: "y" })).toThrow(
-      /^Cannot use inherit_context: your session cannot be branched at the spawn point/,
+      /^Cannot start a fork: your session cannot be branched at the spawn point/,
     );
   });
 });

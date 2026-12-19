@@ -64,14 +64,24 @@ export function isolationParam(enabled: boolean): Partial<typeof isolationParamS
 export const ISOLATED_REMOVED =
   'The "isolated" parameter was removed. For a hermetic agent, set `extensions: false`, `skills: false` and `scoped_models: false` in its agent file and omit `allowed_subagents`.';
 
-/** The refusal message when unvalidated params still carry the removed flag. */
-export function isolatedParamError(params: unknown): string | undefined {
-  return params !== null && typeof params === "object" && "isolated" in params ? ISOLATED_REMOVED : undefined;
+/**
+ * The removed `inherit_context` parameter (#366). Ignoring it would start a fresh agent the caller
+ * believes has this conversation, so it is refused like `isolated`.
+ */
+export const INHERIT_CONTEXT_REMOVED =
+  'The "inherit_context" parameter was removed. To fork this conversation, call Agent with subagent_type: "fork".';
+
+/** The refusal message when unvalidated params still carry a removed parameter. */
+export function removedParamError(params: unknown): string | undefined {
+  if (params === null || typeof params !== "object") return undefined;
+  if ("isolated" in params) return ISOLATED_REMOVED;
+  // `inheritContext` is the RPC's spelling of the same removed option.
+  if ("inherit_context" in params || "inheritContext" in params) return INHERIT_CONTEXT_REMOVED;
+  return undefined;
 }
 
 interface AgentInvocationParams {
   max_turns?: number;
-  inherit_context?: boolean;
   /**
    * Untyped on purpose. The tool schema builds this field conditionally and
    * spreads it, which erases TypeBox's literal inference to `unknown`. The
@@ -101,7 +111,6 @@ export function resolveAgentInvocationConfig(
   modelInput?: string;
   thinking?: ThinkingLevel;
   maxTurns?: number;
-  inheritContext: boolean;
   isolation?: IsolationMode;
 } {
   // Precedence first, collapse second — reversing these loses the veto, since
@@ -114,7 +123,6 @@ export function resolveAgentInvocationConfig(
     modelInput: agentConfig?.model,
     thinking: agentConfig?.thinking,
     maxTurns: agentConfig?.maxTurns ?? params.max_turns,
-    inheritContext: agentConfig?.inheritContext ?? params.inherit_context ?? false,
     isolation,
   };
 }

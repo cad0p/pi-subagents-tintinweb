@@ -32,7 +32,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runAgent } from "../src/agent-runner.js";
 import { getAgentConfig, registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
-import { resolveAgentInvocationConfig } from "../src/invocation-config.js";
 import { createFauxModelRuntime } from "./helpers/faux-runtime.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
@@ -123,12 +122,10 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
     };
     const pi: any = { exec: async () => ({ code: 1, stdout: "", stderr: "" }) };
 
-    // Mirror production: the caller resolves frontmatter-locked fields
-    // (inherit_context, isolation, …) into runAgent options via
-    // resolveAgentInvocationConfig. Tool gating itself comes from the template's
-    // own extensions:/skills:/tools: — a hermetic template sets them to false.
-    const resolved = resolveAgentInvocationConfig(getAgentConfig(agentName), {} as any);
-
+    // Tool gating comes from the template's own extensions:/skills:/tools: — a
+    // hermetic template sets them to false. The frontmatter-locked spawn options
+    // (model, thinking, max_turns, isolation) are resolved by the caller and, a
+    // fork aside, never change the gated set.
     let active: string[] = [];
     let prompt = "";
     try {
@@ -136,7 +133,6 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
         pi,
         model,
         cwd: FIXTURES_DIR,
-        inheritContext: resolved.inheritContext,
         onSessionCreated: (s) => {
           // The gated tool set is fixed at construction. The prompt is read again at `agent_start`:
           // an append child's block is written in `before_agent_start`, and pi drops the run's

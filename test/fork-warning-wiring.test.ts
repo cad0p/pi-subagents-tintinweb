@@ -28,7 +28,7 @@ import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx } from "./helpers/
 
 /** The pre-flight's own text for an unpinned fork that landed on another model, as `forkPreflight` builds it. */
 const WARNING =
-  "inherit_context: the child runs faux/m2, not faux/m1, the model its copied prefix ran, so the provider cannot reuse that prefix's cache; the copied messages are still the fork's.";
+  "fork: the child runs faux/m2, not faux/m1, the model its copied prefix ran, so the provider cannot reuse that prefix's cache; the copied messages are still the fork's.";
 
 let cwd: string;
 let prevCwd: string;
@@ -39,7 +39,7 @@ beforeEach(() => {
   prevAgentDir = process.env.PI_CODING_AGENT_DIR;
   cwd = mkdtempSync(join(tmpdir(), "fork-warning-"));
   mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
-  // A forkable agent: no tools:, no body — exactly what the static gate admits, so the spawn reaches the run.
+  // A plain file, for the negative control: a non-fork spawn of it carries no anchor.
   writeFileSync(join(cwd, ".pi", "agents", "forker.md"), "---\ndescription: forks\n---\n");
   process.chdir(cwd);
   process.env.PI_CODING_AGENT_DIR = join(cwd, "agent-dir");
@@ -90,7 +90,7 @@ describe("a fork's pre-flight warning reaches the owner (#331 F1)", () => {
 
     const spawn = await tools.get("Agent").execute(
       "toolu_fork_warning",
-      { prompt: "go", description: "fork warning", subagent_type: "forker", inherit_context: true },
+      { prompt: "go", description: "fork warning", subagent_type: "fork" },
       undefined,
       undefined,
       ctx(),
@@ -111,7 +111,7 @@ describe("a fork's pre-flight warning reaches the owner (#331 F1)", () => {
 
     const spawn = await tools.get("Agent").execute(
       "toolu_fork_warning_b",
-      { prompt: "go", description: "fork warning b", subagent_type: "forker", inherit_context: true },
+      { prompt: "go", description: "fork warning b", subagent_type: "fork" },
       undefined,
       undefined,
       ctx(),

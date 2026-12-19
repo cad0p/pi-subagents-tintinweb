@@ -1,11 +1,12 @@
 /**
- * nested-inherit-context-e2e.test.ts — a fork of a fork (#267 §8).
+ * nested-inherit-context-e2e.test.ts — a fork, two generations deep (#267 §8, #366).
  *
  * A fork child's session starts with the main session's prompt, so a grandchild forked from it
  * copies two generations of history and its first request still begins with the child's own last
  * request, byte for byte. The second row is the limit: a normal append-mode child's system prompt
  * is a subagent prompt, which a grandchild's loader cannot rebuild, so its fork is refused and
- * nothing is sent.
+ * nothing is sent. A fork's nested Agent call refuses `subagent_type: "fork"` before any of this
+ * (nested-tools.test.ts), since a fork of a fork is what the type would ask for.
  *
  * Real `createAgentSession` parents, the real `runAgent`, and the faux provider capturing every
  * request payload.
@@ -117,7 +118,7 @@ async function buildParent(
 function spawnCallAssistant(callId: string) {
   return {
     role: "assistant" as const,
-    content: [{ type: "toolCall" as const, id: callId, name: "Agent", arguments: { description: "a child", prompt: "go", subagent_type: "fork-probe" } }],
+    content: [{ type: "toolCall" as const, id: callId, name: "Agent", arguments: { description: "a child", prompt: "go", subagent_type: "fork" } }],
     api: "faux",
     provider: "faux",
     model: "faux-1",
@@ -126,15 +127,6 @@ function spawnCallAssistant(callId: string) {
     timestamp: Date.now(),
   };
 }
-
-const FORK_CONFIG: AgentConfig = {
-  name: "fork-probe",
-  description: "a fork",
-  systemPrompt: "",
-  promptMode: "append",
-  extensions: true,
-  skills: false,
-};
 
 /** An ordinary append-mode child: its own system prompt, no fork. */
 const APPEND_CONFIG: AgentConfig = {
@@ -162,7 +154,7 @@ describe("a fork of a fork (#267)", () => {
       record(fauxAssistantMessage([fauxToolCall("bash", { command: "cat value.txt" }, { id: BASH_CALL_ID })])),
       record(fauxAssistantMessage([fauxText("PARENT-ANSWER")])),
       record(fauxAssistantMessage([fauxText("CHILD-ANSWER")])),
-      record(fauxAssistantMessage([fauxToolCall("Agent", { description: "a grandchild", prompt: "go", subagent_type: "fork-probe" }, { id: CHILD_SPAWN_CALL_ID })], { stopReason: "aborted" })),
+      record(fauxAssistantMessage([fauxToolCall("Agent", { description: "a grandchild", prompt: "go", subagent_type: "fork" }, { id: CHILD_SPAWN_CALL_ID })], { stopReason: "aborted" })),
       record(fauxAssistantMessage([fauxText("GRANDCHILD-ANSWER")])),
     ]);
     const runtime = await createFauxModelRuntime(faux, join(cwd, "auth.json"));
@@ -176,10 +168,8 @@ describe("a fork of a fork (#267)", () => {
       runtime,
     };
     const parent = await buildParent(faux, cwd, runtime);
-    registerAgents(new Map([
-      ["fork-probe", FORK_CONFIG],
-      ["append-probe", APPEND_CONFIG],
-    ]));
+    // The fork is a reserved type the registry always carries (#366), so only the plain child is registered.
+    registerAgents(new Map([["append-probe", APPEND_CONFIG]]));
     const pi = { exec: async () => ({ code: 1, stdout: "", stderr: "" }), getActiveTools: () => parent.getActiveToolNames() } as never;
     return { captured, parent, pi, registry };
   }
@@ -190,7 +180,7 @@ describe("a fork of a fork (#267)", () => {
     parent.sessionManager.appendMessage(spawnCallAssistant(CHILD_SPAWN_CALL_ID));
     const parentLeaf = parent.sessionManager.getLeafId();
     if (parentLeaf === null) throw new Error("the parent has no leaf");
-    const child = await runAgent(undefined, "fork-probe", "research it", { pi, parent: handlesOf(parent, { leafId: parentLeaf, toolCallId: CHILD_SPAWN_CALL_ID }, registry as unknown as ParentHandles["modelRegistry"]), inheritContext: true });
+    const child = await runAgent(undefined, "fork", "research it", { pi, parent: handlesOf(parent, { leafId: parentLeaf, toolCallId: CHILD_SPAWN_CALL_ID }, registry as unknown as ParentHandles["modelRegistry"]), inheritContext: true });
     try {
       expect(child.session.model?.id).toBe("faux-1");
 
@@ -201,7 +191,7 @@ describe("a fork of a fork (#267)", () => {
       const childLeaf = child.session.sessionManager.getLeafId();
       if (childLeaf === null) throw new Error("the child has no leaf to fork at");
 
-      const grandchild = await runAgent(undefined, "fork-probe", "go deeper", { pi, parent: handlesOf(child.session, { leafId: childLeaf, toolCallId: CHILD_SPAWN_CALL_ID }, registry as unknown as ParentHandles["modelRegistry"]), inheritContext: true });
+      const grandchild = await runAgent(undefined, "fork", "go deeper", { pi, parent: handlesOf(child.session, { leafId: childLeaf, toolCallId: CHILD_SPAWN_CALL_ID }, registry as unknown as ParentHandles["modelRegistry"]), inheritContext: true });
       try {
         const grandchildFirst = captured.at(-1);
         if (!grandchildFirst) throw new Error("the grandchild's first request was not captured");
@@ -238,8 +228,8 @@ describe("a fork of a fork (#267)", () => {
       const before = captured.length;
 
       await expect(
-        runAgent(undefined, "fork-probe", "go deeper", { pi, parent: handlesOf(appendChild.session, { leafId: leaf, toolCallId: "append-spawn-1" }, registry as unknown as ParentHandles["modelRegistry"]), inheritContext: true }),
-      ).rejects.toThrow(/^Cannot use inherit_context: the child's system prompt would differ from yours/);
+        runAgent(undefined, "fork", "go deeper", { pi, parent: handlesOf(appendChild.session, { leafId: leaf, toolCallId: "append-spawn-1" }, registry as unknown as ParentHandles["modelRegistry"]), inheritContext: true }),
+      ).rejects.toThrow(/^Cannot start a fork: the child's system prompt would differ from yours/);
       // Nothing was sent: the refusal runs before the first prompt.
       expect(captured).toHaveLength(before);
     } finally {

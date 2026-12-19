@@ -793,7 +793,6 @@ describe("completion header names the agent type", () => {
       skills: false,
       systemPrompt: "You review code.",
       promptMode: "replace",
-      inheritContext: false,
       ...overrides,
     };
     registerAgents(new Map([[config.name, config]]));

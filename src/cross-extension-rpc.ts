@@ -12,7 +12,7 @@
 import { type AgentResolution, ambiguousAgentIdText } from "./agent-id.js";
 import type { DeliverOptions } from "./agent-manager.js";
 import { deliveryText } from "./delivery-text.js";
-import { isolatedParamError } from "./invocation-config.js";
+import { removedParamError } from "./invocation-config.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { type ModelRegistry, resolveSpawnModel } from "./model-resolver.js";
 import { toSingleLine } from "./text-safety.js";
@@ -128,8 +128,8 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 
       // Options arrive unvalidated, so the removed flag would otherwise reach
       // the manager and be ignored — a failed result is the honest answer.
-      const isolatedError = isolatedParamError(options);
-      if (isolatedError) throw new Error(isolatedError);
+      const removedError = removedParamError(options);
+      if (removedError) throw new Error(removedError);
 
       // Cross-extension RPC callers (e.g. pi-tasks TaskExecute) naturally
       // forward serializable values, so options.model can be a string like

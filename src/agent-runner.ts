@@ -506,7 +506,7 @@ export interface RunOptions {
   signal?: AbortSignal;
   inheritContext?: boolean;
   /**
-   * The fork point of an `inherit_context` spawn: the parent's leaf and the spawn's own tool call,
+   * The fork point of a `fork` spawn: the parent's leaf and the spawn's own tool call,
    * captured synchronously in the tool call (#267). Copied into the parent handles, never read here.
    */
   forkAnchor?: ForkAnchor;
@@ -1562,7 +1562,11 @@ export async function resolveChildSettings(
   // instead of "nesting always fails" — but it keeps the messaging pair: a leaf
   // still reports to its parent and still sees the roster.
   const runtime = options.nestedRuntime;
-  const spawner = agentConfig?.allowedSubagents;
+  // A fork is its caller (#366), so it may start what the caller may: any type from the main session, else
+  // the caller's own `allowed_subagents`. Another fork is refused at execute.
+  const spawner = fork || forkReopen
+    ? parentId === undefined ? "all" : parentRecord?.childSettings?.agentConfig?.allowedSubagents
+    : agentConfig?.allowedSubagents;
   const spawnable = spawner !== undefined && runtime !== undefined && runtime.depth < effectiveMaxDepth;
   const nestedContext: NestedToolContext | undefined = runtime === undefined
     ? undefined
@@ -1588,6 +1592,8 @@ export async function resolveChildSettings(
         // An agent that never opted into nesting keeps the pair as a definition only — the call is
         // refused in `execute`, which is where #304 checks allowed types.
         ...(spawnPair ? { carriesSpawnPair: true } : {}),
+        ...(fork || forkReopen ? { fork: true } : {}),
+        extensionConfig: { extensions, excludeExtensions, extSelectors: agentConfig?.extSelectors },
         configCwd,
       };
   const nestedTools = nestedContext === undefined ? [] : createNestedSubagentTools(nestedContext);
@@ -1814,7 +1820,7 @@ export function forkPreflight(
   ) {
     if (options.pinned === true) return {};
     return {
-      warning: `inherit_context: the child runs ${child.provider}/${child.id}, not ${parent.provider}/${parent.modelId}, the model its copied prefix ran, so the provider cannot reuse that prefix's cache; the copied messages are still the fork's.`,
+      warning: `fork: the child runs ${child.provider}/${child.id}, not ${parent.provider}/${parent.modelId}, the model its copied prefix ran, so the provider cannot reuse that prefix's cache; the copied messages are still the fork's.`,
     };
   }
   const messages = session.messages;
@@ -1834,7 +1840,7 @@ export function forkPreflight(
     typeof compat === "object" && compat !== null && "supportsMidConvoSystemMessages" in compat &&
     compat.supportsMidConvoSystemMessages === true;
   if (!keepsMidConvoSystem) return { refusal: forkRefusal(mismatch.system) };
-  return { warning: `inherit_context: ${mismatch.system}, so pi appends a system message to this child's first request; the copied prefix stays byte-identical.` };
+  return { warning: `fork: ${mismatch.system}, so pi appends a system message to this child's first request; the copied prefix stays byte-identical.` };
 }
 
 export async function runAgent(
