@@ -22,7 +22,7 @@ https://github.com/user-attachments/assets/8685261b-9338-4fea-8dfe-1c590d5df543
 - **Graceful turn limits** — agents get a "wrap up" warning before hard abort, producing clean partial results instead of cut-off output
 - **Case-insensitive agent types** — `"explore"`, `"Explore"`, `"EXPLORE"` all work. Unknown types fall back to general-purpose with a note
 - **Model pins resolve like `pi --model`** — partial ids and names, a `:thinking` suffix, gateway ids; a pin that cannot run is refused with pi's message instead of falling back
-- **Forks** — `subagent_type: "fork"` forks the conversation into a sub-agent that knows what's been discussed and shares the parent's prompt cache
+- **Forks** — `subagent_type: "fork"` forks the conversation into a sub-agent that knows what's been discussed and shares the parent's prompt cache (unless its rebuilt system prompt differs; see the fork paragraph under the `Agent` tool table)
 - **Persistent agent memory** — three scopes (project, local, user) with automatic read-only fallback for agents without write tools
 - **Git worktree isolation** — run agents in isolated repo copies; changes auto-committed to branches on completion
 - **Skill preloading** — inject named skills into agent system prompts, discovered from `.pi/skills/`, `.agents/skills/`, and global locations (Pi-standard `<name>/SKILL.md` directory layout supported)

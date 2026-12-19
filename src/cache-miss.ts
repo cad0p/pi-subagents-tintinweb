@@ -89,11 +89,10 @@ function previousRequest(entries: readonly SessionEntry[]): PreviousRequest | un
 
 /**
  * pi's `detectCacheMiss`: the miss a just-completed assistant message paid, measured against the request before it.
- * `entries` must not contain `message`; one that already does is measured against the request before it all the same.
+ * `entries` must not yet contain `message`: pi calls `message_end` listeners before it persists the message.
  */
 export function detectCacheMiss(entries: readonly SessionEntry[], message: AssistantMessage, models: ModelPriceSource): CacheMiss | undefined {
-  const before = entries.filter((entry) => !(entry.type === "message" && entry.message === message));
-  return detectMiss(previousRequest(before), message, models);
+  return detectMiss(previousRequest(entries), message, models);
 }
 
 /** pi's footer `formatTokens`. */

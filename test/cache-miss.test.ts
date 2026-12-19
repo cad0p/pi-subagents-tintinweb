@@ -109,11 +109,6 @@ describe("detectCacheMiss, held against pi's own", () => {
     expect(detectCacheMiss(total.entries, total.message, models)).toMatchObject({ missedTokens: 50_200, modelChanged: false, idleMs: MINUTE });
   });
 
-  // The manager reads the child's entries on message_end; a message pi already appended must not be its own baseline.
-  it("measures a message already in the entries against the request before it", () => {
-    const { entries, message } = cases["a total miss after a warm turn"];
-    expect(detectCacheMiss([...entries, entry(message)], message, models)).toEqual(piDetectCacheMiss(entries, message, models));
-  });
 });
 
 describe("cacheMissNoticeText", () => {
