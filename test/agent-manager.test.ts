@@ -4918,6 +4918,37 @@ describe("AgentManager — a child's cache miss reaches the main session (#372)"
     await manager.getRecord(id)!.promise;
   });
 
+  it("shows a nested child's miss: it is spawned through the same manager as its parent", async () => {
+    manager = new AgentManager(() => {});
+    const notices = sink();
+    manager.cacheMissNotices = notices;
+    const grandchild = missSession();
+    let nestedId: string | undefined;
+    let finish!: () => void;
+    let runs = 0;
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      if (runs++ === 0 && opts.nestedRuntime) {
+        // The parent's run spawns its child through the manager its nested tools are handed.
+        hostChild(opts, mockSession());
+        nestedId = opts.nestedRuntime.manager.spawn(mockPi, mockCtx, "general-purpose", "deeper", {
+          description: "nested", name: "deep", depth: 2, parentAgentId: opts.nestedRuntime.parentAgentId,
+        } as never);
+        await new Promise<void>((resolve) => { finish = resolve; });
+        return { responseText: "done", session: mockSession(), aborted: false, steered: false } as any;
+      }
+      hostChild(opts, grandchild);
+      return new Promise(() => {});
+    });
+
+    manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "parent" });
+    await vi.waitFor(() => expect(nestedId).toBeDefined());
+    await vi.waitFor(() => expect(manager.getRecord(nestedId as string)?.session).toBe(grandchild));
+    expect(manager.getRecord(nestedId as string)?.parentAgentId).toBeDefined();
+    grandchild.emit({ type: "message_end", message: missed });
+    expect(notices.show).toHaveBeenCalledWith(manager.getRecord(nestedId as string), "Cache miss in agent deep: 50k tokens re-billed (~$0.17)");
+    finish();
+  });
+
   it("checks nothing while the main session's notice is off", async () => {
     manager = new AgentManager(() => {});
     const notices = sink(false);

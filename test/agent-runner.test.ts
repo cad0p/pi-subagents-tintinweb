@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionUIContext, ScopedModel } from "@earendil-works/pi-coding-agent";
@@ -2214,6 +2214,44 @@ describe("agent-runner fork spawn (#267, #366)", () => {
     expect(toolNames).toEqual([]);
     // It forked: the prompt went out.
     expect(session.prompt).toHaveBeenCalled();
+  });
+
+  it("refuses a fork whose tool block differs: no prompt, the session torn down and its copied file removed", async () => {
+    const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
+    const dir = mkdtempSync(join(tmpdir(), "fork-tool-refusal-"));
+    const copy = join(dir, "child.jsonl");
+    writeFileSync(copy, "{}\n");
+    vi.mocked(forkProjection).mockReturnValueOnce({
+      manager: {
+        buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        getEntries: () => [],
+        appendCustomEntry: vi.fn(),
+        getSessionFile: () => copy,
+      } as never,
+      forkPointId: "p1",
+    });
+    const { session } = createSession("REFUSED");
+    // The parent declares read then bash; the child would declare them the other way round.
+    session.getActiveToolNames = vi.fn(() => ["bash", "read"]);
+    (session as { model?: unknown }).model = { provider: "faux", id: "m1" };
+    createAgentSession.mockResolvedValue({ session });
+
+    try {
+      await expect(
+        runAgent(parent, "Explore", "go", {
+          pi: { getActiveTools: () => ["read", "bash"] } as never,
+          inheritContext: true,
+          forkAnchor: { leafId: "leaf-1", toolCallId: "call-1" },
+        }),
+      ).rejects.toThrow(
+        "Cannot start a fork: the child would declare your tools in a different order (bash, read), so its tool block would differ from yours. Start another agent type instead.",
+      );
+      expect(session.prompt).not.toHaveBeenCalled();
+      expect(session.dispose).toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("a spawn that does not inherit never reads the branch", async () => {
