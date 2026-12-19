@@ -920,6 +920,14 @@ export default function (pi: ExtensionAPI) {
     };
   }
 
+  /**
+   * The background-work policy that decides how a parent's nested runs are restored: the parent's own folder (#371),
+   * as main's batch reads main's. The child's folder decides only how the child runs, so a `cwd` target cannot widen
+   * or narrow its own resumes. Every started or replayed record carries `cwd`; the fallback covers a spawn entry
+   * written before the ledger recorded it.
+   */
+  const restorePolicyOf = (parent: AgentRecord | undefined) => readPolicy(parent?.cwd ?? process.cwd());
+
   // Background completion: send one notification per agent
   const manager = new AgentManager((record) => {
     // The settle flush (#335): the manager read the run's own tail just before this callback, so what
@@ -938,11 +946,8 @@ export default function (pi: ExtensionAPI) {
     // Nested children report only to their owning parent: the result is a wake on that parent's session. The
     // main session's lifecycle, transcript, notification, and UI channels stay untouched.
     if (record.parentAgentId) {
-      // How a run is restored is the receiver's call (#371): the policy of the parent's folder, as main's batch reads
-      // main's. The child's folder decides only how the child runs, so a `cwd` target cannot widen its own resumes.
-      const policyCwd = manager.getRecord(record.parentAgentId)?.cwd ?? process.cwd();
       const text = record.status === "interrupted"
-        ? formatInterruptedNotice([record], new Map([[record.id, crashRecoveryDecision(record.crashCount ?? 1, readPolicy(policyCwd))]]), "parent")
+        ? formatInterruptedNotice([record], new Map([[record.id, crashRecoveryDecision(record.crashCount ?? 1, restorePolicyOf(manager.getRecord(record.parentAgentId)))]]), "parent")
         : settledNotification(record);
       manager.deliverNested(record, text);
       return;
@@ -1856,13 +1861,13 @@ export default function (pi: ExtensionAPI) {
     const stopsDecision = crashRecoveryDecision(1, policy);
     // A settled top-level run comes back when its session file still owes a pause (#333): the file is kept while it
     // holds a descendant's unsettled ledger, and `replayLedger` drops the run that owns it.
-    const settled = adoptSettledPauses(settledRuns(entries), options, stopsDecision);
+    const settled = adoptSettledPauses(settledRuns(entries), options);
     if (adopted.length === 0 && stops.length === 0 && settled.length === 0) return;
     if (stops.length > 0) openNudgeBatch().unstarted = { stops, decision: stopsDecision };
     for (const record of adopted) {
       seedRecoveredSelection(record, ctx);
       scheduleNudge(record, crashRecoveryDecision(record.crashCount ?? 1, policy));
-      listCrashedChildren(record, options, stopsDecision);
+      listCrashedChildren(record, options);
     }
     // The children a settled run's end paused are named here: nothing resumes a finished parent on its own, and only
     // that parent's record can continue them, so this notice is the one place their owner learns of them.
@@ -1886,7 +1891,7 @@ export default function (pi: ExtensionAPI) {
    * children its end paused. A settled child's own file is walked the same way, so a pause any depth below comes back
    * through the settled chain that owns it, each link with the parent its spawn entry names.
    */
-  function adoptSettledPauses(closed: Map<string, ClosedRun>, options: ReplayOptions, stopsDecision: CrashRecoveryDecision, parentId?: string): AgentRecord[] {
+  function adoptSettledPauses(closed: Map<string, ClosedRun>, options: ReplayOptions, parentId?: string): AgentRecord[] {
     const paused: AgentRecord[] = [];
     for (const run of closed.values()) {
       // At the top level this skips a nested entry an older release left in main's file: it is not main's to rebuild.
@@ -1898,7 +1903,7 @@ export default function (pi: ExtensionAPI) {
       const childEntries = ownEntries(childSessions.getHeader(), childSessions.getEntries());
       // Depth first: the runs this file settled own files of their own, and a pause they left is only reachable
       // through them. Nothing is adopted unless one turns up, so a settled run that paused nothing stays gone.
-      const deeper = adoptSettledPauses(settledRuns(childEntries), options, stopsDecision, run.spawned.id);
+      const deeper = adoptSettledPauses(settledRuns(childEntries), options, run.spawned.id);
       // Only a pause comes back: a crash under a finished parent is a run nobody may continue (decision 3), and
       // rebuilding one is the row #333 removes. The cause is the end this file cannot carry — the parent's own settle
       // went into the file that spawned it.
@@ -1909,12 +1914,12 @@ export default function (pi: ExtensionAPI) {
       // A run the quit stopped before its spawn entry is in this file too. No replay rebuilds it, and this parent is
       // the one session whose context still holds its prompt, so its resume names it (#333).
       const stops = shutdownStops(childEntries);
-      if (stops.length > 0) parent.stoppedChildren = { stops, askUser: !stopsDecision.triggerTurn };
+      if (stops.length > 0) parent.stoppedChildren = { stops, askUser: !crashRecoveryDecision(1, restorePolicyOf(parent)).triggerTurn };
       const spawnerSessionId = sessionKey(childSessions);
       for (const record of found) record.spawnerSessionId = spawnerSessionId;
       for (const record of manager.adoptInterrupted(found)) {
         paused.push(record);
-        listCrashedChildren(record, options, stopsDecision);
+        listCrashedChildren(record, options);
       }
       // Every settled link of the chain is back by now: it owns the file the pause lives in, and the pause can only be
       // continued down the chain.
@@ -1929,7 +1934,7 @@ export default function (pi: ExtensionAPI) {
    * parent's own resume note, recursively at every depth, because the parent is the only reader whose context still
    * has its prompt (#333).
    */
-  function listCrashedChildren(parent: AgentRecord, options: ReplayOptions, stopsDecision: CrashRecoveryDecision): void {
+  function listCrashedChildren(parent: AgentRecord, options: ReplayOptions): void {
     if (!parent.sessionFile) return;
     const childSessions = openChildSession(parent.sessionFile);
     if (!childSessions) {
@@ -1940,13 +1945,14 @@ export default function (pi: ExtensionAPI) {
     // recovers those runs, or two parents resume one child transcript (#267 D9).
     const entries = ownEntries(childSessions.getHeader(), childSessions.getEntries());
     const stops = shutdownStops(entries);
-    if (stops.length > 0) parent.stoppedChildren = { stops: [...(parent.stoppedChildren?.stops ?? []), ...stops], askUser: !stopsDecision.triggerTurn };
+    // The quit interrupted each of them once: the parent's folder makes the same first-interruption decision (#371).
+    if (stops.length > 0) parent.stoppedChildren = { stops: [...(parent.stoppedChildren?.stops ?? []), ...stops], askUser: !crashRecoveryDecision(1, restorePolicyOf(parent)).triggerTurn };
     const children = replayLedger(entries, options);
     const spawnerSessionId = sessionKey(childSessions);
     for (const child of children) child.spawnerSessionId = spawnerSessionId;
     for (const child of manager.adoptInterrupted(children)) {
       if (currentCtx) seedRecoveredSelection(child, currentCtx);
-      listCrashedChildren(child, options, stopsDecision);
+      listCrashedChildren(child, options);
     }
   }
 

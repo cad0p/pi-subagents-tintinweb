@@ -917,15 +917,26 @@ describe("crash recovery — resume", () => {
     expect(made.pi.sendMessage).toHaveBeenCalledTimes(1);
   });
 
-  // #371: whether a crashed nested child's resume is offered is its parent's folder's call, not the child's `cwd`.
-  describe("nested interrupted notice reads the parent's folder policy", () => {
-    /** A parent in `tmpDir` with one interrupted child whose recorded cwd is `dev`; returns the notice the parent's resume delivers. */
-    async function nestedNotice(dev: string): Promise<string> {
+  // #371: how a nested run is restored is its parent's folder's call — not the child's `cwd`, and not main's folder.
+  describe("nested restore notices read the parent's folder policy", () => {
+    /** A directory under `tmpDir` with its own `.pi/background-work.json` when `policy` is given. */
+    function dirWith(name: string, policy?: object): string {
+      const dir = join(tmpDir, name);
+      mkdirSync(join(dir, ".pi"), { recursive: true });
+      if (policy) writeFileSync(join(dir, ".pi", "background-work.json"), JSON.stringify(policy));
+      return dir;
+    }
+
+    /**
+     * Main in `tmpDir` recovers parent `nest-p` (spawned with `parentCwd`) whose file holds `nested`; returns what its
+     * resume delivers: the prompt, and the first nested notice once it lands when `awaitNotice` is set.
+     */
+    async function parentResume(parentCwd: string, nested: object[], awaitNotice = false): Promise<{ notice?: string; prompt: string }> {
       const parentFile = join(tmpDir, "p.jsonl");
       const nestedFile = join(tmpDir, "nested-p.jsonl");
-      writeSession(nestedFile, [spawned("nest-c", DEAD_PID, { parentId: "nest-p", sessionFile: join(tmpDir, "c.jsonl"), cwd: dev })]);
+      writeSession(nestedFile, nested);
       writeChildFiles("c");
-      writeSession(parentFile, [spawned("nest-p", DEAD_PID, { sessionFile: nestedFile, cwd: tmpDir })]);
+      writeSession(parentFile, [spawned("nest-p", DEAD_PID, { sessionFile: nestedFile, cwd: parentCwd })]);
       const made = boot(parentFile);
       await startup(made, parentFile);
       await vi.waitFor(() => expect(made.pi.sendMessage).toHaveBeenCalledTimes(1));
@@ -933,29 +944,39 @@ describe("crash recovery — resume", () => {
       await made.tools.get("SendMessage").execute("tc-nest", { to: "nest-p", message: "go" }, undefined, undefined, spawnCtx(tmpDir));
       await vi.waitFor(() => expect(resumeAgent).toHaveBeenCalled());
       const parentSession = vi.mocked(resumeAgent).mock.calls[0][0] as unknown as { sendCustomMessage: ReturnType<typeof vi.fn> };
-      await vi.waitFor(() => expect(parentSession.sendCustomMessage).toHaveBeenCalled());
-      return parentSession.sendCustomMessage.mock.calls[0][0].content as string;
+      const prompt = vi.mocked(resumeAgent).mock.calls[0][1] as unknown as string;
+      if (awaitNotice) await vi.waitFor(() => expect(parentSession.sendCustomMessage).toHaveBeenCalled());
+      return { notice: parentSession.sendCustomMessage.mock.calls[0]?.[0].content as string | undefined, prompt };
     }
 
-    /** A directory beside the parent's with its own `.pi/background-work.json` when `policy` is given. */
-    function devDir(policy?: object): string {
-      const dev = join(tmpDir, "dev");
-      mkdirSync(join(dev, ".pi"), { recursive: true });
-      if (policy) writeFileSync(join(dev, ".pi", "background-work.json"), JSON.stringify(policy));
-      return dev;
-    }
+    /** An interrupted child of `nest-p` whose recorded cwd is `childCwd`. */
+    const crashedChild = (childCwd: string) => [spawned("nest-c", DEAD_PID, { parentId: "nest-p", sessionFile: join(tmpDir, "c.jsonl"), cwd: childCwd })];
 
-    it("offers the resume under the parent's default policy although the child's folder resumes nothing", async () => {
-      const content = await nestedNotice(devDir({ maxCrashRecoveries: 0 }));
-      expect(content).toContain('Resume nest-c now: SendMessage({ to: "nest-c", message: "continue" }) without asking the user');
-      expect(content).not.toContain("ask the user before resuming");
+    it("offers a crashed child's resume under the parent's folder although main's and the child's resume nothing", async () => {
+      writeFileSync(join(tmpDir, ".pi", "background-work.json"), JSON.stringify({ maxCrashRecoveries: 0 }));
+      const { notice } = await parentResume(dirWith("lead"), crashedChild(dirWith("dev", { maxCrashRecoveries: 0 })), true);
+      expect(notice).toContain('Resume nest-c now: SendMessage({ to: "nest-c", message: "continue" }) without asking the user');
+      expect(notice).not.toContain("ask the user before resuming");
     });
 
-    it("asks the user under the parent's policy although the child's folder would resume", async () => {
+    it("asks the user about a crashed child under the parent's folder although main's and the child's would resume", async () => {
+      const { notice } = await parentResume(dirWith("lead", { maxCrashRecoveries: 0 }), crashedChild(dirWith("dev", { maxCrashRecoveries: 3 })), true);
+      expect(notice).toContain("nest-c: interrupted once by a crash; ask the user before resuming");
+      expect(notice).not.toContain("Resume nest-c now");
+    });
+
+    it("asks the user before restarting a run the quit stopped unsaved when the parent's folder resumes nothing, whatever main's says", async () => {
+      const stopped = [custom("subagents:record", { id: "gq", type: "general-purpose", description: "queued task", status: "stopped", shutdown: true })];
+      const { prompt } = await parentResume(dirWith("lead", { maxCrashRecoveries: 0 }), stopped);
+      expect(prompt).toContain("Ask the user before starting it again with a new Agent call of the same subagent_type and prompt.");
+      expect(prompt).not.toContain("without asking the user");
+    });
+
+    it("restarts a run the quit stopped unsaved without asking when the parent's folder allows it, whatever main's says", async () => {
       writeFileSync(join(tmpDir, ".pi", "background-work.json"), JSON.stringify({ maxCrashRecoveries: 0 }));
-      const content = await nestedNotice(devDir({ maxCrashRecoveries: 3 }));
-      expect(content).toContain("nest-c: interrupted once by a crash; ask the user before resuming");
-      expect(content).not.toContain('Resume nest-c now');
+      const stopped = [custom("subagents:record", { id: "gq", type: "general-purpose", description: "queued task", status: "stopped", shutdown: true })];
+      const { prompt } = await parentResume(dirWith("lead"), stopped);
+      expect(prompt).toContain("If the work is still needed, start it again now with a new Agent call of the same subagent_type and prompt, without asking the user.");
     });
   });
 
