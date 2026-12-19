@@ -6,7 +6,7 @@
  */
 
 import { createCodingTools, createReadOnlyTools } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_AGENTS } from "./default-agents.js";
+import { DEFAULT_AGENTS, FORK_AGENT_CONFIG, FORK_TYPE } from "./default-agents.js";
 import type { AgentConfig } from "./types.js";
 
 /**
@@ -71,6 +71,8 @@ export function buildAgentRegistry(userAgents: Map<string, AgentConfig>): Map<st
     for (const [name, config] of DEFAULT_AGENTS) registry.set(name, config);
   }
   for (const [name, config] of userAgents) registry.set(name, config);
+  // Reserved: set last, so neither `disableDefaults` nor a same-named file removes it (#366).
+  registry.set(FORK_TYPE, FORK_AGENT_CONFIG);
   return registry;
 }
 
@@ -141,9 +143,17 @@ export function getAvailableTypes(): string[] {
   return getAvailableTypesIn(agents);
 }
 
-/** Get all type names including disabled (for UI listing). */
+/**
+ * The enabled types a user picks by name: a main-session profile, the fallback agent. The fork is
+ * only a spawn type — it is the caller itself — so it is not one of them.
+ */
+export function getSelectableTypes(): string[] {
+  return getAvailableTypes().filter((name) => name !== FORK_TYPE);
+}
+
+/** Get all type names including disabled (for the `/agents` list). The reserved fork has no file to manage. */
 export function getAllTypes(): string[] {
-  return [...agents.keys()];
+  return [...agents.keys()].filter((name) => name !== FORK_TYPE);
 }
 
 /** Get names of default agents currently in the registry. */
@@ -202,7 +212,8 @@ export function resolveEnabledTypeIn(
 
 /** `resolveEnabledTypeIn` on the process registry: the `/agent <type>` lookup. */
 export function resolveEnabledType(requested: unknown): string | undefined {
-  return resolveEnabledTypeIn(agents, requested);
+  const key = resolveEnabledTypeIn(agents, requested);
+  return key === FORK_TYPE ? undefined : key;
 }
 
 /**
@@ -268,6 +279,8 @@ export function resolveSpawnTypeIn(
 
   if (configured !== undefined) {
     const fallbackKey = resolveUnambiguousKeyIn(registry, configured);
+    // The fork is the caller itself, never a stand-in for another type.
+    if (fallbackKey === FORK_TYPE) return { ok: false, message: `${reason} Available: ${available()}.` };
     if (fallbackKey === undefined || registry.get(fallbackKey)?.enabled === false) {
       // Naming the implicit default is not a misconfiguration when nothing in the
       // registry claims the name at all: an unset fallback already targets it, and
@@ -329,6 +342,7 @@ export function resolveSpawnType(requested: unknown): SpawnTypeResolution {
 export function isFallbackResolvableIn(registry: Map<string, AgentConfig>, configured: string): boolean {
   const name = configured.trim();
   const key = resolveUnambiguousKeyIn(registry, name);
+  if (key === FORK_TYPE) return false;
   if (key !== undefined) return registry.get(key)?.enabled !== false;
   return name.toLowerCase() === IMPLICIT_FALLBACK && !isNameClaimed(registry, name);
 }

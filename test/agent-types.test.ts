@@ -2,18 +2,22 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BUILTIN_TOOL_NAMES,
   getAgentConfig,
+  getAllTypes,
   getAvailableTypes,
   getConfig,
   getDefaultAgentNames,
   getMemoryToolNames,
   getReadOnlyMemoryToolNames,
+  getSelectableTypes,
   getToolNamesForType,
   getUserAgentNames,
   isDefaultsDisabled,
+  isFallbackResolvable,
   isFallbackResolvableIn,
   isValidType,
   NO_FALLBACK,
   registerAgents,
+  resolveEnabledType,
   resolveEnabledTypeIn,
   resolveSpawnType,
   resolveSpawnTypeIn,
@@ -33,7 +37,6 @@ function makeAgentConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     skills: false,
     systemPrompt: "You are a test agent.",
     promptMode: "replace",
-    inheritContext: false,
     ...overrides,
   };
 }
@@ -111,10 +114,12 @@ describe("agent type registry", () => {
     // Regression guard for #37 — default agents must not bake in callsite-strategy fields.
     // An explicit `false` here would silently win over the caller's `true` via `??` in
     // resolveAgentInvocationConfig, breaking documented Agent tool params.
-    it("default agents do not lock strategy fields (inherit_context)", () => {
+    it("default agents do not lock strategy fields (model, thinking, isolation)", () => {
       for (const name of ["general-purpose", "Explore", "Plan"]) {
         const cfg = getAgentConfig(name);
-        expect(cfg?.inheritContext, `${name}.inheritContext`).toBeUndefined();
+        expect(cfg?.model, `${name}.model`).toBeUndefined();
+        expect(cfg?.thinking, `${name}.thinking`).toBeUndefined();
+        expect(cfg?.isolation, `${name}.isolation`).toBeUndefined();
       }
     });
 
@@ -123,6 +128,18 @@ describe("agent type registry", () => {
       expect(names).toContain("general-purpose");
       expect(names).toContain("Explore");
       expect(names).toContain("Plan");
+    });
+
+    // #366: the fork is a reserved type, not a file, and it is registered last so no
+    // user agent and no disableDefaults can shadow it.
+    it("registers the reserved fork type, last", () => {
+      const cfg = getAgentConfig("fork");
+      expect(cfg?.displayName).toBe("Fork");
+      expect(cfg?.isDefault).toBe(true);
+      expect(getAvailableTypes().at(-1)).toBe("fork");
+      // Present with the defaults on, and resolvable case-insensitively like any type.
+      expect(isValidType("Fork")).toBe(true);
+      expect(resolveType("FORK")).toBe("fork");
     });
 
     it("BUILTIN_TOOL_NAMES includes all built-in tools", () => {
@@ -152,19 +169,21 @@ describe("agent type registry", () => {
       setDefaultsDisabled(true);
       registerAgents(new Map());
 
-      expect(getAvailableTypes()).toEqual([]);
+      // "fork" stays: it is reserved for a fork of the caller, not a default agent (#366).
+      expect(getAvailableTypes()).toEqual(["fork"]);
       expect(isValidType("general-purpose")).toBe(false);
       expect(isValidType("Explore")).toBe(false);
       expect(isValidType("Plan")).toBe(false);
+      expect(isValidType("fork")).toBe(true);
     });
 
     it("user agents are unaffected when defaults are disabled", () => {
       setDefaultsDisabled(true);
       registerAgents(new Map([["auditor", makeAgentConfig({ name: "auditor" })]]));
 
-      expect(getAvailableTypes()).toEqual(["auditor"]);
+      expect(getAvailableTypes()).toEqual(["auditor", "fork"]);
       expect(isValidType("auditor")).toBe(true);
-      expect(getDefaultAgentNames()).toEqual([]);
+      expect(getDefaultAgentNames()).toEqual(["fork"]);
     });
 
     it("re-enabling restores defaults on next registerAgents", () => {
@@ -177,6 +196,38 @@ describe("agent type registry", () => {
       expect(isValidType("general-purpose")).toBe(true);
       expect(isValidType("Explore")).toBe(true);
       expect(isValidType("Plan")).toBe(true);
+    });
+
+    // #366: the fork is a spawn type, not a profile or a fallback — the /agents list has no file
+    // to manage for it, and the main-session profile menu cannot run the main session as one.
+    it("the reserved fork is neither listable nor selectable, but it is enabled", () => {
+      expect(getAllTypes()).not.toContain("fork");
+      expect(getSelectableTypes()).not.toContain("fork");
+      expect(getAvailableTypes()).toContain("fork");
+      // Every other type is offered in both.
+      for (const name of ["general-purpose", "Explore", "Plan"]) {
+        expect(getAllTypes()).toContain(name);
+        expect(getSelectableTypes()).toContain(name);
+      }
+      // Present while disabled defaults are off, and still not a profile.
+      setDefaultsDisabled(true);
+      try {
+        registerAgents(new Map());
+        expect(getSelectableTypes()).toEqual([]);
+        expect(getAllTypes()).toEqual([]);
+        expect(getAvailableTypes()).toEqual(["fork"]);
+      } finally {
+        setDefaultsDisabled(false);
+        registerAgents(new Map());
+      }
+    });
+
+    it("resolveEnabledType refuses the fork: it is not a /agent <type> profile", () => {
+      expect(resolveEnabledType("fork")).toBeUndefined();
+      expect(resolveEnabledType("Fork")).toBeUndefined();
+      // The registry itself still resolves the key: dispatch spawns it.
+      expect(resolveType("fork")).toBe("fork");
+      expect(resolveEnabledType("Explore")).toBe("Explore");
     });
 
     it("getConfig falls back to the hardcoded config when defaults are disabled and no user agents exist", () => {
@@ -515,6 +566,24 @@ describe("resolveSpawnType — fail-closed dispatch (#183)", () => {
     expect(r.ok).toBe(false);
     if (r.ok) throw new Error("expected rejection");
     expect(r.message).toContain("fallbackSubagent");
+  });
+
+  // #366: the fork is the caller itself. Falling back to it would start a copy of the caller
+  // instead of the agent it asked for, so it is never a stand-in for another type.
+  it("refuses a configured fallbackSubagent of fork, so an unknown type is refused, not forked", () => {
+    registerAgents(roster());
+    setFallbackSubagent("fork");
+    expect(isFallbackResolvable("fork")).toBe(false);
+
+    const r = resolveSpawnType("typoo");
+    expect(r.ok).toBe(false);
+    if (r.ok) throw new Error("expected rejection");
+    expect(r.message).toContain('Unknown or disabled agent type: "typoo"');
+
+    // A caller that asks for the fork still gets it: the refusal is about the fallback, not the type.
+    expect(resolveSpawnType("fork")).toEqual({ ok: true, type: "fork" });
+    // The pure resolver answers the same way for a registry that carries it.
+    expect(isFallbackResolvableIn(new Map([...roster(), ["fork", { ...makeAgentConfig({ name: "fork" }), isDefault: true }]]), "fork")).toBe(false);
   });
 
   it("treats an unregistered explicit general-purpose like the unset default", () => {

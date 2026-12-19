@@ -16,8 +16,6 @@ export const DEFAULT_AGENTS: Map<string, AgentConfig> = new Map([
       displayName: "Agent",
       description: "General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. When you are searching for a keyword or file and are not confident that you will find the right match in the first few tries use this agent to perform the search for you.",
       // builtinToolNames omitted — means "all available tools" (resolved at lookup time)
-      // inheritContext omitted — a strategy field, callers decide per-call.
-      // Setting them to false would lock callsite intent (see resolveAgentInvocationConfig in invocation-config.ts).
       extensions: true,
       skills: true,
       systemPrompt: "",
@@ -120,3 +118,28 @@ List 3-5 files most critical for implementing this plan:
     },
   ],
 ]);
+
+/** The reserved type that forks the caller (#366): an agent file cannot take the name. */
+export const FORK_TYPE = "fork";
+
+/** Whether a requested type is the fork, in any case: no agent file can take the name. */
+export function isForkType(type: string): boolean {
+  return type.trim().toLowerCase() === FORK_TYPE;
+}
+
+/**
+ * The fork's config. A fork is the caller itself: it copies the caller's prompt, tools and
+ * conversation and runs on the caller's model, so nothing here is read for its prompt or model;
+ * the fields only describe the type and keep the runner's defaults (every tool, extensions, skills).
+ */
+export const FORK_AGENT_CONFIG: AgentConfig = {
+  name: FORK_TYPE,
+  displayName: "Fork",
+  description:
+    "A fork of you: your model, tools, system prompt and this whole conversation, sharing your prompt cache. A fork cannot start another fork.",
+  extensions: true,
+  skills: true,
+  systemPrompt: "",
+  promptMode: "append",
+  isDefault: true,
+};

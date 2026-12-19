@@ -33,7 +33,7 @@ beforeEach(() => {
   prevAgentDir = process.env.PI_CODING_AGENT_DIR;
   cwd = mkdtempSync(join(tmpdir(), "fork-anchor-"));
   mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
-  // A forkable file: no tools:, no body — exactly what the static gate admits.
+  // A plain file, for the negative control: a non-fork spawn of it carries no anchor.
   writeFileSync(join(cwd, ".pi", "agents", "forker.md"), "---\ndescription: forks\n---\n");
   process.chdir(cwd);
   process.env.PI_CODING_AGENT_DIR = join(cwd, "agent-dir");
@@ -70,13 +70,16 @@ describe("the Agent tool captures the fork point (#267 F7)", () => {
 
     await tools.get("Agent").execute(
       "toolu_01fork",
-      { prompt: "go", description: "fork", subagent_type: "forker", inherit_context: true },
+      { prompt: "go", description: "fork", subagent_type: "fork" },
       undefined,
       undefined,
       ctxAtToolResult(),
     );
 
     expect(vi.mocked(runAgent).mock.lastCall?.[3]?.forkAnchor).toEqual({ leafId: "entry-tool-result", toolCallId: "toolu_01fork" });
+    // #366: the type IS the opt-in — the tool spawns the reserved fork with the runner's fork flag.
+    expect(vi.mocked(runAgent).mock.lastCall?.[1]).toBe("fork");
+    expect(vi.mocked(runAgent).mock.lastCall?.[3]?.inheritContext).toBe(true);
   });
 
   it("carries no anchor for a spawn that does not inherit", async () => {

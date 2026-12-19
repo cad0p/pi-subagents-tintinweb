@@ -1,11 +1,13 @@
 /**
  * agent-tool-isolated-removed.test.ts — the top-level `Agent` surface of the
- * removed `isolated` flag (issue #177).
+ * removed `isolated` flag (issue #177) and the removed `inherit_context` flag
+ * (#366).
  *
  * TypeBox sets no `additionalProperties: false`, so the schema alone cannot
- * stop a stale caller from passing the flag: the execute body has to refuse it
- * by value. Without that guard the call proceeds as a normal spawn and the
- * caller gets a fully-tooled agent it asked to be hermetic.
+ * stop a stale caller from passing either flag: the execute body has to refuse
+ * them by value. Without that guard the call proceeds as a normal spawn and the
+ * caller gets a fully-tooled agent it asked to be hermetic, or a fresh agent it
+ * believes carries this conversation.
  *
  * The extension is instantiated with a mock pi (same pattern as
  * print-mode.test.ts) and `runAgent` is mocked so the mutated (unguarded) path
@@ -19,7 +21,7 @@ vi.mock("../src/agent-runner.js", async () => {
 });
 
 import subagentsExtension from "../src/index.js";
-import { ISOLATED_REMOVED } from "../src/invocation-config.js";
+import { INHERIT_CONTEXT_REMOVED, ISOLATED_REMOVED } from "../src/invocation-config.js";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -65,7 +67,7 @@ function makeHeadlessCtx() {
   } as any;
 }
 
-describe("Agent tool: removed isolated parameter", () => {
+describe("Agent tool: removed parameters", () => {
   let shutdown: (() => Promise<void>) | undefined;
 
   beforeEach(() => {
@@ -104,5 +106,36 @@ describe("Agent tool: removed isolated parameter", () => {
       expect(result.isError).toBe(true);
       expect(result.details).toBeUndefined();
     }
+  });
+
+  // #366: the flag became a type. A caller still passing it would get a fresh agent and no
+  // conversation, so the call is refused with the migration, in either spelling and either value.
+  it("does not advertise inherit_context and refuses it with the fork migration", async () => {
+    const { pi, tools, handlers } = makePi();
+    subagentsExtension(pi);
+    shutdown = async () => {
+      await handlers.get("session_shutdown")?.({}, makeHeadlessCtx());
+    };
+
+    const agentTool = tools.get("Agent");
+    const properties = Object.keys((agentTool.parameters as { properties: Record<string, unknown> }).properties);
+    expect(properties).not.toContain("inherit_context");
+    expect(properties).not.toContain("inheritContext");
+
+    for (const flag of [{ inherit_context: true }, { inherit_context: false }, { inheritContext: true }]) {
+      const result = await agentTool.execute(
+        "tool-call-1",
+        { prompt: "reply done", description: "tiny child", subagent_type: "general-purpose", ...flag },
+        undefined,
+        undefined,
+        makeHeadlessCtx(),
+      );
+
+      expect((result.content[0] as { text: string }).text).toBe(INHERIT_CONTEXT_REMOVED);
+      expect(result.isError).toBe(true);
+      expect(result.details).toBeUndefined();
+    }
+    // The migration names the replacement type.
+    expect(INHERIT_CONTEXT_REMOVED).toContain('subagent_type: "fork"');
   });
 });

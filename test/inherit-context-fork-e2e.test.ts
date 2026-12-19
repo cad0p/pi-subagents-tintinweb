@@ -1,7 +1,7 @@
 /**
- * inherit-context-fork-e2e.test.ts — an inherit_context child reaches the provider as the
- * parent's own prefix (#267 AC1/AC2), against a REAL parent session and the faux provider
- * capturing what each request carried.
+ * inherit-context-fork-e2e.test.ts — a `fork` child reaches the provider as the parent's own
+ * prefix (#267 AC1/AC2, #366), against a REAL parent session and the faux provider capturing
+ * what each request carried.
  *
  * The parent is a real `createAgentSession` with a file-backed session: it reads `value.txt`
  * through a real `bash` call, so the fork has a tool call and a tool result to copy. The spawn
@@ -14,7 +14,7 @@
  * tool declarations are the parent's in the parent's order, and the spawn call's own result is
  * not in it. AC2 is the bash `toolResult` with the parent's `toolCallId`.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -35,7 +35,6 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ParentHandles, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
-import { loadCustomAgents } from "../src/custom-agents.js";
 import { createNestedSubagentTools, type NestedAgentManager } from "../src/nested-tools.js";
 import { FORK_ENTRY_TYPE } from "../src/session-role.js";
 import type { ThinkingLevel } from "../src/types.js";
@@ -87,9 +86,12 @@ function entriesAfterMarker(entries: readonly { type: string; customType?: strin
 }
 
 interface SpawnOptions {
-  /** The agent's `model:` pin, e.g. "faux/faux-2". */
-  model?: string;
-  /** The agent's `thinking:` pin. */
+  /**
+   * The pin the manager hands the run (`SpawnOptions.model`, resolved by the caller). A fork has no
+   * agent file to carry one.
+   */
+  model?: "faux-2";
+  /** The pin the manager hands the run (`SpawnOptions.thinkingLevel`). */
   thinking?: ThinkingLevel;
   /** Replace the parent loader's prompt with a custom one, which a forked child cannot rebuild. */
   customParentPrompt?: string;
@@ -106,7 +108,10 @@ interface SpawnOptions {
   orchestrationTools?: boolean;
 }
 
-/** A manager the parent's orchestration tools are built against; this row never calls one. */
+/**
+ * A manager the parent's orchestration tools are built against. It never runs anything: the one
+ * nested call this file makes answers from these stubs, which is what tells "allowed" from "refused".
+ */
 function fakeNestedManager(): NestedAgentManager {
   return {
     spawn: () => "child-1",
@@ -114,6 +119,7 @@ function fakeNestedManager(): NestedAgentManager {
     refusalOf: () => undefined,
     modelFallbackOf: () => undefined,
     getRecord: () => undefined,
+    sessionFileOf: async () => undefined,
     resolveRecord: () => undefined,
     isDraining: () => false,
     listAgents: () => [],
@@ -122,6 +128,16 @@ function fakeNestedManager(): NestedAgentManager {
     sendToMain: () => "",
     noteOwnerReport: () => {},
   };
+}
+
+/** The ctx a nested tool call runs in: the child's own branch and registry. */
+function nestedCallCtx(cwd: string) {
+  return {
+    cwd,
+    model: undefined,
+    modelRegistry: { find: () => undefined, getAvailable: () => [], hasConfiguredAuth: () => true, isUsingOAuth: () => false },
+    sessionManager: { getSessionId: () => "child-session", getLeafId: () => null },
+  } as never;
 }
 
 /**
@@ -158,7 +174,7 @@ async function runForkSpawn(options: SpawnOptions = {}) {
     // tool receives it. It is marked aborted so pi persists the assistant message and runs no
     // tool: the parent's own file then ends at the call, and the fork's last message is the user
     // turn that asked for it.
-    record(fauxAssistantMessage([fauxToolCall("Agent", { description: "a fork", prompt: "do the thing", subagent_type: "fork-probe" }, { id: SPAWN_CALL_ID })], { stopReason: "aborted" })),
+    record(fauxAssistantMessage([fauxToolCall("Agent", { description: "a fork", prompt: "do the thing", subagent_type: "fork" }, { id: SPAWN_CALL_ID })], { stopReason: "aborted" })),
     record(fauxAssistantMessage([fauxText("CHILD-ANSWER")])),
   ]);
 
@@ -245,28 +261,20 @@ async function runForkSpawn(options: SpawnOptions = {}) {
   expect(sections?.skills).toBeUndefined();
   expect(sections?.project_context).toBeUndefined();
 
-  // The agent is a real FILE, loaded the way the Agent tool loads one. Omitted `tools:` and
-  // `prompt_mode:` are exactly the shape the gate used to refuse (#267 visual proof).
-  const agentsDir = join(cwd, ".pi", "agents");
-  mkdirSync(agentsDir, { recursive: true });
-  writeFileSync(join(agentsDir, "fork-probe.md"), [
-    "---",
-    "description: a fork",
-    "inherit_context: true",
-    ...(options.model === undefined ? [] : [`model: ${options.model}`]),
-    ...(options.thinking === undefined ? [] : [`thinking: ${options.thinking}`]),
-    "---",
-    "",
-  ].join("\n"));
-  registerAgents(loadCustomAgents(cwd));
+  // #366: the fork is a reserved TYPE, so there is no agent file to write: the registry always
+  // carries it, and the pins below are the manager's spawn options.
+  registerAgents(new Map());
 
   let childSession: Awaited<ReturnType<typeof runAgent>>["session"] | undefined;
   let failure: unknown;
   try {
-    await runAgent(undefined, "fork-probe", "do the thing", {
+    await runAgent(undefined, "fork", "do the thing", {
       pi: { exec: async () => ({ code: 1, stdout: "", stderr: "" }), getActiveTools: () => parent.getActiveToolNames() } as never,
       parent: parentHandles,
+      // What the manager sets for `isForkType(type)`: the type is the opt-in, the flag is its plumbing.
       inheritContext: true,
+      ...(options.model === undefined ? {} : { model: faux.getModel(options.model) }),
+      ...(options.thinking === undefined ? {} : { thinkingLevel: options.thinking }),
       // The manager hands a real spawn this child's own nesting context; a fork refuses without one
       // because it could not build the parent's block.
       ...(options.orchestrationTools === true
@@ -282,7 +290,7 @@ async function runForkSpawn(options: SpawnOptions = {}) {
   return { cwd, parent, parentLastRequest, captured, childSession, failure, parentHandles, parentTools: parent.getActiveToolNames() };
 }
 
-describe("an inherit_context child is a fork of the parent (#267)", () => {
+describe("a fork child is the parent's own prefix (#267, #366)", () => {
   it("(1+2) sends the parent's prefix byte for byte, with the parent's tools and tool result, and not the spawn call", async () => {
     const { parent, parentLastRequest, captured, childSession, failure } = await runForkSpawn();
     expect(failure).toBeUndefined();
@@ -311,8 +319,8 @@ describe("an inherit_context child is a fork of the parent (#267)", () => {
     expect(entries.some((entry) => entry.type === "custom" && entry.customType === FORK_ENTRY_TYPE)).toBe(true);
   });
 
-  it("(F1) forks a file-defined agent with no allowed_subagents over a parent carrying the full main tool set", async () => {
-    const { parentLastRequest, captured, childSession, failure, parentTools } = await runForkSpawn({ orchestrationTools: true });
+  it("(F1) forks over a parent carrying the full main tool set, and the fork may spawn", async () => {
+    const { cwd, parentLastRequest, captured, childSession, failure, parentTools } = await runForkSpawn({ orchestrationTools: true });
     // On 7cc4845 this spawn is refused: the child drops the parent's Agent and TaskStop and the
     // pre-flight blames the agent file for a difference the extension introduced.
     expect(failure).toBeUndefined();
@@ -324,18 +332,28 @@ describe("an inherit_context child is a fork of the parent (#267)", () => {
     // that block is what the provider's cache keys the fork's shared prefix on.
     expect(childFirst.tools).toEqual(parentLastRequest.tools);
     expect(childFirst.tools).toEqual(parentTools);
-    // The spawn pair is carried as a declaration: the agent never opted into nesting, so the call is
-    // refused by the tool itself, exactly where #304 checks allowed types.
+    // #366: a fork is its caller, so it may start what the caller may — but never another fork,
+    // and that refusal is the first thing the nested Agent call checks.
     const agent = childSession?.getToolDefinition("Agent");
-    const refusal = await agent?.execute(
-      "child-agent-call",
-      { subagent_type: "fork-probe", description: "d", prompt: "p" },
+    const forkOfFork = await agent?.execute(
+      "child-agent-call-fork",
+      { subagent_type: "fork", description: "d", prompt: "p" },
       undefined,
       undefined,
-      undefined as never,
+      nestedCallCtx(cwd),
     );
-    expect((refusal as { isError?: boolean } | undefined)?.isError).toBe(true);
-    expect(JSON.stringify(refusal)).toContain("did not set `allowed_subagents`");
+    expect((forkOfFork as { isError?: boolean } | undefined)?.isError).toBe(true);
+    expect(JSON.stringify(forkOfFork)).toContain("A fork cannot start a fork. Start another agent type, or do the work yourself.");
+    // Any other type is admitted: a top-level fork is the main session, which may spawn anything.
+    const spawnOther = await agent?.execute(
+      "child-agent-call",
+      { subagent_type: "general-purpose", description: "d", prompt: "p" },
+      undefined,
+      undefined,
+      nestedCallCtx(cwd),
+    );
+    expect((spawnOther as { isError?: boolean } | undefined)?.isError).toBe(false);
+    expect(JSON.stringify(spawnOther)).toContain("Nested agent started in background.");
   });
 
   it("(4) an unpinned fork runs the parent's model and thinking, and records no change", async () => {
@@ -352,8 +370,8 @@ describe("an inherit_context child is a fork of the parent (#267)", () => {
     expect(changes).toEqual([]);
   });
 
-  it("(4) a model: pin runs the pin and records one model_change after the fork marker", async () => {
-    const { parent, captured, childSession, failure } = await runForkSpawn({ model: "faux/faux-2" });
+  it("(4) a model pin runs the pin and records one model_change after the fork marker", async () => {
+    const { parent, captured, childSession, failure } = await runForkSpawn({ model: "faux-2" });
     expect(failure).toBeUndefined();
     expect(childSession?.model?.id).toBe("faux-2");
     expect(captured.at(-1)?.model).toBe("faux-2");
@@ -371,7 +389,7 @@ describe("an inherit_context child is a fork of the parent (#267)", () => {
     // The parent's prompt carries an override the child's loader cannot rebuild. On a different
     // model that cannot buy a cache hit, so the pin forks anyway (§5/Q5) and pi patches or
     // collapses the head; the copied messages are still the fork's.
-    const { parentLastRequest, captured, childSession, failure } = await runForkSpawn({ model: "faux/faux-2", customParentPrompt: "PARENT-CUSTOM-PROMPT" });
+    const { parentLastRequest, captured, childSession, failure } = await runForkSpawn({ model: "faux-2", customParentPrompt: "PARENT-CUSTOM-PROMPT" });
     expect(failure).toBeUndefined();
     const childFirst = captured.at(-1);
     if (!parentLastRequest || !childFirst) throw new Error("both requests were not captured");
@@ -403,7 +421,7 @@ describe("an inherit_context child is a fork of the parent (#267)", () => {
     const { cwd, captured, childSession, failure } = await runForkSpawn({ customParentPrompt: "PARENT-CUSTOM-PROMPT" });
     expect(childSession).toBeUndefined();
     expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toMatch(/^Cannot use inherit_context: the child's system prompt would differ from yours/);
+    expect((failure as Error).message).toMatch(/^Cannot start a fork: the child's system prompt would differ from yours/);
     // Three parent requests (bash, answer, spawn call), no child request: the refusal runs
     // before the first prompt.
     expect(captured).toHaveLength(3);

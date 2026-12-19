@@ -16,7 +16,7 @@ import { resolveAgentRecord } from "../src/agent-id.js";
 import { getOrBuildAgentToolSpec, TASK_STOP_TOOL } from "../src/agent-tools-text.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents, setStrictAgentFiles } from "../src/custom-agents.js";
-import { ISOLATED_REMOVED } from "../src/invocation-config.js";
+import { INHERIT_CONTEXT_REMOVED, ISOLATED_REMOVED } from "../src/invocation-config.js";
 import { setScopeModelsEnabled } from "../src/model-scope.js";
 import { createNestedSubagentTools, type NestedAgentManager, type NestedSpawnOptions } from "../src/nested-tools.js";
 import { startPeerListener } from "../src/peer-transport.js";
@@ -112,7 +112,7 @@ function ctx() {
     cwd,
     model: undefined,
     modelRegistry: registry,
-    sessionManager: { getSessionId: () => "child-session" },
+    sessionManager: { getSessionId: () => "child-session", getLeafId: () => "entry-leaf" },
   };
 }
 
@@ -362,6 +362,28 @@ describe("nested Agent tool", () => {
     expect((result as { isError?: boolean }).isError).toBe(true);
     expect(textOf(result)).toBe(ISOLATED_REMOVED);
     expect(spawns).toHaveLength(0);
+  });
+
+  // #366: the flag became a type. A nested caller still carrying it would get a fresh agent it
+  // believes holds this conversation, so it is refused like `isolated` — in either spelling.
+  it("refuses the removed inherit_context parameter, in both spellings", async () => {
+    for (const params of [{ inherit_context: true }, { inherit_context: false }, { inheritContext: true }]) {
+      const result = await run(0, { subagent_type: "scout", description: "d", prompt: "p", ...params });
+
+      expect((result as { isError?: boolean }).isError).toBe(true);
+      expect(textOf(result)).toBe(INHERIT_CONTEXT_REMOVED);
+    }
+    expect(spawns).toHaveLength(0);
+  });
+
+  // The type is the migration, and it is available to a parent that may spawn at all.
+  it("spawns the fork type, and the definition lists it", async () => {
+    const result = await run(0, { subagent_type: "fork", description: "d", prompt: "p" });
+
+    expect(textOf(result)).toContain("Agent ID: child-1");
+    expect(spawns[0].type).toBe("fork");
+    expect((tools()[0].parameters as { properties: { subagent_type: { description: string } } }).properties.subagent_type.description)
+      .toContain('"fork" starts a fork of you with this conversation');
   });
 
   // `strictAgentFiles` refuses a removed-key agent at the top level. The nested
@@ -696,7 +718,7 @@ describe("a fork's spawn pair (#267)", () => {
       parentAgentId: "parent-1",
       depth: 1,
       maxSubagentDepth: 2,
-      ...(carriesSpawnPair ? { carriesSpawnPair: true } : {}),
+      ...(carriesSpawnPair ? { carriesSpawnPair: true, fork: true } : {}),
       configCwd: cwd,
     });
 
@@ -708,22 +730,56 @@ describe("a fork's spawn pair (#267)", () => {
     expect(forkTools(false).map((tool) => tool.name)).toEqual(["ListAgents", "SendMessage"]);
   });
 
-  it("captures the fork point with this call's id, read off the ctx before it awaits (#267 F7)", async () => {
+  it("captures the fork point with this call's id, read off the ctx before it awaits (#267 F7, #366)", async () => {
     // The leaf is the call's own tool result, as it is once pi has persisted the assistant message: the
     // anchor pairs it with the call id, and `forkPointOf` is what cuts back to the message before it.
     const spawned = await tools()[0].execute(
       "toolu_nested_1",
-      { subagent_type: "scout", description: "d", prompt: "p", inherit_context: true },
+      { subagent_type: "fork", description: "d", prompt: "p" },
       undefined,
       undefined,
       { ...ctx(), sessionManager: { getSessionId: () => "child-session", getLeafId: () => "entry-tool-result" } } as never,
     );
     expect(textOf(spawned)).toContain("Agent ID: child-1");
+    expect(spawns[0].type).toBe("fork");
     expect(spawns[0].options.forkAnchor).toEqual({ leafId: "entry-tool-result", toolCallId: "toolu_nested_1" });
 
-    // A spawn that does not inherit carries no anchor at all: there is no cut to make.
+    // A spawn of any other type carries no anchor at all: there is no cut to make.
     await tools()[0].execute("toolu_nested_2", { subagent_type: "scout", description: "d", prompt: "p" }, undefined, undefined, ctx() as never);
     expect(spawns[1].options.forkAnchor).toBeUndefined();
+  });
+
+  // #366: a fork is its caller, and a caller cannot be forked twice. Refused before the
+  // allowed_subagents gate, so a working fork gets the reason it actually hit.
+  it("refuses a fork of a fork, naming what to do instead", async () => {
+    const result = await forkTools()[0].execute(
+      "call-1",
+      { subagent_type: "fork", description: "d", prompt: "p" },
+      undefined,
+      undefined,
+      ctx() as never,
+    );
+
+    expect((result as { isError?: boolean }).isError).toBe(true);
+    expect(textOf(result)).toBe("A fork cannot start a fork. Start another agent type, or do the work yourself.");
+    expect(spawns).toHaveLength(0);
+  });
+
+  it("lets a fork start another type when it may", async () => {
+    const result = await createNestedSubagentTools({
+      manager,
+      root: manager,
+      pi: {} as never,
+      parentAgentId: "parent-1",
+      depth: 1,
+      maxSubagentDepth: 2,
+      allowedSubagents: "all",
+      fork: true,
+      configCwd: cwd,
+    })[0].execute("call-1", { subagent_type: "scout", description: "d", prompt: "p" }, undefined, undefined, ctx() as never);
+
+    expect(textOf(result)).toContain("Agent ID: child-1");
+    expect(spawns[0].type).toBe("scout");
   });
 
   it("answers a schedule request with the main-session reason, not the missing opt-in (#331 F6)", async () => {
@@ -798,7 +854,7 @@ describe("nested tool set shape", () => {
   it("offers no model, thinking, or run_in_background parameter", () => {
     const schema = tools()[0].parameters as unknown as { properties: Record<string, unknown> };
     expect(Object.keys(schema.properties).sort()).toEqual(
-      ["description", "inherit_context", "isolation", "max_turns", "name", "prompt", "schedule", "subagent_type"],
+      ["description", "isolation", "max_turns", "name", "prompt", "schedule", "subagent_type"],
     );
   });
 

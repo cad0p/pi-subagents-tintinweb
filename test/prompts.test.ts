@@ -73,7 +73,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "Extra custom instructions here.",
       promptMode: "append",
-      inheritContext: false,
     };
     const prompt = buildAgentPrompt(config, "/workspace", env);
     expect(prompt).toContain("/workspace");
@@ -92,7 +91,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "",
       promptMode: "append",
-      inheritContext: false,
     };
     const prompt = buildAgentPrompt(config, "/workspace", env);
     expect(prompt).toContain("<sub_agent_context>");
@@ -109,7 +107,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "You are a specialized agent.",
       promptMode: "replace",
-      inheritContext: false,
     };
     const prompt = buildAgentPrompt(config, "/workspace", env);
     expect(prompt).toContain("You are a specialized agent.");
@@ -126,7 +123,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "You are a standalone agent.",
       promptMode: "replace",
-      inheritContext: false,
     };
     const prompt = buildAgentPrompt(config, "/workspace", env);
     expect(prompt).toContain("You are a standalone agent.");
@@ -153,7 +149,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "You are a replace-mode agent.",
       promptMode: "replace",
-      inheritContext: false,
     };
     expect(buildAgentPrompt(replaceConfig, "/workspace", env)).toContain(sentence);
 
@@ -190,7 +185,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "Extra stuff.",
       promptMode: "append",
-      inheritContext: false,
     };
     const prompt = buildAgentPrompt(config, "/workspace", env);
     expect(prompt).toContain("<sub_agent_context>");
@@ -208,7 +202,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "You are a memory agent.",
       promptMode: "replace",
-      inheritContext: false,
     };
     const extras = { memoryBlock: "# Agent Memory\nYou have persistent memory at /tmp/mem/" };
     const prompt = buildAgentPrompt(config, "/workspace", env, extras);
@@ -226,7 +219,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "Custom instructions.",
       promptMode: "append",
-      inheritContext: false,
     };
     const extras = { memoryBlock: "# Agent Memory\nPersistent memory here." };
     const prompt = buildAgentPrompt(config, "/workspace", env, extras);
@@ -244,7 +236,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "You are a skill agent.",
       promptMode: "replace",
-      inheritContext: false,
     };
     const extras = {
       skillBlocks: [
@@ -268,7 +259,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "Full agent.",
       promptMode: "replace",
-      inheritContext: false,
     };
     const extras = {
       memoryBlock: "# Memory\nRemember this.",
@@ -300,7 +290,6 @@ describe("buildAgentPrompt", () => {
         skills: true,
         systemPrompt: "You are a worktree agent.",
         promptMode: "replace",
-        inheritContext: false,
       };
       const prompt = buildAgentPrompt(config, worktree.path, env, { worktree });
       expect(prompt).toContain("<worktree_isolation>");
@@ -323,7 +312,6 @@ describe("buildAgentPrompt", () => {
       skills: true,
       systemPrompt: "Plain agent.",
       promptMode: "replace",
-      inheritContext: false,
     };
     const prompt = buildAgentPrompt(config, "/workspace", env);
     expect(prompt).not.toContain("Agent Memory");
@@ -340,7 +328,6 @@ describe("buildAgentPrompt", () => {
         skills: true,
         systemPrompt: "You are a test agent.",
         promptMode: "replace",
-        inheritContext: false,
       };
       const prompt = buildAgentPrompt(config, "/workspace", env);
       expect(prompt).toMatch(/^<active_agent name="my-agent"\/>/);
@@ -355,7 +342,6 @@ describe("buildAgentPrompt", () => {
         skills: true,
         systemPrompt: "Custom instructions.",
         promptMode: "append",
-        inheritContext: false,
       };
       const prompt = buildAgentPrompt(config, "/workspace", env);
       // The varying tag follows the static <sub_agent_context> bridge.
@@ -374,7 +360,6 @@ describe("buildAgentPrompt", () => {
         skills: true,
         systemPrompt: "Test.",
         promptMode: "replace",
-        inheritContext: false,
       };
       const prompt = buildAgentPrompt(config, "/workspace", env);
       expect(prompt).toContain('<active_agent name="Some Agent With Spaces"/>');
@@ -390,7 +375,6 @@ describe("buildAgentPrompt", () => {
           skills: true,
           systemPrompt: "Test.",
           promptMode,
-          inheritContext: false,
         };
         const prompt = buildAgentPrompt(config, "/workspace", env);
         const tagIndex = prompt.indexOf('<active_agent name="test-agent"/>');

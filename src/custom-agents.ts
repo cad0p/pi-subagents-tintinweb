@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_TOOL_NAMES } from "./agent-types.js";
+import { FORK_TYPE } from "./default-agents.js";
 import type { AgentConfig, IsolationMode, MemoryScope, ThinkingLevel } from "./types.js";
 
 /**
@@ -18,7 +19,7 @@ import type { AgentConfig, IsolationMode, MemoryScope, ThinkingLevel } from "./t
  * Project-level agents override global ones with the same name. On a name clash
  * between the two project locations, .pi/agents wins — .pi stays the project
  * authority; .agents/agents is an additional read location.
- * Any name is allowed — names matching defaults (e.g. "Explore") override them.
+ * Any name but the reserved "fork" is allowed — names matching defaults (e.g. "Explore") override them.
  */
 export function loadCustomAgents(
   cwd: string,
@@ -66,6 +67,10 @@ function loadFromDir(
   for (const file of files) {
     const name = basename(file, ".md");
     const path = join(dir, file);
+    if (name.toLowerCase() === FORK_TYPE) {
+      warnIfNew(`Skipping agent file ${path}: "${FORK_TYPE}" is reserved for a fork of the caller (#366)`);
+      continue;
+    }
 
     const parsed = readAgentFile(path, strict);
     if (!parsed) {
@@ -94,14 +99,13 @@ function loadFromDir(
     for (const [key, migration] of removed) warnIfNew(removedKeyMessage(path, key, migration));
     warnUnknownKeys(path, fm);
 
-    const { builtinToolNames, extSelectors, toolsUnrestricted } = parseToolsField(fm.tools);
+    const { builtinToolNames, extSelectors } = parseToolsField(fm.tools);
 
     agents.set(name, {
       name,
       displayName: str(fm.display_name),
       description: str(fm.description) ?? name,
       builtinToolNames,
-      ...(toolsUnrestricted ? { toolsUnrestricted } : {}),
       extSelectors,
       disallowedTools: csvListOptional(fm.disallowed_tools),
       extensions: inheritField(fm.extensions ?? fm.inherit_extensions),
@@ -117,8 +121,6 @@ function loadFromDir(
       maxSubagentDepth: nonNegativeInt(fm.max_subagent_depth),
       systemPrompt: body.trim(),
       promptMode: fm.prompt_mode === "replace" ? "replace" : "append",
-      promptModeDeclared: fm.prompt_mode !== undefined,
-      inheritContext: fm.inherit_context != null ? fm.inherit_context === true : undefined,
       memory: parseMemory(fm.memory),
       isolation: parseIsolation(fm.isolation),
       enabled: fm.enabled !== false,  // default true; explicitly false disables
@@ -195,7 +197,6 @@ const KNOWN_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
   "allowed_subagents",
   "max_subagent_depth",
   "prompt_mode",
-  "inherit_context",
   "memory",
   "isolation",
   "enabled",
@@ -239,6 +240,7 @@ const REMOVED_FRONTMATTER_KEYS: ReadonlyMap<string, string> = new Map([
     "isolated",
     "for a hermetic agent set `extensions: false`, `skills: false` and `scoped_models: false`, omit `allowed_subagents`, and drop any `ext:` selectors and `exclude_extensions`",
   ],
+  ["inherit_context", 'to fork the conversation, the caller starts Agent with subagent_type: "fork"'],
 ]);
 
 /** Removed keys present in `fields`, each with the recipe that replaces it. */
@@ -338,13 +340,8 @@ function csvList(val: unknown, defaults: string[]): string[] {
  * built-ins; plain entries are built-in names; `ext:` entries are extension-tool
  * selectors parsed later by the runner. omitted → all built-ins, no selectors.
  * `tools:` present with only `ext:` entries → zero built-ins (use `*`).
- *
- * The list is always materialised, because the runner spreads it, so an omission and a
- * wildcard also carry `toolsUnrestricted`: they asked for every tool rather than limiting
- * the set, which is what the `inherit_context` gate needs to tell apart (#267).
  */
-function parseToolsField(val: unknown): { builtinToolNames: string[]; extSelectors: string[] | undefined; toolsUnrestricted?: true } {
-  const omitted = val === undefined || val === null;
+function parseToolsField(val: unknown): { builtinToolNames: string[]; extSelectors: string[] | undefined } {
   const entries = csvList(val, BUILTIN_TOOL_NAMES);
   const isWildcard = (e: string) => e === "*" || e.toLowerCase() === "all";
   const hasWildcard = entries.some(isWildcard);
@@ -353,7 +350,6 @@ function parseToolsField(val: unknown): { builtinToolNames: string[]; extSelecto
   return {
     builtinToolNames: hasWildcard ? [...new Set([...BUILTIN_TOOL_NAMES, ...plain])] : plain,
     extSelectors: extEntries.length > 0 ? extEntries : undefined,
-    ...(omitted || hasWildcard ? { toolsUnrestricted: true as const } : {}),
   };
 }
 

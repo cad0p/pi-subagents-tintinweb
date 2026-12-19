@@ -148,7 +148,6 @@ vi.mock("../src/agent-types.js", () => ({
     skills: false,
     systemPrompt: "You are Explore.",
     promptMode: "replace",
-    inheritContext: false,
   })),
   getMemoryToolNames: vi.fn(() => []),
   getReadOnlyMemoryToolNames: vi.fn(() => []),
@@ -983,7 +982,6 @@ function makeAgentConfig(overrides: Record<string, unknown> = {}) {
     skills: false as boolean | string[],
     systemPrompt: "Test.",
     promptMode: "replace" as const,
-    inheritContext: false,
     ...overrides,
   };
 }
@@ -2042,10 +2040,10 @@ describe("agent-runner extension allowlist", () => {
 });
 
 
-// #287 / #267 — an inherit_context spawn forks the parent's session file. The parent values it needs are
+// #287 / #267 / #366 — a fork spawn forks the parent's session file. The parent values it needs are
 // taken with the rest of the handles, at spawn: a queued spawn starts after its parent's run may have ended
 // and that ctx throws by then.
-describe("agent-runner inherit_context fork (#267)", () => {
+describe("agent-runner fork spawn (#267, #366)", () => {
   /** A parent ctx whose every getter throws once the parent ends, as a settled parent's does. */
   const parentGoingStale = (options: { file?: string } = {}) => {
     let stale = false;
@@ -2078,8 +2076,8 @@ describe("agent-runner inherit_context fork (#267)", () => {
     const { session } = createSession("NEVER");
     createAgentSession.mockResolvedValue({ session });
 
-    await expect(runAgent(parent, "Explore", "do the work", { pi, inheritContext: true })).rejects.toThrow(
-      "Cannot use inherit_context: your session has no file to fork. Start it without inherit_context, or spawn a child with your tools and prompt.",
+    await expect(runAgent(parent, "fork", "do the work", { pi, inheritContext: true })).rejects.toThrow(
+      "Cannot start a fork: your session has no file to fork. Start another agent type instead.",
     );
     expect(createAgentSession).not.toHaveBeenCalled();
   });
@@ -2089,8 +2087,8 @@ describe("agent-runner inherit_context fork (#267)", () => {
     const { session } = createSession("NEVER");
     createAgentSession.mockResolvedValue({ session });
 
-    await expect(runAgent(parent, "Explore", "do the work", { pi, inheritContext: true })).rejects.toThrow(
-      "Cannot use inherit_context: your session has no message to fork from, only the call being made now.",
+    await expect(runAgent(parent, "fork", "do the work", { pi, inheritContext: true })).rejects.toThrow(
+      "Cannot start a fork: your session has no message to fork from, only the call being made now. Start another agent type instead.",
     );
     expect(createAgentSession).not.toHaveBeenCalled();
   });

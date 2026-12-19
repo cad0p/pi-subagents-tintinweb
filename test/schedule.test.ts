@@ -464,7 +464,7 @@ describe("SubagentScheduler — fire path", () => {
     registerAgents(new Map([
       ["general-purpose", {
         name: "general-purpose", description: "gp", builtinToolNames: [], extensions: false, skills: false,
-        systemPrompt: "DISABLED GP PROMPT", promptMode: "replace", inheritContext: false, enabled: false,
+        systemPrompt: "DISABLED GP PROMPT", promptMode: "replace", enabled: false,
       }],
     ]));
 

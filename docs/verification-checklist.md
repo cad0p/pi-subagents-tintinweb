@@ -259,7 +259,7 @@ author's own checks don't count as review. Record every round in the PR body,
 under Evidence. A verdict counts only for the SHA it reviewed.
 
 - Spawn a new `general-purpose` agent with `max_turns: 20`. Don't
-  use `inherit_context`, `isolation` (a worktree branches from the
+  use a fork (`subagent_type: "fork"`), `isolation` (a worktree branches from the
   caller's committed `HEAD`, not the PR head), or `SendMessage`.
 - Brief it with the linked issue (the guarantees), the head SHA and the
   worktree path holding it, the diff range `origin/main...<head-sha>`, and this

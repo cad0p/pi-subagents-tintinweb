@@ -33,9 +33,10 @@ import { createTaskStopTool } from "./agent-stop.js";
 import { getOrBuildAgentToolSpec, SEND_MESSAGE_TOOL } from "./agent-tools-text.js";
 import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn, isValidTypeIn, resolveTypeIn } from "./agent-types.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents } from "./custom-agents.js";
+import { FORK_TYPE, isForkType } from "./default-agents.js";
 import { deliveryText } from "./delivery-text.js";
 import type { ForkAnchor } from "./fork.js";
-import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
+import { removedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { resolveSpawnModel } from "./model-resolver.js";
 import { modelScopeWarning } from "./model-scope.js";
 import { resolveAddress } from "./peer-protocol.js";
@@ -61,7 +62,6 @@ export interface NestedSpawnOptions {
   description: string;
   model?: Model<any>;
   maxTurns?: number;
-  inheritContext?: boolean;
   /** The nested fork's cut point, captured in the tool call before it awaits anything (#267). */
   forkAnchor?: ForkAnchor;
   thinkingLevel?: ThinkingLevel;
@@ -126,12 +126,14 @@ export interface NestedToolContext {
    *  messaging pair is unconditional. */
   allowedSubagents?: "all" | string[];
   /**
-   * Declare the spawn pair although `allowedSubagents` is absent (#267). An `inherit_context` fork has to
+   * Declare the spawn pair although `allowedSubagents` is absent (#267). A fork has to
    * reproduce the parent's tool block byte for byte or its provider cache misses, and a spawning parent
    * always carries the four. Only the definition is carried: a call is refused in `execute`, where #304
    * checks allowed types — never by a different definition.
    */
   carriesSpawnPair?: boolean;
+  /** This agent is a fork (#366): it may start any type its caller may, but never another fork. */
+  fork?: boolean;
   /** Root used for agent/config discovery; may differ from the agent's working directory. */
   configCwd: string;
 }
@@ -265,6 +267,9 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
           true,
         );
       }
+      if (context.fork === true && isForkType(params.subagent_type)) {
+        return textResult("A fork cannot start a fork. Start another agent type, or do the work yourself.", true);
+      }
       // Carried for the parent's tool block, not for use: a fork whose agent never set
       // `allowed_subagents` has no types to spawn, and an absent list is how this function says so.
       if (allowedSubagents === undefined) {
@@ -273,8 +278,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
           true,
         );
       }
-      const isolatedError = isolatedParamError(params);
-      if (isolatedError) return textResult(isolatedError, true);
+      const removedError = removedParamError(params);
+      if (removedError) return textResult(removedError, true);
 
       if (context.depth >= context.maxSubagentDepth) {
         return textResult(
@@ -312,7 +317,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // The fork point, read before this call awaits anything (#267): pi persists this assistant
       // message before it runs its tools, so the leaf may already be the spawn's own tool result by
       // the time the fork is projected. A nested fork cuts at the child's own branch.
-      const leafId = invocation.inheritContext ? ctx.sessionManager.getLeafId() : null;
+      const leafId = resolvedType === FORK_TYPE ? ctx.sessionManager.getLeafId() : null;
       const forkAnchor = leafId === null ? undefined : { leafId, toolCallId };
       // The agent file's pin, resolved by pi's resolver on this child's registry (which shares the
       // parent's runtime). A pin pi refuses, or whose provider has no auth, refuses the nested call
@@ -347,14 +352,12 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         description: params.description,
         model,
         maxTurns: invocation.maxTurns,
-        inheritContext: invocation.inheritContext,
         forkAnchor,
         thinkingLevel,
         isolation: invocation.isolation,
         invocation: {
           thinking: thinkingLevel,
           maxTurns: invocation.maxTurns,
-          inheritContext: invocation.inheritContext,
           isolation: invocation.isolation,
         },
         agentConfig: config,
@@ -369,7 +372,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // tool-build time: each AgentSession builds its own ExtensionRunner from
       // that session's cwd/sessionManager/modelRegistry, so this is the CHILD's
       // context. Capturing one earlier would silently give a grandchild the
-      // wrong worktree base, the wrong conversation under inherit_context, and
+      // wrong worktree base, the wrong conversation under a fork, and
       // the wrong config root.
       //
       // spawn() throws on strict worktree-isolation failure, cwd validation and a

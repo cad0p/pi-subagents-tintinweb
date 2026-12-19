@@ -253,7 +253,6 @@ export function buildInvocationTags(
     : invocation.thinking;
   if (thinking) tags.push(`thinking: ${thinking}`);
   if (invocation.isolation === "worktree") tags.push("worktree");
-  if (invocation.inheritContext) tags.push("inherit context");
   if (invocation.maxTurns != null) tags.push(`max turns: ${invocation.maxTurns}`);
   return { modelName: invocation.modelName, modelId: invocation.modelId, tags };
 }

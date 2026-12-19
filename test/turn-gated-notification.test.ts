@@ -870,14 +870,16 @@ describe("Agent result rendering", () => {
         ], { authed: ["allowed", "scope"] }),
       };
 
+      // #366: a fork cannot be scheduled — there is no conversation to fork at fire time. The
+      // refusal lands before registration, so no job exists to warn about.
       const rejected = await tools.get("Agent").execute(
         "tc-schedule-rejected",
-        { prompt: "go", description: "later", subagent_type: "pinned", schedule: "1h", inherit_context: true },
+        { prompt: "go", description: "later", subagent_type: "fork", schedule: "1h" },
         undefined, undefined, c,
       );
 
-      // The call registers nothing, so the out-of-scope job never warns.
-      expect(textOf(rejected)).toContain("Cannot combine `schedule` with `inherit_context`");
+      expect(textOf(rejected)).toContain("Cannot schedule a fork: there is no conversation to fork at fire time.");
+      expect(textOf(rejected)).toContain('omit "schedule"');
       expect(rejected.isError).toBe(true);
       const warnings = c.ui.notify.mock.calls
         .map(([msg]: [string]) => msg)

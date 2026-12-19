@@ -40,18 +40,19 @@ import {
   setAgentToolSpec,
   setToolDescriptionMode,
 } from "./agent-tools-text.js";
-import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, getSelectableTypes, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
 import { inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
 import { isChildSession } from "./child-sessions.js";
 import { type RpcHandle, registerRpcHandlers, type SpawnOutcome } from "./cross-extension-rpc.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from "./custom-agents.js";
 import { capDebugEnabled } from "./debug.js";
+import { FORK_TYPE } from "./default-agents.js";
 import { deliveryText } from "./delivery-text.js";
 import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-keys.js";
 import { type ImplPublication, MANAGER_KEY, publishImpl, retireImpl, retractImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
-import { isolatedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
+import { removedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, type ClosedRun, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, settledRecord, settledRuns, shutdownStops, spawnsOf } from "./ledger.js";
 import { AGENT_MESSAGE_TYPE, MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
@@ -1087,7 +1088,7 @@ export default function (pi: ExtensionAPI) {
         // The same getter the list takes, so the notices name the configured keys live.
         fleetKeys,
         profiles: {
-          types: getAvailableTypes,
+          types: getSelectableTypes,
           config: getAgentConfig,
           registry: () => currentCtx?.modelRegistry,
         },
@@ -2280,8 +2281,8 @@ export default function (pi: ExtensionAPI) {
       // The schema no longer declares `isolated`, but TypeBox accepts unknown
       // properties and RPC forwards them verbatim — refuse the removed flag here
       // rather than silently spawning an agent that is not hermetic.
-      const isolatedError = isolatedParamError(params);
-      if (isolatedError) return refusal(isolatedError);
+      const removedError = removedParamError(params);
+      if (removedError) return refusal(removedError);
 
       // Reload custom agents so new project/global .md files are picked up without restart
       reloadCustomAgents();
@@ -2320,7 +2321,7 @@ export default function (pi: ExtensionAPI) {
       // effect, and a custom id never freezes a level.
       const configuredThinking = resolvedConfig.thinking;
       let thinking = configuredThinking;
-      const inheritContext = resolvedConfig.inheritContext;
+      const inheritContext = subagentType === FORK_TYPE;
       // The fork point, read before this call awaits anything (#267): pi persists this assistant
       // message at `message_end`, before it runs the message's tools, so by the time the child's
       // session is projected the leaf may already be the spawn's own tool result. The anchor pins the
@@ -2392,8 +2393,8 @@ export default function (pi: ExtensionAPI) {
         if (!isSchedulingEnabled()) {
           return refusal("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
         }
-        if (params.inherit_context) {
-          return refusal("Cannot combine `schedule` with `inherit_context` — there is no parent conversation at fire time.");
+        if (inheritContext) {
+          return refusal('Cannot schedule a fork: there is no conversation to fork at fire time. Start another agent type, or omit "schedule".');
         }
         if (!scheduler.isActive()) {
           return refusal("Scheduler is not active in this session yet. Try again after the session has fully started.");
@@ -2434,7 +2435,6 @@ export default function (pi: ExtensionAPI) {
           // Explicit value only — the default fallback would just add noise.
           // Normalize so `0` (unlimited) doesn't surface as a misleading "max turns: 0".
           maxTurns: normalizeMaxTurns(resolvedConfig.maxTurns),
-          inheritContext,
           isolation,
         };
         const { tags } = buildInvocationTags(agentInvocation);
@@ -2462,7 +2462,6 @@ export default function (pi: ExtensionAPI) {
             description: params.description,
             model,
             maxTurns: effectiveMaxTurns,
-            inheritContext,
             forkAnchor,
             thinkingLevel: thinking,
             isolation,
@@ -3001,7 +3000,6 @@ export default function (pi: ExtensionAPI) {
     if (cfg.skills === false) fmFields.push("skills: false");
     else if (Array.isArray(cfg.skills)) fmFields.push(`skills: ${cfg.skills.join(", ")}`);
     if (cfg.disallowedTools?.length) fmFields.push(`disallowed_tools: ${cfg.disallowedTools.join(", ")}`);
-    if (cfg.inheritContext) fmFields.push("inherit_context: true");
     if (cfg.memory) fmFields.push(`memory: ${cfg.memory}`);
     if (cfg.isolation) fmFields.push(`isolation: ${cfg.isolation}`);
     if (cfg.allowedSubagents !== undefined) {
@@ -3144,7 +3142,6 @@ prompt_mode: <"append" (body is appended to pi's default prompt, with AGENTS.md 
 extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
 disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
-inherit_context: <true to fork the parent conversation into the agent: the child is pi's own fork of this session, so it sees the chat history with its tool calls and results and its first request repeats the parent's prefix (the provider cache hits). Default: false. Only for a child that would get the parent's tools and prompt: it is refused for a child at the depth cap, an agent with its own tools: or prompt, and a worktree or different cwd.>
 memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
       // request that is refused at spawn time into a file that outlives the
@@ -3165,7 +3162,6 @@ Guidelines for choosing settings:
 - For code modification tasks: include edit, write
 - Use prompt_mode: append if the agent should keep the default system prompt and add specialization on top
 - Use prompt_mode: replace for fully custom agents with their own personality/instructions
-- Set inherit_context: true only if the agent needs the parent's conversation (tool calls and results included) and would keep the parent's tools and prompt; a restricted tools: list or its own prompt makes the call refused. It runs on the parent's model and thinking level unless the agent pins them; a model: pin resolves its own thinking level too, as a non-fork spawn does
 - To keep an agent hermetic (no MCP/extension tools, no skills), set extensions: false and skills: false, and omit allowed_subagents
 - Only include frontmatter fields that differ from defaults — omit fields where the default is fine
 
@@ -3345,7 +3341,7 @@ ${systemPrompt}
       // silent rewrite to whatever happens to be first — a custom agent, once the
       // defaults are disabled. Including the current value makes Enter mean
       // "cycle from what is shown", which is what every other row means.
-      const fallback = fallbackRow(getFallbackSubagent(), getAvailableTypes(), NO_FALLBACK, isFallbackResolvable);
+      const fallback = fallbackRow(getFallbackSubagent(), getSelectableTypes(), NO_FALLBACK, isFallbackResolvable);
       const fallbackValue = fallback.value;
       const fallbackValues = fallback.values;
       const fallbackUnresolvable = fallback.unresolvable;
@@ -3547,7 +3543,7 @@ ${systemPrompt}
         // same menu (Disable defaults) can leave it stale. Persisting a fallback
         // that dispatch would then refuse is the one outcome to avoid: keep the
         // current value and say why, rather than writing a broken one.
-        if (fallbackRow(value, getAvailableTypes(), NO_FALLBACK, isFallbackResolvable).unresolvable) {
+        if (fallbackRow(value, getSelectableTypes(), NO_FALLBACK, isFallbackResolvable).unresolvable) {
           // pi-tui has already written the refused value into the row, so put the
           // real one back or the next Enter cycles past a value the user can no
           // longer select.
@@ -3574,7 +3570,7 @@ ${systemPrompt}
         // sees the toggle; this applier only has to report what it orphaned.
         setDisableDefaultAgents(enabled);
         const fallback = getFallbackSubagent() ?? IMPLICIT_FALLBACK;
-        const orphaned = fallbackRow(getFallbackSubagent(), getAvailableTypes(), NO_FALLBACK, isFallbackResolvable)
+        const orphaned = fallbackRow(getFallbackSubagent(), getSelectableTypes(), NO_FALLBACK, isFallbackResolvable)
           .unresolvable;
         notifyApplied(
           ctx,
@@ -3778,7 +3774,7 @@ ${systemPrompt}
       description: "Run the main session as an agent profile (model, thinking, scoped_models)",
       getArgumentCompletions: (prefix) => {
         const lower = prefix.trim().toLowerCase();
-        const items = [DEFAULT_PROFILE, ...getAvailableTypes()].filter((name) => name.toLowerCase().startsWith(lower)).map((name) => ({ value: name, label: toSingleLine(name) }));
+        const items = [DEFAULT_PROFILE, ...getSelectableTypes()].filter((name) => name.toLowerCase().startsWith(lower)).map((name) => ({ value: name, label: toSingleLine(name) }));
         return items.length ? items : null;
       },
       handler: async (args, ctx) => {
@@ -3786,16 +3782,16 @@ ${systemPrompt}
         if (arg) {
           const type = resolveProfileArg(arg);
           if (type) await mainApplies.run(() => applyMainProfile(mainProfile, ctx, type));
-          else ctx.ui.notify(`Unknown or disabled agent type "${toSingleLine(arg)}". Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].map(toSingleLine).join(", ")}`, "error");
+          else ctx.ui.notify(`Unknown or disabled agent type "${toSingleLine(arg)}". Available: ${[DEFAULT_PROFILE, ...getSelectableTypes()].map(toSingleLine).join(", ")}`, "error");
           return;
         }
         if (ctx.mode !== "tui" || !ctx.hasUI) {
-          ctx.ui.notify(`Usage: /agent <type>. Available: ${[DEFAULT_PROFILE, ...getAvailableTypes()].map(toSingleLine).join(", ")}`, "info");
+          ctx.ui.notify(`Usage: /agent <type>. Available: ${[DEFAULT_PROFILE, ...getSelectableTypes()].map(toSingleLine).join(", ")}`, "info");
           return;
         }
         const settingsModel = settingsDefaultModel(pi.getSettings()) ?? "(not set)";
         const picked = await ctx.ui.custom<string | undefined>((_tui, _theme, _kb, done) => {
-          const list = profilePicker(getAvailableTypes(), getAgentConfig, mainProfile.name, (id) => done(id), () => done(undefined), settingsModel);
+          const list = profilePicker(getSelectableTypes(), getAgentConfig, mainProfile.name, (id) => done(id), () => done(undefined), settingsModel);
           const container = new Container();
           container.addChild(new Text("Agent profile", 0, 0));
           container.addChild(new Spacer(1));
@@ -3817,7 +3813,7 @@ ${systemPrompt}
       // The next profile is computed inside the queued step, after the previous apply settled.
       handler: (ctx) => mainApplies.run(async () => {
         const from = refusedStep?.from === mainProfile.name ? refusedStep.step : mainProfile.name;
-        const next = nextProfile(mainProfile.cycleOrder(getAvailableTypes()), from);
+        const next = nextProfile(mainProfile.cycleOrder(getSelectableTypes()), from);
         if (!next) return;
         const name = mainProfile.name;
         refusedStep = (await applyMainProfile(mainProfile, ctx, next)) ? undefined : { from: name, step: next };

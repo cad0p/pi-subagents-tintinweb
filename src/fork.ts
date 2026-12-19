@@ -1,11 +1,11 @@
 /**
- * fork.ts — the `inherit_context` gate and the fork projection (#267, #304).
+ * fork.ts — the fork gate and the fork projection (#267, #304, #366).
  *
- * An inherit_context child is a real fork of its parent's session: pi's
+ * A `fork` child is a real fork of its parent's session: pi's
  * `createBranchedSession` copies the parent's branch up to the spawn call into a fresh session
  * file, so the child's request starts with the parent's own bytes and the provider cache hits.
  * That only holds when the child rebuilds the parent's prompt and declares the parent's tools; a
- * config that would differ is refused here, before any record exists, so the main Agent tool, the
+ * spawn that would differ is refused here, before any record exists, so the main Agent tool, the
  * nested one and the RPC all answer the same text.
  */
 
@@ -13,18 +13,15 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { SessionManager, type SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
-import type { AgentConfig, IsolationMode } from "./types.js";
+import type { IsolationMode } from "./types.js";
 
-/** Everything the gate reads: values the caller already resolved, never a second read of the agent file. */
-export interface InheritContextRequest {
-  /** The type as the caller asked for it, for the refusal text. */
-  type: string;
-  agentConfig: AgentConfig | undefined;
-  /** Nesting depth of the CHILD being spawned. */
+/** Everything the gate reads: values the caller already resolved. */
+export interface ForkSpawnRequest {
+  /** Nesting depth of the fork being spawned. */
   childDepth: number;
-  /** The inherited cap, tightened by the agent's own below. */
+  /** The caller's cap. */
   maxSubagentDepth: number;
-  /** Resolved by the Agent tool (agent config first), passed through by the RPC. */
+  /** Resolved by the Agent tool, passed through by the RPC. */
   isolation: IsolationMode | undefined;
   /** An explicit spawn cwd, already validated. */
   cwd: string | undefined;
@@ -65,75 +62,31 @@ export interface ForkSettings {
   identity?: string;
 }
 
-/** The knobs a config sets to demand its own tools. */
-function ownToolKnobs(agent: AgentConfig): string[] {
-  const knobs: string[] = [];
-  // A file that omits `tools:` or names only `*` gets every built-in materialised by the parser:
-  // it asked for them all, which is no difference from the parent (#267). A config that sets the
-  // list itself — a built-in default, an SDK caller — declares exactly those tools.
-  if (agent.builtinToolNames !== undefined && agent.toolsUnrestricted !== true) knobs.push("tools:");
-  if (agent.extSelectors?.length) knobs.push("tools: ext:");
-  if (agent.disallowedTools?.length) knobs.push("disallowed_tools:");
-  if (agent.extensions !== true) knobs.push("extensions:");
-  if (agent.excludeExtensions?.length) knobs.push("exclude_extensions:");
-  return knobs;
-}
+/** The sentence every fork refusal ends with: the way out. */
+const REFUSAL_TAIL = "Start another agent type instead.";
 
-/** The knobs a config sets to demand its own system prompt. */
-function ownPromptKnobs(agent: AgentConfig): string[] {
-  const knobs: string[] = [];
-  // A file that never set `prompt_mode` declared no prompt of its own, and one without a body has none
-  // to lose. A built-in default or SDK caller that sets `replace` without the parser's flag still counts
-  // as a declaration.
-  if (agent.promptMode === "replace" && agent.promptModeDeclared !== false) knobs.push("prompt_mode: replace");
-  if (agent.systemPrompt.trim()) knobs.push("systemPrompt");
-  if (agent.memory) knobs.push("memory");
-  if (Array.isArray(agent.skills) && agent.skills.length > 0) knobs.push("skills:");
-  return knobs;
-}
-
-/**
- * The one sentence every inherit_context refusal ends with: the two ways out. Shared with the
- * fork's own pre-flight, so a call refused before and after the session exists reads the same.
- */
-const REFUSAL_TAIL = "Start it without inherit_context, or spawn a child with your tools and prompt.";
-
-/** An inherit_context refusal naming what would differ. */
+/** A fork refusal naming what would differ. */
 export function forkRefusal(difference: string): string {
-  return `Cannot use inherit_context: ${difference}. ${REFUSAL_TAIL}`;
+  return `Cannot start a fork: ${difference}. ${REFUSAL_TAIL}`;
 }
 
 /**
- * Why this fork would miss the parent's prefix, or undefined when it would not.
- * Every applicable reason is listed, in this order, so a call that trips two
- * names both.
+ * Why this fork would not be the caller, or undefined when it would be. A fork always takes the
+ * caller's model, tools and prompt (#366), so only the spawn's own shape can make it differ. Every
+ * applicable reason is listed, so a call that trips two names both.
  */
-export function inheritContextRefusal(request: InheritContextRequest): string | undefined {
+export function forkSpawnRefusal(request: ForkSpawnRequest): string | undefined {
   const reasons: string[] = [];
-  const agent = request.agentConfig;
-  const cap = agent?.maxSubagentDepth === undefined
-    ? request.maxSubagentDepth
-    : Math.min(request.maxSubagentDepth, agent.maxSubagentDepth);
-
-  if (request.childDepth >= cap) {
+  if (request.childDepth >= request.maxSubagentDepth) {
     reasons.push(
-      `the child would be at the nesting depth cap (depth ${request.childDepth} of ${cap}), so it would not carry Agent or TaskStop`,
+      `the fork would be at the nesting depth cap (depth ${request.childDepth} of ${request.maxSubagentDepth}), so it would not carry Agent or TaskStop`,
     );
   }
-  const tools = agent ? ownToolKnobs(agent) : [];
-  if (tools.length > 0) {
-    reasons.push(`agent "${request.type}" declares its own tool set (${tools.join(", ")}), so its tools would differ from yours`);
-  }
-  const prompt = agent ? ownPromptKnobs(agent) : [];
-  if (prompt.length > 0) {
-    reasons.push(`agent "${request.type}" has its own system prompt (${prompt.join(", ")}), so its prompt would differ from yours`);
-  }
   if (request.isolation === "worktree") {
-    reasons.push("the child would run in a worktree, so its working directory and system prompt would differ");
+    reasons.push("the fork would run in a worktree, so its working directory and system prompt would differ");
   } else if (request.cwd !== undefined && resolve(request.cwd) !== resolve(request.parentCwd)) {
-    reasons.push(`the child would run at a different working directory ("${request.cwd}"), so its prompt would differ`);
+    reasons.push(`the fork would run at a different working directory ("${request.cwd}"), so its prompt would differ`);
   }
-
   if (reasons.length === 0) return undefined;
   return forkRefusal(reasons.join("; "));
 }

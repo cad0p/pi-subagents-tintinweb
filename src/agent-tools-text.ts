@@ -108,7 +108,7 @@ export const scheduleParamShape = {
         'Opt-in only — fire later instead of now. Omit to run immediately (the default, almost always correct). ' +
         'Formats: 6-field cron ("0 0 9 * * 1" = 9am Mon), interval ("5m"/"1h"), one-shot ("+10m" or ISO). ' +
         'Interval delays are capped by the JS timer ceiling (~24.8 days); one-shot dates further out stay scheduled and arm at a later session start once closer. ' +
-        'Incompatible with inherit_context. Returns job ID.',
+        'Returns job ID.',
     }),
   ),
 };
@@ -124,18 +124,12 @@ export function agentToolParameters(args: { isolation: boolean; schedule: boolea
     description: Type.String({ description: "A short (3-5 word) description of the task (shown in UI)." }),
     name: AGENT_NAME_PARAM,
     subagent_type: Type.String({
-      description: `The type of specialized agent to use. Custom agents from .pi/agents/<name>.md (project) or ${getAgentDir()}/agents/<name>.md (global) are also available.`,
+      description: `The type of specialized agent to use; "fork" starts a fork of you with this conversation. Custom agents from .pi/agents/<name>.md (project) or ${getAgentDir()}/agents/<name>.md (global) are also available.`,
     }),
     max_turns: Type.Optional(
       Type.Number({
         description: "Maximum number of agentic turns before stopping. Omit for the agent's own limit.",
         minimum: 1,
-      }),
-    ),
-    inherit_context: Type.Optional(
-      Type.Boolean({
-        description:
-          "If true, fork this conversation into the agent: the child's session is pi's own fork of this one at the spawn call, so its first request repeats this session's system prompt and messages (tool calls and results included) and the provider cache hits. Default: false (fresh context). Unpinned, the child runs this session's live model and thinking level; an agent's model: or thinking: pin runs the pin — a model: pin resolves its own thinking level too, as a non-fork spawn does — and a different model pays the cache miss. Refused when the child would get different tools or a different system prompt.",
       }),
     ),
     ...isolationParam(args.isolation),
@@ -342,8 +336,7 @@ If the target is already known, use a direct tool — \`read\` for a known path,
 - Trust but verify: an agent's summary describes what it intended to do, not necessarily what it did. When an agent writes or edits code, check the actual changes before reporting work as done.
 - To continue a previously spawned agent, use SendMessage with the agent's name or ID as the \`to\` field — that resumes it with full context. A new Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.
 - Use SendMessage to send mid-run messages to a running subagent.
-- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.
-- Use inherit_context when the agent needs this conversation: the child is a fork of this session, so it sees the tool calls and results too and its first request repeats this session's prefix (the provider cache hits). It only works for an agent that keeps this session's tools and prompt, and it runs on this session's model and thinking level unless the agent pins them — a \`model:\` pin resolves its own thinking level too, as a non-fork spawn does.${args.isolationGuideline}${args.scheduleGuideline}
+- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.${args.isolationGuideline}${args.scheduleGuideline}
 
 ## Writing the prompt
 
