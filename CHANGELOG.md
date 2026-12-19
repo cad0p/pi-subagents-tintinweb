@@ -49,6 +49,7 @@ All notable changes to this project will be documented in this file.
 - *(spawn)* Name the child's pi session file and drop the .output transcript (closes #334)
 - *(frame)* An agent message names its sender's short id in from-id (closes #356)
 - *(prompt)* Custom agents default to prompt_mode append, and an append child gets pi's own prompt (closes #364)
+- *(fork)* Subagent_type "fork" replaces inherit_context (closes #366)
 
 ### 🐛 Bug Fixes
 
