@@ -33,6 +33,7 @@ import { runAgent } from "../src/agent-runner.js";
 import { getAgentConfig, registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
 import { resolveAgentInvocationConfig } from "../src/invocation-config.js";
+import { createFauxModelRuntime } from "./helpers/faux-runtime.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
 // Real pi-mono (loader + dynamic extension import + session construction) — a
@@ -63,8 +64,6 @@ const SCENARIOS = readdirSync(TEMPLATES_DIR)
   });
 
 /** Distinctive marker for the parent system prompt (prompt_mode: append asserts it leaks in). */
-const PARENT_PROMPT = "PARENT_PROMPT_MARKER";
-
 describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)", () => {
   let prevAgentDir: string | undefined;
   let prevHome: string | undefined;
@@ -108,13 +107,13 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
       getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
       registerProvider: () => {},
       unregisterProvider: () => {},
+      // A keyed runtime, so the child's first request reaches `before_agent_start` and an append
+      // child's prompt, captured at `agent_start`, carries its `subagent` section.
+      runtime: await createFauxModelRuntime(faux, join(hermeticDir, "auth.json")),
     };
     // cwd = fixtures dir so the templates' relative extensions: paths resolve.
-    // getSystemPrompt returns a distinctive marker so prompt_mode: append can be
-    // proven to inherit the parent prompt.
     const ctx: any = {
       cwd: FIXTURES_DIR,
-      getSystemPrompt: () => PARENT_PROMPT,
       isProjectTrusted: () => true,
       model,
       modelRegistry,
@@ -139,15 +138,18 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
         cwd: FIXTURES_DIR,
         inheritContext: resolved.inheritContext,
         onSessionCreated: (s) => {
-          // Both fixed at construction (before any prompt turn): the gated tool
-          // set and the effective system prompt (built from prompt_mode + skills).
+          // The gated tool set is fixed at construction. The prompt is read again at `agent_start`:
+          // an append child's block is written in `before_agent_start`, and pi drops the run's
+          // prompt options when the run ends.
           active = s.getActiveToolNames();
           prompt = s.systemPrompt;
+          s.subscribe((event) => {
+            if (event.type === "agent_start") prompt = s.systemPrompt;
+          });
         },
       });
     } catch {
-      // Prompt may error (no live provider) — both observables are captured at
-      // onSessionCreated, before the turn.
+      // The faux turn may error after `agent_start`; both observables are captured by then.
     }
     return { active, prompt };
   }

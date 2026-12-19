@@ -153,8 +153,6 @@ vi.mock("../src/agent-types.js", () => ({
   getMemoryToolNames: vi.fn(() => []),
   getReadOnlyMemoryToolNames: vi.fn(() => []),
   getToolNamesForType: vi.fn(() => ["read"]),
-  // Snippets for the <tools> block; the real one builds them from pi's factories.
-  getBuiltinToolSnippets: vi.fn(() => ({ read: "Read a file" })),
 }));
 
 // Extension files a source resolves to (#92), keyed by source. The mock package manager and loader resolve
@@ -182,9 +180,6 @@ vi.mock("../src/prompts.js", () => ({
   buildAgentPrompt: vi.fn(() => "system prompt"),
   // The identity block a fork's first prompt opens with; its text is unit-tested in prompts.test.ts.
   forkIdentity: vi.fn(() => "fork identity"),
-  // Identity: the retargeting itself is unit-tested against the real module
-  // (prompts.test.ts); here we assert what the runner asks it to list.
-  retargetToolsSection: vi.fn((prompt: string) => prompt),
 }));
 
 vi.mock("../src/memory.js", () => ({
@@ -223,7 +218,7 @@ import {
 import type { ForkSettings } from "../src/fork.js";
 import { forkProjection } from "../src/fork.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
-import { buildAgentPrompt, retargetToolsSection } from "../src/prompts.js";
+import { buildAgentPrompt } from "../src/prompts.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { answerChildDialog, childUIState, clearChildUI, createChildUIProxy, pendingChildDialogs } from "../src/ui/child-ui.js";
 
@@ -275,7 +270,6 @@ const pi = {} as any;
 beforeEach(() => {
   createAgentSession.mockReset();
   defaultResourceLoaderCtor.mockClear();
-  vi.mocked(retargetToolsSection).mockClear();
   getAgentDir.mockClear();
   sessionManagerInMemory.mockClear();
   sessionManagerCreate.mockClear();
@@ -543,7 +537,7 @@ describe("agent-runner prompt attribution", () => {
 
   /** The extras the run handed the prompt builder. */
   function extrasOfRun(): { parentRef?: string } | undefined {
-    return vi.mocked(buildAgentPrompt).mock.calls.at(-1)?.[4];
+    return vi.mocked(buildAgentPrompt).mock.calls.at(-1)?.[3];
   }
 
   it("names the parent that started a nested child, never the child itself", async () => {
@@ -1595,28 +1589,46 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
     expect(filtered.extensions.map((e) => e.path)).toEqual(["/ext/mcp.ts", "<inline:pi-subagents-scope>"]);
   });
 
-  it("retargets the inherited <tools> block at the tools THIS agent declares", async () => {
-    setup({ extensions: true });
-    withExtensions({
-      "builtin:codemode": [{ name: "codemode" }],
-      "builtin:tool-search": [{ name: "tool_search" }],
-      "/ext/mcp.ts": [
-        { name: "mcp__srv__lookup", exposure: "codemode" },
-        { name: "mcp__srv__direct", exposure: "direct", promptSnippet: "Look something up" },
-      ],
-    });
+  it("a replace child's prompt is its own text, without AGENTS.md or APPEND_SYSTEM.md", async () => {
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    const [prompt, declared, snippets] = vi.mocked(retargetToolsSection).mock.calls[0];
-    expect(prompt).toBe("system prompt");
-    expect(declared).toEqual([...BUILTINS_7, "codemode", "tool_search", "mcp__srv__direct"]);
-    expect(declared).not.toContain("mcp__srv__lookup");
-    // Built-in snippets come from pi's definitions (mocked here), extension
-    // snippets from the child's own tool definitions.
-    expect(snippets).toEqual({ read: "Read a file", mcp__srv__direct: "Look something up" });
+    const opts = lastLoaderOpts() as {
+      systemPromptOverride?: (base: string | undefined) => string;
+      appendSystemPromptOverride?: (base: string[]) => string[];
+      noContextFiles?: boolean;
+      extensionFactories: { name: string }[];
+    };
+    expect(opts.systemPromptOverride?.("pi's base")).toBe("system prompt");
+    expect(opts.appendSystemPromptOverride?.(["APPEND_SYSTEM.md"])).toEqual([]);
+    expect(opts.noContextFiles).toBe(true);
+    expect(opts.extensionFactories.map((factory) => factory.name)).not.toContain("pi-subagents-child-prompt");
+  });
+
+  it("an append child gets the prompt pi renders for it, with its block as the last section (#364)", async () => {
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "scout", "go", { pi, agentConfig: makeAgentConfig({ promptMode: "append" }) });
+
+    const opts = lastLoaderOpts() as {
+      noContextFiles?: boolean;
+      extensionFactories: { name: string; factory: (ext: unknown) => void }[];
+    };
+    // No override: pi renders the child's own preamble, model, tools, rules and context files.
+    expect(opts).not.toHaveProperty("systemPromptOverride");
+    expect(opts).not.toHaveProperty("appendSystemPromptOverride");
+    expect(opts.noContextFiles).toBeFalsy();
+    // The block is written by the last inline factory, on every run's prompt options.
+    const last = opts.extensionFactories.at(-1);
+    expect(last?.name).toBe("pi-subagents-child-prompt");
+    const handlers = new Map<string, (event: unknown) => void>();
+    last?.factory({ on: (name: string, handler: (event: unknown) => void) => handlers.set(name, handler) });
+    const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    handlers.get("before_agent_start")?.(event);
+    expect(event.systemPromptOptions.sections).toEqual({ subagent: "system prompt" });
   });
 
   it("takes back the tools pi would not declare, keeping them registered", async () => {
@@ -1657,19 +1669,6 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
       expect.objectContaining({ tools: ["grep"] }),
     );
     expect(lastLoaderOpts().noExtensions).toBe(false);
-  });
-
-  it("a child with no tools loses the inherited <tools> block entirely", async () => {
-    vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: false }));
-    vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: false }));
-    vi.mocked(getToolNamesForType).mockReturnValueOnce([]);
-    const { session } = createSession("OK");
-    createAgentSession.mockResolvedValue({ session });
-
-    await runAgent(ctx, "Explore", "go", { pi });
-
-    const [, declared] = vi.mocked(retargetToolsSection).mock.calls[0];
-    expect(declared).toEqual([]);
   });
 });
 
@@ -3261,11 +3260,6 @@ describe("agent-runner child ui context", () => {
 });
 
 describe("nested tool set split (#304)", () => {
-  /** The snippets the runner handed retargetToolsSection: one tools-block line per name. */
-  function toolLinesPassed(): Record<string, string> {
-    return vi.mocked(retargetToolsSection).mock.calls.at(-1)?.[2] ?? {};
-  }
-
   it("a leaf at the cap gets the messaging pair, never the spawn pair", async () => {
     vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({ allowedSubagents: "all" }));
     createAgentSession.mockResolvedValue({ session: createSession("LEAF").session });
@@ -3281,10 +3275,6 @@ describe("nested tool set split (#304)", () => {
     expect(tools).toContain("SendMessage");
     expect(tools).not.toContain("Agent");
     expect(tools).not.toContain("TaskStop");
-    // The child is told about both in its own tools block, and about neither spawn tool.
-    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["ListAgents", "SendMessage"]));
-    expect(toolLinesPassed()).not.toHaveProperty("Agent");
-    expect(toolLinesPassed()).not.toHaveProperty("TaskStop");
   });
 
   it("a child that never opted into nesting still gets the messaging pair", async () => {
@@ -3302,7 +3292,6 @@ describe("nested tool set split (#304)", () => {
     expect(tools).toContain("SendMessage");
     expect(tools).not.toContain("Agent");
     expect(tools).not.toContain("TaskStop");
-    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["ListAgents", "SendMessage"]));
   });
 
   it("a fork declares the parent's spawn pair although its agent never opted in (#267)", async () => {
@@ -3317,7 +3306,6 @@ describe("nested tool set split (#304)", () => {
       inheritContext: true,
       parent: {
         cwd: "/tmp",
-        systemPrompt: "parent prompt",
         projectTrusted: true,
         modelRegistry: { find: vi.fn(), getAvailable: () => [] } as never,
         activeTools: parentTools,
@@ -3348,7 +3336,6 @@ describe("nested tool set split (#304)", () => {
       forResume: true,
       parent: {
         cwd: "/tmp",
-        systemPrompt: "parent prompt",
         projectTrusted: true,
         modelRegistry: { find: vi.fn(), getAvailable: () => [] } as never,
         session: { file: "/sessions/forked.jsonl", dir: "/sessions" },
@@ -3373,6 +3360,5 @@ describe("nested tool set split (#304)", () => {
 
     const tools = lastToolsPassed();
     expect(tools).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
-    expect(Object.keys(toolLinesPassed())).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
   });
 });

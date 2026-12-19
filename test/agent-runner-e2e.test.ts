@@ -32,6 +32,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extensionCanonicalName, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import type { AgentConfig } from "../src/types.js";
+import { createFauxModelRuntime } from "./helpers/faux-runtime.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
 // These tests spin up the REAL pi-mono runtime (loader + dynamic extension
@@ -47,34 +48,15 @@ const EXT_TOOL = "e2e_probe";
 const BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 
 /**
- * The parent's prompt, shaped as pi builds it for a main session: the `<tools>`
- * block advertises codemode and tool search, which the parent session has.
+ * The prompt pi renders for the child's first request. `before_agent_start` writes the run's
+ * options (the child block included) and pi drops them when the run ends, so the prompt is read
+ * at `agent_start`, inside the run.
  */
-const PARENT_PROMPT = [
-  "You are an expert coding assistant operating inside pi.",
-  "",
-  "<tools>",
-  ...BUILTINS.map((name) => `- ${name}: ${name} snippet`),
-  "- codemode: Run a script that calls tools",
-  "- tool_search: Search for tools that are not loaded yet and load the matches",
-  "",
-  "In addition to the tools above, you may have access to other custom tools depending on the project.",
-  "</tools>",
-  "",
-  "<rules>",
-  "- Be concise in your responses",
-  "</rules>",
-].join("\n");
-
-/**
- * The prompt pi built the child session with. pi keeps it in the private options
- * it hands its own prompt builder — the same reach the tool-veto e2e makes into
- * `_beforeToolCall`.
- */
-function systemPromptOf(session: AgentSession): string {
-  const options = (session as unknown as { _baseSystemPromptOptions?: { customPrompt?: string } })
-    ._baseSystemPromptOptions;
-  return options?.customPrompt ?? "";
+function capturePrompt(session: AgentSession, onPrompt: (prompt: string) => void): void {
+  onPrompt(session.systemPrompt);
+  session.subscribe((event) => {
+    if (event.type === "agent_start") onPrompt(session.systemPrompt);
+  });
 }
 
 /** Tool names a prompt's `<tools>` block advertises. */
@@ -116,7 +98,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
    */
   async function activeToolsFor(
     cfg: Partial<AgentConfig>,
-    runOpts: { parentPrompt?: string; parentActiveTools?: string[] } = {},
+    runOpts: { parentActiveTools?: string[] } = {},
   ): Promise<string[]> {
     registerAgents(
       new Map([
@@ -145,11 +127,13 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
       getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
       registerProvider: () => {},
       unregisterProvider: () => {},
+      // A keyed runtime, so the child's first request reaches `before_agent_start` and the prompt
+      // captured at `agent_start` carries the child block.
+      runtime: await createFauxModelRuntime(faux, join(cwd, "auth.json")),
     };
     const ctx: any = {
       cwd,
-      getSystemPrompt: () => runOpts.parentPrompt ?? "PARENT",
-      isProjectTrusted: () => true,
+            isProjectTrusted: () => true,
       model,
       modelRegistry,
       // No parent session file: the child still writes its own session, it just
@@ -166,7 +150,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
         model,
         onSessionCreated: (s) => {
           active = s.getActiveToolNames();
-          prompt = systemPromptOf(s);
+          capturePrompt(s, (p) => { prompt = p; });
           lastSession = s;
         },
       });
@@ -305,7 +289,6 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
         extensions: [EXPOSURE_FIXTURE],
         disallowedTools: ["mcp__probe__*"],
       },
-      { parentPrompt: PARENT_PROMPT },
     );
     expect(registeredTools()).not.toContain("mcp__probe__direct");
     expect(advertisedTools(lastPrompt)).not.toContain("mcp__probe__direct");
@@ -362,63 +345,44 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
   });
 
   describe("append-mode prompt", () => {
-    /** An append-mode agent: it inherits the parent's prompt verbatim. */
+    /** An append-mode agent: pi renders its prompt, and its block is the last section. */
     const appendAgent: Partial<AgentConfig> = { promptMode: "append", systemPrompt: "" };
 
-    it("advertises exactly the child's tools, not the parent's codemode/tool_search", async () => {
-      // Evidence for the fork bug: the child inherited the MAIN session's `<tools>`
-      // block and was told it had codemode and tool_search, then called them.
-      await activeToolsFor({ ...appendAgent, extensions: false }, { parentPrompt: PARENT_PROMPT });
-      const advertised = advertisedTools(lastPrompt);
-      expect(advertised).toEqual(BUILTINS);
-      expect(lastPrompt).not.toContain("codemode");
-      expect(lastPrompt).not.toContain("tool_search");
-      // The rest of the inherited prompt survives untouched.
-      expect(lastPrompt).toContain("You are an expert coding assistant operating inside pi.");
-      expect(lastPrompt).toContain("<rules>");
+    it("is pi's own render for the child, with the child block as the last section", async () => {
+      await activeToolsFor({ ...appendAgent, systemPrompt: "Child instructions.", extensions: false });
+      expect(lastPrompt).toMatch(/^You are a coding assistant/);
+      expect(lastPrompt).toContain("<sub_agent_context>");
+      expect(lastPrompt).toContain("Child instructions.");
+      expect(lastPrompt.trimEnd().endsWith("</subagent>")).toBe(true);
     });
 
-    it("advertises builtins the parent never listed", async () => {
-      // pi's default active set is read/bash/edit/write; an agent's `tools:`
-      // defaults to every built-in, grep/find/ls included. The inherited block
-      // alone cannot describe them, so snippets come from pi's definitions.
-      const parentPrompt = [
-        "You are an expert coding assistant operating inside pi.",
-        "",
-        "<tools>",
-        "- read: read snippet",
-        "- bash: bash snippet",
-        "- edit: edit snippet",
-        "- write: write snippet",
-        "",
-        "In addition to the tools above, you may have access to other custom tools depending on the project.",
-        "</tools>",
-      ].join("\n");
-      await activeToolsFor({ ...appendAgent }, { parentPrompt });
+    it("names the child's own model", async () => {
+      await activeToolsFor({ ...appendAgent, extensions: false });
+      expect(lastPrompt).toMatch(/<model>[\s\S]*faux-1[\s\S]*<\/model>/);
+    });
+
+    it("advertises exactly the child's tools, not codemode/tool_search the parent may have", async () => {
+      await activeToolsFor({ ...appendAgent, extensions: false });
       expect(advertisedTools(lastPrompt)).toEqual(BUILTINS);
+      expect(lastPrompt).not.toContain("tool_search");
     });
 
     it("advertises codemode and tool_search when the parent session has them active", async () => {
-      await activeToolsFor(
-        { ...appendAgent, extensions: true },
-        { parentPrompt: PARENT_PROMPT, parentActiveTools: ["codemode", "tool_search"] },
-      );
-      expect(advertisedTools(lastPrompt)).toEqual([...BUILTINS, "codemode", "tool_search"]);
+      await activeToolsFor({ ...appendAgent, extensions: true }, { parentActiveTools: ["codemode", "tool_search"] });
+      expect(advertisedTools(lastPrompt)).toEqual(expect.arrayContaining([...BUILTINS, "codemode", "tool_search"]));
     });
 
     it("leaves a dormant built-in out of the block even though it loaded", async () => {
-      // The child loads builtin:codemode, but the parent never activated it — so
-      // advertising it would be the same lie the retarget exists to remove.
-      await activeToolsFor({ ...appendAgent, extensions: true }, { parentPrompt: PARENT_PROMPT });
+      await activeToolsFor({ ...appendAgent, extensions: true });
       expect(advertisedTools(lastPrompt)).toEqual(BUILTINS);
     });
 
     it("advertises a loaded extension's tool with its own snippet", async () => {
-      // The inherited block cannot describe a tool the parent never had.
-      // `exposure_off_by_default` is dormant and the parent has it off, so it is
-      // loaded but not declared — see the dormancy tests above.
-      await activeToolsFor({ ...appendAgent, extensions: [EXPOSURE_FIXTURE] }, { parentPrompt: PARENT_PROMPT });
+      // `exposure_off_by_default` is dormant and the parent has it off, so it is loaded but not declared.
+      await activeToolsFor({ ...appendAgent, extensions: [EXPOSURE_FIXTURE] });
       expect(advertisedTools(lastPrompt)).toEqual([...BUILTINS, "exposure_direct", "mcp__probe__direct"]);
+      // The extensions allowlist must not filter out the factory that writes the child block.
+      expect(lastPrompt.trimEnd().endsWith("</subagent>")).toBe(true);
     });
   });
 });

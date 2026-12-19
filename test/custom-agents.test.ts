@@ -154,7 +154,7 @@ Just a prompt.`);
     expect(agent.maxTurns).toBeUndefined();
     expect(agent.persistSession).toBeUndefined();
     expect(agent.sessionDir).toBeUndefined();
-    expect(agent.promptMode).toBe("replace");
+    expect(agent.promptMode).toBe("append");
     expect(agent.inheritContext).toBeUndefined();
     expect((agent as { runInBackground?: unknown }).runInBackground).toBeUndefined();
     expect(agent.systemPrompt).toBe("Just a prompt.");
@@ -393,7 +393,7 @@ Extra instructions.`);
     expect(result.get("appender")!.promptMode).toBe("append");
   });
 
-  it("defaults unknown prompt_mode to replace", () => {
+  it("defaults unknown prompt_mode to append", () => {
     writeAgent("badmode", `---
 prompt_mode: merge
 ---
@@ -401,7 +401,7 @@ prompt_mode: merge
 Unknown mode.`);
 
     const result = loadCustomAgents(tmpDir);
-    expect(result.get("badmode")!.promptMode).toBe("replace");
+    expect(result.get("badmode")!.promptMode).toBe("append");
   });
 
   it("loads multiple agents", () => {

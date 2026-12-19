@@ -116,7 +116,7 @@ function loadFromDir(
       allowedSubagents: parseAllowedSubagents(fm.allowed_subagents),
       maxSubagentDepth: nonNegativeInt(fm.max_subagent_depth),
       systemPrompt: body.trim(),
-      promptMode: fm.prompt_mode === "append" ? "append" : "replace",
+      promptMode: fm.prompt_mode === "replace" ? "replace" : "append",
       promptModeDeclared: fm.prompt_mode !== undefined,
       inheritContext: fm.inherit_context != null ? fm.inherit_context === true : undefined,
       memory: parseMemory(fm.memory),
