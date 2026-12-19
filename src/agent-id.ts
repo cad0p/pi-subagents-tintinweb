@@ -19,6 +19,12 @@
 /** Shortest prefix a caller may abbreviate an agent id to. A shorter query is not a lookup. */
 const MIN_AGENT_ID_PREFIX = 4;
 
+/** The sentence a miss carries when the query was too short to be an id prefix, else "". */
+export function idPrefixNote(query: string): string {
+  const length = query.trim().length;
+  return length > 0 && length < MIN_AGENT_ID_PREFIX ? ` An id prefix needs at least ${MIN_AGENT_ID_PREFIX} characters.` : "";
+}
+
 /** A resolved id, or the records a prefix matched. */
 export type AgentResolution<T> = { record: T } | { ambiguous: T[] };
 

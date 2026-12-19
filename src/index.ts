@@ -29,16 +29,10 @@ import {
   type AgentToolSpec,
   agentToolParameters,
   buildAgentToolDescription,
-  buildCompactTypeListText,
   buildTypeListText,
-  getToolDescriptionMode,
-  isolationCompactGuidelineText,
-  isolationGuidelineText,
   SEND_MESSAGE_TOOL,
   SUBAGENT_TOOL_NAMES,
-  scheduleGuidelineText,
   setAgentToolSpec,
-  setToolDescriptionMode,
 } from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, getSelectableTypes, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
@@ -67,7 +61,7 @@ import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type Handove
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
-import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged, type ToolDescriptionMode } from "./settings.js";
+import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
 import { getStatusNote } from "./status-note.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
@@ -2049,18 +2043,6 @@ export default function (pi: ExtensionAPI) {
     reloadCustomAgents(); // re-register with new setting
   }
 
-  // ---- Agent tool description mode ----
-  // "full" (default) keeps the rich Claude Code-style description; "compact"
-  // swaps in a ~75% smaller one for small/local models (#91). The state and the
-  // builder live in agent-tools-text.ts, so a child's Agent tool reads the same
-  // mode as the main session's. Read at registration — flipping it applies on
-  // the next pi session.
-  //
-  // Reset per instantiation, as the module's default was: the settings applier
-  // only writes the keys a file carries, so an activation whose file has no
-  // mode (or an invalid one) must not inherit another activation's.
-  setToolDescriptionMode("full");
-
   // Grab UI context from first tool execution. Root only: this fires in every child activation
   // too, and a child's `setUICtx` would register its terminal input handler on the process-global
   // list and overwrite the host's `fleet` widget key (research/2026-10-29-child-ui-proxy-audit.md).
@@ -2088,7 +2070,6 @@ export default function (pi: ExtensionAPI) {
       setStrictAgentFiles: (enabled) => { if (isRoot) setStrictAgentFiles(enabled); },
       setFailurePreviewMaxChars,
       setDisableDefaultAgents: setDisableDefaultAgents,
-      setToolDescriptionMode: setToolDescriptionMode,
       setMaxSubagentDepth: setMaxSubagentDepth,
       setWorktreeIsolation: setWorktreeIsolationEnabled,
       setFallbackSubagent: setFallbackSubagent,
@@ -2152,48 +2133,19 @@ export default function (pi: ExtensionAPI) {
 
   // ---- Agent tool ----
 
-  // `toolDescriptionMode: "custom"`: the user's own description, rendered by the
-  // shared builder with this session's live parts. Project file wins over global;
-  // missing or empty falls back to "full" (a stale fallback beats a blank tool
-  // description). Only the prose is customizable — the schema stays code-owned.
-  const loadCustomToolDescription = (): string | undefined => {
-    for (const path of [
-      join(process.cwd(), ".pi", "agent-tool-description.md"),
-      join(getAgentDir(), "agent-tool-description.md"),
-    ]) {
-      try {
-        if (!existsSync(path)) continue;
-        const text = readFileSync(path, "utf-8").trim();
-        if (text) return text;
-        console.warn(`[pi-subagents] ${path} is empty — ignoring`);
-      } catch (err) {
-        console.warn(`[pi-subagents] failed to read ${path}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-    return undefined;
-  };
-
   // The Agent tool's description comes from the shared builder with this session's
-  // type list and the gates the schema reflects: the isolation param and its prose
-  // are dropped together, and so are the schedule param and its prose, so no model
-  // is taught a parameter that isn't declared. The nested twin calls the same
-  // builder with its branch's types.
+  // type list. The isolation and schedule params carry their own prose, so a gate
+  // that drops a param drops what it teaches with it.
   const agentToolDescription = buildAgentToolDescription({
-    mode: getToolDescriptionMode(),
     typeList: buildTypeListText(getAvailableTypes(), getAgentConfig),
-    compactTypeList: buildCompactTypeListText(getAvailableTypes(), getAgentConfig),
     agentDir: getAgentDir(),
-    isolationGuideline: isolationGuidelineText(isWorktreeIsolationEnabled()),
-    isolationCompactGuideline: isolationCompactGuidelineText(isWorktreeIsolationEnabled()),
-    scheduleGuideline: scheduleGuidelineText(isSchedulingEnabled()),
-    customTemplate: loadCustomToolDescription(),
   });
 
-  // The one definition both surfaces use: built here, with this session's mode,
-  // type list and the two project gates, then frozen for every child to spread.
+  // The one definition both surfaces use: built here, with this session's type
+  // list and the two project gates, then frozen for every child to spread.
   // Root only, like `registerParentTool` and `setStrictAgentFiles`: a child session
   // re-runs this factory in this process and would rebuild the spec from its own
-  // reads — its own scheduling flag and description mode — so the next spawn would
+  // reads — its own type list and scheduling flag — so the next spawn would
   // spread whatever the last activation wrote. The child reads what the root froze.
   const agentToolSpec: AgentToolSpec = {
     name: SUBAGENT_TOOL_NAMES.AGENT,
@@ -3305,7 +3257,6 @@ ${systemPrompt}
       strictAgentFiles: isStrictAgentFilesEnabled(),
       failurePreviewMaxChars,
       disableDefaultAgents: isDefaultsDisabled(),
-      toolDescriptionMode: getToolDescriptionMode(),
       worktreeIsolation: isWorktreeIsolationEnabled(),
       // Deliberately NOT `?? "general-purpose"`: every settings change writes the
       // whole snapshot, and materializing the implicit default would turn it into
@@ -3460,13 +3411,6 @@ ${systemPrompt}
           currentValue: isProgramStatusEnabled() ? "on" : "off",
           values: ["on", "off"],
         },
-        {
-          id: "toolDescriptionMode",
-          label: "Tool description",
-          description: "Agent tool description sent to the LLM: full (rich, default), compact (~75% fewer tokens, for small/local models), or custom (.pi/agent-tool-description.md with {{placeholders}})",
-          currentValue: getToolDescriptionMode(),
-          values: ["full", "compact", "custom"],
-        },
       ];
     }
 
@@ -3579,9 +3523,6 @@ ${systemPrompt}
               ? ` Fallback agent "${fallback}" no longer resolves — unknown agent types will be refused until it is changed.`
               : ""),
         );
-      } else if (id === "toolDescriptionMode") {
-        setToolDescriptionMode(value as ToolDescriptionMode);
-        notifyApplied(ctx, `Tool description set to ${value}. Takes effect on next pi session.`);
       } else if (id === "showCost") {
         const enabled = value === "on";
         setShowCost(enabled);

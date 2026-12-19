@@ -17,7 +17,7 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { ownerRef } from "./agent-access.js";
-import { ambiguousAgentIdText, resolveAgentRecord } from "./agent-id.js";
+import { ambiguousAgentIdText, idPrefixNote, resolveAgentRecord } from "./agent-id.js";
 import type { Sender } from "./agent-manager.js";
 import { agentLabel, agentRef } from "./agent-name.js";
 import { SUBAGENT_TOOL_NAMES, TASK_STOP_TOOL } from "./agent-tools-text.js";
@@ -119,7 +119,7 @@ export function resolveStopTarget(
     const callerAgentId = caller === "main" ? undefined : caller.agentId;
     return {
       kind: "refused",
-      reason: `No agent "${asked}" exists in this process: it was evicted, or the process that owned it exited. Nothing was stopped.${stoppableRefs(records, callerAgentId)}`,
+      reason: `No agent "${asked}" exists in this process: it was evicted, or the process that owned it exited.${idPrefixNote(asked)} Nothing was stopped.${stoppableRefs(records, callerAgentId)}`,
     };
   }
   if ("ambiguous" in resolved) {

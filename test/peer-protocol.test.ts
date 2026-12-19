@@ -324,6 +324,22 @@ describe("resolveAddress", () => {
     expect(refused.kind === "refused" ? refused.reason : "").not.toContain("builder");
   });
 
+  it("notes a query too short to be an id prefix, and only then", () => {
+    // Two live sessions, so the miss takes the peer sentence — the branch that notes.
+    const live = [peer(B_ID, { name: "builder" })];
+    expect(addressNotFoundText("ab", live)).toContain(
+      'No agent or pi session matches "ab". An id prefix needs at least 4 characters. Live pi sessions: ',
+    );
+    expect(addressNotFoundText("abc", live)).toContain("An id prefix needs at least 4 characters.");
+    // Four characters is a legal prefix: the miss is the ordinary one.
+    expect(addressNotFoundText("abcd", live)).not.toContain("An id prefix needs at least");
+    expect(addressNotFoundText("abcd", live)).toContain('No agent or pi session matches "abcd". Live pi sessions: ');
+    // Nothing live: the local miss, and an empty query has no length to report.
+    expect(addressNotFoundText("abc", [])).toContain("An id prefix needs at least 4 characters.");
+    expect(addressNotFoundText("", [])).not.toContain("An id prefix needs at least");
+    expect(addressNotFoundText("", [])).toContain('No agent "" exists in this process');
+  });
+
   it("writes the two refusal texts the proof quotes", () => {
     const builderRow = peer(B_ID, { name: "builder", short: "01a23d7e-22" });
     expect(addressNotFoundText("auditor", [builderRow])).toBe(

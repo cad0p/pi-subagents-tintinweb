@@ -113,6 +113,20 @@ describe("resolveStopTarget", () => {
     });
   });
 
+  it("notes a query too short to be an id prefix, and only then", () => {
+    const miss = (query: string) => {
+      const refused = resolveStopTarget(query, records, "main", noAdopting);
+      return refused.kind === "refused" ? refused.reason : "";
+    };
+    expect(miss("abc")).toContain(" An id prefix needs at least 4 characters.");
+    expect(miss("abc")).toContain('No agent "abc" exists in this process');
+    // A four-character query is a legal prefix; a miss for one names nothing about length.
+    expect(miss("zzzz")).not.toContain("An id prefix needs at least");
+    // An empty query is refused before the resolver, so there is no id to report on.
+    expect(miss("")).toBe('The "task_id" field is empty; name an agent by name or id.');
+    expect(miss("  ")).not.toContain("An id prefix needs at least");
+  });
+
   it("lists the caller's running, queued and paused subtree on a miss, and never another settled record or the caller", () => {
     const miss = resolveStopTarget("nope", records, { agentId: lead.id }, noAdopting);
     expect(miss.kind === "refused" && miss.reason).toBe(

@@ -91,7 +91,6 @@ describe("settings persistence", () => {
       defaultMaxTurns: 30,
       graceTurns: 3,
       schedulingEnabled: false,
-      toolDescriptionMode: "compact" as const,
     };
     saveSettings(settings, projectDir);
     expect(loadSettings(projectDir)).toEqual(settings);
@@ -304,20 +303,15 @@ describe("settings persistence", () => {
       expect(loadSettings(projectDir).disableDefaultAgents).toBeUndefined();
     });
 
-    it("accepts all valid toolDescriptionMode values", () => {
-      for (const mode of ["full", "compact", "custom"] as const) {
-        writeProject({ toolDescriptionMode: mode });
-        expect(loadSettings(projectDir)).toEqual({ toolDescriptionMode: mode });
+    // #365 removed the setting. A file that still carries it must load like any
+    // other unknown key: silently, and without the key in the result.
+    it("ignores a file that still carries toolDescriptionMode, keeping its valid siblings", () => {
+      for (const mode of ["full", "compact", "custom", "tiny", true]) {
+        writeProject({ toolDescriptionMode: mode, maxConcurrent: 5 });
+        const loaded = loadSettings(projectDir);
+        expect(loaded).not.toHaveProperty("toolDescriptionMode");
+        expect(loaded.maxConcurrent).toBe(5);
       }
-    });
-
-    it("drops invalid toolDescriptionMode", () => {
-      writeProject({ toolDescriptionMode: "tiny" });
-      expect(loadSettings(projectDir).toolDescriptionMode).toBeUndefined();
-      writeProject({ toolDescriptionMode: true });
-      expect(loadSettings(projectDir).toolDescriptionMode).toBeUndefined();
-      writeProject({ toolDescriptionMode: null });
-      expect(loadSettings(projectDir).toolDescriptionMode).toBeUndefined();
     });
 
     it("returns {} when the JSON root is not an object (array, string, null)", () => {
@@ -475,7 +469,6 @@ describe("settings persistence", () => {
         setStrictAgentFiles: vi.fn(),
         setFailurePreviewMaxChars: vi.fn(),
         setDisableDefaultAgents: vi.fn(),
-        setToolDescriptionMode: vi.fn(),
         setWorktreeIsolation: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setFleetKeys: vi.fn(),
@@ -490,7 +483,6 @@ describe("settings persistence", () => {
       expect(appliers.setSchedulingEnabled).not.toHaveBeenCalled();
       expect(appliers.setScopeModels).not.toHaveBeenCalled();
       expect(appliers.setDisableDefaultAgents).not.toHaveBeenCalled();
-      expect(appliers.setToolDescriptionMode).not.toHaveBeenCalled();
       expect(appliers.setFailurePreviewMaxChars).not.toHaveBeenCalled();
       expect(appliers.setFleetKeys).not.toHaveBeenCalled();
     });
@@ -514,7 +506,6 @@ describe("settings persistence", () => {
           schedulingEnabled: false,
           scopeModels: true,
           disableDefaultAgents: true,
-          toolDescriptionMode: "compact",
         },
         appliers,
       );
@@ -524,7 +515,6 @@ describe("settings persistence", () => {
       expect(appliers.setSchedulingEnabled).toHaveBeenCalledWith(false);
       expect(appliers.setScopeModels).toHaveBeenCalledWith(true);
       expect(appliers.setDisableDefaultAgents).toHaveBeenCalledWith(true);
-      expect(appliers.setToolDescriptionMode).toHaveBeenCalledWith("compact");
     });
 
     it("applies scopeModels: false", () => {
@@ -535,11 +525,6 @@ describe("settings persistence", () => {
     it("applies disableDefaultAgents: false", () => {
       applySettings({ disableDefaultAgents: false }, appliers);
       expect(appliers.setDisableDefaultAgents).toHaveBeenCalledWith(false);
-    });
-
-    it("applies toolDescriptionMode", () => {
-      applySettings({ toolDescriptionMode: "full" }, appliers);
-      expect(appliers.setToolDescriptionMode).toHaveBeenCalledWith("full");
     });
 
     it("applies fleetKeys with the sanitized object, and only when present", () => {
@@ -638,7 +623,6 @@ describe("settings persistence", () => {
         setStrictAgentFiles: vi.fn(),
         setFailurePreviewMaxChars: vi.fn(),
         setDisableDefaultAgents: vi.fn(),
-        setToolDescriptionMode: vi.fn(),
         setWorktreeIsolation: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setFleetKeys: vi.fn(),

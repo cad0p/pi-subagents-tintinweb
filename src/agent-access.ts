@@ -7,7 +7,7 @@
  * disagree about them.
  */
 
-import { ambiguousAgentIdText, resolveAgentRecord } from "./agent-id.js";
+import { ambiguousAgentIdText, idPrefixNote, resolveAgentRecord } from "./agent-id.js";
 import type { Sender } from "./agent-manager.js";
 import { agentLabel, agentRef } from "./agent-name.js";
 import type { AgentRecord, DeliverOutcome } from "./types.js";
@@ -78,7 +78,7 @@ export function parentEndedResumeText(record: AgentRecord, parent: AgentRecord |
 
 /** The not-found text every surface answers with. */
 export function notFoundText(query: string): string {
-  return `No agent "${query}" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.`;
+  return `No agent "${query}" exists in this process: it was evicted, or the process that owned it exited.${idPrefixNote(query)} Nothing was delivered. Start a new Agent if that work is still needed.`;
 }
 
 /**

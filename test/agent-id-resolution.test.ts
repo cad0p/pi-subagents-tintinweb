@@ -19,8 +19,8 @@ vi.mock("../src/agent-runner.js", async () => {
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { canResume, endedParentText } from "../src/agent-access.js";
-import { ambiguousAgentIdText, resolveAgentRecord } from "../src/agent-id.js";
+import { canResume, endedParentText, notFoundText } from "../src/agent-access.js";
+import { ambiguousAgentIdText, idPrefixNote, resolveAgentRecord } from "../src/agent-id.js";
 import { AgentManager } from "../src/agent-manager.js";
 import { runAgent, setDefaultMaxTurns } from "../src/agent-runner.js";
 import { type EventBus, registerRpcHandlers, type SpawnCapable } from "../src/cross-extension-rpc.js";
@@ -101,6 +101,37 @@ describe("AgentManager.resolveRecord", () => {
   it("keeps getRecord an exact identity lookup", () => {
     expect(manager.getRecord(A_ID.slice(0, 8))).toBeUndefined();
     expect(manager.getRecord(A_ID)).toBe(a);
+  });
+});
+
+// #365: a miss for a query too short to be an id prefix says so, so a model that
+// abbreviated an id to three characters is told why nothing resolved.
+describe("idPrefixNote", () => {
+  const note = " An id prefix needs at least 4 characters.";
+
+  it("notes a query shorter than the prefix floor, and nothing at or above it", () => {
+    expect(idPrefixNote("a")).toBe(note);
+    expect(idPrefixNote("abc")).toBe(note);
+    // A 4-character query is a legal prefix: a miss is a miss, not a length problem.
+    expect(idPrefixNote("abcd")).toBe("");
+    expect(idPrefixNote(A_ID)).toBe("");
+  });
+
+  it("notes a padded short query by its trimmed length", () => {
+    expect(idPrefixNote("  abc  ")).toBe(note);
+    expect(idPrefixNote("  abcd  ")).toBe("");
+  });
+
+  it("says nothing for an empty or blank query", () => {
+    expect(idPrefixNote("")).toBe("");
+    expect(idPrefixNote("   ")).toBe("");
+    expect(idPrefixNote("\n\t")).toBe("");
+  });
+
+  it("lands in the not-found text every surface answers with", () => {
+    expect(notFoundText("abc")).toContain(`it exited.${note} Nothing was delivered.`);
+    expect(notFoundText("abcd")).not.toContain("An id prefix needs at least");
+    expect(notFoundText("")).not.toContain("An id prefix needs at least");
   });
 });
 
