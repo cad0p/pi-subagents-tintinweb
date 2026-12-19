@@ -3,9 +3,10 @@
  *
  * A fork child's session starts with the main session's prompt, so a grandchild forked from it
  * copies two generations of history and its first request still begins with the child's own last
- * request, byte for byte. The second row is the limit: a normal append-mode child's system prompt
- * is a subagent prompt, which a grandchild's loader cannot rebuild, so its fork is refused and
- * nothing is sent. A fork's nested Agent call refuses `subagent_type: "fork"` before any of this
+ * request, byte for byte. The second row forks a normal append-mode child: its system prompt is a
+ * subagent prompt, which a grandchild's loader cannot rebuild, so the fork's head differs and the
+ * first request pays a cache miss — but it starts, with the child's messages copied (#372: the
+ * prompt is not compared before the run). A fork's nested Agent call refuses `subagent_type: "fork"` before any of this
  * (nested-tools.test.ts), since a fork of a fork is what the type would ask for.
  *
  * Real `createAgentSession` parents, the real `runAgent`, and the faux provider capturing every
@@ -215,7 +216,7 @@ describe("a fork of a fork (#267)", () => {
     }
   });
 
-  it("refuses a fork of a normal append-mode child, naming the prompt difference", async () => {
+  it("forks a normal append-mode child, copying its messages although its prompt is not rebuilt", async () => {
     const { captured, parent, pi, registry } = await setup();
     const appendChild = await runAgent(undefined, "append-probe", "do the thing", { pi, parent: handlesOf(parent, { leafId: parent.sessionManager.getLeafId() ?? "none", toolCallId: "none" }, registry as unknown as ParentHandles["modelRegistry"]) });
     try {
@@ -227,11 +228,17 @@ describe("a fork of a fork (#267)", () => {
       if (leaf === null) throw new Error("the append child has no leaf");
       const before = captured.length;
 
-      await expect(
-        runAgent(undefined, "fork", "go deeper", { pi, parent: handlesOf(appendChild.session, { leafId: leaf, toolCallId: "append-spawn-1" }, registry as unknown as ParentHandles["modelRegistry"]), inheritContext: true }),
-      ).rejects.toThrow(/^Cannot start a fork: the child's system prompt would differ from yours/);
-      // Nothing was sent: the refusal runs before the first prompt.
-      expect(captured).toHaveLength(before);
+      const grandchild = await runAgent(undefined, "fork", "go deeper", { pi, parent: handlesOf(appendChild.session, { leafId: leaf, toolCallId: "append-spawn-1" }, registry as unknown as ParentHandles["modelRegistry"]), inheritContext: true });
+      try {
+        expect(captured.length).toBeGreaterThan(before);
+        const first = captured[before];
+        // The append child's task is in the copy, and the fork's own task follows it.
+        expect(JSON.stringify(first.messages)).toContain("do the thing");
+        expect(JSON.stringify(first.messages)).toContain("go deeper");
+        expect(grandchild.session.sessionManager.getEntries().some((entry) => entry.type === "custom" && entry.customType === FORK_ENTRY_TYPE)).toBe(true);
+      } finally {
+        grandchild.session.dispose();
+      }
     } finally {
       appendChild.session.dispose();
     }

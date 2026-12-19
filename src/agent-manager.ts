@@ -25,7 +25,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { canResume, endedParentText, parentEndedResumeText, resumeOwnerText } from "./agent-access.js";
 import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
-import { assertAgentName } from "./agent-name.js";
+import { agentRef, assertAgentName } from "./agent-name.js";
 import {
   attachSessionLifecycle,
   type ChildSessionSettings,
@@ -45,6 +45,7 @@ import {
   teardownChildSession,
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
+import { cacheMissNoticeText, detectCacheMiss } from "./cache-miss.js";
 import { isForkType } from "./default-agents.js";
 import { type ForkAnchor, forkSpawnRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
@@ -589,6 +590,11 @@ export class AgentManager {
    * another one (#264). Shown as pi shows it on the main session — a warning naming both models.
    */
   onModelFallback?: (record: AgentRecord, message: string) => void;
+  /**
+   * Supplied by the extension (#372): whether a child's cache misses are shown on the main session (pi's
+   * `notices.cacheMisses` there), asked on each assistant message of every live child, and where a notice goes.
+   */
+  cacheMissNotices?: { enabled(): boolean; show(record: AgentRecord, text: string): void };
   /** Records whose shutdown stop already wrote its settle entry (abortAll), so the settle does not write it twice. */
   private stopLedgered = new Set<string>();
   private cleanupInterval: ReturnType<typeof setInterval>;
@@ -1042,6 +1048,7 @@ export class AgentManager {
           return;
         }
         bindSession(record, session, lifecycle);
+        this.watchCacheMisses(record, session);
         // The same hand-over, for a run that reached its session without reporting first: `bindSession` read
         // the file off the session, which is the value the report would have named.
         this.reportSessionFile(record, record.sessionFile);
@@ -1919,6 +1926,26 @@ export class AgentManager {
   }
 
   /**
+   * Shows a live child's cache miss on the main session, as pi shows one on its own (#372): checked on each completed
+   * assistant message of the session a spawn or a reopen bound, so a resumed child is watched as a fresh one is. The
+   * listener goes with the session. A throw stays here: it must not break pi's walk over the session's listeners.
+   */
+  private watchCacheMisses(record: AgentRecord, session: AgentSession): void {
+    session.subscribe((event) => {
+      if (event.type !== "message_end" || event.message.role !== "assistant") return;
+      try {
+        const sink = this.cacheMissNotices;
+        if (!sink?.enabled()) return;
+        const miss = detectCacheMiss(session.sessionManager.getEntries(), event.message, session.modelRuntime);
+        const text = miss && cacheMissNoticeText(agentRef(record), miss);
+        if (text) sink.show(record, text);
+      } catch (err) {
+        console.warn(`[pi-subagents] cache-miss check for ${record.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  }
+
+  /**
    * Appends a ledger entry to the record's ledger: the parent's session file for a nested record, the root session
    * for a top-level one. A failed write is logged; recovery's same-process rule covers it.
    */
@@ -2486,6 +2513,7 @@ export class AgentManager {
                 return undefined;
               }
               bindSession(record, session, attachSessionLifecycle(session));
+              this.watchCacheMisses(record, session);
               this.readRecordUsage(record);
               this.reportCrashedChildren(id);
               return session;

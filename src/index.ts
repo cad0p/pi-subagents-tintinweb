@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Model } from "@earendil-works/pi-ai";
-import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { shortAgentId } from "./agent-id.js";
@@ -1059,6 +1059,17 @@ export default function (pi: ExtensionAPI) {
     // The display copy is one line: the message embeds provider/model ids read from the session
     // file. The SendMessage result stays raw, as the model-facing copy.
     currentCtx?.ui?.notify(`Agent ${record.id}: ${toSingleLine(message)}`, "warning");
+  };
+  // A child's cache miss on the main session (#372), under pi's own `notices.cacheMisses` there (off by default). Read
+  // from the settings files on each check, so a /settings change applies to the next message, and shown on the warning
+  // surface the fork's warnings use: a TUI line, never a message the main model reads.
+  manager.cacheMissNotices = {
+    enabled: () => {
+      const ctx = currentCtx;
+      if (!ctx) return false;
+      return SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() }).getNotices().cacheMisses;
+    },
+    show: (_record, text) => currentCtx?.ui?.notify(text, "warning"),
   };
   // A resumed child is rebuilt outside any spawn's context: read the live root theme instead of
   // letting its extensions see the fallback one.

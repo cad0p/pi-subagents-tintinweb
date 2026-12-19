@@ -14,7 +14,7 @@
  * tool declarations are the parent's in the parent's order, and the spawn call's own result is
  * not in it. AC2 is the bash `toolResult` with the parent's `toolCallId`.
  */
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -417,17 +417,20 @@ describe("a fork child is the parent's own prefix (#267, #366)", () => {
     expect(after.filter((entry) => entry.type === "model_change")).toEqual([]);
   });
 
-  it("(5) refuses a fork whose rebuilt prompt differs, sends no prompt and leaves no file behind", async () => {
-    const { cwd, captured, childSession, failure } = await runForkSpawn({ customParentPrompt: "PARENT-CUSTOM-PROMPT" });
-    expect(childSession).toBeUndefined();
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toMatch(/^Cannot start a fork: the child's system prompt would differ from yours/);
-    // Three parent requests (bash, answer, spawn call), no child request: the refusal runs
-    // before the first prompt.
-    expect(captured).toHaveLength(3);
-    // Only the parent's file: the branched copy is unlinked before the refusal settles.
-    const sessions = readdirSync(join(cwd, "sessions"));
-    expect(sessions.filter((name) => name.endsWith(".jsonl"))).toHaveLength(1);
-    expect(existsSync(join(cwd, "sessions"))).toBe(true);
+  // #372: the system prompt is not compared before the run. The comparison ran before the child's
+  // before_agent_start handlers, so it warned about prompts pi never sent; a real difference costs a
+  // cache miss, which the main session reports under pi's notices.cacheMisses.
+  it("(5) forks on the parent's model although its rebuilt prompt differs: the copied messages are the fork's", async () => {
+    const { parentLastRequest, captured, childSession, failure } = await runForkSpawn({ customParentPrompt: "PARENT-CUSTOM-PROMPT" });
+    expect(failure).toBeUndefined();
+    // Three parent requests (bash, answer, spawn call), then the child's first.
+    expect(captured).toHaveLength(4);
+    const childFirst = captured.at(-1);
+    if (!parentLastRequest || !childFirst) throw new Error("both requests were not captured");
+    expect(childFirst.model).toBe(parentLastRequest.model);
+    expect(childSession?.model?.id).toBe(parentLastRequest.model);
+    const withoutSystem = (messages: Message[]) => json(messages.filter((message) => message.role !== "system"));
+    expect(withoutSystem(childFirst.messages).slice(0, withoutSystem(parentLastRequest.messages).length)).toEqual(withoutSystem(parentLastRequest.messages));
+    expect(JSON.stringify(childFirst.messages)).toContain(BASH_CALL_ID);
   });
 });

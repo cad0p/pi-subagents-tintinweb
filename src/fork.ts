@@ -183,48 +183,21 @@ export function forkCarriesSpawnPair(tools: readonly string[] | undefined): bool
 
 
 /**
- * The difference that makes a fork's first request miss the parent's prefix, or undefined when the
- * child rebuilds the prompt the copy carries and declares the same tools in the same order.
- *
- * The system comparison is the pair pi itself diffs before a run (`getCurrentSystemMessage`'s
- * replay against the rebuilt prompt): equal means pi appends no patch and the copied head — the
- * provider's cached prefix — goes out untouched. Not equal means a patch is coming: safe on a model
- * that keeps mid-conversation system messages, a rewritten head otherwise.
- *
- * The tool comparison is ordered, because order is part of the prefix: the last tool definition is
+ * The tool difference that makes a fork's first request miss the parent's prefix, or undefined when the child
+ * declares the same tools in the same order. Order counts: it is part of the prefix, and the last tool definition is
  * the one a provider like Anthropic marks as a cache breakpoint.
+ *
+ * The system prompt is not compared (#372). The pre-flight runs before the child's `before_agent_start` handlers, and
+ * pi diffs the sections only after them, so an extension that edits the prompt there made a difference appear that
+ * was gone by the time pi sent the request. A real difference costs a cache miss, which the miss notice reports.
  */
-export function forkPrefixMismatch(input: {
-  /** `getCurrentSystemPrompt(session.messages)`: the merged replay of the copied system messages. */
-  replayPrompt: string;
-  /** `getCurrentSystemMessage(session.messages)?.sections`: the replay's sections, for naming the difference. */
-  replaySections: Record<string, string | null> | undefined;
-  /** `session.systemPrompt`: the prompt pi rebuilds for this child from its loader and its tools. */
-  rebuiltPrompt: string;
-  /** The names the child declares, as pi resolves them. */
-  tools: readonly string[];
-  /** The names the spawn asked for, in the order it asked. */
-  expectedTools: readonly string[];
-}): { system?: string; tools?: string } {
-  const missing = input.expectedTools.filter((name) => !input.tools.includes(name));
-  const extra = input.tools.filter((name) => !input.expectedTools.includes(name));
-  const reordered = missing.length === 0 && extra.length === 0 &&
-    input.tools.some((name, index) => name !== input.expectedTools[index]);
-  const tools = missing.length > 0
-    ? `the child would not carry your tools (${missing.join(", ")}), so its tool block would differ from yours`
-    : extra.length > 0
-      ? `the child would carry tools you do not have (${extra.join(", ")}), so its tool block would differ from yours`
-      : reordered
-        ? `the child would declare your tools in a different order (${input.tools.join(", ")}), so its tool block would differ from yours`
-        : undefined;
-  const system = input.replayPrompt === input.rebuiltPrompt
-    ? undefined
-    : (() => {
-        const section = Object.entries(input.replaySections ?? {})
-          .find(([, text]) => text !== null && text !== "" && !input.rebuiltPrompt.includes(text))?.[0];
-        return section === undefined
-          ? "the child's system prompt would differ from yours, so its prompt block would differ from yours"
-          : `the child's system prompt would differ from yours (section: ${section}), so its prompt block would differ from yours`;
-      })();
-  return { ...(system ? { system } : {}), ...(tools ? { tools } : {}) };
+export function forkToolMismatch(tools: readonly string[], expectedTools: readonly string[]): string | undefined {
+  const missing = expectedTools.filter((name) => !tools.includes(name));
+  if (missing.length > 0) return `the child would not carry your tools (${missing.join(", ")}), so its tool block would differ from yours`;
+  const extra = tools.filter((name) => !expectedTools.includes(name));
+  if (extra.length > 0) return `the child would carry tools you do not have (${extra.join(", ")}), so its tool block would differ from yours`;
+  if (tools.some((name, index) => name !== expectedTools[index])) {
+    return `the child would declare your tools in a different order (${tools.join(", ")}), so its tool block would differ from yours`;
+  }
+  return undefined;
 }

@@ -2169,7 +2169,7 @@ describe("agent-runner fork spawn (#267, #366)", () => {
     expect(createAgentSession).not.toHaveBeenCalled();
   });
 
-  it("reports the pre-flight warning to the owner's warning sink, where the rebuild differs on a lenient model", async () => {
+  it("reports the pre-flight's model warning to the owner's warning sink, and nothing for a prompt the rebuild changed", async () => {
     // The pre-flight's warning is only useful if it reaches the UI: `onModelFallback` is that sink — the
     // manager shows it as a warning notification. The tool-activity channel has no surface for a message.
     const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
@@ -2183,15 +2183,16 @@ describe("agent-runner fork spawn (#267, #366)", () => {
       forkPointId: "p1",
     });
     const { session } = createSession("WARNED");
-    // The copied head replays as "PARENT"; the child's rebuild differs, and its model keeps
-    // mid-conversation system messages, so the patch lands after the prefix instead of a refusal.
+    // The copied head replays as "PARENT" and the child's rebuild differs: no longer a warning (#372), since
+    // the rebuild runs before the child's before_agent_start handlers. The child landed on faux/m2 while the
+    // copy ran faux/m1, which is the warning the owner must see.
     session.messages = [
       { role: "system", content: "PARENT", sections: { preamble: "PARENT" }, timestamp: 0 } as never,
       { role: "user", content: "task" } as never,
     ];
     session.systemPrompt = "REBUILT";
     session.getActiveToolNames = vi.fn(() => ["read"]);
-    session.model = { provider: "faux", id: "m1", compat: { supportsMidConvoSystemMessages: true } };
+    session.model = { provider: "faux", id: "m2" };
     createAgentSession.mockResolvedValue({ session });
 
     const onModelFallback = vi.fn();
@@ -2206,8 +2207,9 @@ describe("agent-runner fork spawn (#267, #366)", () => {
 
     expect(onModelFallback).toHaveBeenCalledTimes(1);
     const [warning] = onModelFallback.mock.calls[0];
-    expect(warning).toContain("the child's system prompt would differ from yours (section: preamble)");
-    expect(warning).toContain("the copied prefix stays byte-identical");
+    expect(warning).toBe(
+      "fork: the child runs faux/m2, not faux/m1, the model its copied prefix ran, so the provider cannot reuse that prefix's cache; the copied messages are still the fork's.",
+    );
     // Nothing rides the tool-activity channel here: it counts tool uses and paints a tool name, never a message.
     expect(toolNames).toEqual([]);
     // It forked: the prompt went out.
