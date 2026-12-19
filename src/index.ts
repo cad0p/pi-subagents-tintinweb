@@ -938,8 +938,11 @@ export default function (pi: ExtensionAPI) {
     // Nested children report only to their owning parent: the result is a wake on that parent's session. The
     // main session's lifecycle, transcript, notification, and UI channels stay untouched.
     if (record.parentAgentId) {
+      // How a run is restored is the receiver's call (#371): the policy of the parent's folder, as main's batch reads
+      // main's. The child's folder decides only how the child runs, so a `cwd` target cannot widen its own resumes.
+      const policyCwd = manager.getRecord(record.parentAgentId)?.cwd ?? process.cwd();
       const text = record.status === "interrupted"
-        ? formatInterruptedNotice([record], new Map([[record.id, crashRecoveryDecision(record.crashCount ?? 1, readPolicy(record.cwd ?? process.cwd()))]]), "parent")
+        ? formatInterruptedNotice([record], new Map([[record.id, crashRecoveryDecision(record.crashCount ?? 1, readPolicy(policyCwd))]]), "parent")
         : settledNotification(record);
       manager.deliverNested(record, text);
       return;
