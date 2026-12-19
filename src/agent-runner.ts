@@ -1593,6 +1593,7 @@ export async function resolveChildSettings(
         // refused in `execute`, which is where #304 checks allowed types.
         ...(spawnPair ? { carriesSpawnPair: true } : {}),
         ...(fork || forkReopen ? { fork: true } : {}),
+        extensionConfig: { extensions, excludeExtensions, extSelectors: agentConfig?.extSelectors },
         configCwd,
       };
   const nestedTools = nestedContext === undefined ? [] : createNestedSubagentTools(nestedContext);

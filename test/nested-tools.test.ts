@@ -21,7 +21,7 @@ import { setScopeModelsEnabled } from "../src/model-scope.js";
 import { createNestedSubagentTools, type NestedAgentManager, type NestedSpawnOptions } from "../src/nested-tools.js";
 import { startPeerListener } from "../src/peer-transport.js";
 import { loadSettings } from "../src/settings.js";
-import type { AgentRecord } from "../src/types.js";
+import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
 
@@ -116,8 +116,9 @@ function ctx() {
   };
 }
 
-function tools(opts: { allowed?: "all" | string[]; depth?: number; maxSubagentDepth?: number; configCwd?: string } = {}) {
+function tools(opts: { allowed?: "all" | string[]; depth?: number; maxSubagentDepth?: number; configCwd?: string; extensionConfig?: Pick<AgentConfig, "extensions" | "excludeExtensions" | "extSelectors"> } = {}) {
   return createNestedSubagentTools({
+    extensionConfig: opts.extensionConfig ?? { extensions: true },
     manager,
     root: manager,
     pi: {} as never,
@@ -384,6 +385,18 @@ describe("nested Agent tool", () => {
     expect(spawns[0].type).toBe("fork");
     expect((tools()[0].parameters as { properties: { subagent_type: { description: string } } }).properties.subagent_type.description)
       .toContain('"fork" starts a fork of you with this conversation');
+  });
+
+  // A fork is its caller (#366): a caller that narrowed its extensions gets a fork that loads the same set,
+  // not the full one the fork type's own config would load.
+  it("gives a fork its caller's extension selection", async () => {
+    const narrowed = { extensions: ["web"], excludeExtensions: ["noisy"], extSelectors: ["ext:web/search"] };
+    await tools({ extensionConfig: narrowed })[0].execute("call-1", { subagent_type: "fork", description: "d", prompt: "p" }, undefined, undefined, ctx() as never);
+    await tools({ extensionConfig: narrowed })[0].execute("call-2", { subagent_type: "general-purpose", description: "d", prompt: "p" }, undefined, undefined, ctx() as never);
+
+    expect(spawns[0].options.agentConfig).toMatchObject(narrowed);
+    // Negative control: another type keeps its own config.
+    expect(spawns[1].options.agentConfig?.extensions).not.toEqual(["web"]);
   });
 
   // `strictAgentFiles` refuses a removed-key agent at the top level. The nested

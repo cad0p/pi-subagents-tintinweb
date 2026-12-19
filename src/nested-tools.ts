@@ -134,6 +134,8 @@ export interface NestedToolContext {
   carriesSpawnPair?: boolean;
   /** This agent is a fork (#366): it may start any type its caller may, but never another fork. */
   fork?: boolean;
+  /** This agent's own extension selection: a fork it starts loads the same extensions it does (#366). */
+  extensionConfig: Pick<AgentConfig, "extensions" | "excludeExtensions" | "extSelectors">;
   /** Root used for agent/config discovery; may differ from the agent's working directory. */
   configCwd: string;
 }
@@ -360,7 +362,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
           maxTurns: invocation.maxTurns,
           isolation: invocation.isolation,
         },
-        agentConfig: config,
+        agentConfig: config && resolvedType === FORK_TYPE ? { ...config, ...context.extensionConfig } : config,
         depth: childDepth,
         parentAgentId: context.parentAgentId,
         maxSubagentDepth: context.maxSubagentDepth,
