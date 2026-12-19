@@ -72,6 +72,9 @@ function formatDetails(j: ScheduledSubagent, scheduler: SubagentScheduler): stri
     `name:      ${toSingleLine(j.name)}`,
     `schedule:  ${toSingleLine(j.schedule)} (${toSingleLine(j.scheduleType)})`,
     `agent:     ${toSingleLine(j.subagent_type)}`,
+    // Each only when set; a stored non-string `cwd` is shown as stored, so the user sees why its fires fail.
+    ...(j.cwd !== undefined ? [`cwd:       ${toSingleLine(String(j.cwd))}`] : []),
+    ...(j.isolation !== undefined ? [`isolation: ${toSingleLine(j.isolation)}`] : []),
     `created:   ${toSingleLine(j.createdAt)}`,
     `last run:  ${toSingleLine(j.lastRun ?? "—")} (${toSingleLine(j.lastStatus ?? "—")})`,
     `next run:  ${toSingleLine(next)}`,

@@ -143,6 +143,8 @@ export interface AgentRecord {
   runCwd?: string;
   /** Directory the run loaded its agent config from. */
   configCwd?: string;
+  /** Where the agent file's relative `extensions:` paths resolved, when not `configCwd` (a `cwd` run, #360). Recovered runs only. */
+  typeRoot?: string;
   /** Live child session. Set while the record runs or is torn down; cleared at settle. */
   session?: AgentSession;
   /** Session file kept after `session` is dropped, so a failed reload can reopen the child. */
@@ -318,6 +320,10 @@ export interface AgentRecord {
    *  spawn inherits it, so a relative `session_dir` resolves outside every ancestor
    *  worktree that cleanup will delete. Absent on a record spawned by an older release. */
   rootCwd?: string;
+  /** The trust-checked `cwd` target this branch runs in (#360): set by a `cwd` spawn, kept by its nested spawns
+   *  without their own `cwd` or a worktree. Every reopen re-checks its trust. Absent on a record from an older release,
+   *  which resumes as it was recorded. */
+  cwdRoot?: string;
   /** Effective max turns applied to the agent's run — caller-supplied value,
    *  then the agent-config value, then the settings default
    *  (`getDefaultMaxTurns()`), then normalized. Captured at spawn so a surface
@@ -404,6 +410,8 @@ export interface ScheduledSubagent {
   thinking?: ThinkingLevel;
   max_turns?: number;
   isolation?: IsolationMode;
+  /** The spawn's `cwd`, absolute, checked at registration and again by every fire (#360). */
+  cwd?: string;
 
   // state
   enabled: boolean;

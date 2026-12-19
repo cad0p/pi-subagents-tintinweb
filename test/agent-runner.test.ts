@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ExtensionUIContext, ScopedModel } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -218,6 +218,7 @@ import type { ForkSettings } from "../src/fork.js";
 import { forkProjection } from "../src/fork.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 import { buildAgentPrompt } from "../src/prompts.js";
+import { preloadSkills } from "../src/skill-loader.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { answerChildDialog, childUIState, clearChildUI, createChildUIProxy, pendingChildDialogs } from "../src/ui/child-ui.js";
 
@@ -1686,6 +1687,81 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
       expect.objectContaining({ tools: ["grep"] }),
     );
     expect(lastLoaderOpts().noExtensions).toBe(false);
+  });
+
+  // #360 D4/D12: a `cwd` child runs as if pi had started in the target — its loader cwd IS its
+  // config root, and pi's own trust rules passed for it at the spawn.
+  it("a cwd child roots its loader and settings at the target, trusted under an untrusted parent (#360)", async () => {
+    setup();
+    withExtensions({});
+    ctx.isProjectTrusted.mockReturnValueOnce(false);
+    const { session } = createSession("TARGET");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", cwdRoot: "/target" });
+
+    // The loader discovers extensions, packages, settings, skills and AGENTS.md at its own cwd, so the
+    // target's config loads and the parent's is never read (#360 D12).
+    expect(lastLoaderOpts()).toMatchObject({ cwd: "/target", noExtensions: false });
+    for (const call of settingsManagerCreate.mock.calls) {
+      expect(call).toEqual(["/target", "/mock/agent-dir", { projectTrusted: true }]);
+    }
+    // One manager, not pi's cross-directory pair: the run's working directory IS its config root, so
+    // `isProjectTrusted()` is true even where the parent session was not (#360 D5).
+    expect(createAgentSession.mock.calls[0][0].settingsManager).toBe(lastLoaderOpts().settingsManager);
+  });
+
+  it("a cwd child preloads the target's skills and resolves agent-file paths at its type root (#360)", async () => {
+    setup({ skills: ["alpha", "beta"], extensions: ["./ext/local.ts"] });
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", cwdRoot: "/target", typeRoot: "/parent-project" });
+
+    expect(vi.mocked(preloadSkills)).toHaveBeenCalledWith(["alpha", "beta"], "/target");
+    // The agent file is the spawning session's, so a relative `extensions:` entry resolves there and not
+    // at the directory the run was sent into (#360 call 17).
+    expect(lastLoaderOpts().additionalExtensionPaths).toEqual([resolve("/parent-project", "ext/local.ts")]);
+    expect(lastLoaderOpts().cwd).toBe("/target");
+  });
+
+  it("a cwd append child gets the target's project context, not the parent's (#360 D12)", async () => {
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "scout", "go", {
+      pi,
+      cwd: "/target",
+      cwdRoot: "/target",
+      agentConfig: makeAgentConfig({ promptMode: "append" }),
+    });
+
+    const opts = lastLoaderOpts() as { noContextFiles?: boolean; cwd?: string };
+    // pi adds AGENTS.md/CLAUDE.md from the loader's cwd, which is the target: the parent's files are
+    // never in reach of this child's prompt.
+    expect(opts.cwd).toBe("/target");
+    expect(opts.noContextFiles).toBeFalsy();
+    // No override: pi renders the child's own preamble, tools and rules, and the block rides in as
+    // the last section.
+    expect(opts).not.toHaveProperty("systemPromptOverride");
+    expect(opts).not.toHaveProperty("appendSystemPromptOverride");
+  });
+
+  it("a replace-mode cwd child gets no project context at all (#360 D12)", async () => {
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", cwdRoot: "/target" });
+
+    const opts = lastLoaderOpts() as {
+      noContextFiles?: boolean;
+      systemPromptOverride?: (base: string | undefined) => string;
+      appendSystemPromptOverride?: (base: string[]) => string[];
+    };
+    // `prompt_mode: replace` still means the agent's own text and nothing pi would add (#26).
+    expect(opts.noContextFiles).toBe(true);
+    expect(opts.systemPromptOverride?.("pi's base")).toBe("system prompt");
+    expect(opts.appendSystemPromptOverride?.(["APPEND_SYSTEM.md"])).toEqual([]);
   });
 });
 

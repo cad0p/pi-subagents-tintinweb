@@ -10,7 +10,6 @@
  */
 
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import { SessionManager, type SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import type { IsolationMode } from "./types.js";
@@ -23,10 +22,6 @@ export interface ForkSpawnRequest {
   maxSubagentDepth: number;
   /** Resolved by the Agent tool, passed through by the RPC. */
   isolation: IsolationMode | undefined;
-  /** An explicit spawn cwd, already validated. */
-  cwd: string | undefined;
-  /** The parent's own working directory. */
-  parentCwd: string;
 }
 
 /**
@@ -84,8 +79,6 @@ export function forkSpawnRefusal(request: ForkSpawnRequest): string | undefined 
   }
   if (request.isolation === "worktree") {
     reasons.push("the fork would run in a worktree, so its working directory and system prompt would differ");
-  } else if (request.cwd !== undefined && resolve(request.cwd) !== resolve(request.parentCwd)) {
-    reasons.push(`the fork would run at a different working directory ("${request.cwd}"), so its prompt would differ`);
   }
   if (reasons.length === 0) return undefined;
   return forkRefusal(reasons.join("; "));

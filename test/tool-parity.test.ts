@@ -121,6 +121,12 @@ describe("tool parity", () => {
     return tool;
   }
 
+  /** The Agent schema's property map — the object both surfaces declare. */
+  function agentParams(surface: Map<string, { name: string }>) {
+    return (definitionOf(surface, "Agent") as never as { parameters: { properties: Record<string, { description?: string }> } })
+      .parameters.properties;
+  }
+
   /** The subset D1 compares, with the schema as its JSON. */
   function comparable(tool: { name: string; label: string; description: string; promptSnippet?: string; promptGuidelines?: string[]; parameters: unknown }) {
     return JSON.parse(JSON.stringify({
@@ -145,6 +151,15 @@ describe("tool parity", () => {
       if (name === "Agent" || name === "SendMessage") {
         expect(definitionOf(child, name)?.parameters).toBe(definitionOf(root, name)?.parameters);
       }
+    }
+    // #360: `cwd` is ungated — one optional string on both surfaces whichever gate is
+    // off. The checks it needs (path, self-cwd, worktree, fork, trust) refuse at execute,
+    // so no model is taught a field that then silently disappears.
+    for (const surface of [root, child]) {
+      expect(agentParams(surface).cwd).toMatchObject({
+        type: "string",
+        description: "Path of an existing directory to run the agent in; the agent loads that project's config.",
+      });
     }
     // The schema names no type: the list lives in the shared description and the
     // refusal (D3, AC4).
@@ -186,6 +201,16 @@ describe("tool parity", () => {
     expectParity(root);
     expect(Object.keys((definitionOf(root, "Agent") as never as { parameters: { properties: Record<string, unknown> } }).parameters.properties))
       .not.toContain("isolation");
+  });
+
+  it("places cwd after isolation and before schedule, between the two gates", () => {
+    // The parity cases above cover cwd with each gate off; this pins where the ungated
+    // field sits, so a later parameter cannot land between it and the gate it follows.
+    const root = setup();
+    const names = Object.keys(agentParams(root));
+    expect(names.indexOf("cwd")).toBe(names.indexOf("isolation") + 1);
+    expect(names.indexOf("schedule")).toBe(names.indexOf("cwd") + 1);
+    expect(Object.keys(agentParams(expectParity(root)))).toEqual(names);
   });
 
   it("a child activation does not re-freeze the spec: the next spawn spreads the root's", () => {

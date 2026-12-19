@@ -521,18 +521,26 @@ export interface RunOptions {
   worktree?: { path: string; parentCwd: string };
   /**
    * Where .pi config is discovered (project extensions, skills, pi settings,
-   * agent memory). Default: same as the working directory. The manager sets
-   * this to the parent session's cwd when `SpawnOptions.cwd` points the
-   * working directory elsewhere — the agent works *there* but carries the
-   * parent project's config (the target's `.pi` extensions never execute).
+   * agent memory). Default: same as the working directory. A nested spawn passes
+   * its branch's root; a `SpawnOptions.cwd` run leaves it unset, so it loads its
+   * target's config as a pi started there would (#360).
    *
-   * WARNING for future callers: if you pass `cwd` pointing at a directory the
-   * user didn't open, you almost certainly must pass `configCwd` too —
-   * omitting it makes the target's `.pi` extensions execute in this process.
-   * (Worktree isolation is the one intentional exception: its copy IS the
-   * parent's repo, so config resolving inside it is correct.)
+   * WARNING for future callers: a `cwd` the user did not open loads that
+   * directory's `.pi` extensions in this process. The manager only does that for
+   * a target `cwdRoot` names, which pi's own trust rules passed.
    */
   configCwd?: string;
+  /**
+   * The trust-checked `cwd` target this branch runs in (#360). Set, the run is trusted
+   * as a pi started in that target would be, instead of inheriting the parent's decision.
+   */
+  cwdRoot?: string;
+  /**
+   * The config root of the session that resolved this agent's type, when it differs from
+   * `configCwd` (a `cwd` spawn). Relative `extensions:` paths in the agent file resolve
+   * here, since the file is that session's, not the target's (#360 call 17).
+   */
+  typeRoot?: string;
   /**
    * The agent config to run, when the caller already resolved it from its own
    * registry. A nested spawn resolves agents from its branch's config root,
@@ -956,6 +964,8 @@ export interface ChildSessionSettings {
   agentConfig: AgentConfig | undefined;
   effectiveCwd: string;
   configCwd: string;
+  /** Where the agent file's relative `extensions:` paths resolve: the session that resolved the type (#360). */
+  typeRoot: string;
   projectTrusted: boolean;
   extensions: AgentConfig["extensions"];
   excludeExtensions: string[] | undefined;
@@ -1021,6 +1031,7 @@ async function buildChildSession(
     agentConfig,
     effectiveCwd,
     configCwd,
+    typeRoot,
     projectTrusted,
     extensions,
     excludeExtensions,
@@ -1065,7 +1076,7 @@ async function buildChildSession(
     : undefined;
 
   const extensionsSpec = Array.isArray(extensions)
-    ? parseExtensionsSpec(extensions, configCwd)
+    ? parseExtensionsSpec(extensions, typeRoot)
     : undefined;
   const keepNames = extensionsSpec?.names ?? new Set<string>();
   // `exclude_extensions:` is a denylist applied AFTER the include set — exclude wins.
@@ -1120,8 +1131,7 @@ async function buildChildSession(
           };
         };
 
-  // That trust covers the parent's project (`configCwd`), not a directory a spawn was
-  // sent into. The session answers `ctx.isProjectTrusted()` for its own cwd, which
+  // That trust covers the config root (`configCwd`), not a working directory elsewhere. The session answers `ctx.isProjectTrusted()` for its own cwd, which
   // pi's MCP uses to read `<cwd>/.pi/mcp.json` — so a cross-directory session keeps the
   // parent project's settings but reports its cwd as untrusted. The loader keeps the
   // trusted manager: it loads the parent project's extensions.
@@ -1442,8 +1452,8 @@ export async function resolveChildSettings(
 
   // Resolve working directory: worktree override > parent cwd
   const effectiveCwd = options.cwd ?? parent.cwd;
-  // Filesystem work happens in effectiveCwd; config discovery in configCwd.
-  // They differ only for SpawnOptions.cwd spawns (config stays with the parent).
+  // Filesystem work happens in effectiveCwd; config discovery in configCwd. They differ for a nested
+  // spawn whose branch root is elsewhere (a worktree copy's parent branch, a `cwd` target).
   const configCwd = options.configCwd ?? effectiveCwd;
 
   // Every parent value comes from the handles taken at spawn, never from a live read here: a /reload
@@ -1454,7 +1464,8 @@ export async function resolveChildSettings(
   // defaults to trusted, so without this a subagent in a project the user declined to
   // trust would load its `.pi` extensions and settings, and pi's built-in MCP would
   // start the stdio servers in its `.pi/mcp.json`.
-  const projectTrusted = parent.projectTrusted;
+  // A `cwd` branch passed pi's own trust rules for its target instead (#360).
+  const projectTrusted = options.cwdRoot !== undefined ? true : parent.projectTrusted;
   // Tools the parent session currently declares. A `defaultActive: false` tool —
   // pi's `codemode` and `tool_search`, and anything an extension registers dormant —
   // is activated in the child only when the parent has it active or this agent names
@@ -1595,6 +1606,7 @@ export async function resolveChildSettings(
         ...(fork || forkReopen ? { fork: true } : {}),
         extensionConfig: { extensions, excludeExtensions, extSelectors: agentConfig?.extSelectors },
         configCwd,
+        ...(options.cwdRoot !== undefined ? { cwdRoot: options.cwdRoot } : {}),
       };
   const nestedTools = nestedContext === undefined ? [] : createNestedSubagentTools(nestedContext);
   // pi's settings, merged exactly as the child session's own manager merges
@@ -1679,6 +1691,7 @@ export async function resolveChildSettings(
     ...(fork && (model !== undefined || thinkingLevel !== undefined) ? { pinSelection: true } : {}),
     effectiveCwd,
     configCwd,
+    typeRoot: options.typeRoot ?? configCwd,
     projectTrusted,
     extensions,
     excludeExtensions,

@@ -22,15 +22,16 @@
  * `ListAgents` what is still running.
  */
 
+import { resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
-import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { type AgentResolution, shortAgentId } from "./agent-id.js";
 import type { DeliverOptions } from "./agent-manager.js";
 import { agentRef, assertAgentName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
 import { createTaskStopTool } from "./agent-stop.js";
-import { getOrBuildAgentToolSpec, SEND_MESSAGE_TOOL } from "./agent-tools-text.js";
+import { buildAgentToolDescription, buildTypeListText, getOrBuildAgentToolSpec, SEND_MESSAGE_TOOL } from "./agent-tools-text.js";
 import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn, isValidTypeIn, resolveTypeIn } from "./agent-types.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents } from "./custom-agents.js";
 import { FORK_TYPE, isForkType } from "./default-agents.js";
@@ -66,6 +67,8 @@ export interface NestedSpawnOptions {
   forkAnchor?: ForkAnchor;
   thinkingLevel?: ThinkingLevel;
   isolation?: IsolationMode;
+  /** The call's `cwd`, as given: the manager resolves it against this child's directory and checks it (#360). */
+  cwd?: string;
   invocation?: AgentInvocation;
   /** Nesting depth of the CHILD being spawned. */
   depth: number;
@@ -138,6 +141,8 @@ export interface NestedToolContext {
   extensionConfig: Pick<AgentConfig, "extensions" | "excludeExtensions" | "extSelectors">;
   /** Root used for agent/config discovery; may differ from the agent's working directory. */
   configCwd: string;
+  /** Set on a `cwd` branch (#360): its Agent tool lists the agents its target defines. */
+  cwdRoot?: string;
 }
 
 function textResult(text: string, isError = false) {
@@ -253,12 +258,25 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     return getAvailableTypesIn(registry).filter(name => types === undefined || types.has(name));
   };
 
+  // The root's frozen spec: the same name, label, description, snippet,
+  // guidelines and schema the main session declares. Which types may launch,
+  // how deep the branch sits and that scheduling is main-only are refused
+  // inside `execute`, never by a different definition. A `cwd` branch keeps the
+  // root's schema, guidelines and snippet, but its description lists the agents
+  // its target defines, which are the ones it can start (#360).
+  const frozenSpec = getOrBuildAgentToolSpec();
+  const targetRegistry = context.cwdRoot === undefined ? undefined : loadRegistry();
+  const spec = targetRegistry === undefined
+    ? frozenSpec
+    : {
+        ...frozenSpec,
+        description: buildAgentToolDescription({
+          typeList: buildTypeListText(getAvailableTypesIn(targetRegistry), (name) => getAgentConfigIn(targetRegistry, name)),
+          agentDir: getAgentDir(),
+        }),
+      };
   const agentTool = defineTool({
-    // The root's frozen spec: the same name, label, description, snippet,
-    // guidelines and schema the main session declares. Which types may launch,
-    // how deep the branch sits and that scheduling is main-only are refused
-    // inside `execute`, never by a different definition.
-    ...getOrBuildAgentToolSpec(),
+    ...spec,
     execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
       // Scheduling is a main-session surface (#304): the field is declared above
       // for parity, and a child that fills it is told so here. It comes first: the reason a call
@@ -340,7 +358,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // model can act on it.
       const scopeWarning = await modelScopeWarning({
         model,
-        cwd: context.configCwd,
+        // A `cwd` child runs on its target's settings (#360); a bad path is refused by the spawn below.
+        cwd: params.cwd !== undefined ? resolve(ctx.cwd, params.cwd) : context.configCwd,
         modelRegistry: ctx.modelRegistry,
         agentLabel: config?.displayName ?? resolvedType,
         modelInput: invocation.modelInput,
@@ -357,6 +376,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         forkAnchor,
         thinkingLevel,
         isolation: invocation.isolation,
+        cwd: params.cwd,
         invocation: {
           thinking: thinkingLevel,
           maxTurns: invocation.maxTurns,

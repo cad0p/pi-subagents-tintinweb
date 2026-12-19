@@ -69,6 +69,29 @@ describe("ScheduleStore", () => {
     expect(fresh.list()).toEqual([job]);
   });
 
+  // #360: a job without its `cwd` would fire in this session's directory, so the field is kept as stored.
+  it("keeps a job's cwd through a save/load round-trip", () => {
+    const store = new ScheduleStore(join(tmp, "s.json"));
+    const job = makeJob({ cwd: "/target/project" });
+    store.add(job);
+    expect(store.get(job.id)?.cwd).toBe("/target/project");
+
+    const fresh = new ScheduleStore(join(tmp, "s.json"));
+    expect(fresh.get(job.id)?.cwd).toBe("/target/project");
+  });
+
+  it("keeps a stored non-string cwd, so the job stays visible and armed", () => {
+    // `spawn()` refuses the value at fire and the failure is reported to the main session
+    // (#360 D6/D6b): it is not dropped at load, where the job would silently run somewhere else.
+    const file = join(tmp, "s.json");
+    writeStoreFile(file, [makeRawJob({ id: "job-bad-cwd", cwd: 42 })]);
+
+    const store = new ScheduleStore(file);
+    expect(store.get("job-bad-cwd")?.cwd).toBe(42);
+    expect(store.get("job-bad-cwd")?.enabled).toBe(true);
+    expect(store.list().map((j) => j.id)).toEqual(["job-bad-cwd"]);
+  });
+
   it("update returns merged record and persists the patch", () => {
     const store = new ScheduleStore(join(tmp, "s.json"));
     const job = makeJob({ name: "before" });

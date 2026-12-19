@@ -6,7 +6,8 @@
  * definitions that must read identically are built here, and the Agent tool's
  * description is rendered by one builder, so a change to the prose cannot land on
  * one surface only. The Agent tool goes further: the root builds one frozen
- * spec (description included) and a child spreads the same object.
+ * spec (description included) and a child spreads the same object; a `cwd`
+ * branch swaps in only a description listing its target's agents (#360).
  */
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -121,6 +122,9 @@ export function agentToolParameters(args: { isolation: boolean; schedule: boolea
       }),
     ),
     ...isolationParam(args.isolation),
+    cwd: Type.Optional(
+      Type.String({ description: "Path of an existing directory to run the agent in; the agent loads that project's config." }),
+    ),
     ...(args.schedule ? scheduleParamShape : {}),
   });
 }

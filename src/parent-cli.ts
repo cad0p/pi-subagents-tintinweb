@@ -21,6 +21,8 @@ export type ParentExtensionFlags = {
   systemPrompt: string | undefined;
   /** `--append-system-prompt` values on the parent. */
   appendSystemPrompt: string[] | undefined;
+  /** `--approve` (true) / `--no-approve` (false) on the parent; the last one wins, as in pi. */
+  projectTrustOverride: boolean | undefined;
 };
 
 /**
@@ -61,6 +63,7 @@ export function resolveParentFlags(argv: string[], cwd: string): ParentExtension
     noContextFiles: parsed.noContextFiles === true,
     systemPrompt: parsed.systemPrompt,
     appendSystemPrompt: parsed.appendSystemPrompt,
+    projectTrustOverride: parsed.projectTrustOverride,
   };
 }
 

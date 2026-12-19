@@ -313,6 +313,21 @@ describe("DTO and spawn data", () => {
     expect(legacy.foldedUsage).toBeUndefined();
   });
 
+  // #360: the trust-checked target a cwd run carries rides the record like any other field, so the successor
+  // re-checks it on the next reopen. A hand-over from an older release has none, and rebuilds with none.
+  it("carries a cwd run's target and type root, and an older hand-over rebuilds with neither", () => {
+    const record = {
+      id: "a1", status: "completed", cwd: "/target", cwdRoot: "/target", typeRoot: "/parent",
+    } as unknown as AgentRecord;
+
+    const rebuilt = fromDto(toDto(record));
+    expect(rebuilt).toMatchObject({ cwd: "/target", cwdRoot: "/target", typeRoot: "/parent" });
+
+    const legacy = fromDto({ id: "a2", status: "completed" } as unknown as AgentDto);
+    expect(legacy.cwdRoot).toBeUndefined();
+    expect(legacy.typeRoot).toBeUndefined();
+  });
+
   it("drops the callbacks and the abort signal from spawn options", () => {
     const data = toSpawnData({
       description: "d",

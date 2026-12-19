@@ -53,6 +53,8 @@ const mockCtx = {
   modelRegistry: { find: () => undefined, getAvailable: () => [] },
   ui: { theme: undefined },
 } as any;
+/** The parent ctx sitting in `cwd`: a worktree is made from the spawning session's own directory. */
+const ctxAt = (cwd: string) => ({ ...mockCtx, cwd });
 const mockSession = (messages: Array<{ role: string; content: unknown }> = [], sessionFile?: string) => ({
   // What the manager reads for a record's spend: a fresh child starts at zero, and
   // a test moves the totals to simulate what pi appended.
@@ -361,10 +363,9 @@ describe("background lifecycle — pooling and the completion tail", () => {
 
     const parent = new AbortController();
     parent.abort();
-    const id = manager.spawn(mockPi, mockCtx, "X", "p", {
+    const id = manager.spawn(mockPi, ctxAt(repo), "X", "p", {
       description: "dead",
       isolation: "worktree",
-      cwd: repo,
       signal: parent.signal,
     });
     const record = manager.getRecord(id)!;
@@ -384,10 +385,9 @@ describe("background lifecycle — pooling and the completion tail", () => {
     });
     vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
 
-    const id = manager.spawn(mockPi, mockCtx, "X", "p", {
+    const id = manager.spawn(mockPi, ctxAt(repo), "X", "p", {
       description: "stopped",
       isolation: "worktree",
-      cwd: repo,
     });
     const record = manager.getRecord(id)!;
     expect(record.status).toBe("stopped");
@@ -412,10 +412,9 @@ describe("background lifecycle — pooling and the completion tail", () => {
 
     // The pool is free, so the spawn starts directly instead of queueing.
     expect(() =>
-      manager.spawn(mockPi, mockCtx, "X", "p", {
+      manager.spawn(mockPi, ctxAt(repo), "X", "p", {
         description: "throwing",
         isolation: "worktree",
-        cwd: repo,
       }),
     ).toThrow("stale extension context");
 
@@ -461,10 +460,9 @@ describe("background lifecycle — pooling and the completion tail", () => {
     );
 
     const blocker = manager.spawn(mockPi, mockCtx, "X", "blocker", { description: "blocker" });
-    const failing = manager.spawn(mockPi, mockCtx, "X", "failing", {
+    const failing = manager.spawn(mockPi, ctxAt(repo), "X", "failing", {
       description: "failing",
       isolation: "worktree",
-      cwd: repo,
     });
     expect(manager.getRecord(failing)!.status).toBe("queued");
 

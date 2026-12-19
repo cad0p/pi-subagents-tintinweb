@@ -69,7 +69,12 @@ export interface NewJobInput {
   thinking?: ThinkingLevel;
   max_turns?: number;
   isolation?: IsolationMode;
+  /** Absolute, already checked by `normalizeSpawnCwd` at registration (#360). */
+  cwd?: string;
 }
+
+/** Told when a fire fails before or while it spawns, so the main session's model hears of it (#360). */
+export type FireErrorHandler = (job: ScheduledSubagent, error: string) => void;
 
 export class SubagentScheduler {
   private jobs = new Map<string, Cron>();
@@ -78,13 +83,15 @@ export class SubagentScheduler {
   private pi: ExtensionAPI | undefined;
   private ctx: ExtensionContext | undefined;
   private manager: AgentManager | undefined;
+  private onFireError: FireErrorHandler | undefined;
 
   /** Start the scheduler: bind to a session's store and arm enabled jobs. */
-  start(pi: ExtensionAPI, ctx: ExtensionContext, manager: AgentManager, store: ScheduleStore): void {
+  start(pi: ExtensionAPI, ctx: ExtensionContext, manager: AgentManager, store: ScheduleStore, onFireError?: FireErrorHandler): void {
     this.pi = pi;
     this.ctx = ctx;
     this.manager = manager;
     this.store = store;
+    this.onFireError = onFireError;
     store.onReclassified = ids => {
       for (const id of ids) this.unscheduleJob(id);
     };
@@ -109,6 +116,7 @@ export class SubagentScheduler {
     this.pi = undefined;
     this.ctx = undefined;
     this.manager = undefined;
+    this.onFireError = undefined;
   }
 
   /** True if start() has bound a store and the scheduler is active. */
@@ -139,6 +147,7 @@ export class SubagentScheduler {
       thinking: input.thinking,
       max_turns: input.max_turns,
       isolation: input.isolation,
+      ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
       enabled: true,
       createdAt: new Date().toISOString(),
       runCount: 0,
@@ -343,7 +352,7 @@ export class SubagentScheduler {
         // ticking would outlive the record the store is about to reclassify
         // into `skipped`, and a later load could revive and fire it.
         this.unscheduleJob(id);
-        this.reportJobError(id, dispatch.message);
+        this.reportFireError(id, dispatch.message);
         return;
       }
 
@@ -362,6 +371,8 @@ export class SubagentScheduler {
           maxTurns: job.max_turns,
           thinkingLevel,
           isolation: job.isolation,
+          // `spawn()` checks it again: a directory gone or no longer trusted fails this fire, and the job stays.
+          cwd: job.cwd,
         });
 
         this.emit({ type: "fired", jobId: id, agentId, name: job.name });
@@ -409,7 +420,7 @@ export class SubagentScheduler {
       }
       const resolved = resolveModelPin(ctx.modelRegistry, pin, job.thinking);
       if ("error" in resolved) {
-        this.reportJobError(id, resolved.error);
+        this.reportFireError(id, resolved.error);
         return;
       }
       if (resolved.hasAuth) {
@@ -429,17 +440,33 @@ export class SubagentScheduler {
           // executeJob returns.
           if (this.store !== store) return;
           if (credential === undefined) {
-            this.reportJobError(id, noApiKeyMessage(resolved.model.provider, pin));
+            this.reportFireError(id, noApiKeyMessage(resolved.model.provider, pin));
             return;
           }
           spawnAndTrack(resolved.model, resolved.thinkingLevel);
         })
         .catch((err) => {
           if (this.store !== store) return;
-          this.reportJobError(id, err);
+          this.reportFireError(id, err);
         });
     } catch (err) {
-      this.reportJobError(id, err);
+      this.reportFireError(id, err);
+    }
+  }
+
+  /**
+   * A fire that failed to spawn: reported like any job error, and handed to `onFireError` so the main session's
+   * model is told at the moment it happened. Arm-time and post-run errors stay job errors only, so a session start
+   * never takes an unprompted turn.
+   */
+  private reportFireError(id: string, err: unknown): void {
+    this.reportJobError(id, err);
+    const job = this.store?.get(id);
+    if (!job || !this.onFireError) return;
+    try {
+      this.onFireError(job, err instanceof Error ? err.message : String(err));
+    } catch {
+      // The error event above already reported the failure.
     }
   }
 

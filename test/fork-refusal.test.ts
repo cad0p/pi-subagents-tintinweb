@@ -11,15 +11,11 @@ import { describe, expect, it } from "vitest";
 import { type ForkPreflightSubject, forkPreflight } from "../src/agent-runner.js";
 import { type ForkSettings, type ForkSpawnRequest, forkPrefixMismatch, forkSpawnRefusal } from "../src/fork.js";
 
-const CWD = "/work/project";
-
 function request(overrides: Partial<ForkSpawnRequest> = {}): ForkSpawnRequest {
   return {
     childDepth: 1,
     maxSubagentDepth: 2,
     isolation: undefined,
-    cwd: undefined,
-    parentCwd: CWD,
     ...overrides,
   };
 }
@@ -27,11 +23,8 @@ function request(overrides: Partial<ForkSpawnRequest> = {}): ForkSpawnRequest {
 describe("forkSpawnRefusal", () => {
   it("allows a fork whose spawn shape is the caller's", () => {
     expect(forkSpawnRefusal(request())).toBeUndefined();
-    // A cwd equal to the parent's is the same directory.
-    expect(forkSpawnRefusal(request({ cwd: "/work/project/..//project" }))).toBeUndefined();
     // Any isolation but worktree leaves the fork where the caller is.
     expect(forkSpawnRefusal(request({ isolation: "off" }))).toBeUndefined();
-    expect(forkSpawnRefusal(request({ isolation: "off", cwd: CWD }))).toBeUndefined();
   });
 
   it("refuses a leaf, and says which depth and cap", () => {
@@ -41,17 +34,15 @@ describe("forkSpawnRefusal", () => {
     expect(forkSpawnRefusal(request({ childDepth: 3, maxSubagentDepth: 3 }))).toContain("(depth 3 of 3)");
   });
 
-  it("refuses a worktree or a different cwd", () => {
+  // A fork with any `cwd` is refused earlier, by normalizeSpawnCwd (#360).
+  it("refuses a worktree", () => {
     expect(forkSpawnRefusal(request({ isolation: "worktree" }))).toBe(
       "Cannot start a fork: the fork would run in a worktree, so its working directory and system prompt would differ. Start another agent type instead.",
-    );
-    expect(forkSpawnRefusal(request({ isolation: "off", cwd: "/elsewhere" }))).toBe(
-      'Cannot start a fork: the fork would run at a different working directory ("/elsewhere"), so its prompt would differ. Start another agent type instead.',
     );
   });
 
   it("names every applicable reason, in one text, in a fixed order", () => {
-    const text = forkSpawnRefusal(request({ childDepth: 2, isolation: "worktree", cwd: "/elsewhere" }));
+    const text = forkSpawnRefusal(request({ childDepth: 2, isolation: "worktree" }));
     expect(text).toBe(
       "Cannot start a fork: the fork would be at the nesting depth cap (depth 2 of 2), so it would not carry Agent or TaskStop; " +
         "the fork would run in a worktree, so its working directory and system prompt would differ. " +
