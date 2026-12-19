@@ -410,12 +410,12 @@ export interface SpawnOptions {
   /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
   isolation?: IsolationMode;
   /**
-   * Working directory for the agent (absolute path). Default: parent session
-   * cwd. The agent's tools operate here, but .pi config (extensions, skills,
-   * settings, memory) still loads from the parent session's project — the
-   * target directory's `.pi` extensions never execute. With isolation:
-   * "worktree", the worktree is created FROM this directory and the result
-   * branch lands in that repo.
+   * Directory to run the agent in, as if pi had started there (#360): its tools,
+   * config (extensions, settings, skills, memory, MCP) and AGENTS.md are that
+   * directory's. A relative path resolves against the parent session's cwd.
+   * `normalizeSpawnCwd` refuses a directory pi would not trust without asking,
+   * the parent's own directory, worktree isolation and a fork. Default: the
+   * parent session's cwd.
    */
   cwd?: string;
   /** Resolved invocation snapshot captured for UI display. */
@@ -3576,8 +3576,9 @@ export class AgentManager {
     if (!prune) return;
     // Prune any orphaned git worktrees (crash recovery)
     try { pruneWorktrees(process.cwd()); } catch { /* ignore */ }
-    // Also prune repos that caller-supplied cwds created worktrees in — a clean
-    // exit with in-flight agents would otherwise leave stale registrations there.
+    // Also prune every repo a worktree was created in or resumed from (its common
+    // dir) — a clean exit with in-flight agents would otherwise leave stale
+    // registrations there.
     for (const repo of this.worktreeRepos) {
       try { pruneWorktrees(repo); } catch { /* ignore */ }
     }
