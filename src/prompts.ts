@@ -13,8 +13,8 @@ export interface PromptExtras {
   /**
    * Worktree isolation context: the agent's cwd is a temporary worktree copy
    * of `parentCwd`. Renders a directive to stay inside the copy — without it,
-   * append-mode agents follow the inherited parent prompt, which names the
-   * shared checkout as the working directory, and escape the worktree.
+   * an agent follows instructions (AGENTS.md, the task) that name the shared
+   * checkout, and escapes the worktree.
    */
   worktree?: { path: string; parentCwd: string };
   /**
@@ -27,27 +27,25 @@ export interface PromptExtras {
 }
 
 /**
- * Build the system prompt for an agent from its config.
+ * Build an agent's own prompt text from its config.
  *
- * - "replace" mode: env header + config.systemPrompt (full control, no parent identity)
- * - "append" mode: parent system prompt + sub-agent context + env header + config.systemPrompt
- * - "append" with empty systemPrompt: pure parent clone
+ * - "replace" mode: the whole system prompt — env header + config.systemPrompt (full control).
+ * - "append" mode: only the child block — sub-agent context, `<active_agent>`, env,
+ *   config.systemPrompt, memory and preloaded skills. pi renders the rest of the prompt
+ *   for the child's own session (its model, tools, rules, AGENTS.md, skills), as it does
+ *   for the main session, and the runner adds this block as the prompt's last section,
+ *   so a child on the parent's model and tools shares the parent's prefix.
  *
  * Both modes include an `<active_agent name="${config.name}"/>` tag so downstream
  * extensions (e.g. permission/policy systems) can resolve per-agent policy
- * inside the child session by parsing the system prompt. In replace mode the tag
- * is prepended; in append mode it follows the shared inherited content so the
- * parent prompt forms an identical, cacheable byte prefix with the parent
- * session (the LLM's KV cache can then reuse those tokens across every spawn).
+ * inside the child session by parsing the system prompt.
  *
- * @param parentSystemPrompt  The parent agent's effective system prompt (for append mode).
  * @param extras  Optional extra sections to inject (memory, preloaded skills).
  */
 export function buildAgentPrompt(
   config: AgentConfig,
   cwd: string,
   env: EnvInfo,
-  parentSystemPrompt?: string,
   extras?: PromptExtras,
 ): string {
   const activeAgentTag = `<active_agent name="${config.name}"/>\n\n`;
@@ -80,18 +78,10 @@ export function buildAgentPrompt(
     : "";
 
   if (config.promptMode === "append") {
-    const identity = parentSystemPrompt || genericBase;
-
     const customSection = config.systemPrompt?.trim()
       ? `\n\n<agent_instructions>\n${config.systemPrompt}\n</agent_instructions>`
       : "";
-
-    // Place shared/stable content first so the LLM's KV cache can reuse the
-    // inherited prefix across all subagent invocations. The parent prompt is
-    // placed verbatim (no wrapper tag) so it forms an identical byte prefix
-    // with the parent session, maximising KV cache hits. The <active_agent>
-    // tag and env block vary per call and are placed after the cached prefix.
-    return identity + "\n\n" + subAgentContext(extras?.parentRef) + "\n\n" + activeAgentTag + envBlock + worktreeSection + customSection + extrasSuffix;
+    return subAgentContext(extras?.parentRef) + "\n\n" + activeAgentTag + envBlock + worktreeSection + customSection + extrasSuffix;
   }
 
   // "replace" mode — env header + the config's full system prompt
@@ -103,77 +93,6 @@ ${messageAttribution}
 ${envBlock}`;
 
   return activeAgentTag + replaceHeader + worktreeSection + "\n\n" + config.systemPrompt + extrasSuffix;
-}
-
-/** One-line tool snippets keyed by tool name, as pi's `<tools>` section prints them. */
-export type ToolSnippets = Record<string, string>;
-
-/** The line pi puts after the tool list in a `<tools>` section. */
-const TOOLS_TRAILER =
-  "In addition to the tools above, you may have access to other custom tools depending on the project.";
-
-/**
- * Replace the `<tools>` block of an inherited prompt with one describing the tools
- * THIS agent declares.
- *
- * An append-mode agent inherits the parent's prompt verbatim, `<tools>` block
- * included — so a child that lacks `codemode`, `tool_search`, or an extension tool the
- * parent has is told it has them and then calls a tool that does not exist. pi cannot
- * rebuild the block for us: the child's prompt arrives as `systemPromptOverride`, i.e.
- * as a custom prompt, and pi only generates `<tools>` for its own default prompt.
- *
- * Snippets come from `snippets` (pi's built-in tool definitions and the child's own
- * extension tools) and, as a fallback, from the inherited block, which is the only
- * place a tool this fork knows nothing about is described. `snippets` wins on a name
- * both have. A tool without a snippet is left out, as pi does, and an agent declaring
- * no tools at all loses the block entirely rather than advertising an empty list.
- *
- * A prompt with no block at all gets one prepended: a parent running a custom system
- * prompt has none, and the child's prompt is a custom prompt to pi, so pi will not add
- * one either — an agent that declares tools and advertises none is the same lie in the
- * other direction.
- */
-export function retargetToolsSection(
-  prompt: string,
-  toolNames: readonly string[],
-  snippets: ToolSnippets = {},
-): string {
-  // Tolerate CRLF: pi writes `\n`, but an inherited custom prompt may not, and a
-  // failed match would leave the child with no block at all.
-  const match = /<tools>\r?\n([\s\S]*?)\r?\n<\/tools>(?:\r?\n){0,2}/.exec(prompt);
-
-  const inherited = new Map<string, string>();
-  if (match) {
-    for (const line of match[1].split(/\r?\n/)) {
-      const entry = /^- ([^:]+): (.+?)\r?$/.exec(line);
-      if (entry) inherited.set(entry[1], entry[2]);
-    }
-  }
-
-  const lines: string[] = [];
-  for (const name of toolNames) {
-    const snippet = snippets[name] ?? inherited.get(name);
-    if (snippet) lines.push(`- ${name}: ${snippet}`);
-  }
-
-  const block = lines.length > 0 ? `<tools>\n${lines.join("\n")}\n\n${TOOLS_TRAILER}\n</tools>` : "";
-
-  if (!match) {
-    // A prompt that already mentions `<tools` in a shape this parser does not
-    // recognise — same-line content, an attribute, a fenced XML example — must
-    // not gain a second, contradictory block. Leaving it alone under-advertises;
-    // duplicating it advertises two different lists.
-    if (prompt.includes("<tools")) return prompt;
-    // Append rather than prepend. Append mode exists so the parent prompt stays a
-    // byte-identical prefix of the child's (KV-cache reuse, see buildAgentPrompt),
-    // and a leading block would break that for exactly the parents that have no
-    // block to replace. It also keeps `<active_agent>` first in replace mode.
-    return block ? `${prompt}\n\n${block}` : prompt;
-  }
-
-  // The match consumed the separator that followed `</tools>`; put one back when
-  // a block is written, and none when the block is stripped.
-  return prompt.slice(0, match.index) + (block ? `${block}\n\n` : "") + prompt.slice(match.index + match[0].length);
 }
 
 /**
@@ -229,9 +148,3 @@ Working directory: ${cwd}
 ${env.isGitRepo ? `Git repository: yes\nBranch: ${env.branch}` : "Not a git repository"}
 Platform: ${env.platform}`;
 }
-
-/** Fallback base prompt when parent system prompt is unavailable in append mode. */
-const genericBase = `# Role
-You are a general-purpose coding agent for complex, multi-step tasks.
-You have full access to read, write, edit files, and execute commands.
-Do what has been asked; nothing more, nothing less.`;

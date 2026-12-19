@@ -27,7 +27,7 @@ import {
 import { shortAgentId } from "./agent-id.js";
 import { agentRef } from "./agent-name.js";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
-import { BUILTIN_TOOL_NAMES, getAgentConfig, getBuiltinToolSnippets, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
 import { registerChildSession, releaseChildSession } from "./child-sessions.js";
 import { extractText } from "./context.js";
@@ -39,7 +39,7 @@ import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
-import { buildAgentPrompt, forkIdentity, type PromptExtras, retargetToolsSection } from "./prompts.js";
+import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./prompts.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { preloadSkills } from "./skill-loader.js";
 import { toSingleLine } from "./text-safety.js";
@@ -294,6 +294,25 @@ export function slotGateExtension(agentId: string): InlineExtension {
   };
 }
 
+const CHILD_PROMPT_SECTION_NAME = "pi-subagents-child-prompt";
+
+/**
+ * Writes an append-mode child's block as the `<subagent>` section of the prompt pi renders for the
+ * child (#364). Custom sections render after pi's own, so the child's prompt is pi's prompt for its
+ * session followed by the block. Set on every run: a run's prompt options start from pi's base ones.
+ */
+function childPromptSection(block: string): InlineExtension {
+  return {
+    name: CHILD_PROMPT_SECTION_NAME,
+    hidden: true,
+    factory: (ext) => {
+      ext.on("before_agent_start", (event) => {
+        event.systemPromptOptions.sections.subagent = block;
+      });
+    },
+  };
+}
+
 /** Default max turns. undefined = unlimited (no turn limit). */
 let defaultMaxTurns: number | undefined;
 
@@ -398,8 +417,6 @@ export interface ParentHandles {
   cwd: string;
   /** The parent's theme, so a child's `ctx.ui.theme` reads real colors. */
   uiTheme?: Theme;
-  /** The parent's effective system prompt, which `promptMode: "append"` agents extend. */
-  systemPrompt: string;
   /** The parent's project-trust decision, which the child inherits. */
   projectTrusted: boolean;
   /** The parent's registry, for model pins and the child's scope. A reference, not a copy: it outlives the session. */
@@ -437,7 +454,6 @@ export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOpt
   return {
     cwd: ctx.cwd,
     uiTheme: ctx.ui?.theme,
-    systemPrompt: ctx.getSystemPrompt(),
     projectTrusted: ctx.isProjectTrusted(),
     modelRegistry: ctx.modelRegistry,
     // The prompt's own sections, read off the branch the parent is about to fork: a fork's loader flags
@@ -1034,11 +1050,10 @@ async function buildChildSession(
   //   "*" keeps all default-discovered extensions. Excluded extensions never
   //   bind handlers or register tools (their factory still runs once).
   //
-  // Suppress AGENTS.md/CLAUDE.md and APPEND_SYSTEM.md — upstream's
-  // buildSystemPrompt() re-appends both AFTER systemPromptOverride, which
-  // would defeat prompt_mode: replace. Parent context, if
-  // wanted, reaches the subagent via prompt_mode: append (parentSystemPrompt
-  // is embedded in systemPromptOverride) or inherit_context (conversation).
+  // A replace-mode agent suppresses AGENTS.md/CLAUDE.md and APPEND_SYSTEM.md — pi's
+  // buildSystemPrompt() adds both after systemPromptOverride, which would defeat
+  // prompt_mode: replace. An append-mode agent gets the prompt pi renders for the
+  // main session, from the parent's own prompt flags (#364).
   // `ext:` selectors from the `tools:` CSV narrow which extension tools surface to
   // the LLM. They do NOT control loading — `extensions:` is the sole authority for
   // which extensions load. `ext:foo` against an extension that `extensions:` excluded
@@ -1094,6 +1109,7 @@ async function buildChildSession(
             extensions: base.extensions.filter((e) => {
               if (e.path === `<inline:${SCOPE_GATE_NAME}>`) return true; // ours, not the agent's
               if (e.path === `<inline:${SLOT_GATE_NAME}>`) return true; // ours, not the agent's
+              if (e.path === `<inline:${CHILD_PROMPT_SECTION_NAME}>`) return true; // ours, not the agent's
               const canons = extensionCanonicalNames(e.path);
               // A discovered copy yields to a loaded parent `-e` extension of the same name. Files the parent
               // or the agent names are never dropped.
@@ -1193,28 +1209,11 @@ async function buildChildSession(
     return [...keep, ...[...nestedToolNames].filter((name) => !fork.tools?.includes(name))];
   };
 
-  /**
-   * The child's prompt, with the `<tools>` block it inherits from the parent
-   * retargeted at the tools it actually declares — see `retargetToolsSection`.
-   */
-  const childPrompt = (loaded: LoadExtensionsResult): string => {
-    const tools = scopedExtensionTools(loaded);
-    // Built-ins first: the inherited block only describes the parent's *active*
-    // tools, so an agent whose `tools:` reaches beyond that set would otherwise
-    // be advertised fewer tools than it declares. Child definitions win on a
-    // name both have.
-    const snippets: Record<string, string> = { ...getBuiltinToolSnippets() };
-    for (const [name, definition] of tools) {
-      if (definition.promptSnippet) snippets[name] = definition.promptSnippet;
-    }
-    // Injected nested tools are not extension tools, so their snippets have to
-    // be added here — otherwise the child is handed Agent/ListAgents/SendMessage
-    // and told nothing about them.
-    for (const definition of nestedTools) {
-      if (definition.promptSnippet) snippets[definition.name] = definition.promptSnippet;
-    }
-    return retargetToolsSection(systemPrompt, declarableTools(tools), snippets);
-  };
+  // An append-mode child's prompt is the one pi renders for its own session — its model, tools, rules,
+  // codemode, AGENTS.md and skills — with its block as the last section. A replace-mode child's is
+  // its own text. A fork's is the parent's, copied (#267).
+  const appendPrompt = !fork && agentConfig?.promptMode !== "replace";
+  const replacePrompt = !fork && !appendPrompt;
 
   const loader: DefaultResourceLoader = new DefaultResourceLoader({
     settingsManager,
@@ -1232,6 +1231,9 @@ async function buildChildSession(
       ...(noExtensions ? [] : [scopeGateExtension(nestedCallGate)]),
       // Outside the `noExtensions` check: pi loads inline factories under `extensions: false` too.
       ...(options.agentId !== undefined ? [slotGateExtension(options.agentId)] : []),
+      // Last, so the block follows the sections pi's built-ins write (codemode) and the prefix before it
+      // is the parent's whenever the child runs the parent's model and tools.
+      ...(appendPrompt ? [childPromptSection(systemPrompt)] : []),
     ],
     // Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
     // keeps all the built-ins out. Discovered extensions still follow `extensions:`.
@@ -1248,20 +1250,21 @@ async function buildChildSession(
     extensionsOverride,
     // A fork's loader follows the parent's own prompt sections (#267): a parent without skills or
     // without AGENTS.md must not get a child that adds them, or the rebuilt prompt would differ.
-    noSkills: fork ? fork.noSkills : noSkills,
+    noSkills: fork ? fork.noSkills : noSkills || parentExtensionFlags.noSkills,
+    // An agent with `skills: false` or its own preloaded list loads none of the parent's `--skill` paths either;
+    // a fork mirrors the parent's flags exactly.
+    additionalSkillPaths: !fork && noSkills ? [] : parentExtensionFlags.skillPaths,
     noPromptTemplates: true,
     noThemes: true,
-    noContextFiles: fork ? fork.noContextFiles : true,
-    // pi reads this once, at the end of `reload()`, with the extension set already
-    // filtered — so the prompt is retargeted at what the child really loads.
-    //
-    // A fork passes neither override: its system prompt is the parent's, copied into its session,
-    // and pi rebuilds that same prompt from the loader. An override would replace it, and the
-    // child's request would no longer start with the parent's bytes.
-    ...(fork ? {} : {
-      systemPromptOverride: () => childPrompt(loader.getExtensions()),
+    noContextFiles: fork ? fork.noContextFiles : replacePrompt || parentExtensionFlags.noContextFiles,
+    // The parent's `--system-prompt`/`--append-system-prompt`, so pi rebuilds the parent's prompt for a
+    // fork and an append child. A replace child's overrides discard both.
+    systemPrompt: parentExtensionFlags.systemPrompt,
+    appendSystemPrompt: parentExtensionFlags.appendSystemPrompt,
+    ...(replacePrompt ? {
+      systemPromptOverride: () => systemPrompt,
       appendSystemPromptOverride: () => [],
-    }),
+    } : {}),
   });
   // Marked as a child session: the extension factory runs inside reload(), and a
   // subagent activation must not register the parent-facing tools (see
@@ -1447,7 +1450,6 @@ export async function resolveChildSettings(
   // that lands during the prelude leaves the old ctx and pi stale (plan M1), and a queued spawn's
   // parent may have ended long before this ran (#287). The rest of runAgent uses locals only.
   // Get parent system prompt for append-mode agents
-  const parentSystemPrompt = parent.systemPrompt;
   // The child inherits the parent's project-trust decision. pi's SettingsManager
   // defaults to trusted, so without this a subagent in a project the user declined to
   // trust would load its `.pi` extensions and settings, and pi's built-in MCP would
@@ -1532,13 +1534,13 @@ export async function resolveChildSettings(
   if (fork) {
     // The copied prompt is the child's prompt; nothing is built here.
   } else if (agentConfig) {
-    systemPrompt = buildAgentPrompt(agentConfig, effectiveCwd, env, parentSystemPrompt, extras);
+    systemPrompt = buildAgentPrompt(agentConfig, effectiveCwd, env, extras);
   } else {
     // Unknown type fallback: spread the canonical general-purpose config (defensive —
     // unreachable in practice since index.ts resolves unknown types before calling runAgent).
     const fallback = DEFAULT_AGENTS.get("general-purpose");
     if (!fallback) throw new Error(`No fallback config available for unknown type "${type}"`);
-    systemPrompt = buildAgentPrompt({ ...fallback, name: type }, effectiveCwd, env, parentSystemPrompt, extras);
+    systemPrompt = buildAgentPrompt({ ...fallback, name: type }, effectiveCwd, env, extras);
   }
 
   // When skills is string[], we've already preloaded them into the prompt.

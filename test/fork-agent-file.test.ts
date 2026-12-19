@@ -98,7 +98,7 @@ describe("inherit_context with an agent loaded from a file (#267)", () => {
     // The parser materialises both defaults; the gate must not read them as declarations.
     expect(minimal.builtinToolNames?.length).toBeGreaterThan(0);
     expect(minimal.toolsUnrestricted).toBe(true);
-    expect(minimal.promptMode).toBe("replace");
+    expect(minimal.promptMode).toBe("append");
     expect(minimal.promptModeDeclared).toBe(false);
     expect(inheritContextRefusal(request(minimal))).toBeUndefined();
 

@@ -3140,7 +3140,7 @@ tools: <comma-separated built-in tools: read, bash, edit, write, grep, find, ls.
 model: <optional model as "provider/modelId", e.g. "anthropic/claude-haiku-4-5". Omit to use pi's settings default>
 thinking: <optional thinking level: ${THINKING_LEVELS.join(", ")}. Omit to use pi's settings default resolution>
 max_turns: <optional max agentic turns. 0 or omit for unlimited (default)>
-prompt_mode: <"replace" (body IS the full system prompt) or "append" (body is appended to default prompt). Default: replace>
+prompt_mode: <"append" (body is appended to pi's default prompt, with AGENTS.md and skills) or "replace" (body IS the full system prompt). Default: append>
 extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
 disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
