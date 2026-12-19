@@ -23,6 +23,8 @@ vi.mock("../src/worktree.js", () => ({
   // The manager gates worktree creation on the project switch; the mock must
   // expose it or every worktree spawn throws a TypeError instead.
   isWorktreeIsolationEnabled: vi.fn(() => true),
+  // spawn() compares a requested cwd with the caller's through it (#360).
+  realOrSelf: vi.fn((path: string) => path),
 }));
 
 import {
@@ -1025,7 +1027,7 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
   let manager: AgentManager;
   afterEach(() => manager?.dispose());
 
-  it("passes cwd to runAgent as the working dir, parent cwd as configCwd", async () => {
+  it("passes cwd to runAgent as the working dir and config root, and the caller's cwd as the type root", async () => {
     resolvedRun();
     manager = new AgentManager();
     const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
@@ -1038,8 +1040,9 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     // the snapshot instead (#287).
     expect(runAgent).toHaveBeenCalledWith(
       mockCtx, "general-purpose", "test",
-      expect.objectContaining({ cwd: "/", configCwd: "/tmp" }),
+      expect.objectContaining({ cwd: "/", cwdRoot: "/", typeRoot: "/tmp" }),
     );
+    expect(vi.mocked(runAgent).mock.lastCall![3].configCwd).toBeUndefined();
   });
 
   it("without cwd, configCwd stays unset — existing behavior untouched", async () => {
@@ -1073,41 +1076,25 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     expect(opts.configCwd).toBeUndefined();
   });
 
-  it("cwd + isolation: worktree — worktree created FROM cwd, session runs at the copy's workPath, cleanup targets cwd's repo", async () => {
-    const { createWorktree, cleanupWorktree } = await import("../src/worktree.js");
-    vi.mocked(createWorktree).mockReturnValueOnce({
-      path: "/wt/copy", branch: "pi-agent-x", baseSha: "abc", workPath: "/wt/copy/packages/api", commonDir: "/repo/.git",
-    });
-    resolvedRun();
-
+  it("cwd + isolation: worktree is refused before a record or a worktree exists", async () => {
+    const { createWorktree } = await import("../src/worktree.js");
+    vi.mocked(createWorktree).mockClear();
+    vi.mocked(runAgent).mockClear();
     manager = new AgentManager();
-    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
+    expect(() => manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
       description: "test",
       cwd: "/",
       isolation: "worktree",
-    });
-    await manager.getRecord(id)!.promise;
-
-    expect(createWorktree).toHaveBeenCalledWith("/", id);
-    // Worktree wins for the working dir — at workPath, so subdirectory scoping
-    // survives isolation. Config still anchored to the parent.
-    expect(runAgent).toHaveBeenCalledWith(
-      mockCtx, "general-purpose", "test",
-      expect.objectContaining({ cwd: "/wt/copy/packages/api", configCwd: "/tmp" }),
-    );
-    // parentCwd is the base a relative `session_dir` resolves from in the
-    // runner: the caller's cwd, never the copy.
-    expect(vi.mocked(runAgent).mock.lastCall![3].worktree).toEqual({ path: "/wt/copy/packages/api", parentCwd: "/" });
-    expect(cleanupWorktree).toHaveBeenCalledWith("/repo/.git", expect.anything(), "test");
+    })).toThrow('`cwd` cannot be combined with isolation "worktree".');
+    expect(manager.listAgents()).toEqual([]);
+    expect(createWorktree).not.toHaveBeenCalled();
+    expect(runAgent).not.toHaveBeenCalled();
   });
 
-  it("plain worktree (no cwd) keeps the historical root working dir even when workPath differs", async () => {
-    // Parent session sitting in a repo subdirectory: workPath would point at
-    // the copied subdir. Without SpawnOptions.cwd the agent must stay at the
-    // copy's root — moving it would also move .pi config discovery.
+  it("plain worktree (no cwd) runs at the copy's root", async () => {
     const { createWorktree } = await import("../src/worktree.js");
     vi.mocked(createWorktree).mockReturnValueOnce({
-      path: "/wt/copy", branch: "pi-agent-x", baseSha: "abc", workPath: "/wt/copy/sub/dir", commonDir: "/repo/.git",
+      path: "/wt/copy", branch: "pi-agent-x", baseSha: "abc", commonDir: "/repo/.git",
     });
     vi.mocked(runAgent).mockClear();
     resolvedRun();
@@ -1125,13 +1112,25 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     expect(opts.worktree).toEqual({ path: "/wt/copy", parentCwd: "/tmp" });
   });
 
-  it("relative cwd throws immediately; no orphan record", () => {
+  it("a relative cwd resolves from the caller's directory", async () => {
+    vi.mocked(runAgent).mockClear();
+    resolvedRun();
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
+      description: "test",
+      cwd: "..", // from mockCtx.cwd "/tmp"
+    });
+    await manager.getRecord(id)!.promise;
+    expect(vi.mocked(runAgent).mock.lastCall![3].cwd).toBe("/");
+  });
+
+  it("a relative cwd that does not exist throws with the resolved path; no orphan record", () => {
     vi.mocked(runAgent).mockClear();
     manager = new AgentManager();
     expect(() => manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
       description: "test",
       cwd: "relative/path",
-    })).toThrow(/absolute path/);
+    })).toThrow('`cwd` does not exist: "/tmp/relative/path"');
     expect(manager.listAgents()).toEqual([]);
     expect(runAgent).not.toHaveBeenCalled();
   });
@@ -1164,7 +1163,7 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     expect(() => manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
       description: "test",
       cwd: 123 as any,
-    })).toThrow(/must be an absolute path/);
+    })).toThrow(/must be a path/);
     expect(manager.listAgents()).toEqual([]);
   });
 });
@@ -1252,7 +1251,7 @@ describe("AgentManager — a queued spawn starts on the values taken at spawn (#
     expect(two.opts.parent?.cwd).toBe("/queued-two");
   });
 
-  it("keeps the parent's cwd as configCwd for a queued spawn pointed elsewhere", async () => {
+  it("keeps the parent's cwd as the type root for a queued spawn pointed elsewhere", async () => {
     const started: RunOptions[] = [];
     vi.mocked(runAgent).mockImplementation((_ctx: any, _type, _prompt, opts) =>
       new Promise((_resolve, reject) => {
@@ -1274,8 +1273,10 @@ describe("AgentManager — a queued spawn starts on the values taken at spawn (#
     await vi.waitFor(() => expect(manager.getRecord(queued)!.status).toBe("running"));
 
     expect(started[1].cwd).toBe("/");
-    // The agent works in "/", but carries the parent project's config, taken before the ctx went stale.
-    expect(started[1].configCwd).toBe("/parent-project");
+    // The agent runs in "/" with that directory's config; its own type still resolves in the parent's
+    // project, taken before the ctx went stale.
+    expect(started[1].configCwd).toBeUndefined();
+    expect(started[1].typeRoot).toBe("/parent-project");
   });
 });
 
@@ -4334,17 +4335,16 @@ describe("AgentManager — root cwd of a branch (#87)", () => {
     ui: { theme: undefined },
   }) as unknown as ExtensionContext;
 
-  it("seeds a top-level spawn from its own cwd, not from the spawning session's", async () => {
+  it("seeds a top-level worktree spawn from the spawning session's cwd, never the copy", async () => {
     const { createWorktree } = await import("../src/worktree.js");
     vi.mocked(createWorktree).mockReturnValueOnce({
-      path: join(root, "wt"), branch: "pi-agent-x", baseSha: "abc", workPath: join(root, "wt"), commonDir: join(root, ".git"),
+      path: join(root, "wt"), branch: "pi-agent-x", baseSha: "abc", commonDir: join(root, ".git"),
     });
     resolvedRun();
     manager = new AgentManager();
 
-    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
+    const id = manager.spawn(mockPi, childCtx(root), "general-purpose", "test", {
       description: "test",
-      cwd: root,
       isolation: "worktree",
     });
     await manager.getRecord(id)!.promise;
@@ -4352,16 +4352,26 @@ describe("AgentManager — root cwd of a branch (#87)", () => {
     expect(nestedRuntimeOfLastRun().rootCwd).toBe(root);
   });
 
+  it("seeds a cwd spawn from the spawning session's cwd: its agent file's session_dir resolves where the call was made (#360)", async () => {
+    resolvedRun();
+    manager = new AgentManager();
+
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "test", cwd: root });
+    await manager.getRecord(id)!.promise;
+
+    expect(nestedRuntimeOfLastRun().rootCwd).toBe(mockCtx.cwd);
+  });
+
   it("inherits the root through a worktree child, at any depth", async () => {
     const { createWorktree } = await import("../src/worktree.js");
     vi.mocked(createWorktree).mockReturnValue({
-      path: join(root, "wt"), branch: "pi-agent-x", baseSha: "abc", workPath: join(root, "wt"), commonDir: join(root, ".git"),
+      path: join(root, "wt"), branch: "pi-agent-x", baseSha: "abc", commonDir: join(root, ".git"),
     });
     resolvedRun();
     manager = new AgentManager();
 
-    const a = manager.spawn(mockPi, mockCtx, "general-purpose", "a", {
-      description: "a", cwd: root, isolation: "worktree",
+    const a = manager.spawn(mockPi, childCtx(root), "general-purpose", "a", {
+      description: "a", isolation: "worktree",
     });
     await manager.getRecord(a)!.promise;
     expect(nestedRuntimeOfLastRun().rootCwd).toBe(root);

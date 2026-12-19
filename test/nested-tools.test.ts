@@ -867,7 +867,7 @@ describe("nested tool set shape", () => {
   it("offers no model, thinking, or run_in_background parameter", () => {
     const schema = tools()[0].parameters as unknown as { properties: Record<string, unknown> };
     expect(Object.keys(schema.properties).sort()).toEqual(
-      ["description", "isolation", "max_turns", "name", "prompt", "schedule", "subagent_type"],
+      ["cwd", "description", "isolation", "max_turns", "name", "prompt", "schedule", "subagent_type"],
     );
   });
 

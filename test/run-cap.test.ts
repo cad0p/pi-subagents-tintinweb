@@ -22,6 +22,7 @@ vi.mock("../src/worktree.js", () => ({
   cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
   pruneWorktrees: vi.fn(),
   isWorktreeIsolationEnabled: vi.fn(() => true),
+  realOrSelf: vi.fn((path: string) => path),
 }));
 
 // Settles wait a quiet window; a few ms keeps the suite fast (production keeps 1000 ms).

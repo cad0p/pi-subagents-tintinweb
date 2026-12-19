@@ -16,7 +16,7 @@ const record = {
   persistSession: true,
   startedAt: 1000,
   invocation: { modelId: "faux/model", requestedThinking: "high", thinking: "medium" },
-  worktree: { path: "/wt", branch: "b", baseSha: "abc", workPath: "/wt/work" },
+  worktree: { path: "/wt", branch: "b", baseSha: "abc" },
   childSettings: { thinkingLevel: "high", effectiveCwd: "/wt/work", configCwd: "/repo" },
 } as unknown as AgentRecord;
 
