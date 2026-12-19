@@ -1607,6 +1607,25 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
     expect(opts.extensionFactories.map((factory) => factory.name)).not.toContain("pi-subagents-child-prompt");
   });
 
+  it("a child that turns skills off loads none of the parent's --skill paths; one with skills loads them", async () => {
+    const flags = parentFlags as typeof parentFlags & { skillPaths?: string[] };
+    flags.skillPaths = ["/skills/parent-skill"];
+    try {
+      const { session } = createSession("OK");
+      createAgentSession.mockResolvedValue({ session });
+      await runAgent(ctx, "scout", "go", { pi, agentConfig: makeAgentConfig({ promptMode: "append", skills: false }) });
+      expect((lastLoaderOpts() as { additionalSkillPaths?: string[] }).additionalSkillPaths).toEqual([]);
+
+      const second = createSession("OK");
+      createAgentSession.mockResolvedValue({ session: second.session });
+      await runAgent(ctx, "scout", "go", { pi, agentConfig: makeAgentConfig({ promptMode: "append", skills: true }) });
+      const secondOpts = defaultResourceLoaderCtor.mock.calls.at(-1)?.[0] as { additionalSkillPaths?: string[] };
+      expect(secondOpts.additionalSkillPaths).toEqual(["/skills/parent-skill"]);
+    } finally {
+      delete flags.skillPaths;
+    }
+  });
+
   it("an append child gets the prompt pi renders for it, with its block as the last section (#364)", async () => {
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });

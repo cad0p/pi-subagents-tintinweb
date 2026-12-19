@@ -1251,7 +1251,9 @@ async function buildChildSession(
     // A fork's loader follows the parent's own prompt sections (#267): a parent without skills or
     // without AGENTS.md must not get a child that adds them, or the rebuilt prompt would differ.
     noSkills: fork ? fork.noSkills : noSkills || parentExtensionFlags.noSkills,
-    additionalSkillPaths: parentExtensionFlags.skillPaths,
+    // An agent with `skills: false` or its own preloaded list loads none of the parent's `--skill` paths either;
+    // a fork mirrors the parent's flags exactly.
+    additionalSkillPaths: !fork && noSkills ? [] : parentExtensionFlags.skillPaths,
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: fork ? fork.noContextFiles : replacePrompt || parentExtensionFlags.noContextFiles,

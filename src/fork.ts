@@ -82,9 +82,9 @@ function ownToolKnobs(agent: AgentConfig): string[] {
 /** The knobs a config sets to demand its own system prompt. */
 function ownPromptKnobs(agent: AgentConfig): string[] {
   const knobs: string[] = [];
-  // `prompt_mode` defaults to `replace`; a file that never set it declared no prompt of its own, and
-  // one without a body has none to lose. A built-in default or SDK caller that sets `replace` without
-  // the parser's flag still counts as a declaration.
+  // A file that never set `prompt_mode` declared no prompt of its own, and one without a body has none
+  // to lose. A built-in default or SDK caller that sets `replace` without the parser's flag still counts
+  // as a declaration.
   if (agent.promptMode === "replace" && agent.promptModeDeclared !== false) knobs.push("prompt_mode: replace");
   if (agent.systemPrompt.trim()) knobs.push("systemPrompt");
   if (agent.memory) knobs.push("memory");
