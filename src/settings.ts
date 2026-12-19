@@ -58,8 +58,8 @@ export interface SubagentsSettings {
   graceTurns?: number;
   /**
    * Master switch for the schedule subagent feature. Defaults to `true`.
-   * When `false`: the `Agent` tool's `schedule` param + its guideline are
-   * stripped from the tool spec at registration (zero LLM-context cost), the
+   * When `false`: the `Agent` tool's `schedule` param is stripped from the
+   * tool spec at registration (zero LLM-context cost), the
    * scheduler doesn't bind to the session, and the `/agents → Scheduled jobs`
    * menu entry is hidden. Schema-level removal applies at extension load
    * (next pi session); runtime menu/runtime-fire short-circuit is immediate.

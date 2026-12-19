@@ -2141,11 +2141,11 @@ export default function (pi: ExtensionAPI) {
     agentDir: getAgentDir(),
   });
 
-  // The one definition both surfaces use: built here, with this session's mode,
-  // type list and the two project gates, then frozen for every child to spread.
+  // The one definition both surfaces use: built here, with this session's type
+  // list and the two project gates, then frozen for every child to spread.
   // Root only, like `registerParentTool` and `setStrictAgentFiles`: a child session
   // re-runs this factory in this process and would rebuild the spec from its own
-  // reads — its own scheduling flag and description mode — so the next spawn would
+  // reads — its own type list and scheduling flag — so the next spawn would
   // spread whatever the last activation wrote. The child reads what the root froze.
   const agentToolSpec: AgentToolSpec = {
     name: SUBAGENT_TOOL_NAMES.AGENT,
