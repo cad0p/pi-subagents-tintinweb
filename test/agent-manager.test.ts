@@ -4890,7 +4890,7 @@ describe("AgentManager — a child's cache miss reaches the main session (#372)"
 
   const sink = (enabled = true) => ({ enabled: vi.fn(() => enabled), show: vi.fn() });
 
-  it("shows a live child's miss with the agent named, and nothing for a hit or a user message", async () => {
+  it("shows a live child's miss with the agent named, and nothing for a hit, a user message or a failed request", async () => {
     manager = new AgentManager(() => {});
     const notices = sink();
     manager.cacheMissNotices = notices;
@@ -4907,6 +4907,9 @@ describe("AgentManager — a child's cache miss reaches the main session (#372)"
 
     child.emit({ type: "message_end", message: assistant(usageOf(300, 50_000, 0), 60_000) });
     child.emit({ type: "message_end", message: { role: "user", content: "x", timestamp: 1 } });
+    // pi shows no miss for a request that was aborted or failed: its usage is not a completed turn's.
+    child.emit({ type: "message_end", message: { ...missed, stopReason: "aborted" } });
+    child.emit({ type: "message_end", message: { ...missed, stopReason: "error" } });
     expect(notices.show).not.toHaveBeenCalled();
 
     child.emit({ type: "message_end", message: missed });

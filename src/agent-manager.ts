@@ -1927,12 +1927,14 @@ export class AgentManager {
 
   /**
    * Shows a live child's cache miss on the main session, as pi shows one on its own (#372): checked on each completed
-   * assistant message of the session a spawn or a reopen bound, so a resumed child is watched as a fresh one is. The
-   * listener goes with the session. A throw stays here: it must not break pi's walk over the session's listeners.
+   * assistant message of the session a spawn or a reopen bound, so a resumed child is watched as a fresh one is. An
+   * aborted or failed request is skipped, as pi skips it. The listener goes with the session. A throw stays here: it
+   * must not break pi's walk over the session's listeners.
    */
   private watchCacheMisses(record: AgentRecord, session: AgentSession): void {
     session.subscribe((event) => {
       if (event.type !== "message_end" || event.message.role !== "assistant") return;
+      if (event.message.stopReason === "aborted" || event.message.stopReason === "error") return;
       try {
         const sink = this.cacheMissNotices;
         if (!sink?.enabled()) return;
