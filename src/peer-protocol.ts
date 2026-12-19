@@ -13,6 +13,7 @@
  */
 
 import { notFoundText, resolveTarget, type Target, type TargetContext } from "./agent-access.js";
+import { idPrefixNote } from "./agent-id.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { safeTruncate, toSingleLine } from "./text-safety.js";
 
@@ -234,7 +235,7 @@ export function addressNotFoundText(query: string, peers: readonly PeerRef[], se
   const live = addressablePeers(peers)
     .filter((peer) => peer.sessionId !== self)
     .map(peerLabel);
-  if (live.length > 0) return `No agent or pi session matches "${query.trim()}". Live pi sessions: ${live.join(", ")}. Nothing was delivered.`;
+  if (live.length > 0) return `No agent or pi session matches "${query.trim()}".${idPrefixNote(query)} Live pi sessions: ${live.join(", ")}. Nothing was delivered.`;
   if (forcedPeerQuery(query) !== undefined) return `No pi session matches "${query.trim()}". Nothing was delivered.`;
   return notFoundText(query.trim());
 }

@@ -11,14 +11,11 @@ import type { AgentConfig, IsolationMode, ThinkingLevel } from "./types.js";
  * inert filler; this one did not. `"off"` is listed first and described as the
  * default so the harmless value is the obvious one to reach for.
  *
- * The wording tracks Claude Code's own `isolation` parameter, whose phrasing
- * models have the most exposure to: one description on the union rather than
- * per-value ones, opening "Isolation mode.", then a sentence per value in
- * schema order, each with its caveats in a trailing parenthetical. Two clauses
- * are ours, because our shape is not theirs — `"off"` has no counterpart there
- * (their enum is `worktree | remote`, so both of their values do something),
- * and neither does the uncommitted-work warning, which is the specific trap of
- * a fresh copy that cannot see the main checkout's pending work. Deliberately
+ * The wording opens like Claude Code's own `isolation` parameter ("Isolation
+ * mode."), with one description on the union rather than per-value ones. It
+ * names the default, then what a worktree is: the copy lacks uncommitted
+ * changes (the specific trap of a fresh copy), is removed at the end, and its
+ * changes land on a branch the result names. Deliberately
  * absent is any "only use a worktree when…" restriction: the tool states the
  * capability and stops, and a second legal value is what lets a model decline
  * one, not being told to.
@@ -27,7 +24,7 @@ const isolationParamShape = {
   isolation: Type.Optional(
     Type.Union([Type.Literal("off"), Type.Literal("worktree")], {
       description:
-        'Isolation mode. Default "off". "off" runs the agent in the current checkout, the same as omitting the field. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo (a copy cannot see uncommitted or staged changes in the main checkout).',
+        'Isolation mode. Default "off". "worktree" runs the agent in a temporary git worktree for parallel edits: a copy of the repo without uncommitted changes, removed at the end, its changes committed to a branch named in the result.',
     }),
   ),
 };

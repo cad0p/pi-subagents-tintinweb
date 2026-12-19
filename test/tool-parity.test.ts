@@ -5,8 +5,8 @@
  * frozen spec; a child spreads the same objects. This test activates the real
  * extension (mock pi, hermetic settings) and builds the nested set on top, then
  * compares `{name, label, description, promptSnippet, promptGuidelines,
- * parameters}` tool by tool — in every description mode and with scheduling on
- * and off.
+ * parameters}` tool by tool, with scheduling on and off, and with worktree
+ * isolation on and off.
  */
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -86,9 +86,6 @@ describe("tool parity", () => {
     prevCwd = process.cwd();
     mkdirSync(join(tmpDir, ".pi"), { recursive: true });
     if (settings) writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify(settings));
-    if (settings?.toolDescriptionMode === "custom") {
-      writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), "CUSTOM {{typeList}} {{nope}}");
-    }
     process.chdir(tmpDir);
 
     const { pi, tools, handlers } = makePi();
@@ -177,17 +174,6 @@ describe("tool parity", () => {
     expectParity(root);
   });
 
-  it("keeps parity in compact mode", () => {
-    expectParity(setup({ toolDescriptionMode: "compact" }));
-  });
-
-  it("keeps parity with a custom template, unknown placeholders included", () => {
-    const tools = setup({ toolDescriptionMode: "custom" });
-    expect(tools.get("Agent")?.description).toContain("CUSTOM");
-    expect(tools.get("Agent")?.description).toContain("{{nope}}");
-    expectParity(tools);
-  });
-
   it("keeps parity with scheduling off: neither surface declares schedule", () => {
     const root = setup({ schedulingEnabled: false });
     expect(Object.keys((definitionOf(root, "Agent") as never as { parameters: { properties: Record<string, unknown> } }).parameters.properties))
@@ -209,9 +195,9 @@ describe("tool parity", () => {
       .parameters.properties;
     expect(Object.keys(rootProperties)).toContain("schedule");
 
-    // A later settings change: scheduling off and the compact description. The
-    // live session keeps the definition it registered — the spec is startup state.
-    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, toolDescriptionMode: "compact" }));
+    // A later settings change: scheduling off, which drops the param. The live
+    // session keeps the definition it registered — the spec is startup state.
+    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false }));
 
     // A child session re-runs this factory in the same process, with its own reads.
     // It must not replace the frozen spec the next spawn spreads.

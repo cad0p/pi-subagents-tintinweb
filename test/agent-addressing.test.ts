@@ -118,6 +118,19 @@ describe("resolveTarget", () => {
     });
   });
 
+  it("adds the prefix-length sentence to a miss for a query shorter than an id prefix", () => {
+    const short = resolveTarget("gho", { records, sender: "main" });
+    expect(short.kind === "refused" && short.reason).toContain(
+      'No agent "gho" exists in this process: it was evicted, or the process that owned it exited. An id prefix needs at least 4 characters. Nothing was delivered.',
+    );
+    // The same miss at the four-character floor carries no length sentence.
+    const long = resolveTarget("ghos", { records, sender: "main" });
+    expect(long.kind === "refused" && long.reason).not.toContain("An id prefix needs at least");
+    // An empty query is refused before the resolver: no id was looked up, so no note.
+    const empty = resolveTarget("", { records, sender: "main" });
+    expect(empty.kind === "refused" && empty.reason).not.toContain("An id prefix needs at least");
+  });
+
   it("refuses a name that could shadow an id or an id prefix at validation", () => {
     expect(() => assertAgentName("deadbeef", [])).toThrow(/looks like an agent id/);
     expect(() => assertAgentName("1a2b", [])).toThrow(/looks like an agent id/);

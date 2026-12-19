@@ -111,17 +111,6 @@ export interface SubagentsSettings {
    */
   disableDefaultAgents?: boolean;
   /**
-   * Which Agent tool description the LLM sees. "full" (default) is the rich
-   * Claude Code-style prompt; "compact" is a ~75% smaller version (one-line
-   * agent type list, terse usage notes) for small/local models where tool-spec
-   * tokens are expensive; "custom" reads `.pi/agent-tool-description.md`
-   * (project, falling back to `<agentDir>/agent-tool-description.md`) with
-   * `{{placeholder}}` substitution — a missing/empty file falls back to "full".
-   * The mode is read once at tool registration — changing it applies on the
-   * next pi session.
-   */
-  toolDescriptionMode?: ToolDescriptionMode;
-  /**
    * Hard ceiling on nested subagent delegation, counted from the main session:
    * main = 0, its subagents = 1, their children = 2. Defaults to `2`; `0` or `1`
    * disables nesting project-wide. Read when a subagent session is built, so a
@@ -140,10 +129,9 @@ export interface SubagentsSettings {
    * where a note would be noise on every result. What keeps the orchestrator
    * from claiming a `pi-agent-*` branch anyway is that it is never told the
    * capability exists: `isolationParam` (invocation-config.ts) drops the field
-   * from the tool schema, and `isolationGuideline` (index.ts) drops the
-   * matching prose from the full and compact descriptions — a custom one opts
-   * in via the `{{isolationGuideline}}` placeholder. Anything that
-   * reintroduces the prose has to reintroduce a note with it.
+   * from the tool schema, and the field carries all the prose about it.
+   * Anything that reintroduces the prose elsewhere has to reintroduce a note
+   * with it.
    *
    * Deliberately a downgrade rather than an error. The fail-loud rule covers
    * worktrees that *cannot* be created; this is the user declining one, and
@@ -211,8 +199,6 @@ export interface SubagentsSettings {
   programStatus?: boolean;
 }
 
-export type ToolDescriptionMode = "full" | "compact" | "custom";
-
 /** Setter hooks used by applySettings to wire persisted values into in-memory state. */
 export interface SettingsAppliers {
   setMaxConcurrent: (n: number) => void;
@@ -224,7 +210,6 @@ export interface SettingsAppliers {
   setStrictAgentFiles: (b: boolean) => void;
   setFailurePreviewMaxChars: (chars: number) => void;
   setDisableDefaultAgents: (b: boolean) => void;
-  setToolDescriptionMode: (mode: ToolDescriptionMode) => void;
   setMaxSubagentDepth: (n: number) => void;
   setWorktreeIsolation: (b: boolean) => void;
   setFallbackSubagent: (v: string | undefined) => void;
@@ -237,7 +222,6 @@ export interface SettingsAppliers {
 /** Emit callback — a subset of `pi.events.emit` to keep helpers testable. */
 export type SettingsEmit = (event: string, payload: unknown) => void;
 
-const VALID_TOOL_DESCRIPTION_MODES: ReadonlySet<string> = new Set<ToolDescriptionMode>(["full", "compact", "custom"]);
 
 
 // Sanity ceilings — prevent hand-edited configs from asking for values that
@@ -317,9 +301,6 @@ function sanitize(raw: unknown): SubagentsSettings {
   }
   if (typeof r.disableDefaultAgents === "boolean") {
     out.disableDefaultAgents = r.disableDefaultAgents;
-  }
-  if (typeof r.toolDescriptionMode === "string" && VALID_TOOL_DESCRIPTION_MODES.has(r.toolDescriptionMode)) {
-    out.toolDescriptionMode = r.toolDescriptionMode as ToolDescriptionMode;
   }
   if (typeof r.worktreeIsolation === "boolean") {
     out.worktreeIsolation = r.worktreeIsolation;
@@ -405,7 +386,6 @@ export function applySettings(s: SubagentsSettings, appliers: SettingsAppliers):
   if (typeof s.strictAgentFiles === "boolean") appliers.setStrictAgentFiles(s.strictAgentFiles);
   if (typeof s.failurePreviewMaxChars === "number") appliers.setFailurePreviewMaxChars(s.failurePreviewMaxChars);
   if (typeof s.disableDefaultAgents === "boolean") appliers.setDisableDefaultAgents(s.disableDefaultAgents);
-  if (s.toolDescriptionMode) appliers.setToolDescriptionMode(s.toolDescriptionMode);
   if (typeof s.worktreeIsolation === "boolean") appliers.setWorktreeIsolation(s.worktreeIsolation);
   if (typeof s.fallbackSubagent === "string") appliers.setFallbackSubagent(s.fallbackSubagent);
   if (typeof s.showCost === "boolean") appliers.setShowCost(s.showCost);
