@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentRecord } from "../src/agent-id.js";
-import { getOrBuildAgentToolSpec, TASK_STOP_TOOL } from "../src/agent-tools-text.js";
+import { getOrBuildAgentToolSpec, setAgentToolSpec, TASK_STOP_TOOL } from "../src/agent-tools-text.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents, setStrictAgentFiles } from "../src/custom-agents.js";
 import { INHERIT_CONTEXT_REMOVED, ISOLATED_REMOVED } from "../src/invocation-config.js";
@@ -116,7 +116,7 @@ function ctx() {
   };
 }
 
-function tools(opts: { allowed?: "all" | string[]; depth?: number; maxSubagentDepth?: number; configCwd?: string; extensionConfig?: Pick<AgentConfig, "extensions" | "excludeExtensions" | "extSelectors"> } = {}) {
+function tools(opts: { allowed?: "all" | string[]; depth?: number; maxSubagentDepth?: number; configCwd?: string; cwdRoot?: string; extensionConfig?: Pick<AgentConfig, "extensions" | "excludeExtensions" | "extSelectors"> } = {}) {
   return createNestedSubagentTools({
     extensionConfig: opts.extensionConfig ?? { extensions: true },
     manager,
@@ -127,6 +127,7 @@ function tools(opts: { allowed?: "all" | string[]; depth?: number; maxSubagentDe
     maxSubagentDepth: opts.maxSubagentDepth ?? 2,
     allowedSubagents: opts.allowed ?? "all",
     configCwd: opts.configCwd ?? cwd,
+    ...(opts.cwdRoot !== undefined ? { cwdRoot: opts.cwdRoot } : {}),
   });
 }
 
@@ -867,7 +868,7 @@ describe("nested tool set shape", () => {
   it("offers no model, thinking, or run_in_background parameter", () => {
     const schema = tools()[0].parameters as unknown as { properties: Record<string, unknown> };
     expect(Object.keys(schema.properties).sort()).toEqual(
-      ["description", "isolation", "max_turns", "name", "prompt", "schedule", "subagent_type"],
+      ["cwd", "description", "isolation", "max_turns", "name", "prompt", "schedule", "subagent_type"],
     );
   });
 
@@ -940,6 +941,81 @@ describe("a nested send to another pi session", () => {
       if (previous === undefined) delete process.env.PI_AGENTS_DIR;
       else process.env.PI_AGENTS_DIR = previous;
       rmSync(peerDir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+// #360: a `cwd` child runs in a target whose agents are the ones it can start, while every
+// definition object it declares stays the root's. Last in the file: the freeze below is
+// process-wide state the extension sets at registration and never clears.
+describe("a cwd branch (#360)", () => {
+  /** A target project with one agent file the caller's own config root does not have. */
+  function makeTarget(): string {
+    const target = mkdtempSync(join(tmpdir(), "nested-tools-target-"));
+    mkdirSync(join(target, ".pi", "agents"), { recursive: true });
+    writeFileSync(
+      join(target, ".pi", "agents", "target-only.md"),
+      "---\ndescription: Only the target defines this one.\ntools: read\n---\nYou exist only there.\n",
+    );
+    return target;
+  }
+
+  it("forwards the call's cwd to the spawn options, unresolved", async () => {
+    const target = makeTarget();
+    try {
+      const result = await tools()[0].execute(
+        "call-1",
+        { subagent_type: "scout", description: "d", prompt: "p", cwd: target },
+        undefined,
+        undefined,
+        ctx() as never,
+      );
+      expect(textOf(result)).toContain("Agent ID: child-1");
+      // As given, not resolved: the manager resolves it against THIS child's directory and
+      // checks it there, one rule for every surface (#360 D2/D4).
+      expect(spawns[0].options.cwd).toBe(target);
+
+      await tools()[0].execute("call-2", { subagent_type: "scout", description: "d", prompt: "p" }, undefined, undefined, ctx() as never);
+      expect(spawns[1].options.cwd).toBeUndefined();
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  it("passes a relative cwd through for the manager to resolve", async () => {
+    await run(0, { subagent_type: "scout", description: "d", prompt: "p", cwd: "../elsewhere" });
+    expect(spawns[0].options.cwd).toBe("../elsewhere");
+  });
+
+  it("lists the target's types in its own description and keeps the root's objects", () => {
+    const target = makeTarget();
+    try {
+      // The root freezes this spec when the main session registers its tools; a child spreads
+      // that object, so a cwd branch can only swap the description.
+      setAgentToolSpec(getOrBuildAgentToolSpec());
+      const rootSpec = getOrBuildAgentToolSpec();
+      expect(rootSpec.description).not.toContain("target-only");
+
+      const branch = tools({ configCwd: target, cwdRoot: target })[0];
+      expect(branch.description).toContain("- target-only: Only the target defines this one.");
+      expect(branch.description).not.toContain("- scout:");
+
+      // A branch that names no cwd keeps the caller's list, exactly as before #360.
+      expect(tools({ configCwd: cwd })[0].description).toBe(rootSpec.description);
+
+      // Same objects, not copies: the schema, guidelines and snippet a cwd branch declares are
+      // literally the root's, so the two surfaces cannot drift.
+      expect(branch.parameters).toBe(rootSpec.parameters);
+      expect(branch.promptGuidelines).toBe(rootSpec.promptGuidelines);
+      expect(branch.promptSnippet).toBe(rootSpec.promptSnippet);
+
+      // A grandchild that names no cwd inherits the branch's target, so it gets the same spec.
+      const grandchild = tools({ configCwd: target, cwdRoot: target, depth: 2 })[0];
+      expect(grandchild.description).toBe(branch.description);
+      expect(grandchild.parameters).toBe(branch.parameters);
+    } finally {
+      rmSync(target, { recursive: true, force: true });
     }
   });
 });

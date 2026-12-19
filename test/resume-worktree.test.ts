@@ -320,8 +320,8 @@ exec "${realGit}" "$@"
     try {
       expect(createWorktree(repo, "old-git")?.commonDir).toBe(commonDir);
       git(repo, "worktree", "add", "--detach", path, base);
-      expect(validateWorktree({ path, branch: "b", baseSha: base, workPath: path }, commonDir)).toBeUndefined();
-      expect(validateWorktree({ path, branch: "b", baseSha: base, workPath: path }, repo)).toContain("is not this agent's worktree");
+      expect(validateWorktree({ path, branch: "b", baseSha: base }, commonDir)).toBeUndefined();
+      expect(validateWorktree({ path, branch: "b", baseSha: base }, repo)).toContain("is not this agent's worktree");
     } finally {
       process.env.PATH = previous;
       rmSync(shim, { recursive: true, force: true });
@@ -415,22 +415,6 @@ exec "${realGit}" "$@"
     expect(git(repo, "show", `${branch}:second.txt`)).toBe("more");
   });
 
-  it.each([
-    ["an in-memory", false],
-    ["a file-backed", true],
-  ])("T8: a caller cwd is recreated at workPath for %s reopen, before the child session is built", async (_label, backed) => {
-    fileBacked = backed;
-    const record = await settled({ cwd: join(repo, "pkg", "api") });
-    const { path, workPath } = record.worktree as { path: string; workPath: string };
-    expect(workPath).toBe(join(path, "pkg", "api"));
-    expect(existsSync(workPath)).toBe(false);
-    expect(Boolean(record.sessionFile)).toBe(backed);
-
-    expect(await manager.deliver(record.id, "again")).toBe("resumed");
-
-    expect(opened[0]).toMatchObject({ cwd: workPath, existed: true });
-  });
-
   it("T10: two concurrent sends share one recreation, one reopen and one resume", async () => {
     const record = await settled();
     const [a, b] = await Promise.all([manager.deliver(record.id, "one"), manager.deliver(record.id, "two")]);
@@ -443,13 +427,16 @@ exec "${realGit}" "$@"
     expect(resumeAgent).toHaveBeenCalledTimes(1);
   });
 
-  it("T13: a caller repo cwd removed after the settle still resumes, cleans up and prunes from the common dir", async () => {
+  it("T13: a spawning checkout removed after the settle still resumes, cleans up and prunes from the common dir", async () => {
     const userTree = join(tmpdir(), `pi-resume-user-${Date.now()}`);
     git(repo, "worktree", "add", "--detach", userTree, "HEAD");
     try {
       firstRun = (cwd) => writeFileSync(join(cwd, "note.txt"), "hi");
       secondRun = (cwd) => writeFileSync(join(cwd, "second.txt"), "more");
-      const record = await settled({ cwd: userTree });
+      manager = new AgentManager(() => {});
+      const id = manager.spawn(pi, ctxFor(userTree), "general-purpose", "work", { description: "wt agent", isolation: "worktree" });
+      const record = manager.getRecord(id) as AgentRecord;
+      await record.promise;
       const branch = (record.worktreeResult as { branch: string }).branch;
       git(repo, "worktree", "remove", "--force", userTree);
       expect(existsSync(userTree)).toBe(false);

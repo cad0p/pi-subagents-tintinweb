@@ -16,7 +16,7 @@ const record = {
   persistSession: true,
   startedAt: 1000,
   invocation: { modelId: "faux/model", requestedThinking: "high", thinking: "medium" },
-  worktree: { path: "/wt", branch: "b", baseSha: "abc", workPath: "/wt/work" },
+  worktree: { path: "/wt", branch: "b", baseSha: "abc" },
   childSettings: { thinkingLevel: "high", effectiveCwd: "/wt/work", configCwd: "/repo" },
 } as unknown as AgentRecord;
 
@@ -160,6 +160,43 @@ describe("nesting fields", () => {
 
   it("a spawn entry from a later ledger version is ignored, nesting fields and all", () => {
     expect(replay([custom("subagent-spawned", { ...spawnedEntry(nested, "/s/child.jsonl", { pid: 42 }), v: LEDGER_VERSION + 1 })])).toEqual([]);
+  });
+});
+
+// #360: where a `cwd` run was sent, and where its own agent file's relative paths resolved. Additive: an entry from a
+// release that wrote neither restores neither, so an old RPC cwd run resumes exactly as recorded.
+const cwdRun = {
+  ...record,
+  cwd: "/target",
+  cwdRoot: "/target",
+  childSettings: { thinkingLevel: "high", effectiveCwd: "/target", configCwd: "/target", typeRoot: "/parent" },
+} as unknown as AgentRecord;
+const cwdSpawn = () => custom("subagent-spawned", spawnedEntry(cwdRun, "/s/child.jsonl", { pid: 42 }));
+
+describe("the cwd target (#360)", () => {
+  it("a spawn entry carries the trust-checked target and the caller's type root", () => {
+    expect(spawnedEntry(cwdRun, "/s/child.jsonl", { pid: 42 })).toMatchObject({
+      cwd: "/target", cwdRoot: "/target", typeRoot: "/parent",
+    });
+  });
+
+  it("a recovery brings both back, so a resume re-checks the same target", () => {
+    expect(replay([cwdSpawn()])).toEqual([
+      expect.objectContaining({ id: "child-1", cwd: "/target", cwdRoot: "/target", typeRoot: "/parent" }),
+    ]);
+  });
+
+  it("an entry that recorded no cwd target restores none, inventing no trust", () => {
+    expect(spawn().data).not.toHaveProperty("cwdRoot");
+    const [recovered] = replay([spawn()]);
+    expect(recovered?.cwdRoot).toBeUndefined();
+    expect(recovered?.typeRoot).toBeUndefined();
+  });
+
+  // The record that owns a settled parent's file comes back through the same recovery (#333).
+  it("a settled record keeps the target it ran in", () => {
+    const closed = settledRuns([cwdSpawn(), settle("completed")]).get("child-1")!;
+    expect(settledRecord(closed).cwdRoot).toBe("/target");
   });
 });
 

@@ -12,7 +12,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { resolve } from "node:path";
 import { type BackgroundWorkPolicy, listBackgroundWorkProviders, readBackgroundWorkPolicy, sessionIdentityForms, sessionKey } from "@cad0p/pi-background-work";
 import { getCurrentSystemMessage, type Model } from "@earendil-works/pi-ai";
 import {
@@ -53,6 +53,7 @@ import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } 
 import { describeModel } from "./model-resolver.js";
 import { getMaxSubagentDepth } from "./nested-tools.js";
 import { currentOwnerStamp } from "./owner-identity.js";
+import { targetTrustRefusal } from "./project-trust.js";
 import {
   type DrainingPool,
   fromDto,
@@ -69,7 +70,7 @@ import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, Effecti
 import type { AgentActivity } from "./ui/agent-display.js";
 import { clearChildUI, dropChildDialogs } from "./ui/child-ui.js";
 import { addUsage, excessUsage, isEmptyUsage, type LifetimeUsage, readSessionUsage, type SessionLike } from "./usage.js";
-import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, recreateWorktree, validateWorktree, type WorktreeCleanupResult, } from "./worktree.js";
+import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, realOrSelf, recreateWorktree, validateWorktree, type WorktreeCleanupResult, } from "./worktree.js";
 
 /** Quiet time the finish check needs, observed on two ticks, before it finishes an idle record. Tests shorten it. */
 let quietMs = 1000;
@@ -211,25 +212,54 @@ const DEFAULT_MAX_CONCURRENT = 4;
 const DEFAULT_EVICT_AFTER_MINUTES = 60;
 
 /**
- * Validate a caller-supplied SpawnOptions.cwd. `undefined`/`null` mean "unset"
- * (parent cwd). Anything else must be an absolute path to an existing
- * directory — curated errors instead of TypeErrors from path/fs internals
- * (RPC callers send arbitrary JSON: null, numbers, file paths).
+ * The existence half of the `cwd` checks: at the spawn, and again when a queued spawn starts, since the directory
+ * may be gone by then. Curated errors instead of TypeErrors from fs internals.
  */
-function assertValidSpawnCwd(cwd: unknown): asserts cwd is string | undefined | null {
-  if (cwd == null) return;
-  if (typeof cwd !== "string" || !isAbsolute(cwd)) {
-    throw new Error(`SpawnOptions.cwd must be an absolute path: "${String(cwd)}"`);
-  }
+function assertSpawnCwdExists(cwd: string): void {
   let isDirectory = false;
   try {
     isDirectory = statSync(cwd).isDirectory();
   } catch {
-    throw new Error(`SpawnOptions.cwd does not exist: "${cwd}"`);
+    throw new Error(`\`cwd\` does not exist: "${cwd}"`);
   }
   if (!isDirectory) {
-    throw new Error(`SpawnOptions.cwd is not a directory: "${cwd}"`);
+    throw new Error(`\`cwd\` is not a directory: "${cwd}"`);
   }
+}
+
+/** What a `cwd` may not be combined with, as the spawn resolved it. */
+interface SpawnCwdContext {
+  /** The spawning session's directory: a relative `cwd` resolves here, and naming it is refused. */
+  baseCwd: string;
+  isolation: IsolationMode | undefined;
+  /** The agent file's own `isolation:`, which wins over the call's. */
+  fileIsolation: IsolationMode | undefined;
+  type: SubagentType;
+  fork: boolean;
+}
+
+/**
+ * Resolve and check a caller's `cwd` (#360): one rule for the Agent tool on every surface, the cross-extension RPC
+ * and a schedule registration. `undefined`/`null` mean unset (RPC callers send arbitrary JSON). Returns the absolute
+ * path the run, the queue, the ledger and a job all carry, or throws the refusal.
+ */
+export function normalizeSpawnCwd(cwd: unknown, context: SpawnCwdContext): string | undefined {
+  if (cwd == null) return undefined;
+  if (typeof cwd !== "string") throw new Error(`\`cwd\` must be a path: "${String(cwd)}"`);
+  const target = resolve(context.baseCwd, cwd);
+  assertSpawnCwdExists(target);
+  if (realOrSelf(target) === realOrSelf(context.baseCwd)) throw new Error("`cwd` is this session's own directory; omit it.");
+  if (context.isolation === "worktree" && isWorktreeIsolationEnabled()) {
+    throw new Error(
+      context.fileIsolation === "worktree"
+        ? `\`cwd\` cannot be combined with isolation "worktree": agent "${context.type}" sets isolation: worktree in its file.`
+        : '`cwd` cannot be combined with isolation "worktree".',
+    );
+  }
+  if (context.fork) throw new Error("`cwd` cannot be combined with a fork.");
+  const refusal = targetTrustRefusal(target);
+  if (refusal) throw new Error(refusal);
+  return target;
 }
 
 /**
@@ -380,12 +410,12 @@ export interface SpawnOptions {
   /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
   isolation?: IsolationMode;
   /**
-   * Working directory for the agent (absolute path). Default: parent session
-   * cwd. The agent's tools operate here, but .pi config (extensions, skills,
-   * settings, memory) still loads from the parent session's project — the
-   * target directory's `.pi` extensions never execute. With isolation:
-   * "worktree", the worktree is created FROM this directory and the result
-   * branch lands in that repo.
+   * Directory to run the agent in, as if pi had started there (#360): its tools,
+   * config (extensions, settings, skills, memory, MCP) and AGENTS.md are that
+   * directory's. A relative path resolves against the parent session's cwd.
+   * `normalizeSpawnCwd` refuses a directory pi would not trust without asking,
+   * the parent's own directory, worktree isolation and a fork. Default: the
+   * parent session's cwd.
    */
   cwd?: string;
   /** Resolved invocation snapshot captured for UI display. */
@@ -575,7 +605,7 @@ export class AgentManager {
   private maxConcurrent: number;
   private evictAfterMinutes = DEFAULT_EVICT_AFTER_MINUTES;
   /** Base repos worktrees were created from — so dispose() can prune them all,
-   *  not just the parent repo (caller-supplied cwd can target other repos). */
+   *  not just the parent repo (a `cwd` child's own worktree spawns land in its target's repo). */
   private worktreeRepos = new Set<string>();
 
   /** Pool members waiting for a slot, in arrival order: queued spawns and runs waiting at the gate. */
@@ -679,12 +709,19 @@ export class AgentManager {
     ctx: ExtensionContext,
     type: SubagentType,
     prompt: string,
-    options: SpawnOptions,
+    requested: SpawnOptions,
   ): string {
-    // Validate before the queue branch — a queued spawn should fail at the
-    // call, not minutes later at drain. Throw (not warn): programmatic callers
-    // can fix and retry; the RPC layer converts throws into error envelopes.
-    assertValidSpawnCwd(options.cwd);
+    // Resolved and checked before the queue branch — a queued spawn should fail at the call, not minutes later at
+    // drain. Throw (not warn): programmatic callers can fix and retry; the RPC layer converts throws into error
+    // envelopes. The resolved path replaces the caller's, so the queue, a reload hand-over and the ledger carry it.
+    const cwd = normalizeSpawnCwd(requested.cwd, {
+      baseCwd: ctx.cwd,
+      isolation: requested.isolation,
+      fileIsolation: (requested.agentConfig ?? getAgentConfig(type))?.isolation,
+      type,
+      fork: isForkType(type),
+    });
+    const options: SpawnOptions = { ...requested, cwd };
     // The fork gate: before the queue branch, the name reservation and any record, so a
     // refused fork leaves nothing behind and every caller gets one text.
     if (isForkType(type)) {
@@ -692,8 +729,6 @@ export class AgentManager {
         childDepth: options.depth ?? 1,
         maxSubagentDepth: options.maxSubagentDepth ?? getMaxSubagentDepth(),
         isolation: options.isolation,
-        cwd: options.cwd,
-        parentCwd: ctx.cwd,
       });
       if (refusal) throw new Error(refusal);
     }
@@ -714,10 +749,7 @@ export class AgentManager {
     // parent's session is reopened by a resume meanwhile; the spawn is the one its caller asked for, and a
     // reconsidered cwd would be a re-read of a session this spawn no longer holds.
     const base = { cwd: ctx.cwd, uiTheme: ctx.ui?.theme };
-    // The branch's cwd before any worktree exists — the same value `startAgent`
-    // calls `baseCwd`. Computed here (not there) because it is branch metadata a
-    // nested spawn reads off its parent's record, before that parent may start.
-    const ownBase = options.cwd ?? base.cwd;
+    const parentRecord = options.parentAgentId ? this.getRecord(options.parentAgentId) : undefined;
     const record: AgentRecord = {
       id,
       name,
@@ -729,7 +761,7 @@ export class AgentManager {
       // A nested spawn whose parent record is gone gets no key and is never listed; its parent cannot
       // wait on it anyway.
       spawnerSessionId: options.parentAgentId
-        ? this.getRecord(options.parentAgentId)?.sessionId
+        ? parentRecord?.sessionId
         : sessionKey(ctx.sessionManager),
       status: "queued",
       toolUses: 0,
@@ -756,8 +788,13 @@ export class AgentManager {
       // A nested spawn keeps its branch's root, at any depth, isolated or not: the
       // runner resolves its relative `session_dir` there instead of in an ancestor
       // worktree that cleanup deletes. Derived from the parent record — never from
-      // a caller option, which a cross-extension caller could point anywhere.
-      rootCwd: options.parentAgentId ? (this.getRecord(options.parentAgentId)?.rootCwd ?? ownBase) : ownBase,
+      // a caller option, which a cross-extension caller could point anywhere. A `cwd`
+      // spawn keeps the spawning session's root too: the agent file naming that
+      // `session_dir` is the spawning session's, not the target's (#360).
+      rootCwd: parentRecord?.rootCwd ?? base.cwd,
+      // The trust-checked target this branch runs in (#360): set by a `cwd` spawn, kept by its nested spawns that
+      // name no `cwd` of their own, and never carried into a worktree. Never from a caller option.
+      cwdRoot: cwd ?? (options.isolation === "worktree" && isWorktreeIsolationEnabled() ? undefined : parentRecord?.cwdRoot),
     };
     this.agents.set(id, record);
     // A top-level record's ledger goes to the root's session. A nested one's goes to its parent's file, resolved at
@@ -817,13 +854,10 @@ export class AgentManager {
       this.settleStoppedWithoutRun(record);
       return;
     }
-    // Re-validate a caller-supplied cwd: queued spawns can start minutes after
-    // spawn()'s check, and the directory may be gone by then (TOCTOU). Same
-    // curated errors; drainQueue parks a throw on the record as an error.
-    assertValidSpawnCwd(options.cwd);
-    // Single resolution point for the caller-supplied cwd — the worktree base
-    // repo and both cleanup calls below MUST agree on this value forever.
-    const customCwd = options.cwd ?? undefined; // null (RPC "unset") → undefined
+    // Re-check a `cwd`: queued spawns can start minutes after spawn()'s check, and the directory may be gone by
+    // then (TOCTOU). Same curated errors; drainQueue parks a throw on the record as an error. `spawn()` resolved it.
+    const customCwd = options.cwd ?? undefined;
+    if (customCwd !== undefined) assertSpawnCwdExists(customCwd);
     const baseCwd = customCwd ?? base.cwd;
     record.cwd = baseCwd;
 
@@ -844,16 +878,9 @@ export class AgentManager {
         );
       }
       record.worktree = wt;
-      // workPath preserves subdirectory scoping for caller-supplied cwds: a
-      // cwd deep in a monorepo maps to the same subdir inside the copy, not
-      // the copied repo's root. Plain worktree spawns keep the historical
-      // behavior (agent at the copy's root) — moving them to workPath would
-      // also move .pi config discovery when the parent session sits in a repo
-      // subdirectory, silently dropping extensions/skills.
-      worktreeCwd = customCwd !== undefined ? wt.workPath : wt.path;
+      worktreeCwd = wt.path;
       worktreePromptInfo = { path: worktreeCwd, parentCwd: baseCwd };
-      // The common dir, not the caller's cwd: a caller-supplied repo the user
-      // deletes after the settle would otherwise never be pruned.
+      // The common dir, not the session's cwd: a repo deleted after the settle would otherwise never be pruned.
       this.worktreeRepos.add(wt.commonDir);
     }
 
@@ -924,11 +951,8 @@ export class AgentManager {
         const wtResult = cleanupWorktree(anchor, record.worktree, options.description);
         record.worktreeResult = wtResult;
         if (wtResult.hasChanges && wtResult.branch) {
-          // With a caller-supplied cwd the branch lives in THAT repo, not the
-          // parent session's — say so, or the orchestrator merges in the wrong repo.
-          const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
           record.result = (record.result ?? "") +
-            `\n\n---\nChanges saved to branch \`${wtResult.branch}\`${repoNote}. Merge with: \`git merge ${wtResult.branch}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
+            `\n\n---\nChanges saved to branch \`${wtResult.branch}\`. Merge with: \`git merge ${wtResult.branch}\``;
         }
       }
       return run.text;
@@ -951,14 +975,16 @@ export class AgentManager {
       // Resolved by the caller's own registry (a nested spawn reads its branch's
       // config root), so the run does not re-resolve it against the global one.
       agentConfig: options.agentConfig,
-      // Worktree wins for the working dir (the agent must run in the copy —
-      // which, with a custom cwd, was created from that target). Config stays
-      // with the parent project when a caller-supplied cwd is in play; it must
-      // stay undefined otherwise so plain worktree runs keep resolving config
-      // (incl. relative extension paths and memory) inside the worktree copy.
+      // A `cwd` and a worktree never meet (`normalizeSpawnCwd` refuses the pair). A `cwd` run loads its target's
+      // config, as a pi started there would (#360): no inherited config root, at any depth. Otherwise the root
+      // stays undefined unless a nested caller set one, so plain worktree runs keep resolving config (incl.
+      // relative extension paths and memory) inside the worktree copy.
       cwd: worktreeCwd ?? customCwd,
       worktree: worktreePromptInfo,
-      configCwd: options.configCwd ?? (customCwd !== undefined ? base.cwd : undefined),
+      configCwd: customCwd !== undefined ? undefined : options.configCwd,
+      cwdRoot: record.cwdRoot,
+      // The agent file is the spawning session's: its relative `extensions:` resolve at that session's config root.
+      typeRoot: customCwd !== undefined ? (options.configCwd ?? base.cwd) : undefined,
       signal: record.abortController!.signal,
       turnBudget: record.turnBudget,
       observer: this.observerFor(record, life),
@@ -2418,7 +2444,7 @@ export class AgentManager {
       // keeps it readable until its caller does: a second delivery that shares this reopen and
       // re-enters `deliver` must not wipe it before the first one reads it.
       this.modelFallbacks.delete(id);
-      const refusal = this.ensureResumeWorktree(record);
+      const refusal = this.ensureResumeWorktree(record) ?? (record.cwdRoot !== undefined ? targetTrustRefusal(record.cwdRoot) : undefined);
       if (refusal) throw new Error(`Cannot resume ${id}: ${refusal}`);
       // Settings are resolved inside the shared promise, so concurrent callers share one resolution and one reopen.
       reopen = this.childSettingsOf(record)
@@ -3550,8 +3576,9 @@ export class AgentManager {
     if (!prune) return;
     // Prune any orphaned git worktrees (crash recovery)
     try { pruneWorktrees(process.cwd()); } catch { /* ignore */ }
-    // Also prune repos that caller-supplied cwds created worktrees in — a clean
-    // exit with in-flight agents would otherwise leave stale registrations there.
+    // Also prune every repo a worktree was created in or resumed from (its common
+    // dir) — a clean exit with in-flight agents would otherwise leave stale
+    // registrations there.
     for (const repo of this.worktreeRepos) {
       try { pruneWorktrees(repo); } catch { /* ignore */ }
     }

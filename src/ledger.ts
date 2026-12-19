@@ -31,6 +31,9 @@ export interface SpawnedLedgerEntry {
   thinking?: EffectiveThinkingLevel;
   runCwd?: string;
   configCwd?: string;
+  /** Additive (#360): where a `cwd` run's relative `extensions:` resolved, and the trust-checked target it runs in. */
+  typeRoot?: string;
+  cwdRoot?: string;
   /** The record's nesting depth, branch cap and branch root: what a recovered parent needs to nest again. Additive
    *  and feature-detected by absence — an entry from an older release restores none of them. */
   depth?: number;
@@ -112,6 +115,8 @@ export function spawnedEntry(record: AgentRecord, sessionFile: string, owner: Ow
     thinking: record.childSettings?.thinkingLevel,
     runCwd: record.childSettings?.effectiveCwd,
     configCwd: record.childSettings?.configCwd,
+    ...(record.childSettings && record.childSettings.typeRoot !== record.childSettings.configCwd ? { typeRoot: record.childSettings.typeRoot } : {}),
+    ...(record.cwdRoot !== undefined ? { cwdRoot: record.cwdRoot } : {}),
     depth: record.depth,
     maxSubagentDepth: record.maxSubagentDepth,
     rootCwd: record.rootCwd,
@@ -255,7 +260,7 @@ function recoveredRecord(spawned: SpawnedLedgerEntry, worktree: SettledWorktree 
     parentAgentId: spawned.parentId, cwd: spawned.cwd,
     worktree: spawned.worktree && typeof worktree === "object" ? { ...spawned.worktree, baseSha: worktree.baseSha } : spawned.worktree,
     worktreeResult: worktree === "unknown" ? undefined : { hasChanges: worktree?.branch !== undefined, branch: worktree?.branch },
-    runCwd: spawned.runCwd, configCwd: spawned.configCwd,
+    runCwd: spawned.runCwd, configCwd: spawned.configCwd, typeRoot: spawned.typeRoot, cwdRoot: spawned.cwdRoot,
     // Absent on an entry from an older release: left undefined rather than defaulted, so no old entry gains a
     // capability it never had (`recoveredSettings` reads an absent depth as "at the cap" for a nested record).
     depth: spawned.depth, maxSubagentDepth: spawned.maxSubagentDepth,

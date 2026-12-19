@@ -11,14 +11,14 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Model } from "@earendil-works/pi-ai";
 import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { shortAgentId } from "./agent-id.js";
-import { AgentManager, NUDGE_HOLD_MS, readPolicy, type SpawnOptions } from "./agent-manager.js";
+import { AgentManager, NUDGE_HOLD_MS, normalizeSpawnCwd, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { freeName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
@@ -1327,7 +1327,17 @@ export default function (pi: ExtensionAPI) {
       if (!sessionId) return;  // sessionId not yet available — try again on next event
       const path = resolveStorePath(ctx.cwd, sessionId);
       const store = new ScheduleStore(path);
-      scheduler.start(pi, ctx, manager, store);
+      // A fire that fails to spawn is the main session's to hear about, at the moment it fails (#360).
+      scheduler.start(pi, ctx, manager, store, (job, error) => {
+        pi.sendMessage(
+          {
+            customType: "subagent-schedule-error",
+            content: `Scheduled agent "${job.name}" (job ${job.id}) failed to spawn: ${/[.!?]$/.test(error) ? error : `${error}.`} The job is kept; fix or cancel it via /agents → Scheduled jobs.`,
+            display: true,
+          },
+          { deliverAs: "steer", triggerTurn: true },
+        );
+      });
       pi.events.emit("subagents:scheduler_ready", { sessionId, jobCount: store.list().length });
     } catch (err) {
       // Scheduling is non-essential — log and move on so the rest of the
@@ -1807,6 +1817,8 @@ export default function (pi: ExtensionAPI) {
       },
       cwd,
       configCwd: record.configCwd && existsSync(record.configCwd) ? record.configCwd : cwd,
+      ...(record.typeRoot !== undefined ? { typeRoot: record.typeRoot } : {}),
+      ...(record.cwdRoot !== undefined ? { cwdRoot: record.cwdRoot } : {}),
       worktree: record.worktree && existsSync(record.worktree.path) ? { path: record.worktree.path, parentCwd } : undefined,
       forResume: true,
       ...(forkedSession ? { forkedSession: true } : {}),
@@ -2314,7 +2326,8 @@ export default function (pi: ExtensionAPI) {
       const warnOnOutOfScopeModel = async (): Promise<void> => {
         const warning = await modelScopeWarning({
           model,
-          cwd: ctx.cwd,
+          // A `cwd` agent runs on its target's settings (#360); the call was refused already if the path is bad.
+          cwd: params.cwd !== undefined ? resolve(ctx.cwd, params.cwd) : ctx.cwd,
           modelRegistry: ctx.modelRegistry,
           agentLabel: toSingleLine(customConfig?.displayName ?? subagentType),
           modelInput: resolvedConfig.modelInput,
@@ -2352,6 +2365,15 @@ export default function (pi: ExtensionAPI) {
           return refusal("Scheduler is not active in this session yet. Try again after the session has fully started.");
         }
         try {
+          // Checked now, as a spawn would check it, so a bad `cwd` refuses the registration and the job stores the
+          // resolved path. The fire checks it again (#360).
+          const cwd = normalizeSpawnCwd(params.cwd, {
+            baseCwd: ctx.cwd,
+            isolation,
+            fileIsolation: customConfig?.isolation,
+            type: subagentType,
+            fork: false,
+          });
           const job = scheduler.addJob({
             name: params.description as string,
             description: params.description as string,
@@ -2363,6 +2385,7 @@ export default function (pi: ExtensionAPI) {
             thinking: configuredThinking,
             max_turns: effectiveMaxTurns,
             isolation: isolation,
+            ...(cwd !== undefined ? { cwd } : {}),
           });
           await warnOnOutOfScopeModel();
           notifyPinWarning();
@@ -2417,6 +2440,7 @@ export default function (pi: ExtensionAPI) {
             forkAnchor,
             thinkingLevel: thinking,
             isolation,
+            cwd: params.cwd,
             invocation: agentInvocation,
             rootSessionId: ctx.sessionManager.getSessionId(),
             ...bgCallbacks,
