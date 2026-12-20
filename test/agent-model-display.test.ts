@@ -77,6 +77,7 @@ function reportingSession(
     getSessionStats: () => ({ tokens: { input: spend.input, output: spend.output, cacheWrite: spend.cacheWrite ?? 0, cacheRead: spend.cacheRead ?? 0 }, cost: spend.cost ?? 0 }),
     sessionId: "child-session-id",
     dispose: vi.fn(),
+    subscribe: () => () => {},
     isStreaming: false,
     agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }),
     sendCustomMessage: () => Promise.resolve(),

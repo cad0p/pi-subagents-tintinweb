@@ -5,7 +5,7 @@
 import { readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { type AssistantMessage, getCurrentSystemMessage, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
+import { type AssistantMessage, getCurrentSystemMessage, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext, LoadExtensionsResult, ModelRegistry, ScopedModel, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   type AgentSession,
@@ -33,7 +33,7 @@ import { registerChildSession, releaseChildSession } from "./child-sessions.js";
 import { extractText } from "./context.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
-import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkPrefixMismatch, forkProjection, forkRefusal } from "./fork.js";
+import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkProjection, forkRefusal, forkToolMismatch } from "./fork.js";
 import { livePublications, retractConstructionPublicationsSince, routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
@@ -1711,14 +1711,10 @@ export async function resolveChildSettings(
 
 /** What the fork pre-flight reads off the session it just built. */
 export interface ForkPreflightSubject {
-  /** The session's projected messages: the copied prefix, as pi will send it. */
-  messages: readonly { role: string }[];
-  /** The prompt pi rebuilds for this child from its loader and tools. */
-  systemPrompt: string;
   /** The tools pi declares to the model, in order. */
   getActiveToolNames(): string[];
-  /** The model the child will call: its identity, and its mid-conversation system-message support. */
-  model?: { provider?: string; id?: string; compat?: unknown };
+  /** The model the child will call. */
+  model?: { provider?: string; id?: string };
 }
 
 /** What a fork's spawn takes from the parent's session file. */
@@ -1799,16 +1795,9 @@ export function resumeForkSettings(
 }
 
 /**
- * Why this fork would not start with the parent's bytes, or undefined when it would (#267 §3).
- *
- * The system comparison is the pair pi itself diffs before a run: the replay of the copied system
- * messages against the prompt it rebuilds for this child. Equal means pi appends no patch, so the
- * copied head — the cached prefix — goes out untouched. Not equal means a patch is coming: fatal
- * where the provider rewrites the head with it, a warning where the model keeps mid-conversation
- * system messages and the patch lands after the prefix instead.
- *
- * The tool comparison is ordered, because order is part of the prefix: the last tool definition is
- * the one Anthropic marks as a cache breakpoint.
+ * Why this fork would not start with the parent's bytes, or undefined when it would (#267 §3): another model than the
+ * copy's, or another tool block (`forkToolMismatch`). The system prompt is not compared (#372); a real difference
+ * there shows as a cache miss on the child's first request.
  */
 export function forkPreflight(
   session: ForkPreflightSubject,
@@ -1836,24 +1825,8 @@ export function forkPreflight(
       warning: `fork: the child runs ${child.provider}/${child.id}, not ${parent.provider}/${parent.modelId}, the model its copied prefix ran, so the provider cannot reuse that prefix's cache; the copied messages are still the fork's.`,
     };
   }
-  const messages = session.messages;
-  const mismatch = forkPrefixMismatch({
-    replayPrompt: getCurrentSystemPrompt(messages),
-    replaySections: getCurrentSystemMessage(messages)?.sections,
-    rebuiltPrompt: session.systemPrompt,
-    tools: session.getActiveToolNames(),
-    expectedTools: fork.tools ?? session.getActiveToolNames(),
-  });
-  if (mismatch.tools !== undefined) return { refusal: forkRefusal(mismatch.tools) };
-  if (mismatch.system === undefined) return {};
-  // pi treats an unset flag as "the API's own default", so only an explicit true is a promise the head
-  // stays put; anything else refuses rather than risk a rewritten prefix.
-  const compat = session.model?.compat;
-  const keepsMidConvoSystem =
-    typeof compat === "object" && compat !== null && "supportsMidConvoSystemMessages" in compat &&
-    compat.supportsMidConvoSystemMessages === true;
-  if (!keepsMidConvoSystem) return { refusal: forkRefusal(mismatch.system) };
-  return { warning: `fork: ${mismatch.system}, so pi appends a system message to this child's first request; the copied prefix stays byte-identical.` };
+  const tools = forkToolMismatch(session.getActiveToolNames(), fork.tools ?? session.getActiveToolNames());
+  return tools === undefined ? {} : { refusal: forkRefusal(tools) };
 }
 
 export async function runAgent(

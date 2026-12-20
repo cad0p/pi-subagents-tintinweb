@@ -2356,7 +2356,7 @@ describe("AgentManager — deliver()", () => {
     });
     const id = manager.spawn(mockPi, mockCtx, "X", "p", { description: "r" });
     const prompt = vi.fn(() => Promise.reject(new Error("boom")));
-    captured?.({ prompt, dispose: vi.fn(), sessionManager: { getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as unknown as AgentSession);
+    captured?.({ prompt, dispose: vi.fn(), subscribe: () => () => {}, sessionManager: { getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as unknown as AgentSession);
 
     expect(await manager.deliver(id, "go")).toBe("delivered");
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("boom")));
@@ -4850,5 +4850,145 @@ describe("AgentManager — dialog answerability", () => {
       dialogsAnswerable: true,
       uiTheme: rootTheme,
     });
+  });
+});
+
+describe("AgentManager — a child's cache miss reaches the main session (#372)", () => {
+  let manager: AgentManager;
+
+  afterEach(() => {
+    manager?.dispose();
+  });
+
+  const usageOf = (input: number, cacheRead: number, cacheWrite: number) => ({
+    input, output: 10, cacheRead, cacheWrite, totalTokens: input + cacheRead + cacheWrite + 10,
+    cost: { input: (input * 3) / 1e6, output: 0, cacheRead: (cacheRead * 0.3) / 1e6, cacheWrite: (cacheWrite * 3.75) / 1e6, total: 0 },
+  });
+  const assistant = (usage: ReturnType<typeof usageOf>, timestamp: number) =>
+    ({ role: "assistant", content: [], provider: "anthropic", model: "claude-sonnet", usage, stopReason: "stop", timestamp }) as any;
+  /** 50k prompt tokens on a warm cache, then a request that read none of them: pi's "Cache miss". */
+  const warm = assistant(usageOf(200, 0, 50_000), 0);
+  const missed = assistant(usageOf(300, 0, 50_200), 60_000);
+
+  /** A child whose entries hold one warm turn, and whose listeners a test can drive as pi does. */
+  const missSession = () => {
+    const listeners: ((event: any) => void)[] = [];
+    const base = mockSession();
+    return {
+      ...base,
+      subscribe: (listener: (event: any) => void) => {
+        listeners.push(listener);
+        return () => {};
+      },
+      sessionManager: { ...base.sessionManager, getEntries: () => [{ type: "message", id: "m0", parentId: null, timestamp: new Date(0).toISOString(), message: warm }] },
+      modelRuntime: { getModel: () => ({ cost: { cacheRead: 0.3 } }) },
+      emit(event: unknown) {
+        for (const listener of listeners) listener(event);
+      },
+    };
+  };
+
+  const sink = (enabled = true) => ({ enabled: vi.fn(() => enabled), show: vi.fn() });
+
+  it("shows a live child's miss with the agent named, and nothing for a hit, a user message or a failed request", async () => {
+    manager = new AgentManager(() => {});
+    const notices = sink();
+    manager.cacheMissNotices = notices;
+    const child = missSession();
+    let finish!: () => void;
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      hostChild(opts, child);
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return { responseText: "done", session: child, aborted: false, steered: false } as any;
+    });
+
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "test", name: "reviewer" });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+
+    child.emit({ type: "message_end", message: assistant(usageOf(300, 50_000, 0), 60_000) });
+    child.emit({ type: "message_end", message: { role: "user", content: "x", timestamp: 1 } });
+    // pi shows no miss for a request that was aborted or failed: its usage is not a completed turn's.
+    child.emit({ type: "message_end", message: { ...missed, stopReason: "aborted" } });
+    child.emit({ type: "message_end", message: { ...missed, stopReason: "error" } });
+    expect(notices.show).not.toHaveBeenCalled();
+
+    child.emit({ type: "message_end", message: missed });
+    expect(notices.show).toHaveBeenCalledWith(manager.getRecord(id), "Cache miss in agent reviewer: 50k tokens re-billed (~$0.17)");
+    finish();
+    await manager.getRecord(id)!.promise;
+  });
+
+  it("shows a nested child's miss: it is spawned through the same manager as its parent", async () => {
+    manager = new AgentManager(() => {});
+    const notices = sink();
+    manager.cacheMissNotices = notices;
+    const grandchild = missSession();
+    let nestedId: string | undefined;
+    let finish!: () => void;
+    let runs = 0;
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts) => {
+      if (runs++ === 0 && opts.nestedRuntime) {
+        // The parent's run spawns its child through the manager its nested tools are handed.
+        hostChild(opts, mockSession());
+        nestedId = opts.nestedRuntime.manager.spawn(mockPi, mockCtx, "general-purpose", "deeper", {
+          description: "nested", name: "deep", depth: 2, parentAgentId: opts.nestedRuntime.parentAgentId,
+        } as never);
+        await new Promise<void>((resolve) => { finish = resolve; });
+        return { responseText: "done", session: mockSession(), aborted: false, steered: false } as any;
+      }
+      hostChild(opts, grandchild);
+      return new Promise(() => {});
+    });
+
+    manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "parent" });
+    await vi.waitFor(() => expect(nestedId).toBeDefined());
+    await vi.waitFor(() => expect(manager.getRecord(nestedId as string)?.session).toBe(grandchild));
+    expect(manager.getRecord(nestedId as string)?.parentAgentId).toBeDefined();
+    grandchild.emit({ type: "message_end", message: missed });
+    expect(notices.show).toHaveBeenCalledWith(manager.getRecord(nestedId as string), "Cache miss in agent deep: 50k tokens re-billed (~$0.17)");
+    finish();
+  });
+
+  it("checks nothing while the main session's notice is off", async () => {
+    manager = new AgentManager(() => {});
+    const notices = sink(false);
+    manager.cacheMissNotices = notices;
+    const child = missSession();
+    resolvedRun(child);
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "test" });
+    await manager.getRecord(id)!.promise;
+
+    child.emit({ type: "message_end", message: missed });
+    expect(notices.enabled).toHaveBeenCalled();
+    expect(notices.show).not.toHaveBeenCalled();
+  });
+
+  it("watches a reopened child as it watches a spawned one", async () => {
+    manager = new AgentManager(() => {});
+    const notices = sink();
+    manager.cacheMissNotices = notices;
+    resolvedRun();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "test" });
+    await manager.getRecord(id)!.promise;
+
+    const reopened = missSession();
+    await reopen(manager, id, reopened);
+    reopened.emit({ type: "message_end", message: missed });
+    expect(notices.show).toHaveBeenCalledTimes(1);
+    expect(notices.show.mock.calls[0][1]).toMatch(/^Cache miss in agent \S+: 50k tokens re-billed/);
+  });
+
+  it("keeps a failing check inside the listener, so pi's walk over the others goes on", async () => {
+    manager = new AgentManager(() => {});
+    manager.cacheMissNotices = { enabled: () => { throw new Error("settings unreadable"); }, show: vi.fn() };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const child = missSession();
+    resolvedRun(child);
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "test" });
+    await manager.getRecord(id)!.promise;
+
+    expect(() => child.emit({ type: "message_end", message: missed })).not.toThrow();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("cache-miss check"));
+    warn.mockRestore();
   });
 });
