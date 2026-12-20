@@ -111,6 +111,7 @@ All notable changes to this project will be documented in this file.
 - *(nested)* A resumed child stays its parent's background work until its new run is delivered (closes #358)
 - *(recovery)* Main's replay skips a nested entry an older release wrote into its file (closes #350)
 - *(recovery)* A recovered run whose session file is gone is reported, not offered a resume (closes #361)
+- *(recovery)* A crashed nested child's resume follows its parent's folder policy (closes #371) ([#373](https://github.com/cad0p/pi-subagents-tintinweb/pull/373))
 
 ### 🚜 Refactor
 
