@@ -14,7 +14,7 @@
 
 import type { Model } from "@earendil-works/pi-ai";
 import { type ModelRuntime, resolveCliModel } from "@earendil-works/pi-coding-agent";
-import { toSingleLine } from "./text-safety.js";
+import { toSingleLine } from "./shared/text-safety.js";
 import type { ThinkingLevel } from "./types.js";
 
 export interface ModelRegistry {

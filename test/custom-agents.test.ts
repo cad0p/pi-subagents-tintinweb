@@ -1253,7 +1253,7 @@ Documented.`);
   // were both read by the parser and warned as unknown. Read the parser instead:
   // every `fm.<key>` it touches must be in the known set, whatever the fixture says.
   it("known-key set covers every field the parser reads", () => {
-    const source = readFileSync(new URL("../src/custom-agents.ts", import.meta.url), "utf-8");
+    const source = readFileSync(new URL("../src/shared/custom-agents.ts", import.meta.url), "utf-8");
     const knownBlock = source.match(/KNOWN_FRONTMATTER_KEYS[\s\S]*?\]\);/)?.[0] ?? "";
     const known = new Set([...knownBlock.matchAll(/"([a-z_]+)"/g)].map(m => m[1]));
     const parsed = new Set([...source.matchAll(/fm\.([a-z_]+)/g)].map(m => m[1]));

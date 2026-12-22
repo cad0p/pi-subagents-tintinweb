@@ -10,7 +10,7 @@
 import { CustomEditor, type CustomEditorOptions, getSettingsListTheme, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { type EditorTheme, SettingsList, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { DEFAULT_PROFILE, DEFAULT_PROFILE_LABEL } from "../profile.js";
-import { toSingleLine } from "../text-safety.js";
+import { toSingleLine } from "../shared/text-safety.js";
 import type { AgentConfig } from "../types.js";
 
 /** The trailing SGR sequences after the last visible cell: the close of the last color span. */

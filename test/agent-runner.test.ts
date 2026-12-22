@@ -175,7 +175,7 @@ vi.mock("../src/env.js", () => ({
   detectEnv: vi.fn(async () => ({ isGitRepo: false, branch: "", platform: "linux" })),
 }));
 
-vi.mock("../src/prompts.js", () => ({
+vi.mock("../src/shared/prompts.js", () => ({
   buildAgentPrompt: vi.fn(() => "system prompt"),
   // The identity block a fork's first prompt opens with; its text is unit-tested in prompts.test.ts.
   forkIdentity: vi.fn(() => "fork identity"),
@@ -217,7 +217,7 @@ import {
 import type { ForkSettings } from "../src/fork.js";
 import { forkProjection } from "../src/fork.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
-import { buildAgentPrompt } from "../src/prompts.js";
+import { buildAgentPrompt } from "../src/shared/prompts.js";
 import { preloadSkills } from "../src/skill-loader.js";
 import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { answerChildDialog, childUIState, clearChildUI, createChildUIProxy, pendingChildDialogs } from "../src/ui/child-ui.js";

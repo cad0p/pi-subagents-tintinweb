@@ -15,7 +15,7 @@
 import { notFoundText, resolveTarget, type Target, type TargetContext } from "./agent-access.js";
 import { idPrefixNote } from "./agent-id.js";
 import { MAIN_SENDER } from "./message-frame.js";
-import { safeTruncate, toSingleLine } from "./text-safety.js";
+import { safeTruncate, toSingleLine } from "./shared/text-safety.js";
 
 /** What a listener does with a frame that arrives: start a turn, park it, or refuse it. */
 export type PeerInbound = "accept" | "hold" | "refuse";

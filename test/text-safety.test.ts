@@ -6,7 +6,7 @@
  * contracts so a call site that drops or swaps a sanitizer is caught.
  */
 import { describe, expect, it } from "vitest";
-import { safeTruncate, stripControlChars, toSingleLine } from "../src/text-safety.js";
+import { safeTruncate, stripControlChars, toSingleLine } from "../src/shared/text-safety.js";
 
 /** Matches an unpaired UTF-16 surrogate (a split astral code point). */
 const LONE_SURROGATE = /(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF]))|(?:(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])/;

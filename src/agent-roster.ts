@@ -9,7 +9,7 @@ import { Type } from "@sinclair/typebox";
 import { ownerRef } from "./agent-access.js";
 import { LIST_AGENTS_TOOL, SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import { type PeerRef, type PeerRoster, peerName } from "./peer-protocol.js";
-import { safeTruncate, toSingleLine } from "./text-safety.js";
+import { safeTruncate, toSingleLine } from "./shared/text-safety.js";
 import type { AgentRecord } from "./types.js";
 import { formatDuration, formatMs } from "./ui/agent-display.js";
 

@@ -34,7 +34,6 @@ import { createTaskStopTool } from "./agent-stop.js";
 import { buildAgentToolDescription, buildTypeListText, getOrBuildAgentToolSpec, SEND_MESSAGE_TOOL } from "./agent-tools-text.js";
 import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn, isValidTypeIn, resolveTypeIn } from "./agent-types.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents } from "./custom-agents.js";
-import { FORK_TYPE, isForkType } from "./default-agents.js";
 import { deliveryText } from "./delivery-text.js";
 import type { ForkAnchor } from "./fork.js";
 import { removedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
@@ -42,6 +41,8 @@ import { resolveSpawnModel } from "./model-resolver.js";
 import { modelScopeWarning } from "./model-scope.js";
 import { resolveAddress } from "./peer-protocol.js";
 import { activePeer, listPeers, peerRoster, sendToPeer } from "./peer-transport.js";
+import { FORK_TYPE, isForkType } from "./shared/default-agents.js";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, IsolationMode, ThinkingLevel } from "./types.js";
 import { isWorktreeIsolationEnabled } from "./worktree.js";
 
@@ -51,7 +52,7 @@ import { isWorktreeIsolationEnabled } from "./worktree.js";
  * `subagents.json` (`maxSubagentDepth`). Read when a subagent session is built,
  * so a change applies to sessions started after it.
  */
-let maxSubagentDepth = 2;
+let maxSubagentDepth = DEFAULT_SETTINGS.maxSubagentDepth;
 
 export function getMaxSubagentDepth(): number { return maxSubagentDepth; }
 export function setMaxSubagentDepth(n: number): void { maxSubagentDepth = Math.max(0, Math.floor(n)); }
