@@ -5,6 +5,7 @@
  */
 import { mkdirSync } from "node:fs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { AgentDoc } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import {
   CodemodeSandbox,
@@ -33,7 +34,12 @@ export const act = (action: string, args: object) => ({
 export async function openBench(
   dir: string,
   respond: Respond,
-  options?: { rowWaitMs?: number; heldPollMs?: number; helperStarted?: (helper: any, runtime: any, context: any) => Promise<void> | void },
+  options?: {
+    rowWaitMs?: number;
+    heldPollMs?: number;
+    helperStarted?: (helper: any, runtime: any, context: any) => Promise<void> | void;
+    trust?: any;
+  },
 ) {
   mkdirSync(dir, { recursive: true });
   /** Every model call: the newest message, and all the words the model was given. */
@@ -70,6 +76,8 @@ export async function openBench(
   const root: any = await harness.root(context, { agent } as any);
 
   const rows = () => readRows(harness, context);
+  /** A conversation's stored agent (its cwd, model and tools). */
+  const agentOf = async (of: any) => (await harness.snapshot(AgentDoc, of.id, context)) ?? {};
   const conversation = async (name: string) => {
     const found = Object.entries<any>(await rows()).find(([, row]) => row.name === name);
     if (found === undefined) throw new Error(`no helper is named ${name}`);
@@ -108,6 +116,7 @@ export async function openBench(
     requests,
     reports,
     rows,
+    agentOf,
     depthOf,
     helpersOf,
     conversation,

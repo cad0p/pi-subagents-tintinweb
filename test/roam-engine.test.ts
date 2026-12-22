@@ -5,10 +5,11 @@
  * may change them without a word. A bump that breaks one of these behaviours fails here.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { configure } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
@@ -205,17 +206,85 @@ describe("roam engine", () => {
     expect(told).toHaveLength(writer === "agent" ? 1 : 0);
   });
 
-  it("refuses a folder of its own and a reply schema", async () => {
+  /** A host that trusts every folder, and one that trusts none: the two halves of the shared check. */
+  const trusting = (trusted: boolean) => ({
+    trust: {
+      override: () => undefined,
+      decision: () => trusted,
+      needsDecision: () => true,
+      trustedByDefault: () => false,
+      howToTrust: "ask the person, in this chat, to trust it",
+    },
+  });
+
+  it("runs a helper in the folder it names, and the folder is on its own conversation", async () => {
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    const b = await open(
+      (text) => {
+        if (text.includes("there")) return act("spawn", { name: "one", task: "paint the door", location: { folder: elsewhere } });
+        if (text.includes("paint the door")) return "painted it";
+        return "ok";
+      },
+      trusting(true),
+    );
+    await b.ask(b.root, "there");
+    expect(await b.quiet()).toBe(true);
+    expect((await b.agentOf(await b.conversation("one"))).cwd).toBe(elsewhere);
+    // The answer still comes back to the conversation that started it.
+    expect(say(await b.transcript(b.root), "painted it")).toHaveLength(1);
+    expect((await b.rows())[String((await b.conversation("one")).id)]).toMatchObject({ cwd: elsewhere });
+  });
+
+  it("refuses a folder the host does not trust, with the shared sentence, and starts nothing", async () => {
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    const b = await open(
+      (text) => {
+        if (text.includes("there")) return act("spawn", { name: "one", task: "work there", location: { folder: elsewhere } });
+        return "ok";
+      },
+      trusting(false),
+    );
+    await b.ask(b.root, "there");
+    const result = (await b.transcript(b.root)).filter((line) => line.startsWith("toolResult:")).at(-1)!;
+    expect(result).toContain("is not a trusted project, so no agent can run there");
+    expect(result).toContain("ask the person, in this chat, to trust it");
+    expect(await b.rows()).toEqual({});
+    expect(b.requests.filter(({ text }) => text.includes("work there"))).toEqual([]);
+  });
+
+  it("refuses a folder that is the conversation's own, and a location on an update", async () => {
+    const own = join(dir, "here");
+    mkdirSync(own, { recursive: true });
+    const b = await open(
+      (text) => {
+        if (text.includes("here")) return act("spawn", { name: "one", task: "t", location: { folder: own } });
+        if (text.includes("move")) return act("update", { name: "one", location: { folder: own } });
+        return "ok";
+      },
+      trusting(true),
+    );
+    // The conversation works in `own`: the folder `location` may not name, as in the CLI.
+    await b.harness.commit(async (tx: any) => {
+      await configure(tx, b.root.id, { cwd: own });
+    }, b.context);
+    await b.ask(b.root, "here");
+    await b.ask(b.root, "move");
+    const results = (await b.transcript(b.root)).filter((line) => line.startsWith("toolResult:"));
+    expect(results[0]).toContain("this session's own directory");
+    expect(results[1]).toContain("folder is set when it starts");
+    expect(await b.rows()).toEqual({});
+  });
+
+  it("refuses a reply schema", async () => {
     const b = await open((text) => {
-      if (text.includes("elsewhere")) return act("spawn", { name: "x", task: "t", location: { folder: "/srv" } });
       if (text.includes("schema")) return act("spawn", { name: "x", task: "t", wait: true, schema: { type: "object" } });
       return "ok";
-    });
-    await b.ask(b.root, "elsewhere");
+    }, trusting(true));
     await b.ask(b.root, "schema");
     const results = (await b.transcript(b.root)).filter((line) => line.startsWith("toolResult:"));
-    expect(results[0]).toContain("leave location out");
-    expect(results[1]).toContain("schema is not available here");
+    expect(results[0]).toContain("schema is not available here");
     expect(await b.rows()).toEqual({});
   });
 

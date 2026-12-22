@@ -35,6 +35,9 @@ export interface TrustStore {
   needsDecision(dir: string): boolean;
   /** Whether a folder that needs a decision and has none is trusted without asking. */
   trustedByDefault(dir: string): boolean;
-  /** How the user trusts a folder in this host, as the end of the refusal's sentence. */
-  readonly howToTrust: string;
+  /**
+   * How the user trusts a folder in this host, as the end of the refusal's sentence. A host whose rule is
+   * per-folder (a slice's home rule, which says why THIS folder is not one) answers a function of the folder.
+   */
+  readonly howToTrust: string | ((dir: string) => string);
 }

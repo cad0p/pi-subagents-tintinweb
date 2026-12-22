@@ -4,8 +4,7 @@
 
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Host } from "./host.js";
-import { targetTrustRefusal } from "./project-trust.js";
+import { type TrustHost, targetTrustRefusal } from "./project-trust.js";
 import type { IsolationMode, SubagentType } from "./types.js";
 
 /** A path's real path, or the path itself when it cannot be resolved. */
@@ -51,7 +50,7 @@ export interface SpawnCwdContext {
  * and a schedule registration. `undefined`/`null` mean unset (RPC callers send arbitrary JSON). Returns the absolute
  * path the run, the queue, the ledger and a job all carry, or throws the refusal.
  */
-export function normalizeSpawnCwd(host: Host, cwd: unknown, context: SpawnCwdContext): string | undefined {
+export function normalizeSpawnCwd(host: TrustHost, cwd: unknown, context: SpawnCwdContext): string | undefined {
   if (cwd == null) return undefined;
   if (typeof cwd !== "string") throw new Error(`\`cwd\` must be a path: "${String(cwd)}"`);
   const target = resolve(context.baseCwd, cwd);

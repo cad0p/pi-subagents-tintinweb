@@ -28,6 +28,8 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { Anchor, allowedTools, carrier, installedTool, subagentTools, withChordHost } from "roam-engine";
+import type { TrustStore } from "../shared/host.js";
+import { normalizeSpawnCwd } from "../shared/spawn-cwd.js";
 
 type ModelChoice = { provider: string; model: string; thinking?: string };
 
@@ -36,6 +38,8 @@ export type HelperRow = {
   parent: string;
   name: string;
   archived?: boolean;
+  /** The folder it works in, when it was started somewhere other than its parent's. */
+  cwd?: string;
   /** Left out or `null`: its parent's. */
   model?: ModelChoice | null;
   /** Left out or `null`: everything its parent may give. */
@@ -141,6 +145,12 @@ export function createRoamEngine(
   options: {
     rowWaitMs?: number;
     heldPollMs?: number;
+    /**
+     * Which folders a helper may be started in (#360's rule, the CLI's own shared code): the host's trust facts,
+     * asked per folder. Left out, a `location` is refused: a host that has not said which folders are trusted must
+     * not guess.
+     */
+    trust?: TrustStore;
     /** Called when a helper's first message is about to be delivered. The host may write its own journal line
      * (a chat to open); a second call for the same helper is possible after a crash and must be harmless. */
     helperStarted?: (helper: HelperStarted, runtime: any, context: Context) => Promise<void> | void;
@@ -152,6 +162,13 @@ export function createRoamEngine(
   let loading: Promise<void> | undefined;
   const scopes = new Map<string, Scope>();
   const runs = new Map<string, Run>();
+  /**
+   * The folder a helper being started was told to work in, by its parent and its name: the spawn call resolves and checks it,
+   * then Roam's own spawn writes the helper's row through `addAgent`, which is where the conversation's agent is
+   * configured. Keyed by the pair because one script may start several helpers at once.
+   */
+  const wantedCwd = new Map<string, string>();
+  const wantedKey = (parent: string, name: string) => parent + "\u0000" + name;
 
   /** `context` for the engine's code: its host and the `api` of this call, with the rows loaded. */
   const enter = async (api: Api, context: Context): Promise<Context> => {
@@ -193,6 +210,25 @@ export function createRoamEngine(
     rows = { ...rows, [conversation]: written! };
     for (const made of scopes.values()) made.publish();
   };
+  /**
+   * The folder a `location` names, checked by the CLI's own rule (`normalizeSpawnCwd`, #360): relative to the
+   * calling conversation's folder, real folder only, never the conversation's own, and only a folder the host trusts.
+   * Pi Roam's `location` also names a machine; a store has one, so naming another is refused rather than ignored.
+   */
+  const folderOf = async (location: any, me: string, context: Context): Promise<string> => {
+    const raw = typeof location === "string" ? location : location?.folder;
+    if (typeof raw !== "string" || raw === "") throw new Error('subagents: location must name a folder: { folder: "/the/folder" }');
+    if (typeof location === "object" && location?.machine != null)
+      throw new Error("subagents: a helper works on this machine; leave machine out of location");
+    if (options.trust === undefined) throw new Error("subagents: this host has not said which folders are trusted, so a helper stays in your folder");
+    const base = (await apiOf(context).snapshot(AgentDoc, idOf(me), context))?.cwd ?? "/";
+    const cwd = normalizeSpawnCwd(
+      { trust: options.trust },
+      raw,
+      { baseCwd: base, isolation: undefined, fileIsolation: undefined, type: String(), fork: false, worktreeIsolation: false },
+    );
+    return cwd ?? base;
+  };
   const toolsFor = (allowed: string[] | null | undefined, context: Context) => {
     const { registry } = apiOf(context);
     const codemode = registry.tools().find(({ tool }) => tool.name === "codemode")?.extension;
@@ -215,24 +251,26 @@ export function createRoamEngine(
       new Cell({
         rows: shown()
           .filter(([, row]) => (row.archived === true) === archived)
-          .map(([conversation, { name, model }]) => ({
+          .map(([conversation, { name, model, cwd }]) => ({
             conversation,
             name,
             archived,
             run: runs.get(conversation) ?? { kind: "idle" },
             model: model ?? null,
-            location: null,
+            location: cwd === undefined ? null : { folder: cwd },
           })),
       });
     const agent = {
       granted: new Set(["spawn", "archive", "configure"]),
-      addAgent: ({ conversation, name, model, tools }: HelperRow & { conversation: string }, context: Context) =>
-        change(
+      addAgent: ({ conversation, name, model, tools }: HelperRow & { conversation: string }, context: Context) => {
+        const cwd = wantedCwd.get(wantedKey(main, name));
+        return change(
           conversation,
-          { parent: main, name, model, tools },
-          { ...(model == null ? {} : modelOf(model)), ...toolsFor(tools, context) },
+          { parent: main, name, model, tools, ...(cwd === undefined ? {} : { cwd }) },
+          { ...(model == null ? {} : modelOf(model)), ...toolsFor(tools, context), ...(cwd === undefined ? {} : { cwd }) },
           context,
-        ),
+        );
+      },
       archiveAgent: ({ conversation, archived }: { conversation: string; archived: boolean }, context: Context) =>
         change(conversation, { archived }, undefined, context),
       setModel: async ({ conversation, model }: { conversation: string; model: ModelChoice | null }, context: Context) =>
@@ -357,20 +395,34 @@ export function createRoamEngine(
     return installedTool({
       ...tool,
       execute: async (args: any, api: any, outer: any) => {
-        if (args.location != null) throw new Error("subagents: a helper works in your folder here; leave location out");
         if (args.schema !== undefined) throw new Error("subagents: schema is not available here; ask for JSON in the task");
         const context = await enter(api, outer);
         const me = String(api.conversationId);
-        const parent = rows[me]?.parent;
-        const name = args.name ?? args.to;
-        const mine = parent === undefined || OWN_ACTIONS.has(action) || childrenOf(me).some(([, row]) => row.name === name);
-        let scope = scopeOf(mine ? me : parent);
-        if (action === "list") {
-          if (parent !== undefined) scope = viewOf(me, parent);
-          for (const [conversation, row] of Object.entries(rows))
-            if (row.parent === me || row.parent === parent) runs.set(conversation, await runOf(api, conversation, context));
+        const key = args.location == null ? undefined : wantedKey(me, String(args.name ?? args.to));
+        if (args.location != null) {
+          if (action === "update")
+            throw new Error("subagents: a helper's folder is set when it starts; leave location out of update");
+          wantedCwd.set(key!, await folderOf(args.location, me, context));
         }
-        return scope.tools.get(tool.name)!.execute(args, api, context as never);
+        // The entry lives only as long as this call: Roam's spawn writes the helper's row inside it, and a refusal
+        // (a taken name, a bad task) must not leave a folder waiting for the next helper of that name.
+        try {
+          const parent = rows[me]?.parent;
+          const name = args.name ?? args.to;
+          const mine = parent === undefined || OWN_ACTIONS.has(action) || childrenOf(me).some(([, row]) => row.name === name);
+          let scope = scopeOf(mine ? me : parent);
+          if (action === "list") {
+            if (parent !== undefined) scope = viewOf(me, parent);
+            for (const [conversation, row] of Object.entries(rows))
+              if (row.parent === me || row.parent === parent) runs.set(conversation, await runOf(api, conversation, context));
+          }
+          // The folder is already resolved and checked above: Roam resolves a `location` through its own places
+          // ("your folder on your machine"), which a store has none of, so the call goes down without one and the
+          // helper's row and agent carry the folder instead.
+          return await scope.tools.get(tool.name)!.execute(key === undefined ? args : { ...args, location: null }, api, context as never);
+        } finally {
+          if (key !== undefined) wantedCwd.delete(key);
+        }
       },
     });
   });
