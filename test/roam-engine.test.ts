@@ -170,7 +170,11 @@ describe("roam engine", () => {
     if (writer === "agent") {
       await b.ask(b.root, "tell it");
       await b.delivered(2);
-    } else await (await b.conversation("painter")).submit({ type: "input", content: "make it blue" }, b.context);
+    } else {
+      // As pc-agentd admits what a person writes while a turn runs (bb's turn/steer).
+      const input = { type: "input", content: "make it blue", whenBusy: "steer" };
+      await (await b.conversation("painter")).submit(input, b.context);
+    }
     release();
     expect(await b.quiet()).toBe(true);
     // The very next call after the one it was on: not a run of its own once the work is done.
