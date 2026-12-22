@@ -41,7 +41,6 @@ import { isChildSession } from "./child-sessions.js";
 import { type RpcHandle, registerRpcHandlers, type SpawnOutcome } from "./cross-extension-rpc.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from "./custom-agents.js";
 import { capDebugEnabled } from "./debug.js";
-import { FORK_TYPE } from "./default-agents.js";
 import { deliveryText } from "./delivery-text.js";
 import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-keys.js";
 import { type ImplPublication, MANAGER_KEY, publishImpl, retireImpl, retractImpl, routedToolActivity } from "./impl-route.js";
@@ -62,8 +61,10 @@ import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
+import { FORK_TYPE } from "./shared/default-agents.js";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
+import { safeTruncate, stripControlChars, toSingleLine } from "./shared/text-safety.js";
 import { getStatusNote } from "./status-note.js";
-import { safeTruncate, stripControlChars, toSingleLine } from "./text-safety.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
 import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatLifetimeTokens, formatMs, formatTokens, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
 import { renderAgentMessage } from "./ui/agent-message.js";
@@ -192,7 +193,7 @@ function dim(theme: Pick<Theme, "fg">, line: string): string {
   }
 }
 
-const DEFAULT_FAILURE_PREVIEW_MAX_CHARS = 65536; // 64 KiB at ASCII.
+const DEFAULT_FAILURE_PREVIEW_MAX_CHARS = DEFAULT_SETTINGS.failurePreviewMaxChars;
 const HEADER_PREVIEW_MAX_CHARS = 300; // ~one wrapped line; description/error are untrusted input.
 
 /** Bound a sanitized header field to the shared preview cap, marking truncation. */
@@ -404,7 +405,7 @@ export default function (pi: ExtensionAPI) {
     fleet.update();
   }
   /** Name the model and thinking level on FleetView's running rows. */
-  let showModel = false;
+  let showModel = DEFAULT_SETTINGS.showModel;
   function isShowModelEnabled(): boolean { return showModel; }
   function setShowModel(b: boolean): void { showModel = b; fleet.update(); }
   /**
@@ -419,7 +420,7 @@ export default function (pi: ExtensionAPI) {
   // ---- Program Status Protocol (OSC 7501) ----
   /** Widget key for the zero-line capture point that hands us pi's terminal. */
   const PROGRAM_STATUS_WIDGET_KEY = "pi-subagents-program-status";
-  let programStatusEnabled = true;
+  let programStatusEnabled = DEFAULT_SETTINGS.programStatus;
   function isProgramStatusEnabled(): boolean { return programStatusEnabled; }
   function setProgramStatus(b: boolean): void {
     programStatusEnabled = b;
@@ -1509,7 +1510,7 @@ export default function (pi: ExtensionAPI) {
             sessionId: ctx.sessionManager.getSessionId(),
             ...(name === undefined ? {} : { name }),
             cwd: ctx.cwd,
-            policy: peerSettings.peerInbound ?? "accept",
+            policy: peerSettings.peerInbound ?? DEFAULT_SETTINGS.peerInbound,
             isShuttingDown: () => shutDown,
           });
         });
@@ -2049,7 +2050,7 @@ export default function (pi: ExtensionAPI) {
   // → Settings short-circuit the menu entry + the execute-time addJob path
   // immediately, but the schema-level removal only takes effect on next
   // extension load (next pi session). Documented in CHANGELOG/README.
-  let schedulingEnabled = true;
+  let schedulingEnabled = DEFAULT_SETTINGS.schedulingEnabled;
   function isSchedulingEnabled(): boolean { return schedulingEnabled; }
   function setSchedulingEnabled(b: boolean) { schedulingEnabled = b; }
 

@@ -12,7 +12,7 @@
 import { getMarkdownTheme, type MessageRenderer } from "@earendil-works/pi-coding-agent";
 import { Box, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { readCrossSessionFrame } from "../message-frame.js";
-import { stripControlChars } from "../text-safety.js";
+import { stripControlChars } from "../shared/text-safety.js";
 import { capturedInteractiveMode } from "./native-view.js";
 
 /** Draws a framed agent message; content that is not a frame gets pi's default rendering. */

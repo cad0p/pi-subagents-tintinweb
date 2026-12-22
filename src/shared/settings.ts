@@ -1,0 +1,338 @@
+/**
+ * settings.ts — `subagents.json`: what a file may say, what each setting is when none says it, and how the
+ * global file and the project's combine.
+ */
+
+// Persistence for pi-subagents operational settings.
+// - Global:  ~/.pi/agent/subagents.json (via getAgentDir()) — manual defaults, never written here
+// - Project: <cwd>/.pi/subagents.json — written by /agents → Settings; overrides global on load
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { NO_FALLBACK } from "./agent-types.js";
+import { type FleetKeyConfig, sanitizeFleetKeys } from "./fleet-keys.js";
+import type { Host } from "./host.js";
+
+export interface SubagentsSettings {
+  maxConcurrent?: number;
+  /** Minutes a settled run stays resumable before eviction removes its record. Integer, minimum 1. */
+  evictAfterMinutes?: number;
+  /**
+   * 0 = unlimited — the extension's single source of truth for that convention:
+   * `normalizeMaxTurns()` in agent-runner.ts treats 0 → `undefined`, and the
+   * `/agents` → Settings input prompt explicitly says "0 = unlimited".
+   */
+  defaultMaxTurns?: number;
+  graceTurns?: number;
+  /**
+   * Master switch for the schedule subagent feature. Defaults to `true`.
+   * When `false`: the `Agent` tool's `schedule` param is stripped from the
+   * tool spec at registration (zero LLM-context cost), the
+   * scheduler doesn't bind to the session, and the `/agents → Scheduled jobs`
+   * menu entry is hidden. Schema-level removal applies at extension load
+   * (next pi session); runtime menu/runtime-fire short-circuit is immediate.
+   */
+  schedulingEnabled?: boolean;
+  /**
+   * Master switch for cross-session messaging: the decision to open a listening
+   * socket at all. Defaults to `true`, and false wins over `peerInbound`.
+   */
+  peerMessaging?: boolean;
+  /** What this session does with a frame another pi session sends it. Defaults to `"accept"`. */
+  peerInbound?: "accept" | "hold" | "refuse";
+  /**
+   * When true, the effective model of each subagent spawn is validated
+   * against `enabledModels` from pi's settings — both global
+   * (`<agentDir>/settings.json`) and project-local (`<cwd>/.pi/settings.json`),
+   * with project overriding global (mirrors pi's SettingsManager deep-merge).
+   *
+   * scopeModels guards against frontmatter-pinned models drifting out of the
+   * user's allowlist. Out-of-scope handling is warning toast + the pinned model
+   * runs: the agent's author/installer chose the pin, so frontmatter stays
+   * authoritative. An unpinned agent needs no parallel warning path — its scope
+   * pivot is already built from `enabledModels` itself.
+   *
+   * No-op when pi's `enabledModels` is empty or absent, or no entry resolves
+   * to an available model — nothing to validate against. Defaults to false:
+   * pinned models run without the out-of-scope warning.
+   */
+  scopeModels?: boolean;
+  /** Max chars for failure preview before truncation. Defaults to 65536 (64 KiB). */
+  failurePreviewMaxChars?: number;
+  /**
+   * When true, an unreadable or unparseable agent `.md` aborts extension load
+   * instead of being skipped with a warning — pi exits, naming the file.
+   *
+   * Startup only, by design. Mid-session reloads (one per `Agent` call) keep
+   * warning: a bad edit at 3pm should not kill the session on the next
+   * unrelated spawn, where the failure would look disconnected from its cause.
+   * For a checked-in `.pi/agents/`, failing at startup is the point — the
+   * alternative is running a *different* agent than the file names.
+   * Defaults to false.
+   */
+  strictAgentFiles?: boolean;
+  /**
+   * When true, the three built-in default agents (general-purpose, Explore, Plan)
+   * are not registered at startup. User-defined agents from project/global custom
+   * agent dirs are completely unaffected — only the hardcoded DEFAULT_AGENTS are suppressed.
+   * Defaults to false.
+   */
+  disableDefaultAgents?: boolean;
+  /**
+   * Hard ceiling on nested subagent delegation, counted from the main session:
+   * main = 0, its subagents = 1, their children = 2. Defaults to `2`; `0` or `1`
+   * disables nesting project-wide. Read when a subagent session is built, so a
+   * change applies to agents started after it. A per-agent `max_subagent_depth`
+   * can only tighten this, never raise it.
+   */
+  maxSubagentDepth?: number;
+  /**
+   * Whether `isolation: "worktree"` may create a worktree at all. Defaults to
+   * `true`. Set `false` on a repo where worktrees are too slow or too large to
+   * be worth it: a requested worktree is then dropped and the agent runs in the
+   * main checkout.
+   *
+   * The drop is deliberately silent — there is no per-result note, because the
+   * setting exists for projects whose model asks for a worktree on every call,
+   * where a note would be noise on every result. What keeps the orchestrator
+   * from claiming a `pi-agent-*` branch anyway is that it is never told the
+   * capability exists: `isolationParam` (invocation-config.ts) drops the field
+   * from the tool schema, and the field carries all the prose about it.
+   * Anything that reintroduces the prose elsewhere has to reintroduce a note
+   * with it.
+   *
+   * Deliberately a downgrade rather than an error. The fail-loud rule covers
+   * worktrees that *cannot* be created; this is the user declining one, and
+   * throwing would reject exactly the calls that the `isolation: "off"` value
+   * exists to tolerate. Enforced below the tool boundary, so it also covers the
+   * scheduler and the unvalidated cross-extension RPC path.
+   */
+  worktreeIsolation?: boolean;
+  /**
+   * Agent type substituted when a caller-supplied `subagent_type` doesn't
+   * resolve to exactly one enabled agent (unknown, disabled, or ambiguous by
+   * case). Omitted keeps the historical `general-purpose` fallback; a type name
+   * routes those calls to that agent instead; `"none"` disables the fallback so
+   * dispatch fails closed with an error naming the available types.
+   *
+   * The boolean `false` is accepted as a spelling of `"none"`, because a boolean
+   * would otherwise be dropped as the wrong type and silently leave the
+   * PERMISSIVE default in place while the author believes strict dispatch is on
+   * — the wrong direction to fail for this setting. Every other value is an
+   * agent name, so a mistaken `"off"` fails loudly at dispatch rather than
+   * meaning one thing here and another in the resolver.
+   */
+  fallbackSubagent?: string;
+  /**
+   * Whether the subagent surfaces show an estimated dollar cost next to their
+   * token counts (FleetView, conversation viewer, completion notifications).
+   * Defaults to `true`. Applied live.
+   *
+   * Rendered as `~$0.0042` — the tilde marks it as pi's reported estimate rather
+   * than a billed figure, and it is omitted entirely when the model has no
+   * pricing data, so a local model shows tokens and no dollars.
+   *
+   * Independent of what the parent session's totals count: this one is what a
+   * human reads.
+   */
+  showCost?: boolean;
+  /**
+   * Whether FleetView's running rows name the model driving each agent and the
+   * thinking level it is running at. Defaults to `false`.
+   *
+   * Off by default because the FleetView row already carries the description,
+   * turns, tool uses, tokens and elapsed time, and every character it gains is
+   * one the description loses on a narrow terminal. The conversation viewer shows
+   * the pair either way — it has a line to itself.
+   */
+  showModel?: boolean;
+  /**
+   * FleetView's extra navigation keys — the ones that work even while the prompt holds a
+   * draft. Per direction (`up`, `down`, `left`, `right`) one key or a list of keys, each
+   * modifier+arrow (e.g. "shift+up", "ctrl+alt+down"); omitted directions keep the shipped
+   * shift+arrow defaults. The plain arrows stay the empty-prompt keys and are not
+   * configurable. Hand-edit only: there is no /agents → Settings row for it. Applied live.
+   */
+  fleetKeys?: FleetKeyConfig;
+  /**
+   * Whether each subagent is reported to the terminal as an OSC 7501 child record
+   * (`subagents/<id>`) — a Program Status Protocol terminal then lists the agents
+   * beside pi's own session record. Defaults to `true`. Applied live: turning it
+   * off clears the records this session wrote.
+   *
+   * On by default because a terminal that does not implement the protocol ignores
+   * the sequences, and one that does exists to show exactly this. Only the root
+   * activation writes: a child session that loads this extension reports nothing.
+   */
+  programStatus?: boolean;
+}
+
+/**
+ * What each setting is when no file sets it. `fallbackSubagent` and `fleetKeys` have no value to name here:
+ * leaving them out is a meaning of its own (general-purpose; the shipped keys).
+ */
+export const DEFAULT_SETTINGS: Readonly<Required<Omit<SubagentsSettings, "fallbackSubagent" | "fleetKeys">>> = {
+  maxConcurrent: 4,
+  evictAfterMinutes: 60,
+  defaultMaxTurns: 0,
+  graceTurns: 5,
+  schedulingEnabled: true,
+  peerMessaging: true,
+  peerInbound: "accept",
+  scopeModels: false,
+  failurePreviewMaxChars: 65536, // 64 KiB at ASCII
+  strictAgentFiles: false,
+  disableDefaultAgents: false,
+  maxSubagentDepth: 2,
+  worktreeIsolation: true,
+  showCost: true,
+  showModel: false,
+  programStatus: true,
+};
+
+// Sanity ceilings — prevent hand-edited configs from asking for values that
+// make no operational sense (e.g. 1e6 concurrent subagents). Permissive enough
+// that any realistic power-user setting passes through.
+const MAX_CONCURRENT_CEILING = 1024;
+const MAX_TURNS_CEILING = 10_000;
+const GRACE_TURNS_CEILING = 1_000;
+const SUBAGENT_DEPTH_CEILING = 16;
+export const FAILURE_PREVIEW_MAX_CHARS_CEILING = 1_048_576;
+
+/**
+ * Drop fields that don't match the expected shape. Silent — garbage becomes absent, with one
+ * exception: `fleetKeys` entries that fail validation warn once per dropped value
+ * (see sanitizeFleetKeys), because a mistyped key binding silently falling back to shift+arrows
+ * is exactly the kind of surprise the malformed-file warning below exists to prevent.
+ */
+function sanitize(host: Host, raw: unknown): SubagentsSettings {
+  if (!raw || typeof raw !== "object") return {};
+  const r = raw as Record<string, unknown>;
+  const out: SubagentsSettings = {};
+  if (
+    Number.isInteger(r.maxConcurrent) &&
+    (r.maxConcurrent as number) >= 1 &&
+    (r.maxConcurrent as number) <= MAX_CONCURRENT_CEILING
+  ) {
+    out.maxConcurrent = r.maxConcurrent as number;
+  }
+  if (Number.isInteger(r.evictAfterMinutes) && (r.evictAfterMinutes as number) >= 1) {
+    out.evictAfterMinutes = r.evictAfterMinutes as number;
+  }
+  if (
+    Number.isInteger(r.defaultMaxTurns) &&
+    (r.defaultMaxTurns as number) >= 0 &&
+    (r.defaultMaxTurns as number) <= MAX_TURNS_CEILING
+  ) {
+    out.defaultMaxTurns = r.defaultMaxTurns as number;
+  }
+  if (
+    Number.isInteger(r.graceTurns) &&
+    (r.graceTurns as number) >= 1 &&
+    (r.graceTurns as number) <= GRACE_TURNS_CEILING
+  ) {
+    out.graceTurns = r.graceTurns as number;
+  }
+  if (
+    Number.isInteger(r.maxSubagentDepth) &&
+    (r.maxSubagentDepth as number) >= 0 &&
+    (r.maxSubagentDepth as number) <= SUBAGENT_DEPTH_CEILING
+  ) {
+    out.maxSubagentDepth = r.maxSubagentDepth as number;
+  }
+  if (typeof r.schedulingEnabled === "boolean") {
+    out.schedulingEnabled = r.schedulingEnabled;
+  }
+  if (typeof r.peerMessaging === "boolean") {
+    out.peerMessaging = r.peerMessaging;
+  }
+  if (r.peerInbound === "accept" || r.peerInbound === "hold" || r.peerInbound === "refuse") {
+    out.peerInbound = r.peerInbound;
+  }
+  if (typeof r.scopeModels === "boolean") {
+    out.scopeModels = r.scopeModels;
+  }
+  if (typeof r.strictAgentFiles === "boolean") {
+    out.strictAgentFiles = r.strictAgentFiles;
+  }
+  if (
+    Number.isInteger(r.failurePreviewMaxChars) &&
+    (r.failurePreviewMaxChars as number) >= 1 &&
+    (r.failurePreviewMaxChars as number) <= FAILURE_PREVIEW_MAX_CHARS_CEILING
+  ) {
+    out.failurePreviewMaxChars = r.failurePreviewMaxChars as number;
+  }
+  if (typeof r.disableDefaultAgents === "boolean") {
+    out.disableDefaultAgents = r.disableDefaultAgents;
+  }
+  if (typeof r.worktreeIsolation === "boolean") {
+    out.worktreeIsolation = r.worktreeIsolation;
+  }
+  if (typeof r.showCost === "boolean") {
+    out.showCost = r.showCost;
+  }
+  if (typeof r.showModel === "boolean") {
+    out.showModel = r.showModel;
+  }
+  if (typeof r.programStatus === "boolean") {
+    out.programStatus = r.programStatus;
+  }
+  const fleetKeys = sanitizeFleetKeys(host, r.fleetKeys);
+  if (fleetKeys) out.fleetKeys = fleetKeys;
+  if (r.fallbackSubagent === false) {
+    // The only non-string spelling worth accepting: a boolean would otherwise be
+    // dropped, silently leaving the PERMISSIVE default in place. Every string is
+    // an agent name except the `none` sentinel, which the resolver recognizes —
+    // so a mistaken "off" fails loudly at dispatch instead of meaning something
+    // different here than it does there.
+    out.fallbackSubagent = NO_FALLBACK;
+  } else if (typeof r.fallbackSubagent === "string" && r.fallbackSubagent.trim()) {
+    out.fallbackSubagent = r.fallbackSubagent.trim();
+  }
+  return out;
+}
+
+function globalPath(host: Host): string {
+  return join(host.agentDir(), "subagents.json");
+}
+
+function projectPath(cwd: string): string {
+  return join(cwd, ".pi", "subagents.json");
+}
+
+/**
+ * Read a settings file. Missing file is silent (returns `{}`). A file that
+ * exists but can't be parsed is reported so users aren't
+ * silently reverted to defaults — and still returns `{}` so startup proceeds.
+ */
+function readSettingsFile(host: Host, path: string): SubagentsSettings {
+  if (!existsSync(path)) return {};
+  try {
+    return sanitize(host, JSON.parse(readFileSync(path, "utf-8")));
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    host.warn(`Ignoring malformed settings at ${path}: ${reason}`);
+    return {};
+  }
+}
+
+/** Load merged settings: global provides defaults, project overrides. A setting no file names stays absent (`DEFAULT_SETTINGS`). */
+export function loadSettings(host: Host, cwd: string): SubagentsSettings {
+  return { ...readSettingsFile(host, globalPath(host)), ...readSettingsFile(host, projectPath(cwd)) };
+}
+
+/**
+ * Write project-local settings. Global is never touched from code.
+ * Returns `true` on success, `false` if the write (or mkdir) failed so the
+ * caller can surface a warning — persistence isn't fatal but isn't silent.
+ */
+export function saveSettings(s: SubagentsSettings, cwd: string): boolean {
+  const path = projectPath(cwd);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(s, null, 2), "utf-8");
+    return true;
+  } catch {
+    return false;
+  }
+}

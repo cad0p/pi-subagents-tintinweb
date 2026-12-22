@@ -4,7 +4,8 @@
 
 import { getConfig } from "../agent-types.js";
 import { type ModelRegistry, resolveModelPin } from "../model-resolver.js";
-import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
+import { shortModelLabel } from "../shared/agent-tool.js";
+import { safeTruncate, stripControlChars, toSingleLine } from "../shared/text-safety.js";
 import type { AgentInvocation, AgentRecord, SubagentType } from "../types.js";
 import { getLifetimeTotal, type LifetimeUsage, type SessionLike } from "../usage.js";
 
@@ -72,14 +73,6 @@ export interface AgentDetails {
 }
 
 // ---- Formatting helpers ----
-
-/** Derive a short model label from a model string. */
-export function shortModelLabel(model: string): string {
-  // Strip provider prefix (e.g. "anthropic/claude-sonnet-4-6" → "claude-sonnet-4-6")
-  const name = model.includes("/") ? model.split("/").pop()! : model;
-  // Strip trailing date suffix (e.g. "claude-haiku-4-5-20251001" → "claude-haiku-4-5")
-  return name.replace(/-\d{8}$/, "");
-}
 
 /**
  * The `/agents` model-column label for an agent frontmatter pin, resolved by pi's

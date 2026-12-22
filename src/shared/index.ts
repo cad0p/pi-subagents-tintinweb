@@ -1,0 +1,19 @@
+/**
+ * The subagent rules every host shares, published as `@cad0p/pi-subagents-tintinweb/shared`. No module here
+ * imports a host (`test/shared-boundary.test.ts`); what one must supply is `Host`.
+ */
+
+export * from "./agent-tool.js";
+export * from "./agent-types.js";
+export * from "./custom-agents.js";
+export * from "./default-agents.js";
+export * from "./fleet-keys.js";
+export * from "./host.js";
+export * from "./invocation-config.js";
+export * from "./model-scope.js";
+export * from "./project-trust.js";
+export * from "./prompts.js";
+export * from "./settings.js";
+export * from "./spawn-cwd.js";
+export * from "./text-safety.js";
+export * from "./types.js";

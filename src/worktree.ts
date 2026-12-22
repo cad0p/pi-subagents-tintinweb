@@ -8,9 +8,13 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
+import { realOrSelf } from "./shared/spawn-cwd.js";
+
+export { realOrSelf };
 
 export interface WorktreeInfo {
   /** Absolute path to the worktree directory (the copied repo's root). */
@@ -43,7 +47,7 @@ export type WorktreeRecord = Omit<WorktreeInfo, "commonDir"> & { commonDir?: str
  * of the same fix: on a large repo where every worktree costs real time and
  * disk, turning it off means no caller can create one, whatever it passes.
  */
-let worktreeIsolationEnabled = true;
+let worktreeIsolationEnabled = DEFAULT_SETTINGS.worktreeIsolation;
 
 export function setWorktreeIsolationEnabled(enabled: boolean): void {
   worktreeIsolationEnabled = enabled;
@@ -98,15 +102,6 @@ export function createWorktree(cwd: string, agentId: string): WorktreeInfo | und
   } catch {
     // If worktree creation fails, return undefined (agent runs in normal cwd)
     return undefined;
-  }
-}
-
-/** A path's real path, or the path itself when it cannot be resolved. */
-export function realOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
   }
 }
 

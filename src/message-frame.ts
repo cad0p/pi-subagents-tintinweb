@@ -11,7 +11,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { safeTruncate, toSingleLine } from "./text-safety.js";
+import { safeTruncate, toSingleLine } from "./shared/text-safety.js";
 
 /** Custom message type of a framed message between agents. */
 export const AGENT_MESSAGE_TYPE = "pi-subagents-message";

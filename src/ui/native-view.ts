@@ -43,7 +43,7 @@ import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../flee
 import { describeModel, type ModelRegistry, noApiKeyMessage } from "../model-resolver.js";
 import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, nothingApplied, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
 import { FORK_ENTRY_TYPE, ownEntries, ROLE_ENTRY_TYPE } from "../session-role.js";
-import { toSingleLine } from "../text-safety.js";
+import { toSingleLine } from "../shared/text-safety.js";
 import { type AgentConfig, type AgentRecord, DEFAULT_THINKING_LEVEL, type EffectiveThinkingLevel, THINKING_LEVELS } from "../types.js";
 import {
   addArminEgg,

@@ -8,7 +8,7 @@
  */
 
 import { shortAgentId } from "./agent-id.js";
-import { toSingleLine } from "./text-safety.js";
+import { toSingleLine } from "./shared/text-safety.js";
 import type { AgentRecord } from "./types.js";
 
 /** Longest name a caller may give an agent. */
