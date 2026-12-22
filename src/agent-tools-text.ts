@@ -11,7 +11,7 @@
  */
 
 import { Type } from "@sinclair/typebox";
-import { getAgentConfig, getAvailableTypes } from "./agent-types.js";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getAvailableTypes } from "./agent-types.js";
 import { isolationParam } from "./invocation-config.js";
 import { piHost } from "./pi-host.js";
 import {
@@ -155,5 +155,5 @@ export function buildTypeListText(
   types: readonly string[],
   configOf: (name: string) => AgentConfig | undefined,
 ): string {
-  return buildSharedTypeListText(piHost, types, configOf);
+  return buildSharedTypeListText({ builtinToolNames: BUILTIN_TOOL_NAMES }, types, configOf);
 }

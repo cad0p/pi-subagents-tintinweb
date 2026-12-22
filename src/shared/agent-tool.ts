@@ -113,7 +113,7 @@ export function shortModelLabel(model: string): string {
 }
 
 /** An agent's tool scope as the type list prints it: "*" for all built-ins, else the list. */
-export function formatToolsSuffix(host: Host, cfg: AgentConfig | undefined): string {
+export function formatToolsSuffix(host: Pick<Host, "builtinToolNames">, cfg: AgentConfig | undefined): string {
   const tools = cfg?.builtinToolNames;
   if (!tools || tools.length === 0) return "*";
   const isFullSet = tools.length === host.builtinToolNames.length && host.builtinToolNames.every((tool) => tools.includes(tool));
@@ -122,7 +122,7 @@ export function formatToolsSuffix(host: Host, cfg: AgentConfig | undefined): str
 
 /** The full type list: one line per available agent, with its description, model and tools. */
 export function buildTypeListText(
-  host: Host,
+  host: Pick<Host, "builtinToolNames">,
   types: readonly string[],
   configOf: (name: string) => AgentConfig | undefined,
 ): string {
