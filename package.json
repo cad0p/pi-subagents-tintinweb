@@ -37,6 +37,8 @@
   },
   "scripts": {
     "build": "tsc",
+    "build:durable": "node scripts/build-durable.mjs",
+    "prepack": "node scripts/build-durable.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "vitest run e2e --reporter=verbose",
@@ -46,10 +48,16 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.14",
+    "@earendil-works/chord": "1.11.0",
     "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-codemode": "1.11.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/pi-roam": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0",
     "@earendil-works/pi-tui": "1.10.0",
     "@types/node": "^25.5.0",
+    "esbuild": "0.28.2",
     "typescript": "^6.0.0",
     "vitest": "^4.0.18"
   },

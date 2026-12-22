@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Pi Roam's subagent engine as a pi-durable extension** (closes #376, #PR). `dist/durable/engine.js` (source `src/durable/engine.ts`) carries Pi Roam's `spawn`, `send`, `answer`, `update`, `stop` and `list` tools and its message task, for a host that keeps many conversations in one store, such as pc-agentd behind bb. Pi Roam's own source is bundled unchanged. It expects one main conversation per session, so the extension runs it once per parent conversation: an answer goes back to the thread that asked, two threads may use the same helper name, and a helper may have helpers, whose answers its own report waits for. Who started whom is one document (`RowsDoc`), which `depthOf` and `helpersOf` read for the rules and for any view. Not available: a helper with a folder of its own (`location`) and `schema`. The engine's files are not public exports of Pi Roam, so its version is pinned exactly, a new version arrives as one grouped Renovate PR, and `test/roam-engine.test.ts` runs against the built bundle in CI. Nothing in the CLI extension uses it yet.
+
 ### Changed
 
 - **A completion report separates its metadata from the body with a `---` rule instead of a `Result:` label.** The report is a markdown document, not a labelled field: the horizontal rule marks where the metadata (`Agent:`, `Transcript:`, `Error:`) ends and the child's own output begins, renders as a rule in pi's custom-message box rather than as prose, and holds its meaning even when the body itself opens with `---`, a heading or an unbalanced fence. Nothing else about the report changed — same header, same metadata lines, body still last.

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Only the packages the Pi Roam engine bundle is built from: one PR moves them together, and test/roam-engine.test.ts decides whether it may merge.",
+  "extends": [
+    "config:recommended"
+  ],
+  "enabledManagers": [
+    "npm"
+  ],
+  "packageRules": [
+    {
+      "matchPackageNames": [
+        "*"
+      ],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": [
+        "@earendil-works/chord",
+        "@earendil-works/pi-codemode",
+        "@earendil-works/pi-durable",
+        "@earendil-works/pi-roam",
+        "@earendil-works/pi-schema"
+      ],
+      "enabled": true,
+      "groupName": "Pi Roam engine",
+      "rangeStrategy": "pin",
+      "separateMajorMinor": false,
+      "minimumReleaseAge": "2 days",
+      "automerge": false
+    }
+  ]
+}

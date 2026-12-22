@@ -1,0 +1,29 @@
+/**
+ * The parts of Pi Roam's subagent engine this package builds on, as `scripts/build-durable.mjs` bundles them: the
+ * published package ships these files (`plugins/subagents`, `plugins/harness`) but its exports map doesn't name them.
+ * Only what `engine.ts` uses is declared, loosely: the engine's own types would pull its whole source into this
+ * package's typecheck.
+ */
+declare module "roam-engine" {
+  import type { Context } from "@earendil-works/chord/context";
+  import type { Extension, RegistrySnapshot, Task, ToolRegistration } from "@earendil-works/pi-durable";
+
+  type EngineTask = Task<any, any, any, any>;
+
+  /** Keeps the conversation of a helper alive past the turn that made it. */
+  export const Anchor: EngineTask;
+  /** The task that carries one message to a helper and its answer back. */
+  export function carrier(sources: object): EngineTask;
+  /** `spawn`, `send`, `answer`, `update`, `stop` and `list`. */
+  export function subagentTools(objects: object, sources: object, Carrier: EngineTask): ToolRegistration<any, any, any>[];
+  /** A tool as Pi Roam installs it: behind code mode unless it says `direct`. */
+  export function installedTool(tool: ToolRegistration<any, any, any>): ToolRegistration<any, any, any>;
+  /** The tools an allowlist gives a helper (`null`: everything). */
+  export function allowedTools(
+    allowed: readonly string[] | null,
+    installed: RegistrySnapshot,
+    codemode: Pick<Extension, "name">,
+  ): { readonly tools: ToolRegistration[] };
+  /** `context` carrying the host the engine makes its calls through. */
+  export function withChordHost(host: object, context: Context): Context;
+}

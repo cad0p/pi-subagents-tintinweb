@@ -1,0 +1,128 @@
+/**
+ * The built engine (dist/durable/engine.js) in a bare pi-durable harness over a SQLite store, with a model that answers
+ * from a function. Run by itself (`node roam-engine-bench.ts <dir>`) it starts a helper and kills its own process while
+ * the helper is mid-answer: the crash test's first half.
+ */
+import { mkdirSync } from "node:fs";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import {
+  CodemodeSandbox,
+  createCodemodeExtension,
+  createModels,
+  createRegistry,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+  Harness,
+} from "@earendil-works/pi-roam/v1/worker";
+import { createRoamEngine, depthOf, helpersOf, readRows } from "../../dist/durable/engine.js";
+
+const context: any = BACKGROUND_CONTEXT;
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The model's reply to the newest message: words, or a script to run (`{ code }`). */
+export type Respond = (text: string, model: string) => Promise<string | { code: string }> | string | { code: string };
+
+/** A script calling subagent tool `action`. */
+export const act = (action: string, args: object) => ({
+  code: `return await tools.pi__subagents__tools__${action}(${JSON.stringify(args)});`,
+});
+
+export async function openBench(dir: string, respond: Respond, options?: { rowWaitMs?: number; heldPollMs?: number }) {
+  mkdirSync(dir, { recursive: true });
+  const requests: { model: string; text: string }[] = [];
+  const models = createModels();
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "main-model" }, { id: "helper-model" }] });
+  models.setProvider(faux.provider);
+  const reply = async (request: any, _options: any, _state: any, model: any) => {
+    const last = request.messages.findLast((message: any) => message.role !== "system");
+    const text = typeof last.content === "string" ? last.content : last.content.map((part: any) => part.text ?? "").join("");
+    requests.push({ model: model.id, text });
+    // After a script's result the model has nothing to add.
+    const said = last.role === "toolResult" ? "ok" : await respond(text, model.id);
+    return typeof said === "string"
+      ? fauxAssistantMessage([fauxText(said)])
+      : fauxAssistantMessage([fauxToolCall("codemode", said)], { stopReason: "toolUse" });
+  };
+  faux.setResponses(Array.from({ length: 300 }, () => reply) as any);
+
+  const registry = createRegistry();
+  registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox(), inlineBudget: 0 } as any));
+  const engine = createRoamEngine({ heldPollMs: 50, ...options });
+  registry.install(engine);
+  const reports: string[] = [];
+  const storage = await openNodeSqliteStorage(`${dir}/harness.db`);
+  const harness: any = await Harness.open(
+    storage,
+    { models, registry, onReport: (report: any) => reports.push(`${report.kind}: ${report.error}`) } as any,
+    context,
+  );
+  const agent = { model: { provider: "faux", modelId: "main-model" } };
+  const root: any = await harness.root(context, { agent } as any);
+
+  const rows = () => readRows(harness, context);
+  const conversation = async (name: string) => {
+    const found = Object.entries<any>(await rows()).find(([, row]) => row.name === name);
+    if (found === undefined) throw new Error(`no helper is named ${name}`);
+    return harness.conversation(Number(found[0]), context);
+  };
+  /** Every message of a conversation, as `role: text`. */
+  const transcript = async (of: any): Promise<string[]> => {
+    const page = await of.entries({ order: "ascending" }, 200, undefined, context);
+    return page.items
+      .filter((entry: any) => entry.kind !== "pi.system")
+      .flatMap((entry: any) => entry.model ?? [])
+      .map(({ role, content }: any) => {
+        const parts = typeof content === "string" ? [{ type: "text", text: content }] : content;
+        return `${role}: ${parts.map((part: any) => part.text ?? `<${part.type}>`).join(" ")}`;
+      });
+  };
+  const messagesUnderWay = () =>
+    harness.commit(async (tx: any) => {
+      const page = await tx.scanTasks({ kind: "pi.subagents.reporter" }, 100);
+      return page.items.filter((task: any) => task.state.status !== "terminal").length;
+    }, context);
+  return {
+    harness,
+    root,
+    engine,
+    context,
+    requests,
+    reports,
+    rows,
+    depthOf,
+    helpersOf,
+    conversation,
+    transcript,
+    messagesUnderWay,
+    thread: () => harness.createConversation({ ownership: { kind: "ownerless" }, agent } as any, context),
+    ask: async (of: any, content: string) =>
+      (await (await of.submit({ type: "input", content }, context)).wait(context)).status as string,
+    /** Until no message to a helper is under way and `threads` rest; false when that takes longer than `ms`. */
+    quiet: async (threads: any[] = [root], ms = 8000) => {
+      const end = Date.now() + ms;
+      while ((await messagesUnderWay()) > 0) {
+        if (Date.now() > end) return false;
+        await sleep(20);
+      }
+      for (const thread of threads) await thread.waitForIdle(context);
+      return true;
+    },
+    close: () => harness.close(context),
+  };
+}
+
+if (process.argv[1]?.endsWith("roam-engine-bench.ts")) {
+  const bench = await openBench(process.argv[2]!, async (text) => {
+    if (text.includes("start slow work")) return act("spawn", { name: "slow", task: "Think long" });
+    if (text.includes("Think long")) {
+      await sleep(100);
+      process.kill(process.pid, "SIGKILL");
+    }
+    return "ok";
+  });
+  await bench.ask(bench.root, "start slow work");
+  await sleep(10_000);
+}
