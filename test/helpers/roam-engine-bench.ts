@@ -32,14 +32,17 @@ export const act = (action: string, args: object) => ({
 
 export async function openBench(dir: string, respond: Respond, options?: { rowWaitMs?: number; heldPollMs?: number }) {
   mkdirSync(dir, { recursive: true });
-  const requests: { model: string; text: string }[] = [];
+  /** Every model call: the newest message, and all the words the model was given. */
+  const requests: { model: string; text: string; given: string }[] = [];
   const models = createModels();
   const faux = fauxProvider({ provider: "faux", models: [{ id: "main-model" }, { id: "helper-model" }] });
   models.setProvider(faux.provider);
   const reply = async (request: any, _options: any, _state: any, model: any) => {
     const last = request.messages.findLast((message: any) => message.role !== "system");
-    const text = typeof last.content === "string" ? last.content : last.content.map((part: any) => part.text ?? "").join("");
-    requests.push({ model: model.id, text });
+    const words = ({ content }: any): string =>
+      typeof content === "string" ? content : content.map((part: any) => part.text ?? "").join("");
+    const text = words(last);
+    requests.push({ model: model.id, text, given: request.messages.map(words).join("\n") });
     // After a script's result the model has nothing to add.
     const said = last.role === "toolResult" ? "ok" : await respond(text, model.id);
     return typeof said === "string"
@@ -79,11 +82,20 @@ export async function openBench(dir: string, respond: Respond, options?: { rowWa
         return `${role}: ${parts.map((part: any) => part.text ?? `<${part.type}>`).join(" ")}`;
       });
   };
-  const messagesUnderWay = () =>
+  const underWay = (): Promise<any[]> =>
     harness.commit(async (tx: any) => {
       const page = await tx.scanTasks({ kind: "pi.subagents.reporter" }, 100);
-      return page.items.filter((task: any) => task.state.status !== "terminal").length;
+      return page.items.filter((task: any) => task.state.status !== "terminal");
     }, context);
+  const messagesUnderWay = async () => (await underWay()).length;
+  /** Until `count` messages are in their helpers' conversations and wait for the answer. */
+  const delivered = async (count: number, ms = 5000) => {
+    const end = Date.now() + ms;
+    while ((await underWay()).filter((task) => task.state.checkpoint?.phase === "settled").length < count) {
+      if (Date.now() > end) throw new Error(`fewer than ${count} messages arrived in ${ms} ms`);
+      await sleep(20);
+    }
+  };
   return {
     harness,
     root,
@@ -97,6 +109,7 @@ export async function openBench(dir: string, respond: Respond, options?: { rowWa
     conversation,
     transcript,
     messagesUnderWay,
+    delivered,
     thread: () => harness.createConversation({ ownership: { kind: "ownerless" }, agent } as any, context),
     ask: async (of: any, content: string) =>
       (await (await of.submit({ type: "input", content }, context)).wait(context)).status as string,

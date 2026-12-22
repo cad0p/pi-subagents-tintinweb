@@ -146,6 +146,61 @@ describe("roam engine", () => {
     expect(await b.quiet()).toBe(true);
   });
 
+  // Both ways a message reaches a helper: an agent's `send`, and a person writing in the helper's own chat.
+  const helperModel = { provider: "faux", model: "helper-model", thinking: "off" };
+  const helperCalls = (b: Bench) => b.requests.filter(({ model }) => model === "helper-model");
+
+  it.each(["agent", "person"])("puts a message from the %s in a working helper's next model call", async (writer) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const b = await open(async (text) => {
+      if (text.includes("start it")) return act("spawn", { name: "painter", task: "Paint the door", model: helperModel });
+      if (text.includes("tell it")) return act("send", { to: "painter", message: "make it blue" });
+      if (text.includes("Paint the door")) {
+        await held;
+        return act("list", {});
+      }
+      if (text.includes("make it blue")) return "Painted, in the colour you said.";
+      return "ok";
+    });
+    await b.ask(b.root, "start it");
+    await b.delivered(1);
+    if (writer === "agent") {
+      await b.ask(b.root, "tell it");
+      await b.delivered(2);
+    } else await (await b.conversation("painter")).submit({ type: "input", content: "make it blue" }, b.context);
+    release();
+    expect(await b.quiet()).toBe(true);
+    // The very next call after the one it was on: not a run of its own once the work is done.
+    expect(helperCalls(b)).toHaveLength(2);
+    expect(helperCalls(b)[1]!.text).toContain("make it blue");
+    expect(say(await b.transcript(b.root), "Painted, in the colour you said.")).toHaveLength(1);
+  });
+
+  it.each(["agent", "person"])("lets the %s write to a finished helper, which still knows its work", async (writer) => {
+    const b = await open((text) => {
+      if (text.includes("start it")) return act("spawn", { name: "painter", task: "Paint the door blue", model: helperModel });
+      if (text.includes("ask it")) return act("send", { to: "painter", message: "which colour" });
+      if (text.includes("Paint the door blue")) return "Painted.";
+      if (text.includes("which colour")) return "The one you asked for.";
+      return "ok";
+    });
+    await b.ask(b.root, "start it");
+    expect(await b.quiet()).toBe(true);
+    const painter = await b.conversation("painter");
+    await b.ask(writer === "agent" ? b.root : painter, writer === "agent" ? "ask it" : "which colour");
+    expect(await b.quiet([b.root, painter])).toBe(true);
+    const second = helperCalls(b).find(({ text }) => text.includes("which colour"));
+    expect(second?.given).toContain("Paint the door blue");
+    expect(second?.given).toContain("Painted.");
+    expect((await b.transcript(painter)).at(-1)).toBe("assistant: The one you asked for.");
+    // What a person asks a helper is between the two of them: the main agent isn't told.
+    const told = say(await b.transcript(b.root), "The one you asked for.");
+    expect(told).toHaveLength(writer === "agent" ? 1 : 0);
+  });
+
   it("refuses a folder of its own and a reply schema", async () => {
     const b = await open((text) => {
       if (text.includes("elsewhere")) return act("spawn", { name: "x", task: "t", location: { folder: "/srv" } });
