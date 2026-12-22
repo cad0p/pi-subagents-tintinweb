@@ -14,7 +14,7 @@ import { clampThinkingLevel, type Model, modelsAreEqual } from "@earendil-works/
 import type { ScopedModel } from "@earendil-works/pi-coding-agent";
 import { resolveScopedModels } from "./agent-runner.js";
 import { type ModelRegistry, noApiKeyMessage, resolveModelPin } from "./model-resolver.js";
-import { toSingleLine } from "./text-safety.js";
+import { toSingleLine } from "./shared/text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, ThinkingLevel } from "./types.js";
 
 /** The session entry the main session's pick is persisted as. `{ type: null }` is an explicit return to default. */

@@ -10,7 +10,7 @@ import { type Component, Input, matchesKey, type TUI, truncateToWidth, visibleWi
 import { getConfig } from "../agent-types.js";
 import { extractText } from "../context.js";
 import { AGENT_MESSAGE_TYPE, readCrossSessionFrame } from "../message-frame.js";
-import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
+import { safeTruncate, stripControlChars, toSingleLine } from "../shared/text-safety.js";
 import type { AgentRecord } from "../types.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
 import type { Theme } from "./agent-display.js";

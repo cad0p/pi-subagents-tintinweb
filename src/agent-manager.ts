@@ -11,8 +11,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, rmSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, rmSync } from "node:fs";
 import { type BackgroundWorkPolicy, listBackgroundWorkProviders, readBackgroundWorkPolicy, sessionIdentityForms, sessionKey } from "@cad0p/pi-background-work";
 import { getCurrentSystemMessage, type Model } from "@earendil-works/pi-ai";
 import {
@@ -46,7 +45,6 @@ import {
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
 import { cacheMissNoticeText, detectCacheMiss } from "./cache-miss.js";
-import { isForkType } from "./default-agents.js";
 import { type ForkAnchor, forkSpawnRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, resumedEntry, SHUTDOWN_NOTICE_ENTRY, spawnedEntry } from "./ledger.js";
@@ -54,6 +52,7 @@ import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } 
 import { describeModel } from "./model-resolver.js";
 import { getMaxSubagentDepth } from "./nested-tools.js";
 import { currentOwnerStamp } from "./owner-identity.js";
+import { piHost } from "./pi-host.js";
 import { targetTrustRefusal } from "./project-trust.js";
 import {
   type DrainingPool,
@@ -66,12 +65,15 @@ import {
   toSpawnData,
 } from "./reload-handover.js";
 import { readForkEntry, writeRoleEntry } from "./session-role.js";
-import { toSingleLine } from "./text-safety.js";
+import { isForkType } from "./shared/default-agents.js";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
+import { assertSpawnCwdExists, normalizeSpawnCwd as normalizeSharedSpawnCwd, type SpawnCwdContext } from "./shared/spawn-cwd.js";
+import { toSingleLine } from "./shared/text-safety.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, QueuedInput, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
 import { clearChildUI, dropChildDialogs } from "./ui/child-ui.js";
 import { addUsage, excessUsage, isEmptyUsage, type LifetimeUsage, readSessionUsage, type SessionLike } from "./usage.js";
-import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, realOrSelf, recreateWorktree, validateWorktree, type WorktreeCleanupResult, } from "./worktree.js";
+import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, recreateWorktree, validateWorktree, type WorktreeCleanupResult, } from "./worktree.js";
 
 /** Quiet time the finish check needs, observed on two ticks, before it finishes an idle record. Tests shorten it. */
 let quietMs = 1000;
@@ -208,59 +210,9 @@ export type OnAgentCompact = (record: AgentRecord, info: CompactionInfo) => void
 export type OnAgentUsage = (record: AgentRecord, usage: LifetimeUsage, source: "seed" | "growth") => void;
 export type CompactionInfo = { reason: "manual" | "threshold" | "overflow"; tokensBefore: number };
 
-/** Default max concurrent background agents. */
-const DEFAULT_MAX_CONCURRENT = 4;
-const DEFAULT_EVICT_AFTER_MINUTES = 60;
-
-/**
- * The existence half of the `cwd` checks: at the spawn, and again when a queued spawn starts, since the directory
- * may be gone by then. Curated errors instead of TypeErrors from fs internals.
- */
-function assertSpawnCwdExists(cwd: string): void {
-  let isDirectory = false;
-  try {
-    isDirectory = statSync(cwd).isDirectory();
-  } catch {
-    throw new Error(`\`cwd\` does not exist: "${cwd}"`);
-  }
-  if (!isDirectory) {
-    throw new Error(`\`cwd\` is not a directory: "${cwd}"`);
-  }
-}
-
-/** What a `cwd` may not be combined with, as the spawn resolved it. */
-interface SpawnCwdContext {
-  /** The spawning session's directory: a relative `cwd` resolves here, and naming it is refused. */
-  baseCwd: string;
-  isolation: IsolationMode | undefined;
-  /** The agent file's own `isolation:`, which wins over the call's. */
-  fileIsolation: IsolationMode | undefined;
-  type: SubagentType;
-  fork: boolean;
-}
-
-/**
- * Resolve and check a caller's `cwd` (#360): one rule for the Agent tool on every surface, the cross-extension RPC
- * and a schedule registration. `undefined`/`null` mean unset (RPC callers send arbitrary JSON). Returns the absolute
- * path the run, the queue, the ledger and a job all carry, or throws the refusal.
- */
-export function normalizeSpawnCwd(cwd: unknown, context: SpawnCwdContext): string | undefined {
-  if (cwd == null) return undefined;
-  if (typeof cwd !== "string") throw new Error(`\`cwd\` must be a path: "${String(cwd)}"`);
-  const target = resolve(context.baseCwd, cwd);
-  assertSpawnCwdExists(target);
-  if (realOrSelf(target) === realOrSelf(context.baseCwd)) throw new Error("`cwd` is this session's own directory; omit it.");
-  if (context.isolation === "worktree" && isWorktreeIsolationEnabled()) {
-    throw new Error(
-      context.fileIsolation === "worktree"
-        ? `\`cwd\` cannot be combined with isolation "worktree": agent "${context.type}" sets isolation: worktree in its file.`
-        : '`cwd` cannot be combined with isolation "worktree".',
-    );
-  }
-  if (context.fork) throw new Error("`cwd` cannot be combined with a fork.");
-  const refusal = targetTrustRefusal(target);
-  if (refusal) throw new Error(refusal);
-  return target;
+/** The shared `cwd` checks (`shared/spawn-cwd.ts`) with pi's trust store and this process's worktree switch. */
+export function normalizeSpawnCwd(cwd: unknown, context: Omit<SpawnCwdContext, "worktreeIsolation">): string | undefined {
+  return normalizeSharedSpawnCwd(piHost, cwd, { ...context, worktreeIsolation: isWorktreeIsolationEnabled() });
 }
 
 /**
@@ -609,7 +561,7 @@ export class AgentManager {
    */
   onRemove?: (record: AgentRecord) => void;
   private maxConcurrent: number;
-  private evictAfterMinutes = DEFAULT_EVICT_AFTER_MINUTES;
+  private evictAfterMinutes = DEFAULT_SETTINGS.evictAfterMinutes;
   /** Base repos worktrees were created from — so dispose() can prune them all,
    *  not just the parent repo (a `cwd` child's own worktree spawns land in its target's repo). */
   private worktreeRepos = new Set<string>();
@@ -664,7 +616,7 @@ export class AgentManager {
 
   constructor(
     onComplete?: OnAgentComplete,
-    maxConcurrent = DEFAULT_MAX_CONCURRENT,
+    maxConcurrent = DEFAULT_SETTINGS.maxConcurrent,
     onStart?: OnAgentStart,
     onCompact?: OnAgentCompact,
     onUsage?: OnAgentUsage,

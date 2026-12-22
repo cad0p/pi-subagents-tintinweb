@@ -767,24 +767,50 @@ This is useful for creating agents that inherit extension tools but should not h
 ```
 src/
   index.ts            # Extension entry: tool/command registration, notification reports
-  types.ts            # Type definitions (AgentConfig, AgentRecord, etc.)
-  default-agents.ts   # Embedded default agent configs (general-purpose, Explore, Plan)
-  agent-types.ts      # Unified agent registry (defaults + user), tool name resolution
+  pi-host.ts          # pi as the Host the shared rules run on
+  types.ts            # Type definitions (AgentRecord, etc.; the shared ones re-exported)
+  agent-types.ts      # This process's agent registry
   agent-runner.ts     # Session creation, execution, graceful max_turns, steer/resume
   agent-manager.ts    # Agent lifecycle, concurrency queue, completion notifications
   cross-extension-rpc.ts # RPC handlers for cross-extension spawn/ping via pi.events
-  custom-agents.ts    # Load user-defined agents from .pi/agents/, .agents/agents/, and global agents
+  custom-agents.ts    # The shared agent-file loader on pi, with the warnings already shown
+  settings.ts         # The shared settings loader on pi, applied to this process
   memory.ts           # Persistent agent memory (resolve, read, build prompt blocks)
   skill-loader.ts     # Preload skills (Pi-standard + Agent Skills spec layouts)
   worktree.ts         # Git worktree isolation (create, cleanup, prune)
-  prompts.ts          # Config-driven system prompt builder
   context.ts          # Message text extraction shared by the viewer and the result formatter
   env.ts              # Environment detection (git, platform)
+  shared/             # The rules, importable without pi (see below)
+    host.ts               # What a host supplies: agent folder, frontmatter parser, tool names, trust store, enabled models
+    agent-tool.ts         # The Agent tool's name, text and fields (JSON Schema)
+    agent-types.ts        # Building a registry and picking a type from it
+    custom-agents.ts      # Load user-defined agents from .pi/agents/, .agents/agents/, and global agents
+    default-agents.ts     # Embedded default agent configs (general-purpose, Explore, Plan)
+    invocation-config.ts  # What a call and an agent file resolve to together
+    model-scope.ts        # scoped_models, the model an unpinned agent starts on, the scopeModels warning
+    project-trust.ts      # The refusal for a folder the user does not trust
+    prompts.ts            # Config-driven system prompt builder
+    settings.ts           # subagents.json: loader and defaults
+    spawn-cwd.ts          # The checks on a caller's cwd
   ui/
     agent-display.ts      # Shared display helpers: status icons, figures, token and cost text
     fleet-list.ts         # FleetView: below-editor list of running, waiting, queued, and finished agents
     conversation-viewer.ts # Live conversation overlay for viewing agent sessions
 ```
+
+### Using the rules in another host
+
+`@cad0p/pi-subagents-tintinweb/shared` holds the rules without the pi CLI, for a program that runs agents with another engine: which agents exist, what `subagents.json` means, whether a folder may be used, what the `Agent` tool says. It imports only node builtins. What it cannot know comes in as a `Host`, the first argument of every function that needs one, and it keeps no state, so one process can serve several projects.
+
+```ts
+import { buildAgentRegistry, DEFAULT_SETTINGS, type Host, loadCustomAgents, loadSettings, resolveSpawnTypeIn } from "@cad0p/pi-subagents-tintinweb/shared";
+
+const settings = { ...DEFAULT_SETTINGS, ...loadSettings(host, cwd) };
+const registry = buildAgentRegistry(loadCustomAgents(host, cwd), { disableDefaults: settings.disableDefaultAgents });
+const picked = resolveSpawnTypeIn(registry, requestedType, settings.fallbackSubagent);
+```
+
+The rules decide; the host acts. Counting running agents against `maxConcurrent`, for example, is the host's.
 
 ## Development
 

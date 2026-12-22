@@ -24,6 +24,13 @@
     "agent",
     "autonomous"
   ],
+  "exports": {
+    "./shared": {
+      "types": "./dist/shared/index.d.ts",
+      "default": "./dist/shared/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.8.0",
     "@earendil-works/pi-coding-agent": ">=1.8.0",
@@ -37,6 +44,8 @@
   },
   "scripts": {
     "build": "tsc",
+    "build:shared": "tsc -p tsconfig.shared.json",
+    "prepack": "npm run build:shared",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "vitest run e2e --reporter=verbose",

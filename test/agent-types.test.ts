@@ -25,7 +25,7 @@ import {
   setDefaultsDisabled,
   setFallbackSubagent,
 } from "../src/agent-types.js";
-import { DEFAULT_AGENTS } from "../src/default-agents.js";
+import { DEFAULT_AGENTS } from "../src/shared/default-agents.js";
 import type { AgentConfig } from "../src/types.js";
 
 function makeAgentConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {

@@ -20,7 +20,6 @@ import {
   getAgentDir,
   type InlineExtension,
   type PackageManager,
-  resolveModelScopeWithDiagnostics,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
@@ -31,18 +30,20 @@ import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getR
 import { runInChildSessionContext } from "./child-context.js";
 import { registerChildSession, releaseChildSession } from "./child-sessions.js";
 import { extractText } from "./context.js";
-import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
 import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkProjection, forkRefusal, forkToolMismatch } from "./fork.js";
 import { livePublications, retractConstructionPublicationsSince, routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
-import { availableModelsRuntime, type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
+import { type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
+import { resolvePiModelPatterns } from "./model-scope.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
 import { parentExtensionFlags } from "./parent-cli.js";
-import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./prompts.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
+import { DEFAULT_AGENTS } from "./shared/default-agents.js";
+import { resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
+import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { preloadSkills } from "./skill-loader.js";
-import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
 import { createChildUIProxy, onChildDialogFlag } from "./ui/child-ui.js";
 
@@ -328,7 +329,7 @@ export function getDefaultMaxTurns(): number | undefined { return defaultMaxTurn
 export function setDefaultMaxTurns(n: number | undefined): void { defaultMaxTurns = normalizeMaxTurns(n); }
 
 /** Additional turns allowed after the soft limit steer message. */
-let graceTurns = 5;
+let graceTurns = DEFAULT_SETTINGS.graceTurns;
 
 /** Get the grace turns value. */
 export function getGraceTurns(): number { return graceTurns; }
@@ -336,16 +337,8 @@ export function getGraceTurns(): number { return graceTurns; }
 export function setGraceTurns(n: number): void { graceTurns = Math.max(1, n); }
 
 /**
- * Resolve the child session's model scope from `scoped_models` frontmatter.
- *
- * undefined/true ("inherit" in frontmatter) → pi's settings scope, the
- * merged `enabledModels` list read per spawn. false → no scope; string[] → an
- * explicit list, resolved by pi.
- *
- * Delegated, not re-implemented: a pattern means what it means in pi's
- * `enabledModels` / `--models` (globs, `:thinking` suffixes, available-only
- * filtering), and delegating is the only way that survives a pi upgrade.
- * Diagnostics never fail the spawn.
+ * Resolve the child session's model scope from `scoped_models` frontmatter
+ * (`shared/model-scope.ts`), with pi's pattern resolver over the parent's registry.
  */
 export async function resolveScopedModels(
   configured: true | string[] | false | undefined,
@@ -353,34 +346,7 @@ export async function resolveScopedModels(
   registry: ModelLookupRegistry,
   warn: (message: string) => void = () => {},
 ): Promise<ScopedModel[]> {
-  const patterns = configured === undefined || configured === true
-    ? settingsPatterns
-    : configured === false
-      ? []
-      : configured;
-  if (!patterns || patterns.length === 0) return [];
-
-  // `availableModelsRuntime` hands pi's resolver the registry's availability
-  // list, so a pi release that reads another runtime member, or a failing
-  // registry, throws here — caught below rather than failing the spawn.
-  try {
-    const { scopedModels, diagnostics } = await resolveModelScopeWithDiagnostics(
-      [...patterns],
-      availableModelsRuntime(registry),
-    );
-    // Embeds the user's pattern: a multi-line YAML scalar would put a newline
-    // into an activity name.
-    for (const diagnostic of diagnostics) warn(`scoped_models: ${toSingleLine(diagnostic.message)}`);
-    return scopedModels;
-  } catch (err) {
-    // An empty scope, never another scope (the parent's or the settings one may
-    // carry the models this list excludes). Not a fence — pi reads empty as no
-    // scope — but it is what an unmatched entry already produced, and
-    // pi-fallback-provider finds no candidates in it.
-    const reason = toSingleLine(err instanceof Error ? err.message : String(err));
-    warn(`scoped_models: "${patterns.map((pattern) => toSingleLine(pattern)).join(", ")}" could not be resolved — no scope${reason ? ` (${reason})` : ""}`);
-    return [];
-  }
+  return resolveSharedScopedModels(configured, settingsPatterns, (patterns) => resolvePiModelPatterns(patterns, registry), warn);
 }
 
 /**
@@ -1654,15 +1620,13 @@ export async function resolveChildSettings(
   // existing session file, where pi restores the file's own model (#264).
   // A fork never takes a settings default: unpinned, it restores the parent's live selection from the
   // copied branch, which is the only selection that keeps its request on the parent's prefix (§5).
-  if (!fork && model === undefined && options.forResume !== true && scopedModels.length > 0) {
-    const savedProvider = resolutionSettings.getDefaultProvider();
-    const savedModelId = resolutionSettings.getDefaultModel();
-    const savedInScope = savedProvider && savedModelId
-      ? scopedModels.find((scoped) => scoped.model.provider === savedProvider && scoped.model.id === savedModelId)
-      : undefined;
-    const pivot = savedInScope ?? scopedModels[0];
-    model = pivot.model;
-    if (thinkingLevel === undefined && pivot.thinkingLevel !== undefined) {
+  if (!fork && model === undefined && options.forResume !== true) {
+    const pivot = startingModel(scopedModels, {
+      provider: resolutionSettings.getDefaultProvider(),
+      id: resolutionSettings.getDefaultModel(),
+    });
+    if (pivot) model = pivot.model;
+    if (thinkingLevel === undefined && pivot?.thinkingLevel !== undefined) {
       thinkingLevel = pivot.thinkingLevel;
     }
   }

@@ -10,7 +10,7 @@
 
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { SubagentScheduler } from "../schedule.js";
-import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
+import { safeTruncate, stripControlChars, toSingleLine } from "../shared/text-safety.js";
 import type { ScheduledSubagent } from "../types.js";
 
 /** Format an ISO timestamp as relative time ("in 4h", "2d ago", "—"). */

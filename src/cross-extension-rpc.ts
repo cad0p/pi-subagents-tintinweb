@@ -15,7 +15,7 @@ import { deliveryText } from "./delivery-text.js";
 import { removedParamError } from "./invocation-config.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { type ModelRegistry, resolveSpawnModel } from "./model-resolver.js";
-import { toSingleLine } from "./text-safety.js";
+import { toSingleLine } from "./shared/text-safety.js";
 import type { AgentRecord, DeliverOutcome } from "./types.js";
 
 /** Minimal event bus interface needed by the RPC handlers. */
