@@ -229,6 +229,24 @@ describe("roam engine", () => {
     expect(say(await b.transcript(b.root), "Slow answer.")).toHaveLength(1);
   }, 30_000);
 
+  it("tells the host once per helper, with who started it and its task", async () => {
+    const started: any[] = [];
+    const b = await open(
+      (text) => {
+        if (text.includes("start one")) return act("spawn", { name: "one", task: "Read the logs" });
+        if (text.includes("tell it")) return act("send", { to: "one", message: "then the config" });
+        return "ok";
+      },
+      { helperStarted: (helper: any) => void started.push(helper) },
+    );
+    await b.ask(b.root, "start one");
+    expect(await b.quiet()).toBe(true);
+    await b.ask(b.root, "tell it");
+    expect(await b.quiet()).toBe(true);
+    const one = await b.conversation("one");
+    expect(started).toEqual([{ parent: String(b.root.id), conversation: String(one.id), name: "one", task: "Read the logs", model: null }]);
+  });
+
   it("ends a first message whose helper was never registered", async () => {
     const b = await open(() => "ok", { rowWaitMs: 100 });
     const Carrier = b.engine.tasks.find((task: any) => task.definition.name === "pi.subagents.reporter");

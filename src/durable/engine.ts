@@ -128,7 +128,24 @@ type Run = { kind: "busy" | "idle" | "failed" | "stopped" };
 type Scope = { publish(): void; tools: Map<string, ToolRegistration<any, any, any>>; phases: Record<string, Phase> };
 type Phase = (task: any, runtime: any, context: Context) => Promise<void>;
 
-export function createRoamEngine(options: { rowWaitMs?: number; heldPollMs?: number } = {}): Extension {
+/** One helper about to receive its first message: who started it, its name and its task. */
+export type HelperStarted = {
+  parent: string;
+  conversation: string;
+  name: string;
+  task: string;
+  model?: ModelChoice | null;
+};
+
+export function createRoamEngine(
+  options: {
+    rowWaitMs?: number;
+    heldPollMs?: number;
+    /** Called when a helper's first message is about to be delivered. The host may write its own journal line
+     * (a chat to open); a second call for the same helper is possible after a crash and must be harmless. */
+    helperStarted?: (helper: HelperStarted, runtime: any, context: Context) => Promise<void> | void;
+  } = {},
+): Extension {
   const rowWaitMs = options.rowWaitMs ?? ROW_WAIT_MS;
   const heldPollMs = options.heldPollMs ?? HELD_POLL_MS;
   let rows: Record<string, HelperRow> = {};
@@ -293,6 +310,19 @@ export function createRoamEngine(options: { rowWaitMs?: number; heldPollMs?: num
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       const parent = parentOf(task.input);
       if (parent === undefined) throw new Error(`roam-engine: no helper is conversation ${task.input.to}`);
+      if (phase === "setup" && task.input.first === true && options.helperStarted !== undefined) {
+        await options.helperStarted(
+          {
+            parent: String(parent),
+            conversation: String(task.input.to),
+            name: String(task.input.name),
+            task: String(task.input.text),
+            model: rows[String(task.input.to)]?.model ?? null,
+          },
+          runtime,
+          context,
+        );
+      }
       if (phase !== "settled") return scopeOf(parent).phases[phase](task, runtime, context);
       // A helper is done when its own helpers are: its report waits for them, and carries its newest answer.
       let newest: number | undefined;

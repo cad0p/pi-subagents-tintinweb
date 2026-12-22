@@ -30,7 +30,11 @@ export const act = (action: string, args: object) => ({
   code: `return await tools.pi__subagents__tools__${action}(${JSON.stringify(args)});`,
 });
 
-export async function openBench(dir: string, respond: Respond, options?: { rowWaitMs?: number; heldPollMs?: number }) {
+export async function openBench(
+  dir: string,
+  respond: Respond,
+  options?: { rowWaitMs?: number; heldPollMs?: number; helperStarted?: (helper: any, runtime: any, context: any) => Promise<void> | void },
+) {
   mkdirSync(dir, { recursive: true });
   /** Every model call: the newest message, and all the words the model was given. */
   const requests: { model: string; text: string; given: string }[] = [];
