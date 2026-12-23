@@ -94,10 +94,12 @@ describe("src/shared boundary", () => {
     writeFileSync(
       join(dir, "host.js"),
       `import * as rules from "./shared/index.js";
+import { nodeFiles } from "./shared/node-files.js";
 const [agentDir, project] = process.argv.slice(2);
 const pi = await import("@earendil-works/pi-coding-agent").then(() => "found", (err) => err.code);
 const host = {
   agentDir: () => agentDir,
+  files: nodeFiles,
   parseFrontmatter: (text) => {
     const [, head, body] = text.split(/^---$/m);
     return { frontmatter: Object.fromEntries(head.trim().split("\\n").map((line) => line.split(": "))), body };
