@@ -89,6 +89,8 @@ export type HelperRow = {
   parent: string;
   name: string;
   archived?: boolean;
+  /** Stopped before it ever ran: its first message is never delivered (TaskStop on a queued agent). */
+  stopped?: boolean;
   /** The folder it works in, when it was started somewhere other than its parent's. */
   cwd?: string;
   /** Left out or null: its parent's. */
@@ -203,6 +205,13 @@ export class Cell<T> {
     };
   }
 }
+
+/** A stored task, as far as the cap reads it: its id, what it was made with, and where it is. */
+type StoredTask = {
+  readonly id: unknown;
+  readonly input: unknown;
+  readonly state: { readonly status: string; readonly checkpoint?: unknown };
+};
 
 /** How long a new helper's first message waits for its row: past it, the process died between the two commits. */
 const ROW_WAIT_MS = 60_000;
@@ -342,6 +351,18 @@ export function createRoamEngine(
     const api = context.value(ApiKey);
     if (api === undefined) throw new Error("roam-engine: called outside a tool or a task");
     return api;
+  };
+
+  /**
+   * Roam's harness, when this host has one: the only way to abort a task another conversation owns. A queued spawn's
+   * carrier is such a task (it is owned by the helper's anchor, not by the conversation that spawned it), so stopping
+   * a queued agent asks the harness. A host without one still stops it: the row's mark is what the carrier reads.
+   */
+  const durableOf = (): { abortTask(id: unknown, context: Context): Promise<unknown> } | undefined => {
+    const open = options.session?.harness.value as
+      | { durable?: { abortTask(id: unknown, context: Context): Promise<unknown> } }
+      | undefined;
+    return open?.durable;
   };
 
   /** Writes a helper's row and its agent in one commit, then tells the parent's scope and the helper's. */
@@ -531,26 +552,71 @@ export function createRoamEngine(
     rows[String(to)]?.parent ?? (from === undefined ? String(author.conversation) : undefined);
 
   /**
-   * How many of parent's helpers are at work now: the places a spawn takes.
+   * THE CAP'S ONE SOURCE: the spawn carriers of a conversation, read as durable tasks.
    *
-   * READ THROUGH A TRANSACTION, NOT `api.snapshot` (2026-12-23, measured). A snapshot of another conversation's
-   * `LiveDoc` from a CARRIER task throws "Session is closed" — the other conversation's session is not open in this
-   * invocation — so the gate's count came back as an error, the cap let everything through, and the spawn still
-   * answered "Position: queued (max 1 concurrent)". A `tx.doc` read answers across conversations (as `busy()` does),
-   * which is what a count of OTHER helpers needs.
+   * A helper takes a place when its spawn is made (the spawn creates its carrier in the same commit as its
+   * conversation) and keeps it until that carrier ends: it delivered its answer, it was stopped, or its conversation
+   * ended. A carrier still waiting for a place holds one too, so the waiters start in the order they were spawned —
+   * counting them is what makes a burst of spawns in one turn obey the cap.
    *
-   * A helper takes a place when its first message was delivered and it has a run now; one still queued holds none, so
-   * the waiters start in the order places free. `self` is the helper asking, never counted against itself.
+   * READ AS TASKS, NOT AS CONVERSATIONS (2026-12-23, measured from a carrier task; three attempts). A snapshot of
+   * another conversation's LiveDoc throws "Session is closed": the other conversation's session is not open in this
+   * invocation. A place marked in a doc was still absent when the parent's next spawn read it: a tool's document read
+   * lags a carrier's commit. A scan for another conversation's carrier with the conversation left out finds nothing.
+   * The task table answers all three: the spawn writes the carrier with its conversation, and a commit's scan sees it.
    */
-  /** How many of parent's helpers are at work now: the places a spawn takes. */
-  const placesTaken = async (api: Api, parent: string, context: Context): Promise<number> => {
-    let taken = 0;
-    for (const [conversation, row] of childrenOf(parent)) {
-      if (row.archived === true) continue;
-      const live = (await api.snapshot(LiveDoc, idOf(conversation), context)) as { run?: unknown } | undefined;
-      if (live?.run !== undefined) taken++;
-    }
-    return taken;
+  const liveSpawns = async (tx: Tx, owner: string): Promise<StoredTask[]> => {
+    const found: StoredTask[] = [];
+    let cursor: Parameters<Tx["scanTasks"]>[2];
+    do {
+      const page = await tx.scanTasks(
+        { kind: like.name, conversationId: idOf(owner), order: "ascending" } as never,
+        100,
+        cursor,
+      );
+      for (const task of page.items as unknown as StoredTask[]) {
+        if ((task.input as { first?: boolean } | undefined)?.first !== true) continue;
+        if (task.state.status === "terminal") continue;
+        found.push(task);
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return found;
+  };
+
+  /**
+   * How many places of owner's cap were taken before this spawn: the spawns started earlier whose carrier still lives.
+   * self is the carrier asking (a queued one, never counted against itself); left out, every live spawn counts, which
+   * is what a spawn about to be made asks.
+   */
+  const placesTaken = async (tx: Tx, owner: string, self?: unknown): Promise<number> =>
+    (await liveSpawns(tx, owner)).filter((task) => self === undefined || Number(task.id) < Number(self)).length;
+
+  /** The helpers of owners whose spawn never delivered its first message: their carrier is still at its setup phase. */
+  const queuedIn = async (tx: Tx, owners: readonly string[]): Promise<Set<string>> => {
+    const waiting = new Set<string>();
+    for (const owner of owners)
+      for (const task of await liveSpawns(tx, owner)) {
+        const phase = (task.state.checkpoint as { phase?: string } | undefined)?.phase;
+        const { to } = task.input as { to?: unknown };
+        if (phase === "setup" && to !== undefined) waiting.add(String(to));
+      }
+    return waiting;
+  };
+
+  /** Whether helper's row was marked stopped before it ran: its first message is dropped, not delivered late. */
+  const stoppedBefore = async (tx: Tx, helper: string): Promise<boolean> =>
+    (await tx.doc(RowsDoc)).rows[helper]?.stopped === true;
+
+  /** The live spawn carriers of owner that carry a first message to helper (none for a helper that already ran). */
+  const queuedCarriers = async (api: Api, owner: string, helper: string, context: Context): Promise<number[]> => {
+    let found: number[] = [];
+    await api.commit(async (tx) => {
+      found = (await liveSpawns(tx, owner))
+        .filter((task) => String((task.input as { to?: unknown }).to) === helper)
+        .map((task) => Number(task.id));
+    }, context);
+    return found;
   };
 
   const routed =
@@ -562,16 +628,11 @@ export function createRoamEngine(
       const parent = parentOf(task.input);
       if (parent === undefined) throw new Error("roam-engine: no helper is conversation " + String(task.input.to));
       if (phase === "setup" && task.input.first === true) {
-        // THE CAP: a first message waits for a place, it is never refused. A place is a helper of this parent in a run
-        // now; a queued one holds none, so the waiters start in the order places free.
-        //
-        // OPEN RED (2026-12-23, measured): Roam's carrier does not set `input.first`, so this branch never runs, the
-        // gate never sleeps, and a helper spawned past the cap delivers its first message at once while the Agent tool
-        // answers "Position: queued (max N concurrent)" — the sentence is honest about what should happen and false
-        // about what does. Two attempts to fix it here measured new facts and neither held: `api.snapshot` on another
-        // conversation throws "Session is closed" from a carrier task, and a place marked in RowsDoc was still absent
-        // when the parent's next spawn read it. The fix belongs in the carrier's own first-message seam, with a test
-        // that counts places, not sleeps.
+        // THE CAP, and why the wait is HERE. Roam's spawn submits a subagent's first message itself, so a helper used
+        // to start the moment it was spawned and "Position: queued" was a false sentence to the model that read it.
+        // The engine's Agent tool now hands the spawn a conversation that takes no message (withoutEagerSubmit): the
+        // carrier is the only way a first message reaches its helper, and this phase is what waits for a place. A
+        // first message waits, it is never refused, and a queued spawn survives a restart (it is a stored task).
         if (options.rules?.person !== undefined) {
           try {
             const person = await options.rules.person(apiOf(context), context);
@@ -582,9 +643,16 @@ export function createRoamEngine(
             // could not be read (the Agent tool already answered that sentence at the spawn).
           }
         }
+        let ahead = 0;
+        let dropped = false;
+        await runtime.commit(async (tx: Tx) => {
+          dropped = await stoppedBefore(tx, String(task.input.to));
+          if (!dropped) ahead = await placesTaken(tx, String(parent), runtime.taskId);
+        }, context);
+        // Stopped while it waited: the person or its owner said stop before it ever ran. No report: nothing happened.
+        if (dropped) return runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
         const { settings } = rulesNow();
-        const taken = await placesTaken(apiOf(context), parent, context);
-        if (taken >= settings.maxConcurrent)
+        if (ahead >= settings.maxConcurrent)
           return runtime.sleepUntil(runtime.now() + gatePollMs, { phase: "setup" }, context);
         if (options.helperStarted !== undefined)
           await options.helperStarted(
@@ -640,19 +708,29 @@ export function createRoamEngine(
     for (const [id, row] of Object.entries(rows)) {
       if (row.parent === me || (parent !== undefined && row.parent === parent)) visible.set(id, row);
     }
+    // Who of them is still waiting for a place: their carrier has not delivered a first message yet. One read for the
+    // whole roster (the two conversations its helpers hang under), not one per helper.
+    let waiting = new Set<string>();
+    await api.commit(async (tx) => {
+      waiting = await queuedIn(tx, parent === undefined ? [me] : [me, parent]);
+    }, context);
     const records: Record_[] = [];
     for (const [conversation, row] of visible) {
       const live = (await api.snapshot(LiveDoc, idOf(conversation), context)) as
         | { run?: unknown; runFailure?: { reason?: string } }
         | undefined;
       const run: RunState =
-        live?.run !== undefined
-          ? "running"
-          : live?.runFailure === undefined
-            ? "idle"
-            : live.runFailure.reason === "aborted"
-              ? "stopped"
-              : "failed";
+        row.stopped === true
+          ? "stopped"
+          : live?.run !== undefined
+            ? "running"
+            : waiting.has(conversation)
+              ? "queued"
+              : live?.runFailure === undefined
+                ? "idle"
+                : live.runFailure.reason === "aborted"
+                  ? "stopped"
+                  : "failed";
       records.push({
         conversation,
         name: row.name,
@@ -763,19 +841,29 @@ export function createRoamEngine(
         const whole = formatToolsSuffix(options.rules?.host ?? fallbackHost(), config) === "*";
         const toolNames = whole ? null : (config.builtinToolNames ?? null);
         const maxConcurrent = settings.maxConcurrent;
-        const queued = (await placesTaken(api, me, context)) >= maxConcurrent;
 
         const spawn = inner(me, "spawn");
         const asked: Record<string, unknown> = { name, task: args.prompt };
         if (model !== undefined) asked.model = model;
         if (toolNames !== null) asked.tools = toolNames;
         if (config.name === "fork") asked.context = "fork";
-        const made = (await spawn.execute(asked as never, api as never, context as never)) as {
+        const made = (await spawn.execute(asked as never, withoutEagerSubmit(api) as never, context as never)) as {
           details?: { conversation?: string };
           output?: { text?: string }[];
         };
         const conversation = made.details?.conversation;
         if (conversation === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
+        // WHAT THE ANSWER SAYS, and it must be true. The spawn has just made this helper's carrier; the places its
+        // owner gave to the spawns made BEFORE it are what that carrier's own gate will count a moment from now, by
+        // the same rule and from the same table — so the sentence and the wait cannot disagree, however many spawns a
+        // model makes in one turn. Read in a commit, for the reason the gate is: a snapshot's document read lags.
+        let ahead = 0;
+        await api.commit(async (tx) => {
+          const spawns = await liveSpawns(tx, me);
+          const mine = spawns.find((task) => String((task.input as { to?: unknown }).to) === conversation);
+          ahead = mine === undefined ? 0 : spawns.filter((task) => Number(task.id) < Number(mine.id)).length;
+        }, context);
+        const queued = ahead >= maxConcurrent;
         const instructions = instructionsFor(config, cwdOf());
         const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
         if (instructions !== undefined || turns !== undefined)
@@ -889,18 +977,39 @@ export function createRoamEngine(
         const addressed = resolveAddress(asked, me, rows[me]?.parent, records);
         if (addressed.kind !== "agent")
           return refused(addressed.kind === "refused" ? addressed.message : notFoundText(asked));
-        const stop = inner(me, "stop");
-        await stop.execute({ name: addressed.record.name } as never, api as never, context as never);
         // Its own helpers stop with it: the CLI's rule, which one stop does not reach (each helper is its own chat and
         // its own anchor). Each is named in its own parent's scope, which is the one that can see it.
-        for (const descendant of descendantsOf(rows, addressed.record.conversation)) {
-          const row = rows[descendant];
-          const owner = row?.parent;
-          if (row === undefined || owner === undefined) continue;
+        const victims = [
+          { owner: me, conversation: addressed.record.conversation, name: addressed.record.name },
+          ...descendantsOf(rows, addressed.record.conversation).flatMap((descendant) => {
+            const row = rows[descendant];
+            return row?.parent === undefined ? [] : [{ owner: row.parent, conversation: descendant, name: row.name }];
+          }),
+        ];
+        // A spawn still waiting for a place has NO run for Roam's stop to reach: its carrier is a background task of the
+        // conversation that spawned it, which a conversation's abort does not cascade to, so a plain stop would let a
+        // queued agent deliver its first message after it was stopped. A queued one is marked stopped first (the
+        // carrier drops the message when it wakes, even after a restart) and its carrier is aborted at once.
+        const queued: number[] = [];
+        for (const victim of victims) {
+          const carriers = await queuedCarriers(api, victim.owner, victim.conversation, context);
+          if (carriers.length === 0) continue;
+          await change(victim.conversation, { stopped: true }, undefined, context);
+          queued.push(...carriers);
+        }
+        for (const victim of victims) {
           try {
-            await inner(owner, "stop").execute({ name: row.name } as never, api as never, context as never);
+            await inner(victim.owner, "stop").execute({ name: victim.name } as never, api as never, context as never);
           } catch {
             // Already gone (a person's Stop, or the parent's own abort reaching it first): nothing left to stop.
+          }
+        }
+        const durable = durableOf();
+        for (const id of queued) {
+          try {
+            await durable?.abortTask(id as never, context);
+          } catch {
+            // The mark above holds it either way: a carrier that cannot be aborted here ends at its next wake.
           }
         }
         return answered(
@@ -949,6 +1058,47 @@ export { homeOf, readPersonFiles } from "./person-files.js";
 
 function idOf(conversation: string): ConversationId {
   return Number(conversation) as ConversationId;
+}
+
+/**
+ * The api Roam's spawn is given: its conversation handles take no message.
+ *
+ * WHAT THIS FIXES (2026-12-23, measured). Roam's spawn submits a subagent's first message itself, right after it
+ * registers the agent, "so the subagent works when the call returns". That one submit is why a spawn past the cap
+ * started at once while the Agent tool answered "Position: queued (max N concurrent)": the carrier's setup — the one
+ * place this engine can wait for a place — was not the thing that started the run. The carrier's deliver phase sends
+ * the same request (same request id, admitted once), so nothing is lost by letting it be the only sender: it delivers
+ * as soon as a place frees, in the order the spawns were made, and it is a stored task, so a queued spawn survives a
+ * restart. Everything else the spawn does — the anchor, the conversation, the carrier, the registration, the model
+ * check — is untouched.
+ */
+function withoutEagerSubmit(api: Api): Api {
+  const held = new WeakMap<object, object>();
+  return new Proxy(api as object, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== "conversation" || typeof value !== "function") return value;
+      return async (id: unknown, context: Context) => {
+        const handle = await (value as (of: unknown, at: Context) => Promise<object | undefined>).call(
+          target,
+          id,
+          context,
+        );
+        if (handle === undefined) return undefined;
+        let quiet = held.get(handle);
+        if (quiet === undefined) {
+          quiet = new Proxy(handle, {
+            get(from, name) {
+              if (name === "submit") return async () => undefined;
+              return Reflect.get(from, name, from);
+            },
+          });
+          held.set(handle, quiet);
+        }
+        return quiet;
+      };
+    },
+  }) as Api;
 }
 
 /** A model choice as pi-durable stores it. */

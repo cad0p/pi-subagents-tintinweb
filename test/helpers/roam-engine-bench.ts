@@ -24,10 +24,16 @@ const context: any = BACKGROUND_CONTEXT;
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The model's reply to the newest message: words, a script to run (`{ code }`), or a tool call (`{ call, args }`). */
+/** A model's turn: words, a script to run (`{ code }`), or the tool calls it makes (one, or several at once). */
 export type Respond = (
   text: string,
   model: string,
-) => Promise<string | { code: string } | { call: string; args: object }> | string | { code: string } | { call: string; args: object };
+) =>
+  | Promise<string | { code: string } | { call: string; args: object } | { calls: { call: string; args: object }[] }>
+  | string
+  | { code: string }
+  | { call: string; args: object }
+  | { calls: { call: string; args: object }[] };
 
 /** A direct tool call, the CLI's shape: the model names the tool, not a script. */
 export const call = (name: string, args: object) => ({ call: name, args });
@@ -62,6 +68,12 @@ export async function openBench(
     // After a script's result the model has nothing to add.
     const said = last.role === "toolResult" ? "ok" : await respond(text, model.id);
     if (typeof said === "string") return fauxAssistantMessage([fauxText(said)]);
+    // A turn with several calls is what a model does when it starts a fan-out: the calls are made together.
+    if ("calls" in said)
+      return fauxAssistantMessage(
+        said.calls.map(({ call: named, args }) => fauxToolCall(named, args as any)),
+        { stopReason: "toolUse" },
+      );
     const [name, args] = "code" in said ? ["codemode", said] : [said.call, said.args];
     return fauxAssistantMessage([fauxToolCall(name, args as any)], { stopReason: "toolUse" });
   };
@@ -102,7 +114,8 @@ export async function openBench(
   };
   const underWay = (): Promise<any[]> =>
     harness.commit(async (tx: any) => {
-      const page = await tx.scanTasks({ kind: "pi.subagents.reporter" }, 100);
+      // The bundle's own names: the engine renames Roam's maker, so its carriers are pc.subagents.*
+      const page = await tx.scanTasks({ kind: "pc.subagents.reporter" }, 100);
       return page.items.filter((task: any) => task.state.status !== "terminal");
     }, context);
   const messagesUnderWay = async () => (await underWay()).length;
