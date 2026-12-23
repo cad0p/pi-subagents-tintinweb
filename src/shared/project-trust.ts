@@ -11,7 +11,7 @@
 import type { Host, TrustStore } from "./host.js";
 
 /** What this rule needs of a host: the trust facts, and nothing else. */
-export type TrustHost = Pick<Host, "trust">;
+export type TrustHost = Pick<Host, "trust" | "files">;
 
 /** Whether `target` is trusted without a prompt. Throws what the trust store throws. */
 function isTrustedWithoutPrompt(host: TrustHost, target: string): boolean {

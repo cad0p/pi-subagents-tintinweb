@@ -14,6 +14,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { readEnabledModels } from "./enabled-models.js";
+import { nodeFiles } from "./shared/node-files.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import type { Host } from "./shared/host.js";
 import type { ThinkingLevel } from "./shared/types.js";
@@ -35,6 +36,7 @@ let builtinToolNames: string[] | undefined;
 
 export const piHost: Host = {
   agentDir: () => getAgentDir(),
+  files: nodeFiles,
   parseFrontmatter: (text) => parseFrontmatter<Record<string, unknown>>(text),
   get builtinToolNames() {
     builtinToolNames ??= [...new Set([...createCodingTools("."), ...createReadOnlyTools(".")].map((t) => t.name))];

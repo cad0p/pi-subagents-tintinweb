@@ -15,7 +15,7 @@ import {
   SessionSettings,
   type SessionObjects,
 } from "@earendil-works/p4/v1/worker/harness";
-import { Cell, createRoamEngine, durableHost } from "./engine.js";
+import { Cell, createRoamEngine, durableHost, homeOf, readPersonFiles, type PersonEnv } from "./engine.js";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
@@ -60,6 +60,9 @@ export default defineFacet((host, self) => {
       return narrowed as unknown as Ticked;
     };
 
+    /** The home each conversation was told by its machine (asked once, kept: the answer is the person's, not ours). */
+    const homes = new Map<string, string>();
+
     const engine = createRoamEngine({
       session: {
         settings,
@@ -85,6 +88,48 @@ export default defineFacet((host, self) => {
       rules: {
         host: durableHostFor(),
         cwd: () => process.env.HOME ?? "/",
+        // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
+        // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
+        // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
+        // the project's `.pi` and `subagents.json` through it, and a read that FAILED is the Agent tool's sentence.
+        person: async (api, context) => {
+          const open = harness.value;
+          if (open === undefined) return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+          let env: unknown;
+          try {
+            const at = await open.location(api.conversationId as never, context);
+            if (at !== undefined) env = await open.env(at as never, context);
+          } catch {
+            env = undefined;
+          }
+          if (env === undefined) {
+            // No environment for this conversation (the machine is not held with Work right now): the files this
+            // process can open are the ones we have, and the answer says so rather than pretending.
+            reportWarning("pc.subagents: the machine's files are not reachable from this chat; reading this Pi's own files instead");
+            return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+          }
+          // WHERE THE PERSON'S HOME IS: asked of the machine, once per conversation (a chat in a project still has the
+          // person's global agent files, and a guess from the conversation's folder would read the project's instead).
+          const known = homes.get(String(api.conversationId));
+          let home = known;
+          if (home === undefined) {
+            const answer = await homeOf(env as PersonEnv, context);
+            if (typeof answer !== "string") return answer;
+            homes.set(String(api.conversationId), answer);
+            home = answer;
+          }
+          const person = await readPersonFiles(env as PersonEnv, context, { home });
+          if ("refusal" in person) return person;
+          return {
+            host: durableHost({
+              agentDir: person.agentDir,
+              builtinToolNames: BUILTIN_TOOL_NAMES,
+              files: person.files,
+              warn: (message: string) => reportWarning(message),
+            }),
+            cwd: person.cwd,
+          };
+        },
       },
     });
 

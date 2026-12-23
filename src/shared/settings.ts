@@ -306,9 +306,12 @@ function projectPath(cwd: string): string {
  * silently reverted to defaults — and still returns `{}` so startup proceeds.
  */
 function readSettingsFile(host: Host, path: string): SubagentsSettings {
-  if (!existsSync(path)) return {};
+  // Through the host's view (HostFiles): the person's settings may be on a machine this process cannot open, and a
+  // file that is absent is `null` rather than an error.
+  const text = host.files.read(path);
+  if (text === null) return {};
   try {
-    return sanitize(host, JSON.parse(readFileSync(path, "utf-8")));
+    return sanitize(host, JSON.parse(text));
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     host.warn(`Ignoring malformed settings at ${path}: ${reason}`);

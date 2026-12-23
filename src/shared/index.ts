@@ -11,6 +11,7 @@ export * from "./fleet-keys.js";
 export * from "./host.js";
 export * from "./invocation-config.js";
 export * from "./model-scope.js";
+export * from "./node-files.js";
 export * from "./project-trust.js";
 export * from "./prompts.js";
 export * from "./settings.js";
