@@ -1,0 +1,192 @@
+/**
+ * person-files.ts — the person's own agent files and settings, read on the machine the session works at.
+ *
+ * WHY. Pi Roam's server leaves the agent's user: the worker (`roam/worker.ts`) runs as the Roam account, and
+ * `~/.pi/agent/agents/*.md`, `subagents.json`, the folder a conversation works in and its trust belong to the PERSON on
+ * the machine their Pi drives. `node:fs` there would open the server account's home, which holds none of it — and a
+ * person's own agent types would disappear without a word, which is the one outcome this file exists to prevent.
+ *
+ * HOW. The harness hands the worker an `ExecutionEnv` for a location (`harness.env(location, context)`): a filesystem
+ * and a shell on that machine. Its reads are async and return `Result`s, while the shared rules are sync and take a
+ * `HostFiles` view — so this module reads the FEW paths the rules touch first (`prefetch`), then answers from that
+ * snapshot. A path that is absent is `null`; a read that FAILED is one sentence in `failure()`, which the `Agent` tool
+ * answers instead of starting a helper with the person's types missing.
+ */
+import { join } from "node:path";
+import type { HostFiles } from "../shared/host.js";
+
+/** The few members of pi-env's `ExecutionEnv` this module needs (pi-durable's, as a plugin worker sees it). */
+export type PersonEnv = {
+  readonly cwd: string;
+  readTextFile(path: string, context: unknown): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message?: string } }>;
+  listDir(path: string, context: unknown): Promise<{ ok: true; value: readonly unknown[] } | { ok: false; error: { code: string; message?: string } }>;
+  fileInfo(path: string, context: unknown): Promise<{ ok: true; value: { kind?: string; isDirectory?: boolean; name?: string } } | { ok: false; error: { code: string; message?: string } }>;
+  canonicalPath(path: string, context: unknown): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message?: string } }>;
+  /** The machine's shell: where its own words are needed (`homeOf` asks it for `$HOME`). */
+  exec(
+    command: string | readonly string[],
+    options: { cwd?: string; timeout?: number; onOutput?: (text: string, context: unknown, info: { stream: "stdout" | "stderr" }) => void },
+    context: unknown,
+  ): Promise<{ ok: true; value: { exitCode: number } } | { ok: false; error: { code?: string; message?: string } }>;
+};
+
+/**
+ * WHERE THE PERSON'S HOME IS, asked of the machine once and kept by the caller.
+ *
+ * The worker has no home of its own to trust: Pi Roam's server may run as another account, and the folder a
+ * conversation works in may be a project, not a home. So the machine's own shell is asked (`printf %s "$HOME"`, as the
+ * user the AGENT's tools run as), and its answer is the only one used. A machine that cannot say it is a sentence, not
+ * a guess: the agent files would otherwise be read from a folder nobody chose.
+ */
+export async function homeOf(env: PersonEnv, context: unknown): Promise<string | { refusal: string }> {
+  let out = "";
+  const result = await env.exec(
+    "printf %s \"$HOME\"",
+    { cwd: env.cwd, timeout: 5000, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
+    context,
+  );
+  if (!result.ok) {
+    return {
+      refusal:
+        "This chat could not ask the machine where your home is (" +
+        (result.error.message ?? result.error.code ?? "the command did not answer") +
+        "), so your own agent types cannot be read. No agent was started. Check that this chat's machine is reachable, then ask again.",
+    };
+  }
+  if (result.value.exitCode !== 0 || out.trim() === "") {
+    return {
+      refusal:
+        "This chat asked the machine where your home is and it said nothing (exit " + result.value.exitCode +
+        "), so your own agent types cannot be read. No agent was started. Set HOME for the agent's user on that machine, then ask again.",
+    };
+  }
+  return out.trim();
+}
+
+/** A folder's entry names, as `listDir` answers them (a `FileInfo` carries the name). */
+function namesOf(value: readonly unknown[]): string[] {
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry === "string") out.push(entry);
+    else if (entry !== null && typeof entry === "object") {
+      const name = (entry as { name?: unknown }).name;
+      if (typeof name === "string") out.push(name);
+    }
+  }
+  return out;
+}
+
+/** The snapshot of the person's files one call reads, and the view the shared rules see. */
+export type PersonFiles = {
+  /** The agent folder the rules read (`<home>/.pi/agent`), chosen from what the machine actually holds. */
+  readonly agentDir: string;
+  /** The folder the conversation works in, as the machine spells it. */
+  readonly cwd: string;
+  /** The view the shared rules take (`Host.files`). */
+  readonly files: HostFiles;
+};
+
+/**
+ * Read the person's files for one call. `env` is the machine's environment (the harness's, at this conversation's
+ * location); `home` is the folder the person's `.pi` lives in, when the caller knows it better than the environment
+ * does (a session setting, the release's own home). Answers `{ refusal }` when the files could not be read: the tool's
+ * sentence, not an empty registry.
+ */
+export async function readPersonFiles(
+  env: PersonEnv,
+  context: unknown,
+  options: { home?: string } = {},
+): Promise<PersonFiles | { refusal: string }> {
+  const texts = new Map<string, string | null>();
+  const lists = new Map<string, string[]>();
+  const dirs = new Map<string, boolean>();
+  const reals = new Map<string, string>();
+  let failure: { path: string; why: string } | undefined;
+
+  /** One failed read, the first one: a person reads the FIRST thing that went wrong, not the last. */
+  const failed = (path: string, error: { code: string; message?: string }) => {
+    if (error.code === "not_found" || error.code === "not_directory") return;
+    failure ??= { path, why: error.message ?? error.code };
+  };
+
+  const readText = async (path: string): Promise<string | null> => {
+    if (texts.has(path)) return texts.get(path) ?? null;
+    const result = await env.readTextFile(path, context);
+    if (!result.ok) {
+      failed(path, result.error);
+      texts.set(path, null);
+      return null;
+    }
+    texts.set(path, result.value);
+    return result.value;
+  };
+
+  const listDir = async (path: string): Promise<string[]> => {
+    if (lists.has(path)) return lists.get(path) ?? [];
+    const result = await env.listDir(path, context);
+    if (!result.ok) {
+      failed(path, result.error);
+      lists.set(path, []);
+      return [];
+    }
+    const names = namesOf(result.value);
+    lists.set(path, names);
+    return names;
+  };
+
+  const isDir = async (path: string): Promise<boolean> => {
+    if (dirs.has(path)) return dirs.get(path) === true;
+    const result = await env.fileInfo(path, context);
+    const ok = result.ok && (result.value.isDirectory === true || result.value.kind === "directory" || result.value.kind === "dir");
+    if (!result.ok) failed(path, result.error);
+    dirs.set(path, ok);
+    return ok;
+  };
+
+  const real = async (path: string): Promise<string> => {
+    if (reals.has(path)) return reals.get(path) ?? path;
+    const result = await env.canonicalPath(path, context);
+    const answer = result.ok ? result.value : path;
+    if (!result.ok) failed(path, result.error);
+    reals.set(path, answer);
+    return answer;
+  };
+
+  const cwd = env.cwd;
+  // THE AGENT FOLDER. The person's global agent files live in their home's `.pi/agent`; the environment's own folder is
+  // the conversation's, which for a person's Pi is their home and for a project is not. The caller's `home` (a session
+  // setting) wins; then the environment's folder when it already holds an agent folder; then the folder itself.
+  const home = options.home ?? cwd;
+  // ONE SPELLING, and it is the person's: a session setting that names their home wins over the environment's folder
+  // (which is the conversation's, and a conversation may work in a project). With neither, the environment's folder.
+  const agentDir = join(home, ".pi", "agent");
+
+  // THE PATHS THE RULES TOUCH, and nothing else: both agent folders (global and project), the shared `.agents` folder,
+  // the two settings files, and the folder itself for the cwd checks. Each list is read before its files, so a file
+  // that the machine says is not there is never asked for.
+  for (const dir of [join(agentDir, "agents"), join(cwd, ".pi", "agents"), join(cwd, ".agents", "agents")]) {
+    for (const name of (await listDir(dir)).filter((entry) => entry.endsWith(".md"))) await readText(join(dir, name));
+  }
+  await readText(join(agentDir, "subagents.json"));
+  await readText(join(cwd, ".pi", "subagents.json"));
+  await isDir(cwd);
+  await real(cwd);
+
+  if (failure !== undefined) {
+    return {
+      refusal:
+        "This chat's own agent files could not be read: `" + failure.path + "` said \"" + failure.why + "\". " +
+        "No agent was started, because starting one without your agent types would run the wrong one. " +
+        "Fix that file or its permissions on the machine this chat works at, then ask again.",
+    };
+  }
+
+  const files: HostFiles = {
+    read: (path) => texts.get(path) ?? null,
+    list: (path) => lists.get(path) ?? [],
+    exists: (path) => dirs.get(path) === true || lists.has(path) || (texts.get(path) ?? null) !== null,
+    isDirectory: (path) => dirs.get(path) === true,
+    real: (path) => reals.get(path) ?? path,
+  };
+  return { agentDir, cwd, files };
+}

@@ -2,7 +2,6 @@
  * custom-agents.ts — Load user-defined agents from project (.pi/agents/, plus the shared .agents/agents/ workspace) and global (the host's agent folder) locations.
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { FORK_TYPE } from "./default-agents.js";
 import type { Host } from "./host.js";
@@ -55,14 +54,10 @@ function loadFromDir(
   strict: boolean,
   refuseRemovedKeys: boolean,
 ): void {
-  if (!existsSync(dir)) return;
-
-  let files: string[];
-  try {
-    files = readdirSync(dir).filter(f => f.endsWith(".md"));
-  } catch {
-    return;
-  }
+  // Through the host's view, never this process's filesystem: on a Pi whose server runs as another user the
+  // person's `agents/` is not a path `node:fs` can open (HostFiles says why).
+  if (!host.files.isDirectory(dir)) return;
+  const files = host.files.list(dir).filter(f => f.endsWith(".md"));
 
   for (const file of files) {
     const name = basename(file, ".md");
@@ -144,7 +139,9 @@ function loadFromDir(
  */
 function readAgentFile(host: Host, path: string, strict: boolean): { frontmatter: Record<string, unknown>; body: string } | undefined {
   try {
-    return host.parseFrontmatter(readFileSync(path, "utf-8"));
+    const text = host.files.read(path);
+    if (text === null) throw new Error("the file is not there any more");
+    return host.parseFrontmatter(text);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     if (strict) throw new Error(`${path}: ${reason}`);

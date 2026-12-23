@@ -16,6 +16,7 @@ import {
 import { readEnabledModels } from "./enabled-models.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import type { Host } from "./shared/host.js";
+import { nodeFiles } from "./shared/node-files.js";
 import type { ThinkingLevel } from "./shared/types.js";
 
 /** Fails the typecheck when pi's thinking levels and the shared list differ, in either direction. */
@@ -35,6 +36,7 @@ let builtinToolNames: string[] | undefined;
 
 export const piHost: Host = {
   agentDir: () => getAgentDir(),
+  files: nodeFiles,
   parseFrontmatter: (text) => parseFrontmatter<Record<string, unknown>>(text),
   get builtinToolNames() {
     builtinToolNames ??= [...new Set([...createCodingTools("."), ...createReadOnlyTools(".")].map((t) => t.name))];
