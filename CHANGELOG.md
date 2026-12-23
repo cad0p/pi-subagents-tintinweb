@@ -114,6 +114,7 @@ All notable changes to this project will be documented in this file.
 - *(recovery)* A recovered run whose session file is gone is reported, not offered a resume (closes #361)
 - *(recovery)* A crashed nested child's resume follows its parent's folder policy (closes #371) ([#373](https://github.com/cad0p/pi-subagents-tintinweb/pull/373))
 - *(fork)* Drop the pre-flight prompt comparison and show a child's cache miss on main (closes #372) ([#374](https://github.com/cad0p/pi-subagents-tintinweb/pull/374))
+- *(durable)* The cap's wait is real in Pi Roam (closes #381)
 
 ### 🚜 Refactor
 
