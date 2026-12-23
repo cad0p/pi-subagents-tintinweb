@@ -1,19 +1,25 @@
 /**
  * Pi Roam's subagent engine as a plain pi-durable extension, for a host that keeps many top-level conversations in one
- * store (bb's threads).
+ * store (bb's threads) or many chats of one session (Pi Roam).
  *
  * The engine's source is used unchanged. It expects one main conversation per session and reads its helpers from a
  * session registry; here it is made once per PARENT conversation, over that parent's helpers alone, so what the engine
  * calls "main" is always the conversation that started the helper. That is what sends each answer to its own thread,
  * lets two threads use the same helper name, and lets a helper have helpers.
  *
- * The registry is `RowsDoc`: who each helper's parent is, its name and its choices. The rules (`depthOf`) and any view
- * (`helpersOf`) read the same document, so neither needs the engine.
+ * THE TOOLS ARE THE CLI'S. A model on the laptop, in bb and in Pi Roam reads the same four tools — Agent, SendMessage,
+ * ListAgents, TaskStop — with the same names, fields and sentences (src/shared), the person's own agent types, and the
+ * shared concurrency cap (a spawn past it is queued, never refused). Roam's own spawn/send/answer/update/stop/list stay
+ * inside this file: they start, message and stop a helper, and they resume after a restart, but a model never sees them.
+ * A field this host cannot honour is refused in plain words, never ignored.
  *
- * Install one engine per open harness: `registry.install(createRoamEngine())`. No other wiring: every call brings the
- * harness it runs in (its `api` or `runtime`).
+ * Install one engine per open harness: registry.install(createRoamEngine()). No other wiring: every call brings the
+ * harness it runs in (its api or its runtime).
  */
-import { type Context, createContextKey, withContextValue } from "@earendil-works/chord/context";
+// A TYPE ONLY: a Pi Roam plugin may not import Chord at run time (its script loader refuses it: "plugins import Chord
+// through the app's API"), and it never has to here. A Context is an interface of four members, so the one value this
+// file has to carry — the call's api — is carried by the small derivation below, not by chord's own.
+import type { Context } from "@earendil-works/chord/context";
 import {
   AgentDoc,
   AssistantEntry,
@@ -27,11 +33,56 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { Anchor, allowedTools, carrier, installedTool, subagentTools, withChordHost } from "roam-engine";
-import type { TrustStore } from "../shared/host.js";
-import { normalizeSpawnCwd } from "../shared/spawn-cwd.js";
+import { Anchor, allowedTools, carrier, subagentTools, withChordHost } from "roam-engine";
+import {
+  AGENT_FIELD_TEXT,
+  type AgentConfig,
+  buildAgentPrompt,
+  buildAgentRegistry,
+  buildAgentToolDescription,
+  buildTypeListText,
+  DEFAULT_AGENTS,
+  DEFAULT_SETTINGS,
+  type EnvInfo,
+  formatToolsSuffix,
+  getAgentConfigIn,
+  getAvailableTypesIn,
+  type Host,
+  IMPLICIT_FALLBACK,
+  loadCustomAgents,
+  loadSettings,
+  removedParamError,
+  resolveSpawnTypeIn,
+  SUBAGENT_TOOL_NAMES,
+  type SubagentsSettings,
+} from "../shared/index.js";
+import {
+  LIST_AGENTS_DESCRIPTION,
+  SEND_MESSAGE_DESCRIPTION,
+  SEND_MESSAGE_MESSAGE_TEXT,
+  SEND_MESSAGE_TO_TEXT,
+  TASK_STOP_DESCRIPTION,
+  TASK_STOP_TASK_ID_TEXT,
+} from "../shared/tool-texts.js";
+import {
+  nameRefusal,
+  notFoundText,
+  type Record_,
+  type RunState,
+  resolveAddress,
+  rosterText,
+  spawnResultText,
+} from "./surface.js";
 
 type ModelChoice = { provider: string; model: string; thinking?: string };
+
+/**
+ * The tier an unresolvable type runs as when the person named no fallback and nothing claims the name — the CLI's
+ * hardcoded all-tools general-purpose (`getConfigIn`'s last arm). A person who wants it refused sets
+ * `fallbackSubagent: "none"`, and `resolveSpawnTypeIn` then refuses before this is reached.
+ */
+const FALLBACK_TYPE = IMPLICIT_FALLBACK;
+const FALLBACK_CONFIG: AgentConfig = DEFAULT_AGENTS.get(IMPLICIT_FALLBACK)!;
 
 /** One helper: its parent conversation, its name (unique among that parent's helpers not archived) and its choices. */
 export type HelperRow = {
@@ -40,10 +91,16 @@ export type HelperRow = {
   archived?: boolean;
   /** The folder it works in, when it was started somewhere other than its parent's. */
   cwd?: string;
-  /** Left out or `null`: its parent's. */
+  /** Left out or null: its parent's. */
   model?: ModelChoice | null;
-  /** Left out or `null`: everything its parent may give. */
+  /** Left out or null: everything its parent may give. */
   tools?: string[] | null;
+  /** The agent type it was started as, for ListAgents and for a person reading the list. */
+  type?: string;
+  /** The short description the caller wrote, shown in a list. */
+  description?: string;
+  /** When this host first saw it, in epoch milliseconds. */
+  startedAt?: number;
 };
 
 /** The helpers of a store, by conversation id. */
@@ -57,14 +114,14 @@ export const RowsDoc = defineDoc<{ rows: Record<string, HelperRow> }>({
   checkpointWhen: () => true,
 });
 
-/** How far below a person's conversation `conversation` is: 0 for a top-level one, 1 for its helper, and so on. */
+/** How far below a person's conversation conversation is: 0 for a top-level one, 1 for its helper, and so on. */
 export function depthOf(rows: HelperRows, conversation: ConversationId | string): number {
   let depth = 0;
   for (let at = rows[String(conversation)]?.parent; at !== undefined; at = rows[at]?.parent) depth++;
   return depth;
 }
 
-/** The helpers `conversation` started, oldest first; archived ones only when asked. */
+/** The helpers conversation started, oldest first; archived ones only when asked. */
 export function helpersOf(
   rows: HelperRows,
   conversation: ConversationId | string,
@@ -75,22 +132,49 @@ export function helpersOf(
     .map(([id, row]) => ({ ...row, conversation: id }));
 }
 
-/** What a tool call's `api` and a task phase's `runtime` have in common. */
+/** Every helper under conversation, at any depth, the ones it started first. */
+export function descendantsOf(rows: HelperRows, conversation: string): string[] {
+  const found: string[] = [];
+  const walk = (from: string) => {
+    for (const [id, row] of Object.entries(rows)) {
+      if (row.parent !== from || found.includes(id)) continue;
+      found.push(id);
+      walk(id);
+    }
+  };
+  walk(conversation);
+  return found;
+}
+
+/** What a tool call's api and a task phase's runtime have in common. */
 type Api = {
   readonly conversationId: ConversationId;
   readonly registry: RegistrySnapshot;
-  commit(change: (tx: Tx) => any, context: Context): Promise<any>;
-  snapshot(token: any, ...rest: any[]): Promise<any>;
+  commit(change: (tx: Tx) => unknown, context: Context): Promise<unknown>;
+  snapshot(token: unknown, ...rest: unknown[]): Promise<unknown>;
 };
-const ApiKey = createContextKey<Api>("pc.subagent-api");
+/** Chord's `ContextKey`: an identity and a type marker, nothing more. */
+type Key<T> = { readonly token: symbol; readonly valueType?: (value: T) => T };
+const ApiKey: Key<Api> = { token: Symbol("pc.subagent-api") };
+
+/** Chord's `withContextValue`, for a plugin that may not import Chord: the same four members, the same delegation. */
+function withContextValue<T>(key: Key<T>, value: T, parent: Context): Context {
+  return {
+    abortSignal: parent.abortSignal,
+    telemetry: parent.telemetry,
+    value: <U>(asked: Key<U>): U | undefined =>
+      asked.token === key.token ? (value as unknown as U) : parent.value(asked as never),
+    toString: () => parent.toString(),
+  };
+}
 
 /** The rows as the store has them now (none yet: empty). */
 export async function readRows(api: Pick<Api, "snapshot">, context: Context): Promise<HelperRows> {
-  return structuredClone((await api.snapshot(RowsDoc, context))?.rows ?? {});
+  return structuredClone(((await api.snapshot(RowsDoc, context)) as { rows?: HelperRows } | undefined)?.rows ?? {});
 }
 
-/** A value the engine watches (its `RegistryValue` and `NativeWatchable`). */
-class Cell<T> {
+/** A value the engine watches (the engine's RegistryValue and NativeWatchable). */
+export class Cell<T> {
   readonly #subs = new Set<(value: T) => void>();
   constructor(public value: T) {}
   set(value: T): void {
@@ -124,8 +208,8 @@ class Cell<T> {
 const ROW_WAIT_MS = 60_000;
 /** How often a report held for a helper's own helpers looks again. */
 const HELD_POLL_MS = 500;
-/** The actions on helpers of one's own; the others may also name a sibling or `main`. */
-const OWN_ACTIONS = new Set(["spawn", "update", "stop"]);
+/** How often a queued first message looks for a place. */
+const GATE_POLL_MS = 500;
 
 type Run = { kind: "busy" | "idle" | "failed" | "stopped" };
 /** The engine as one conversation sees it. */
@@ -141,36 +225,85 @@ export type HelperStarted = {
   model?: ModelChoice | null;
 };
 
+/** The session's own agent thing, as a host that keeps chats (Pi Roam) hands it over. */
+export type SessionAgent = {
+  /** The ticks the session's agents hold on it; Roam's own `withTicks` reads this before any call. */
+  readonly granted?: ReadonlySet<string>;
+  addAgent(row: HelperRow & { conversation: string }, context: Context): Promise<unknown>;
+  archiveAgent(change: { conversation: string; archived: boolean }, context: Context): Promise<unknown>;
+  setModel(change: { conversation: string; model: ModelChoice | null }, context: Context): Promise<unknown>;
+  setTools(change: { conversation: string; tools: string[] | null }, context: Context): Promise<unknown>;
+  readonly subagents: unknown;
+  readonly archivedSubagents: unknown;
+};
+
+/** A watchable value, as the host's registries are. */
+export type Watchable<T = unknown> = { readonly value: T; watch(context: Context): Promise<any> };
+
+/**
+ * What a session-shaped host adds over bb: its real agent thing (so a helper is a chat the person's page draws), and
+ * the three values the engine reads. Left out, the engine is self-contained: RowsDoc holds everything.
+ */
+export type RoamSession = {
+  agent: SessionAgent;
+  settings: Watchable;
+  harness: Watchable;
+  given: Watchable;
+};
+
+/** The rules' inputs: the person's agent files and settings, and the folder whose project files they include. */
+export type RulesOptions = {
+  /** The shared Host: agent folder, frontmatter reader, trust and warnings. */
+  host: Host;
+  /** The folder whose .pi/agents and .pi/subagents.json apply. Default "/" (no project files). */
+  cwd?: string | (() => string | undefined);
+  /** The host's clock, for the rows' start times (tests use a fake one). */
+  now?: () => number;
+};
+
+/** A host with no folder at all: the built-in defaults only, and no trusted folder. */
+function fallbackHost(): Host {
+  return {
+    agentDir: () => "/nonexistent/.pi/agent",
+    parseFrontmatter: () => ({ frontmatter: {}, body: "" }),
+    builtinToolNames: [],
+    enabledModels: () => undefined,
+    trust: {
+      override: () => undefined,
+      decision: () => null,
+      needsDecision: () => true,
+      trustedByDefault: () => false,
+      howToTrust: "no folder is trusted on this host",
+    },
+    warn: () => {},
+  };
+}
+
 export function createRoamEngine(
   options: {
     rowWaitMs?: number;
     heldPollMs?: number;
-    /**
-     * Which folders a helper may be started in (#360's rule, the CLI's own shared code): the host's trust facts,
-     * asked per folder. Left out, a `location` is refused: a host that has not said which folders are trusted must
-     * not guess.
-     */
-    trust?: TrustStore;
-    /** Called when a helper's first message is about to be delivered. The host may write its own journal line
-     * (a chat to open); a second call for the same helper is possible after a crash and must be harmless. */
+    gatePollMs?: number;
+    /** Roam's engine over the session's real chats. Left out, this store's own rows hold everything. */
+    session?: RoamSession;
+    /** The person's agent files and settings, for Agent's types and the cap. Left out: the built-in defaults. */
+    rules?: RulesOptions;
+    /** Called when a helper's first message is about to be delivered. A second call after a crash must be harmless. */
     helperStarted?: (helper: HelperStarted, runtime: any, context: Context) => Promise<void> | void;
   } = {},
 ): Extension {
   const rowWaitMs = options.rowWaitMs ?? ROW_WAIT_MS;
   const heldPollMs = options.heldPollMs ?? HELD_POLL_MS;
+  const gatePollMs = options.gatePollMs ?? GATE_POLL_MS;
+  const now = options.rules?.now ?? (() => Date.now());
+  const cwdOf = () =>
+    typeof options.rules?.cwd === "function" ? (options.rules.cwd() ?? "/") : (options.rules?.cwd ?? "/");
   let rows: Record<string, HelperRow> = {};
   let loading: Promise<void> | undefined;
   const scopes = new Map<string, Scope>();
   const runs = new Map<string, Run>();
-  /**
-   * The folder a helper being started was told to work in, by its parent and its name: the spawn call resolves and checks it,
-   * then Roam's own spawn writes the helper's row through `addAgent`, which is where the conversation's agent is
-   * configured. Keyed by the pair because one script may start several helpers at once.
-   */
-  const wantedCwd = new Map<string, string>();
-  const wantedKey = (parent: string, name: string) => parent + "\u0000" + name;
 
-  /** `context` for the engine's code: its host and the `api` of this call, with the rows loaded. */
+  /** context for the engine's code: its host and the api of this call, with the rows loaded. */
   const enter = async (api: Api, context: Context): Promise<Context> => {
     loading ??= readRows(api, context).then((stored) => {
       rows = { ...stored, ...rows };
@@ -185,6 +318,8 @@ export function createRoamEngine(
     const root = (run: (context: Context) => unknown, inner: Context) => run(inner);
     return withContextValue(ApiKey, api, withChordHost({ root }, context));
   };
+
+
   const apiOf = (context: Context): Api => {
     const api = context.value(ApiKey);
     if (api === undefined) throw new Error("roam-engine: called outside a tool or a task");
@@ -199,7 +334,6 @@ export function createRoamEngine(
     context: Context,
   ) => {
     let written: HelperRow | undefined;
-    // The callback answers nothing: a task's commit takes an answer for its next state.
     await apiOf(context).commit(async (tx) => {
       const doc = await tx.doc(RowsDoc);
       const row = JSON.parse(JSON.stringify({ ...doc.rows[conversation], ...patch })) as HelperRow;
@@ -210,42 +344,49 @@ export function createRoamEngine(
     rows = { ...rows, [conversation]: written! };
     for (const made of scopes.values()) made.publish();
   };
-  /**
-   * The folder a `location` names, checked by the CLI's own rule (`normalizeSpawnCwd`, #360): relative to the
-   * calling conversation's folder, real folder only, never the conversation's own, and only a folder the host trusts.
-   * Pi Roam's `location` also names a machine; a store has one, so naming another is refused rather than ignored.
-   */
-  const folderOf = async (location: any, me: string, context: Context): Promise<string> => {
-    const raw = typeof location === "string" ? location : location?.folder;
-    if (typeof raw !== "string" || raw === "") throw new Error('subagents: location must name a folder: { folder: "/the/folder" }');
-    if (typeof location === "object" && location?.machine != null)
-      throw new Error("subagents: a helper works on this machine; leave machine out of location");
-    if (options.trust === undefined) throw new Error("subagents: this host has not said which folders are trusted, so a helper stays in your folder");
-    const base = (await apiOf(context).snapshot(AgentDoc, idOf(me), context))?.cwd ?? "/";
-    const cwd = normalizeSpawnCwd(
-      { trust: options.trust },
-      raw,
-      { baseCwd: base, isolation: undefined, fileIsolation: undefined, type: String(), fork: false, worktreeIsolation: false },
-    );
-    return cwd ?? base;
+
+  /** The rules as they are now: the person's settings, agent files and the cap. */
+  const rulesNow = (): { settings: SubagentsSettings & { maxConcurrent: number; maxSubagentDepth: number }; registry: Map<string, AgentConfig>; host: Host } => {
+    const host = options.rules?.host ?? fallbackHost();
+    const cwd = cwdOf();
+    const settings = loadSettings(host, cwd);
+    const userAgents = loadCustomAgents(host, cwd, false);
+    return {
+      settings: { ...DEFAULT_SETTINGS, ...settings },
+      registry: buildAgentRegistry(userAgents, { disableDefaults: settings.disableDefaultAgents === true }),
+      host,
+    };
   };
+
   const toolsFor = (allowed: string[] | null | undefined, context: Context) => {
     const { registry } = apiOf(context);
     const codemode = registry.tools().find(({ tool }) => tool.name === "codemode")?.extension;
     return { tools: allowedTools(allowed ?? null, registry, codemode ?? { name: "" }).tools };
   };
 
-  /** The model of `parent` as it is now: what a helper that gives up its own goes back to. */
+  /** The model of parent as it is now: what a helper that gives up its own goes back to. */
   const inherited = async (parent: string, context: Context): Promise<Parameters<typeof configure>[2]> => {
-    const { model, thinkingLevel } = (await apiOf(context).snapshot(AgentDoc, idOf(parent), context)) ?? {};
-    return { model: model ?? null, thinkingLevel: thinkingLevel ?? null };
+    const stored = (await apiOf(context).snapshot(AgentDoc, idOf(parent), context)) as
+      | { model?: unknown; thinkingLevel?: unknown }
+      | undefined;
+    return { model: stored?.model ?? null, thinkingLevel: stored?.thinkingLevel ?? null } as Parameters<typeof configure>[2];
   };
 
-  /** The engine over `shown`'s helpers; `main` is who it reports to and calls "main". */
+  /** The engine over shown's helpers; main is who it reports to and calls "main". */
   const makeScope = (main: string, shown: () => [string, HelperRow][]): Scope => {
-    const settings = new Cell<unknown>(undefined);
-    const publish = () =>
-      settings.set({ known: true, ended: false, main, model: null, location: null, conversations: new Map(shown()) });
+    const session = options.session;
+    const settings = session === undefined ? new Cell<unknown>(undefined) : session.settings;
+    const publish = () => {
+      if (session !== undefined) return;
+      (settings as Cell<unknown>).set({
+        known: true,
+        ended: false,
+        main,
+        model: null,
+        location: null,
+        conversations: new Map(shown()),
+      });
+    };
     publish();
     const listed = (archived: boolean) =>
       new Cell({
@@ -260,40 +401,70 @@ export function createRoamEngine(
             location: cwd === undefined ? null : { folder: cwd },
           })),
       });
-    const agent = {
-      granted: new Set(["spawn", "archive", "configure"]),
-      addAgent: ({ conversation, name, model, tools }: HelperRow & { conversation: string }, context: Context) => {
-        const cwd = wantedCwd.get(wantedKey(main, name));
-        return change(
-          conversation,
-          { parent: main, name, model, tools, ...(cwd === undefined ? {} : { cwd }) },
-          { ...(model == null ? {} : modelOf(model)), ...toolsFor(tools, context), ...(cwd === undefined ? {} : { cwd }) },
+    const agent: SessionAgent = {
+      // What Roam's tool.ts checks before every spawn, archive or model change (`withTicks`): a host that gives the
+      // engine its real agent thing has a real grant, and one that does not says what the session's agents may do.
+      granted: session?.agent.granted ?? new Set(["spawn", "archive", "configure"]),
+      addAgent: async (row, context) => {
+        if (session !== undefined) await session.agent.addAgent(row, context);
+        else
+          await apiOf(context).commit(async (tx) => {
+            await configure(tx, idOf(row.conversation), {
+              ...(row.model == null ? {} : modelOf(row.model)),
+              // A helper that was given no list gets everything its parent may give: the host's default, not a copy of
+              // whatever the registry happened to hold at this call (which would drop the very tools a helper starts
+              // its own helpers with).
+              ...(row.tools == null ? {} : toolsFor(row.tools, context)),
+            });
+          }, context);
+        await change(
+          row.conversation,
+          { parent: main, name: row.name, model: row.model ?? null, tools: row.tools ?? null, startedAt: now() },
+          undefined,
           context,
         );
       },
-      archiveAgent: ({ conversation, archived }: { conversation: string; archived: boolean }, context: Context) =>
-        change(conversation, { archived }, undefined, context),
-      setModel: async ({ conversation, model }: { conversation: string; model: ModelChoice | null }, context: Context) =>
-        change(conversation, { model }, model === null ? await inherited(main, context) : modelOf(model), context),
-      setTools: ({ conversation, tools }: { conversation: string; tools: string[] | null }, context: Context) =>
-        change(conversation, { tools }, toolsFor(tools, context), context),
+      archiveAgent: async (asked, context) => {
+        if (session !== undefined) await session.agent.archiveAgent(asked, context);
+        await change(asked.conversation, { archived: asked.archived }, undefined, context);
+      },
+      setModel: async (asked, context) => {
+        if (session !== undefined) await session.agent.setModel(asked, context);
+        await change(
+          asked.conversation,
+          { model: asked.model },
+          asked.model === null ? await inherited(main, context) : modelOf(asked.model),
+          context,
+        );
+      },
+      setTools: async (asked, context) => {
+        if (session !== undefined) await session.agent.setTools(asked, context);
+        await change(
+          asked.conversation,
+          { tools: asked.tools },
+          asked.tools == null ? ({ tools: null } as never) : toolsFor(asked.tools, context),
+          context,
+        );
+      },
       get subagents() {
-        return listed(false);
+        return session !== undefined ? session.agent.subagents : listed(false);
       },
       get archivedSubagents() {
-        return listed(true);
+        return session !== undefined ? session.agent.archivedSubagents : listed(true);
       },
     };
     const objects = { here: undefined, agent };
-    const harness = new Cell({
-      objects,
-      closing: false,
-      ready: async () => {},
-      location: async () => undefined,
-      // Asked when a helper's row could not be written: its first message then ends by itself (`ROW_WAIT_MS`).
-      durable: { abortTask: async () => {} },
-    });
-    const sources = { settings, harness, given: new Cell(objects) };
+    const harness =
+      session !== undefined
+        ? session.harness
+        : new Cell({
+            objects,
+            closing: false,
+            ready: async () => {},
+            location: async () => undefined,
+            durable: { abortTask: async () => {} },
+          });
+    const sources = { settings, harness, given: session?.given ?? new Cell(objects) };
     return {
       publish,
       tools: new Map(subagentTools(objects, sources, Carrier).map((tool) => [tool.name, tool])),
@@ -312,10 +483,10 @@ export function createRoamEngine(
   const scopeOf = (parent: string) => scoped(parent, () => makeScope(parent, () => childrenOf(parent)));
   /** What a helper lists: its own helpers, and its siblings. */
   const viewOf = (me: string, parent: string) =>
-    scoped(`view:${me}`, () => makeScope(parent, () => [...childrenOf(me), ...childrenOf(parent)]));
+    scoped("view:" + me, () => makeScope(parent, () => [...childrenOf(me), ...childrenOf(parent)]));
 
   /**
-   * Whether the answer of helper `helper` has to wait: it is still in a run, or a message to one of ITS OWN helpers is
+   * Whether the answer of helper helper has to wait: it is still in a run, or a message to one of ITS OWN helpers is
    * under way. A message to a sibling doesn't count: two helpers that write to each other would wait for ever.
    */
   const busy = async (tx: Tx, helper: ConversationId, self: unknown): Promise<boolean> => {
@@ -340,6 +511,18 @@ export function createRoamEngine(
     .definition;
   const parentOf = ({ to, from, author }: { to: ConversationId; from?: unknown; author: { conversation: string } }) =>
     rows[String(to)]?.parent ?? (from === undefined ? String(author.conversation) : undefined);
+
+  /** How many of parent's helpers are at work now: the places a spawn takes. */
+  const placesTaken = async (api: Api, parent: string, context: Context): Promise<number> => {
+    let taken = 0;
+    for (const [conversation, row] of childrenOf(parent)) {
+      if (row.archived === true) continue;
+      const live = (await api.snapshot(LiveDoc, idOf(conversation), context)) as { run?: unknown } | undefined;
+      if (live?.run !== undefined) taken++;
+    }
+    return taken;
+  };
+
   const routed =
     (phase: string): Phase =>
     async (task, runtime, outer) => {
@@ -347,19 +530,26 @@ export function createRoamEngine(
       if (phase === "setup" && !(await rowThere(String(task.input.to), runtime.signal)))
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       const parent = parentOf(task.input);
-      if (parent === undefined) throw new Error(`roam-engine: no helper is conversation ${task.input.to}`);
-      if (phase === "setup" && task.input.first === true && options.helperStarted !== undefined) {
-        await options.helperStarted(
-          {
-            parent: String(parent),
-            conversation: String(task.input.to),
-            name: String(task.input.name),
-            task: String(task.input.text),
-            model: rows[String(task.input.to)]?.model ?? null,
-          },
-          runtime,
-          context,
-        );
+      if (parent === undefined) throw new Error("roam-engine: no helper is conversation " + String(task.input.to));
+      if (phase === "setup" && task.input.first === true) {
+        // THE CAP: a first message waits for a place, it is never refused. A place is a helper of this parent in a run
+        // now; a queued one holds none, so the waiters start in the order places free.
+        const { settings } = rulesNow();
+        const taken = await placesTaken(apiOf(context), parent, context);
+        if (taken >= settings.maxConcurrent)
+          return runtime.sleepUntil(runtime.now() + gatePollMs, { phase: "setup" }, context);
+        if (options.helperStarted !== undefined)
+          await options.helperStarted(
+            {
+              parent: String(parent),
+              conversation: String(task.input.to),
+              name: String(task.input.name),
+              task: String(task.input.text),
+              model: rows[String(task.input.to)]?.model ?? null,
+            },
+            runtime,
+            context,
+          );
       }
       if (phase !== "settled") return scopeOf(parent).phases[phase](task, runtime, context);
       // A helper is done when its own helpers are: its report waits for them, and carries its newest answer.
@@ -367,8 +557,7 @@ export function createRoamEngine(
       let held = false;
       await runtime.commit(async (tx: Tx) => {
         held = await busy(tx, task.input.to, runtime.taskId);
-        if (held)
-          return { status: "sleeping", until: runtime.now() + heldPollMs, checkpoint: task.state.checkpoint };
+        if (held) return { status: "sleeping", until: runtime.now() + heldPollMs, checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
         return undefined;
       }, context);
@@ -387,47 +576,320 @@ export function createRoamEngine(
     },
   } as unknown as ReturnType<typeof carrier>;
 
-  const template = subagentTools({}, { settings: new Cell(undefined) }, Carrier);
-  const tools = template.map((given) => {
-    // Pi Roam keeps spawn, update and stop to the main conversation; here the depth rule decides who has helpers.
-    const { scope: _mainOnly, ...tool } = given as typeof given & { scope?: "main" };
-    const action = tool.name.split("__").at(-1)!;
-    return installedTool({
-      ...tool,
-      execute: async (args: any, api: any, outer: any) => {
-        if (args.schema !== undefined) throw new Error("subagents: schema is not available here; ask for JSON in the task");
+  /** Roam's own tool for one action, in the scope this conversation uses for it. */
+  const inner = (me: string, action: string): ToolRegistration<any, any, any> => {
+    const parent = rows[me]?.parent;
+    const scope = action === "list" && parent !== undefined ? viewOf(me, parent) : scopeOf(me);
+    const found = [...scope.tools.entries()].find(([toolName]) => toolName.endsWith("__" + action))?.[1];
+    if (found === undefined) throw new Error("roam-engine: this host has no " + action + " tool");
+    return found;
+  };
+
+  /** The rows this conversation may see, with what each one is doing, for ListAgents and for addressing. */
+  const recordsOf = async (api: Api, me: string, context: Context): Promise<Record_[]> => {
+    const parent = rows[me]?.parent;
+    const visible = new Map<string, HelperRow>();
+    for (const [id, row] of Object.entries(rows)) {
+      if (row.parent === me || (parent !== undefined && row.parent === parent)) visible.set(id, row);
+    }
+    const records: Record_[] = [];
+    for (const [conversation, row] of visible) {
+      const live = (await api.snapshot(LiveDoc, idOf(conversation), context)) as
+        | { run?: unknown; runFailure?: { reason?: string } }
+        | undefined;
+      const run: RunState =
+        live?.run !== undefined
+          ? "running"
+          : live?.runFailure === undefined
+            ? "idle"
+            : live.runFailure.reason === "aborted"
+              ? "stopped"
+              : "failed";
+      records.push({
+        conversation,
+        name: row.name,
+        parent: row.parent,
+        archived: row.archived === true,
+        run,
+        type: row.type,
+        description: row.description,
+        startedAt: row.startedAt,
+      });
+    }
+    return records;
+  };
+
+  const { settings: bootSettings, registry: bootRegistry } = rulesNow();
+  const bootHost = options.rules?.host ?? fallbackHost();
+  const agentDir = bootHost.agentDir();
+  const typeList = buildTypeListText(bootHost, getAvailableTypesIn(bootRegistry), (name) => bootRegistry.get(name));
+  void bootSettings;
+
+  /** A result that is a failure the model must see (never a success with sad words in it). */
+  const refused = (message: string): any => ({ isError: true, output: [{ type: "text", text: message }] });
+  /** A result the model reads as an answer. */
+  const answered = (text: string): any => ({ output: [{ type: "text", text }] });
+
+  // THE FOUR ARE THE MODEL'S OWN TOOLS, NOT A CODE-MODE NAMESPACE. Roam's harness installs a tool behind code mode
+  // (`deferred`, `callers: ["tools"]`) unless it says `direct`, and the CLI's four are what the model reads and calls
+  // by name — Agent, SendMessage, ListAgents, TaskStop — exactly as on the laptop. Without the mark they would be a
+  // namespace nothing in the prompt names (measured: no tool appeared in the offered set at all).
+  const tools: (ToolRegistration<any, any, any> & { readonly direct?: true })[] = [
+    {
+      name: SUBAGENT_TOOL_NAMES.AGENT,
+      description: buildAgentToolDescription({ typeList, agentDir }),
+      parameters: {
+        type: "object",
+        required: ["prompt", "description", "subagent_type"],
+        properties: {
+          prompt: { type: "string", description: AGENT_FIELD_TEXT.prompt },
+          description: { type: "string", description: AGENT_FIELD_TEXT.description },
+          subagent_type: { type: "string", description: AGENT_FIELD_TEXT.subagentType(agentDir) },
+          name: { type: "string", description: AGENT_FIELD_TEXT.name },
+          max_turns: { type: "number", description: AGENT_FIELD_TEXT.maxTurns, minimum: 1 },
+        },
+      },
+      replay: "safe",
+      direct: true,
+      execute: async (args: any, api: Api, outer: Context) => {
         const context = await enter(api, outer);
         const me = String(api.conversationId);
-        const key = args.location == null ? undefined : wantedKey(me, String(args.name ?? args.to));
-        if (args.location != null) {
-          if (action === "update")
-            throw new Error("subagents: a helper's folder is set when it starts; leave location out of update");
-          wantedCwd.set(key!, await folderOf(args.location, me, context));
+        const removed = removedParamError(args);
+        if (removed !== undefined) return refused(removed);
+        const unsupported: [string, string][] = [
+          ["isolation", 'The "isolation" field is not available here: a helper works in your folder, beside you. Omit it.'],
+          ["schedule", 'The "schedule" field is not available here: nothing schedules a helper on this host. Omit it.'],
+          ["cwd", 'The "cwd" field is not available here: a helper works in your folder. Omit it, and say in the prompt where to look.'],
+          ["location", 'The "location" field is not available here: a helper works in your folder. Omit it.'],
+          ["schema", 'The "schema" field is not available here: ask for JSON in the task instead.'],
+        ];
+        for (const [field, why] of unsupported) if (args[field] !== undefined) return refused(why);
+        if (typeof args.prompt !== "string" || args.prompt.trim() === "")
+          return refused("The Agent call needs a task: say what the agent should do in prompt.");
+        if (typeof args.description !== "string" || args.description.trim() === "")
+          return refused("The Agent call needs a short description (3-5 words).");
+
+        const { settings, registry } = rulesNow();
+        const resolved = resolveSpawnTypeIn(registry, args.subagent_type, settings.fallbackSubagent);
+        if (!resolved.ok) return refused(resolved.message);
+        const type = resolved.type;
+        const config = getAgentConfigIn(registry, type) ?? (type === FALLBACK_TYPE ? FALLBACK_CONFIG : undefined);
+        if (config === undefined) return refused(notFoundText(type));
+        if (config.promptMode === "replace")
+          return refused(
+            'Agent type "' + type + '" asks to replace the session\'s instructions (prompt_mode: replace); this host appends ' +
+              "an agent's instructions to its own, so it cannot run here. Use a type with prompt_mode: append.",
+          );
+        const parent = rows[me]?.parent;
+        if (config.name === "fork" && parent !== undefined)
+          return refused("A fork cannot start a fork. Start another agent type, or do the work yourself.");
+        const depth = depthOf(rows, me);
+        if (depth + 1 > settings.maxSubagentDepth)
+          return refused(
+            "Nested subagent call blocked (depth=" + (depth + 1) + ", max=" + settings.maxSubagentDepth + "). Complete the task directly.",
+          );
+
+        const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
+        if (named !== undefined) {
+          const bad = nameRefusal(named);
+          if (bad !== undefined) return refused(bad);
+          const taken = Object.entries(rows).find(([, row]) => row.parent === me && row.name === named && row.archived !== true);
+          if (taken !== undefined)
+            return refused(
+              'Agent name "' + named + '" is already used by agent "' + taken[1].name + '" — id ' + taken[0] + ". Pick another name, or stop that agent first.",
+            );
         }
-        // The entry lives only as long as this call: Roam's spawn writes the helper's row inside it, and a refusal
-        // (a taken name, a bad task) must not leave a folder waiting for the next helper of that name.
-        try {
-          const parent = rows[me]?.parent;
-          const name = args.name ?? args.to;
-          const mine = parent === undefined || OWN_ACTIONS.has(action) || childrenOf(me).some(([, row]) => row.name === name);
-          let scope = scopeOf(mine ? me : parent);
-          if (action === "list") {
-            if (parent !== undefined) scope = viewOf(me, parent);
-            for (const [conversation, row] of Object.entries(rows))
-              if (row.parent === me || row.parent === parent) runs.set(conversation, await runOf(api, conversation, context));
-          }
-          // The folder is already resolved and checked above: Roam resolves a `location` through its own places
-          // ("your folder on your machine"), which a store has none of, so the call goes down without one and the
-          // helper's row and agent carry the folder instead.
-          return await scope.tools.get(tool.name)!.execute(key === undefined ? args : { ...args, location: null }, api, context as never);
-        } finally {
-          if (key !== undefined) wantedCwd.delete(key);
-        }
+        const name = named ?? autoName(type, rows, me);
+
+        const model = modelOfType(config);
+        // The file's tool list narrows the host's built-ins; Roam's allowlist is what the helper may use at all. A file
+        // that names the whole set (or names none, which the loader reads as the whole set) gives the helper everything
+        // its parent has: the CLI's inherit, not a list that would drop the very tools it needs.
+        const whole = formatToolsSuffix(options.rules?.host ?? fallbackHost(), config) === "*";
+        const toolNames = whole ? null : (config.builtinToolNames ?? null);
+        const maxConcurrent = settings.maxConcurrent;
+        const queued = (await placesTaken(api, me, context)) >= maxConcurrent;
+
+        const spawn = inner(me, "spawn");
+        const asked: Record<string, unknown> = { name, task: args.prompt };
+        if (model !== undefined) asked.model = model;
+        if (toolNames !== null) asked.tools = toolNames;
+        if (config.name === "fork") asked.context = "fork";
+        const made = (await spawn.execute(asked as never, api as never, context as never)) as {
+          details?: { conversation?: string };
+          output?: { text?: string }[];
+        };
+        const conversation = made.details?.conversation;
+        if (conversation === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
+        const instructions = instructionsFor(config, cwdOf());
+        const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
+        if (instructions !== undefined || turns !== undefined)
+          await apiOf(context).commit(async (tx) => {
+            await configure(tx, idOf(conversation), {
+              ...(instructions === undefined ? {} : { instructions }),
+              ...(turns === undefined ? {} : { maxTurns: turns }),
+            } as never);
+          }, context);
+        await change(
+          conversation,
+          { parent: me, name, type, description: String(args.description).trim(), startedAt: now() },
+          undefined,
+          context,
+        );
+        const note = resolved.fellBackFrom === undefined ? "" : 'Note: Unknown agent type "' + resolved.fellBackFrom + '" — using ' + type + ".\n";
+        return answered(
+          note +
+            spawnResultText({
+              id: conversation,
+              name,
+              type,
+              description: String(args.description).trim(),
+              nested: parent !== undefined,
+              queued,
+              maxConcurrent,
+            }),
+        );
       },
-    });
-  });
-  return defineExtension({ name: "pi.subagents.tasks", tasks: [Anchor, Carrier], tools });
+    },
+    {
+      name: SUBAGENT_TOOL_NAMES.SEND_MESSAGE,
+      description: SEND_MESSAGE_DESCRIPTION,
+      parameters: {
+        type: "object",
+        required: ["to", "message"],
+        properties: {
+          to: { type: "string", description: SEND_MESSAGE_TO_TEXT },
+          message: { type: "string", description: SEND_MESSAGE_MESSAGE_TEXT },
+        },
+      },
+      replay: "safe",
+      direct: true,
+      execute: async (args: any, api: Api, outer: Context) => {
+        const context = await enter(api, outer);
+        const me = String(api.conversationId);
+        const message = typeof args.message === "string" ? args.message : "";
+        if (message.trim() === "") return refused('The "message" field is empty; say what the agent should know.');
+        const records = await recordsOf(api, me, context);
+        const addressed = resolveAddress(String(args.to ?? ""), me, rows[me]?.parent, records);
+        if (addressed.kind === "refused") return refused(addressed.message);
+        if (addressed.kind === "session") return await sendToChat(addressed.query, message, api, context);
+        const send = inner(me, "send");
+        const targets =
+          addressed.kind === "agent"
+            ? [addressed.record.name]
+            : addressed.kind === "parent"
+              ? [addressed.record.name]
+              : addressed.kind === "main"
+                ? ["main"]
+                : addressed.kind === "wildcard"
+                  ? addressed.records.map((record) => record.name)
+                  : [];
+        const delivered: string[] = [];
+        for (const to of targets) {
+          // The CLI's answer ("Message sent to agent <id>."), not Roam's own structured `{ sent: true }`: the six
+          // Roam answers to `send` with `resolved()`, which puts the JSON where the model reads a sentence.
+          await send.execute({ to, message } as never, api as never, context as never);
+          const record = records.find((one) => one.name === to && one.run !== undefined) ?? records.find((one) => one.name === to);
+          delivered.push("Message sent to agent " + (record?.conversation ?? to) + ".");
+        }
+        return answered(delivered.join("\n"));
+      },
+    },
+    {
+      name: SUBAGENT_TOOL_NAMES.LIST_AGENTS,
+      description: LIST_AGENTS_DESCRIPTION,
+      parameters: { type: "object", properties: {} },
+      replay: "safe",
+      direct: true,
+      execute: async (_args: any, api: Api, outer: Context) => {
+        const context = await enter(api, outer);
+        const records = await recordsOf(api, String(api.conversationId), context);
+        return answered(rosterText(records, now()));
+      },
+    },
+    {
+      name: SUBAGENT_TOOL_NAMES.TASK_STOP,
+      description: TASK_STOP_DESCRIPTION,
+      parameters: {
+        type: "object",
+        required: ["task_id"],
+        properties: { task_id: { type: "string", description: TASK_STOP_TASK_ID_TEXT } },
+      },
+      replay: "safe",
+      direct: true,
+      execute: async (args: any, api: Api, outer: Context) => {
+        const context = await enter(api, outer);
+        const me = String(api.conversationId);
+        const asked = String(args.task_id ?? "").trim();
+        if (asked === "") return refused('The "task_id" field is empty; name an agent by name or id.');
+        if (asked.includes("*"))
+          return refused(
+            "A wildcard does not stop anything: name one agent by name or id, or call TaskStop once per agent. Nothing was stopped.",
+          );
+        if (asked.toLowerCase() === "main" || asked.toLowerCase() === "@parent")
+          return refused(
+            '"' + asked + '" names no agent you can stop: TaskStop takes one agent in your subtree, by name or id. Nothing was stopped.',
+          );
+        const records = await recordsOf(api, me, context);
+        const addressed = resolveAddress(asked, me, rows[me]?.parent, records);
+        if (addressed.kind !== "agent")
+          return refused(addressed.kind === "refused" ? addressed.message : notFoundText(asked));
+        const stop = inner(me, "stop");
+        await stop.execute({ name: addressed.record.name } as never, api as never, context as never);
+        // Its own helpers stop with it: the CLI's rule, which one stop does not reach (each helper is its own chat and
+        // its own anchor). Each is named in its own parent's scope, which is the one that can see it.
+        for (const descendant of descendantsOf(rows, addressed.record.conversation)) {
+          const row = rows[descendant];
+          const owner = row?.parent;
+          if (row === undefined || owner === undefined) continue;
+          try {
+            await inner(owner, "stop").execute({ name: row.name } as never, api as never, context as never);
+          } catch {
+            // Already gone (a person's Stop, or the parent's own abort reaching it first): nothing left to stop.
+          }
+        }
+        return answered(
+          'Stopped "' + addressed.record.name + '" (id ' + addressed.record.conversation + '): the stop was accepted; it ' +
+            "unwinds now" +
+            (parentOfRow(rows, addressed.record.conversation) === undefined ? "." : " and its owner is notified."),
+        );
+      },
+    },
+  ];
+
+  /**
+   * A message to another chat of the person's, on this machine: Roam's own \`pi.agent-to-agent\` send, which frames it
+   * with the sender the person's page draws. A chat this host cannot reach is refused in plain words.
+   */
+  const sendToChat = async (query: string, message: string, api: Api, context: Context): Promise<any> => {
+    const exec = (api as unknown as { executeTool?: (name: string, args: Record<string, unknown>, context: Context) => Promise<unknown> })
+      .executeTool;
+    if (exec === undefined)
+      return refused(
+        'No chat on this machine matches "' + query + '": this host has no way to reach another chat from inside a tool. Nothing was delivered.',
+      );
+    const result = (await exec("pi__agent_to_agent__messages__send", { session: query, message }, context)) as {
+      isError?: boolean;
+      output?: { text?: string }[];
+      structuredOutput?: unknown;
+    };
+    const text = result.output?.[0]?.text;
+    if (result.isError === true)
+      return refused(
+        'Nothing was delivered to chat "' + query + '": ' + (text ?? "the host did not say why") + " Nothing was delivered.",
+      );
+    return answered(text ?? "Message delivered to chat " + query + ".");
+  };
+
+  // THE EXTENSION'S NAME IS THIS PACKAGE'S. Roam's own subagents plugin is on in Pi Roam (its bar, its list and each
+  // helper's tab are what a person sees), and it contributes an extension of its own: the same name is refused ("the
+  // extension \"pi.subagents.tasks\" is contributed twice"). The tasks and signals inside are `pc.subagents.*` too
+  // (the bundle renames Roam's maker), so a stored carrier resumes under this definition and no other.
+  return defineExtension({ name: "pc.subagents.engine", tasks: [Anchor, Carrier], tools });
 }
+
+export { durableHost } from "./host.js";
+export { parseFrontmatter } from "./host.js";
 
 function idOf(conversation: string): ConversationId {
   return Number(conversation) as ConversationId;
@@ -436,18 +898,48 @@ function idOf(conversation: string): ConversationId {
 /** A model choice as pi-durable stores it. */
 function modelOf(model: ModelChoice): Parameters<typeof configure>[2] {
   const thinkingLevel = model.thinking as never;
-  return { model: { provider: model.provider, modelId: model.model }, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) };
+  return {
+    model: { provider: model.provider, modelId: model.model },
+    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+  };
 }
 
-/** What helper `conversation` is doing now. */
-async function runOf(api: Api, conversation: string, context: Context): Promise<Run> {
-  const live = await api.snapshot(LiveDoc, idOf(conversation), context);
-  if (live?.run !== undefined) return { kind: "busy" };
-  if (live?.runFailure === undefined) return { kind: "idle" };
-  return { kind: live.runFailure.reason === "aborted" ? "stopped" : "failed" };
+/** The model an agent type pins, split as pi-durable names one. */
+function modelOfType(config: AgentConfig): ModelChoice | undefined {
+  const pinned = config.model;
+  if (pinned === undefined || pinned === null || pinned === "") return undefined;
+  const cut = pinned.indexOf("/");
+  const provider = cut === -1 ? pinned : pinned.slice(0, cut);
+  const model = cut === -1 ? pinned : pinned.slice(cut + 1);
+  return { provider, model, ...(config.thinking === undefined ? {} : { thinking: config.thinking }) };
 }
 
-/** The entry of the newest thing `conversation` answered. */
+/** The instructions block a type's file carries, in the CLI's child prompt (append mode), or undefined. */
+function instructionsFor(config: AgentConfig, cwd: string): string | undefined {
+  if (config.systemPrompt.trim() === "") return undefined;
+  const env: EnvInfo = { isGitRepo: false, branch: "", platform: process.platform };
+  return buildAgentPrompt(config, cwd, env, { parentRef: undefined });
+}
+
+/** The parent conversation a stored row names, if any. */
+function parentOfRow(rows: HelperRows, conversation: string): string | undefined {
+  return rows[conversation]?.parent;
+}
+
+/** A name for a helper the caller did not name: readable, and free among this parent's helpers. */
+function autoName(type: string, rows: HelperRows, parent: string): string {
+  const base = type.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 40) || "agent";
+  const taken = new Set(
+    Object.values(rows)
+      .filter((row) => row.parent === parent && row.archived !== true)
+      .map((row) => row.name),
+  );
+  if (!taken.has(base)) return base;
+  for (let at = 2; at < 1000; at++) if (!taken.has(base + "-" + at)) return base + "-" + at;
+  return base + "-" + Date.now();
+}
+
+/** The entry of the newest thing conversation answered. */
 async function newestAnswer(tx: Tx, conversation: ConversationId): Promise<number | undefined> {
   let cursor: Parameters<Tx["scanEntries"]>[2];
   do {
@@ -459,7 +951,7 @@ async function newestAnswer(tx: Tx, conversation: ConversationId): Promise<numbe
   return undefined;
 }
 
-/** `runtime`, whose settled answer is `newest` when that came later than the one that settled the message. */
+/** runtime, whose settled answer is newest when that came later than the one that settled the message. */
 function answering(runtime: any, newest: number | undefined): unknown {
   return new Proxy(runtime, {
     get(target, key) {
@@ -475,3 +967,4 @@ function answering(runtime: any, newest: number | undefined): unknown {
     },
   });
 }
+

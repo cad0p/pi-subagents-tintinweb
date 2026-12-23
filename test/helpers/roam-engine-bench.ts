@@ -23,8 +23,14 @@ import { createRoamEngine, depthOf, helpersOf, readRows } from "../../dist/durab
 const context: any = BACKGROUND_CONTEXT;
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The model's reply to the newest message: words, or a script to run (`{ code }`). */
-export type Respond = (text: string, model: string) => Promise<string | { code: string }> | string | { code: string };
+/** The model's reply to the newest message: words, a script to run (`{ code }`), or a tool call (`{ call, args }`). */
+export type Respond = (
+  text: string,
+  model: string,
+) => Promise<string | { code: string } | { call: string; args: object }> | string | { code: string } | { call: string; args: object };
+
+/** A direct tool call, the CLI's shape: the model names the tool, not a script. */
+export const call = (name: string, args: object) => ({ call: name, args });
 
 /** A script calling subagent tool `action`. */
 export const act = (action: string, args: object) => ({
@@ -55,9 +61,9 @@ export async function openBench(
     requests.push({ model: model.id, text, given: request.messages.map(words).join("\n") });
     // After a script's result the model has nothing to add.
     const said = last.role === "toolResult" ? "ok" : await respond(text, model.id);
-    return typeof said === "string"
-      ? fauxAssistantMessage([fauxText(said)])
-      : fauxAssistantMessage([fauxToolCall("codemode", said)], { stopReason: "toolUse" });
+    if (typeof said === "string") return fauxAssistantMessage([fauxText(said)]);
+    const [name, args] = "code" in said ? ["codemode", said] : [said.call, said.args];
+    return fauxAssistantMessage([fauxToolCall(name, args as any)], { stopReason: "toolUse" });
   };
   faux.setResponses(Array.from({ length: 300 }, () => reply) as any);
 

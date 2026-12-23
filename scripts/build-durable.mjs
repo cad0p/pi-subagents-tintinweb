@@ -1,21 +1,66 @@
-// Bundles src/durable/engine.ts with the parts of Pi Roam's subagent engine it uses into dist/durable/engine.js.
-// pi-durable, chord and pi-schema stay imports: the engine must share the host's copies (its documents, contexts and
-// schemas are recognized by theirs alone).
+// Bundles src/durable/engine.ts, with the parts of Pi Roam's subagent engine it uses, into dist/durable/engine.js.
+//
+// TWO HOSTS, ONE SOURCE. The bundle is a Pi Roam PLUGIN script (Pi Roam's own worker facet loads it) and, in bb, a
+// Durable extension the server imports. A plugin script may import its own files, node builtins, its declared
+// dependencies, and the app's own API — nothing else. Pi Roam's plugin loader refuses the rest by name:
+//
+//   "@earendil-works/chord": plugins import Chord through the app's API ("@earendil-works/p4/v1"), never directly
+//   "@earendil-works/pi-durable": neither a host package nor in the dependencies of package.json
+//
+// So every package the engine's source names is rewritten to the app's API at build time: Chord's schema and helpers
+// are on /v1, pi-durable (and pi-ai, and Chord's sync) on /v1/worker. The engine's own use of Chord's `Context` is a
+// TYPE (erased here), and the one value it carries is carried by src/durable/engine.ts's own derivation.
+//
+// The host package's NAME and VERSION are the installed ones, not this repository's: a plugin built for a Pi running
+// `@earendil-works/p4` 1.10.0 names that package and bundles that version's engine source. PC_ROAM_DIR and
+// PC_HOST_PACKAGE default to this repository's dev dependency.
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const roam = join(root, "node_modules/@earendil-works/pi-roam");
+const roam = process.env.PC_ROAM_DIR ?? join(root, "node_modules/@earendil-works/pi-roam");
+const require_ = createRequire(import.meta.url);
+const { version, name: packageName } = require_(join(roam, "package.json"));
+/** The app's own package: what a plugin imports its API from (`@earendil-works/p4`, `@earendil-works/pi-roam`). */
+const host = process.env.PC_HOST_PACKAGE ?? packageName;
+
+// The engine's source, as the app publishes it: its exports map doesn't name these, so they are the entry, resolved
+// from the host's own folder.
 const entry = [
   'export { subagentTools } from "./plugins/subagents/tool.ts";',
   'export { Anchor, carrier } from "./plugins/subagents/tasks.ts";',
   'export { installedTool } from "./plugins/harness/installed-tool.ts";',
   'export { allowedTools } from "./plugins/harness/tool-allowlist.ts";',
-  'export { withChordHost } from "@earendil-works/pi-roam/v1/worker";',
+  `export { withChordHost } from "${host}/v1/worker";`,
 ].join("\n");
-const { version } = createRequire(import.meta.url)(join(roam, "package.json"));
+
+/**
+ * Where a package the source names goes in a plugin script. `null`: bundle it (a leaf with no imports of its own, so
+ * its functions keep working and no import is left to refuse).
+ */
+const HOST_OF = [
+  // The app's own API, under the name this host publishes it.
+  [/^@earendil-works\/(?:pi-roam|p4)(\/.*)?$/, (m) => host + (m[1] ?? "")],
+  // Chord: its schema, dialects and helpers, all re-exported by /v1 (its sync by /v1/worker).
+  [/^@earendil-works\/chord\/sync$/, () => host + "/v1/worker"],
+  // The one Chord entry a plugin MAY import (the loader's own advice for a plugin's files).
+  [/^@earendil-works\/chord\/plugins$/, () => "@earendil-works/chord/plugins"],
+  [/^@earendil-works\/chord\/json$/, () => null],
+  [/^@earendil-works\/chord(\/.*)?$/, () => host + "/v1"],
+  // Durable and pi-ai: /v1/worker re-exports both whole (and each lazy provider API by name).
+  [/^@earendil-works\/pi-durable(\/.*)?$/, () => host + "/v1/worker"],
+  [/^@earendil-works\/pi-ai(\/.*)?$/, () => host + "/v1/worker"],
+  [/^@earendil-works\/pi-schema\/formats$/, () => null],
+  [/^@earendil-works\/pi-schema(\/.*)?$/, () => host + "/v1"],
+];
+
+/** The bundle's own names: the app's maker is `pi.subagents` — `pi.` is the app's own and a plugin may not take it. */
+const maker = [
+  `import { plugin } from "${host}/v1";`,
+  `export const subagentsPlugin = plugin("pc.subagents");`,
+].join("\n");
 
 const result = await build({
   absWorkingDir: root,
@@ -28,19 +73,46 @@ const result = await build({
   legalComments: "inline",
   metafile: true,
   logLevel: "warning",
-  external: ["@earendil-works/pi-durable", "@earendil-works/chord", "@earendil-works/pi-schema"],
-  banner: { js: `// Bundles parts of @earendil-works/pi-roam ${version}. Built by scripts/build-durable.mjs; don't edit.` },
+  banner: {
+    js: `// Bundles parts of ${packageName} ${version}. Built by scripts/build-durable.mjs; don't edit.`,
+  },
   plugins: [
     {
       name: "roam-engine",
       setup(b) {
         b.onResolve({ filter: /^roam-engine$/ }, () => ({ path: "roam-engine", namespace: "roam-engine" }));
-        b.onLoad({ filter: /.*/, namespace: "roam-engine" }, () => ({ contents: entry, loader: "ts", resolveDir: roam }));
-        // Loaded only by a call to a provider or a sign-in, which the host makes, never this bundle: left out.
-        b.onResolve({ filter: /./ }, ({ kind, path }) => (kind === "dynamic-import" ? { path, external: true } : undefined));
+        // THE APP'S MAKER, RENAMED. Every name the engine's source declares — the two tasks (`anchor`, `carrier`), the
+        // quiet signal, the delivered message, the reporter, the tools' extension — is `subagentsPlugin.id(...)` of
+        // Roam's built-in plugin. Bundled as they are, they would collide with the built-in plugin's own contributions
+        // (measured: "the extension \"pi.subagents.tasks\" is contributed twice", and a stored carrier would resume
+        // under whichever definition came first). Ours are `pc.subagents.*`.
+        b.onResolve({ filter: /(^|\/)plugin\.ts$/ }, (args) =>
+          args.importer.includes("/plugins/subagents/") ? { path: "maker", namespace: "roam-engine" } : undefined,
+        );
+        // THE HARNESS'S OWN FILES ARE NOT BUNDLED. `harness/tool-allowlist.ts` reads one constant from
+        // `harness/reply.ts` (`REPLY_TOOL`), and that file is the built-in harness plugin's own extension: bundled, it
+        // would contribute `pi.harness.replies` a second time. The constant is all that is used.
+        b.onResolve({ filter: /(^|\/)reply\.ts$/ }, (args) =>
+          args.importer.includes("/plugins/harness/tool-allowlist.ts") ? { path: "reply", namespace: "roam-engine" } : undefined,
+        );
+        b.onLoad({ filter: /.*/, namespace: "roam-engine" }, (args) => {
+          const contents =
+            args.path === "maker" ? maker : args.path === "reply" ? 'export const REPLY_TOOL = "reply";' : entry;
+          return { contents, loader: "ts", resolveDir: roam };
+        });
+        b.onResolve({ filter: /^@earendil-works\// }, (args) => {
+          for (const [pattern, where] of HOST_OF) {
+            const match = pattern.exec(args.path);
+            if (match === null) continue;
+            const to = where(match);
+            // `null`: bundle it, from wherever the host's own folder finds it (the package it came from).
+            return to === null ? { path: require_.resolve(args.path, { paths: [roam] }) } : { path: to, external: true };
+          }
+          return undefined;
+        });
       },
     },
   ],
 });
 const { bytes } = Object.values(result.metafile.outputs)[0];
-console.log(`dist/durable/engine.js ${Math.round(bytes / 1024)} KB, pi-roam ${version}`);
+console.log(`dist/durable/engine.js ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host}`);

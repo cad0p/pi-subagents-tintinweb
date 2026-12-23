@@ -1,0 +1,120 @@
+/**
+ * host.ts — the `Host` the shared rules ask for, on a host that keeps no pi session: a folder with the person's
+ * agent files, a frontmatter reader, and whatever the host says about trust.
+ *
+ * Nothing here knows about conversations. It is the same object the CLI builds (`src/pi-host.ts`) reduced to what
+ * `src/shared` uses: the agent files of one folder, parsed without a YAML library but refusing what it cannot read
+ * (a file read wrongly is worse than a file skipped: the run would follow rules nobody wrote).
+ */
+import { join } from "node:path";
+import type { Host, TrustStore } from "../shared/host.js";
+
+/** A folder the host has not spoken for: every `cwd` outside the session's own is refused in the rules' words. */
+export const NO_TRUST: TrustStore = {
+  override: () => undefined,
+  decision: () => null,
+  needsDecision: () => true,
+  trustedByDefault: () => false,
+  howToTrust: "no folder is trusted on this host: ask the person who runs it",
+};
+
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+
+/** Strip a trailing `# comment` that is not inside quotes. */
+function stripComment(line: string): string {
+  let quote: string | undefined;
+  for (let at = 0; at < line.length; at++) {
+    const char = line[at];
+    if (quote !== undefined) {
+      if (char === quote && line[at - 1] !== "\\") quote = undefined;
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === "#" && (at === 0 || /\s/.test(line[at - 1] ?? ""))) return line.slice(0, at);
+  }
+  return line;
+}
+
+/** A scalar as YAML means it: quoted strings kept as text, booleans and nulls as themselves, numbers as numbers. */
+function scalar(raw: string): unknown {
+  const text = raw.trim();
+  if (text === "") return null;
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
+    return text.slice(1, -1).replace(/\\"/g, '"');
+  if (text === "true") return true;
+  if (text === "false") return false;
+  if (text === "null" || text === "~") return null;
+  if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
+  return text;
+}
+
+/**
+ * A frontmatter block as the fields the rules read: scalars, and a key with no value whose indented lines are a list
+ * of scalars. Anything else — a block scalar (`|`, `>`), a nested map, a flow collection, a tab — is refused by
+ * name, because a host that guessed would run an agent nobody described.
+ */
+export function parseFrontmatter(text: string): { frontmatter: Record<string, unknown>; body: string } {
+  const matched = FRONTMATTER.exec(text.replace(/^\uFEFF/, ""));
+  if (matched === null) return { frontmatter: {}, body: text };
+  const lines = (matched[1] ?? "").split(/\r?\n/);
+  const frontmatter: Record<string, unknown> = {};
+  let openKey: string | undefined;
+  let openList: unknown[] | undefined;
+  for (const [index, raw] of lines.entries()) {
+    const line = stripComment(raw);
+    if (line.trim() === "") continue;
+    if (/^\t/.test(line)) throw new Error(`frontmatter line ${index + 1}: a tab cannot indent YAML`);
+    const indented = /^\s+\S/.test(line);
+    const keyed = /^([A-Za-z0-9_.-]+):(.*)$/.exec(line);
+    if (indented) {
+      if (openKey === undefined) throw new Error(`frontmatter line ${index + 1}: an indented line with no key above it`);
+      const item = /^\s*-\s?(.*)$/.exec(line);
+      if (item === null) throw new Error(`frontmatter "${openKey}": only a list of values is read, not a nested block`);
+      openList ??= [];
+      openList.push(scalar(item[1] ?? ""));
+      frontmatter[openKey] = openList;
+      continue;
+    }
+    if (keyed === null) throw new Error(`frontmatter line ${index + 1}: expected "key: value"`);
+    const [, key, rest] = keyed as unknown as [string, string, string];
+    const value = rest ?? "";
+    if (/^\s*[|>]/.test(value))
+      throw new Error(`frontmatter "${key}": a block of text (| or >) is not read here; write it on one line`);
+    if (/^\s*[{[]/.test(value))
+      throw new Error(`frontmatter "${key}": a collection written on one line is not read here; use a list of lines`);
+    openKey = key;
+    openList = undefined;
+    frontmatter[key] = value.trim() === "" ? null : scalar(value);
+  }
+  return { frontmatter, body: text.slice(matched[0].length) };
+}
+
+/** What a durable host can say about itself. */
+export type DurableHostOptions = {
+  /** The folder holding `agents/` and `subagents.json` (the CLI's `getAgentDir()`): `<home>/.pi/agent` usually. */
+  agentDir: string;
+  /** The names of the host's built-in tools: what an agent file that names no tools, or `*`, gets. */
+  builtinToolNames: readonly string[];
+  /** Which folders the person trusts. Left out, none is trusted and a `cwd` is refused in plain words. */
+  trust?: TrustStore;
+  /** Report a problem in a file the person wrote. The run goes on. */
+  warn?: (message: string) => void;
+};
+
+/** The `Host` the shared rules run against on a durable host. */
+export function durableHost(options: DurableHostOptions): Host {
+  return {
+    agentDir: () => options.agentDir,
+    parseFrontmatter: (text: string) => parseFrontmatter(text),
+    builtinToolNames: [...options.builtinToolNames],
+    // No list means "nothing to check against": the shared model-scope rule then says nothing.
+    enabledModels: () => undefined,
+    trust: options.trust ?? NO_TRUST,
+    warn: (message: string) => options.warn?.(message),
+  };
+}
+
+/** The agent folder a durable host reads when nobody says otherwise. */
+export function defaultAgentDir(home: string): string {
+  return join(home, ".pi", "agent");
+}
