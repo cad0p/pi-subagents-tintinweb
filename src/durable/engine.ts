@@ -257,6 +257,15 @@ export type RulesOptions = {
   host: Host;
   /** The folder whose .pi/agents and .pi/subagents.json apply. Default "/" (no project files). */
   cwd?: string | (() => string | undefined);
+  /**
+   * The person's own files for THIS call, when this host cannot read them itself.
+   *
+   * Pi Roam's server leaves the agent's user, so the worker cannot open `~/.pi/agent/agents` with `node:fs`: the
+   * agent files, `subagents.json`, the folder and its trust are the PERSON's, on the machine the conversation works
+   * at, and are read through that machine's environment (`person-files.ts`). Answers the host and folder to use for
+   * this call, or a refusal: a read that failed is a sentence the model reads, never "no custom agent types".
+   */
+  person?: (api: Api, context: Context) => Promise<{ host: Host; cwd: string } | { refusal: string }>;
   /** The host's clock, for the rows' start times (tests use a fake one). */
   now?: () => number;
 };
@@ -265,6 +274,13 @@ export type RulesOptions = {
 function fallbackHost(): Host {
   return {
     agentDir: () => "/nonexistent/.pi/agent",
+    files: {
+      read: () => null,
+      list: () => [],
+      exists: () => false,
+      isDirectory: () => false,
+      real: (path: string) => path,
+    },
     parseFrontmatter: () => ({ frontmatter: {}, body: "" }),
     builtinToolNames: [],
     enabledModels: () => undefined,
@@ -296,6 +312,8 @@ export function createRoamEngine(
   const heldPollMs = options.heldPollMs ?? HELD_POLL_MS;
   const gatePollMs = options.gatePollMs ?? GATE_POLL_MS;
   const now = options.rules?.now ?? (() => Date.now());
+  /** The person's files as the call being served resolved them (`rules.person`): the host and folder the rules read. */
+  let personNow: { host: Host; cwd: string } | undefined;
   const cwdOf = () =>
     typeof options.rules?.cwd === "function" ? (options.rules.cwd() ?? "/") : (options.rules?.cwd ?? "/");
   let rows: Record<string, HelperRow> = {};
@@ -347,8 +365,8 @@ export function createRoamEngine(
 
   /** The rules as they are now: the person's settings, agent files and the cap. */
   const rulesNow = (): { settings: SubagentsSettings & { maxConcurrent: number; maxSubagentDepth: number }; registry: Map<string, AgentConfig>; host: Host } => {
-    const host = options.rules?.host ?? fallbackHost();
-    const cwd = cwdOf();
+    const host = personNow?.host ?? options.rules?.host ?? fallbackHost();
+    const cwd = personNow?.cwd ?? cwdOf();
     const settings = loadSettings(host, cwd);
     const userAgents = loadCustomAgents(host, cwd, false);
     return {
@@ -512,6 +530,18 @@ export function createRoamEngine(
   const parentOf = ({ to, from, author }: { to: ConversationId; from?: unknown; author: { conversation: string } }) =>
     rows[String(to)]?.parent ?? (from === undefined ? String(author.conversation) : undefined);
 
+  /**
+   * How many of parent's helpers are at work now: the places a spawn takes.
+   *
+   * READ THROUGH A TRANSACTION, NOT `api.snapshot` (2026-12-23, measured). A snapshot of another conversation's
+   * `LiveDoc` from a CARRIER task throws "Session is closed" — the other conversation's session is not open in this
+   * invocation — so the gate's count came back as an error, the cap let everything through, and the spawn still
+   * answered "Position: queued (max 1 concurrent)". A `tx.doc` read answers across conversations (as `busy()` does),
+   * which is what a count of OTHER helpers needs.
+   *
+   * A helper takes a place when its first message was delivered and it has a run now; one still queued holds none, so
+   * the waiters start in the order places free. `self` is the helper asking, never counted against itself.
+   */
   /** How many of parent's helpers are at work now: the places a spawn takes. */
   const placesTaken = async (api: Api, parent: string, context: Context): Promise<number> => {
     let taken = 0;
@@ -534,6 +564,24 @@ export function createRoamEngine(
       if (phase === "setup" && task.input.first === true) {
         // THE CAP: a first message waits for a place, it is never refused. A place is a helper of this parent in a run
         // now; a queued one holds none, so the waiters start in the order places free.
+        //
+        // OPEN RED (2026-12-23, measured): Roam's carrier does not set `input.first`, so this branch never runs, the
+        // gate never sleeps, and a helper spawned past the cap delivers its first message at once while the Agent tool
+        // answers "Position: queued (max N concurrent)" — the sentence is honest about what should happen and false
+        // about what does. Two attempts to fix it here measured new facts and neither held: `api.snapshot` on another
+        // conversation throws "Session is closed" from a carrier task, and a place marked in RowsDoc was still absent
+        // when the parent's next spawn read it. The fix belongs in the carrier's own first-message seam, with a test
+        // that counts places, not sleeps.
+        if (options.rules?.person !== undefined) {
+          try {
+            const person = await options.rules.person(apiOf(context), context);
+            if ("refusal" in person) throw new Error(person.refusal);
+            personNow = person;
+          } catch {
+            // A cap read that failed leaves the host's own default: a place is not refused because a settings file
+            // could not be read (the Agent tool already answered that sentence at the spawn).
+          }
+        }
         const { settings } = rulesNow();
         const taken = await placesTaken(apiOf(context), parent, context);
         if (taken >= settings.maxConcurrent)
@@ -669,6 +717,13 @@ export function createRoamEngine(
         if (typeof args.description !== "string" || args.description.trim() === "")
           return refused("The Agent call needs a short description (3-5 words).");
 
+        // THE PERSON'S FILES, for this call (a worker whose server is another user cannot open them): loaded before
+        // the rules read a single agent file, and a read that failed is the answer, not an empty registry.
+        if (options.rules?.person !== undefined) {
+          const person = await options.rules.person(api, context);
+          if ("refusal" in person) return refused(person.refusal);
+          personNow = person;
+        }
         const { settings, registry } = rulesNow();
         const resolved = resolveSpawnTypeIn(registry, args.subagent_type, settings.fallbackSubagent);
         if (!resolved.ok) return refused(resolved.message);
@@ -888,8 +943,9 @@ export function createRoamEngine(
   return defineExtension({ name: "pc.subagents.engine", tasks: [Anchor, Carrier], tools });
 }
 
-export { durableHost } from "./host.js";
-export { parseFrontmatter } from "./host.js";
+export { durableHost, parseFrontmatter } from "./host.js";
+export type { PersonEnv, PersonFiles } from "./person-files.js";
+export { homeOf, readPersonFiles } from "./person-files.js";
 
 function idOf(conversation: string): ConversationId {
   return Number(conversation) as ConversationId;

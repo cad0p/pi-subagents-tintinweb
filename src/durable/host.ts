@@ -7,7 +7,8 @@
  * (a file read wrongly is worse than a file skipped: the run would follow rules nobody wrote).
  */
 import { join } from "node:path";
-import type { Host, TrustStore } from "../shared/host.js";
+import type { Host, HostFiles, TrustStore } from "../shared/host.js";
+import { nodeFiles } from "../shared/node-files.js";
 
 /** A folder the host has not spoken for: every `cwd` outside the session's own is refused in the rules' words. */
 export const NO_TRUST: TrustStore = {
@@ -97,6 +98,12 @@ export type DurableHostOptions = {
   builtinToolNames: readonly string[];
   /** Which folders the person trusts. Left out, none is trusted and a `cwd` is refused in plain words. */
   trust?: TrustStore;
+  /**
+   * The person's own files, when they are not this process's: Pi Roam's server may run as another user on the machine
+   * its agents work on, so its worker reads `agents/` and `subagents.json` through the machine's environment
+   * (`person-files.ts`) and hands the view in here. Left out: `nodeFiles`, this process's own files.
+   */
+  files?: HostFiles;
   /** Report a problem in a file the person wrote. The run goes on. */
   warn?: (message: string) => void;
 };
@@ -105,6 +112,7 @@ export type DurableHostOptions = {
 export function durableHost(options: DurableHostOptions): Host {
   return {
     agentDir: () => options.agentDir,
+    files: options.files ?? nodeFiles,
     parseFrontmatter: (text: string) => parseFrontmatter(text),
     builtinToolNames: [...options.builtinToolNames],
     // No list means "nothing to check against": the shared model-scope rule then says nothing.

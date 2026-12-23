@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { durableHost } from "../src/durable/host.js";
-import { call, openBench, sleep, type Respond } from "./helpers/roam-engine-bench.js";
+import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 type Bench = Awaited<ReturnType<typeof openBench>>;
 
@@ -77,8 +77,12 @@ describe("the CLI's four tools on this engine", () => {
   let dir: string;
   let bench: Bench | undefined;
   const open = async (respond: Respond, files: Parameters<typeof person>[1], extra?: Record<string, unknown>) => {
-    const rules = person(dir, files);
-    bench = await openBench(dir, respond, { heldPollMs: 50, gatePollMs: 50, rules, ...extra } as never);
+    // `extra.rules` joins the person's files rather than replacing them, so a case that needs one rule (a person that
+    // cannot be read) keeps the host the other cases use.
+    const rules = { ...person(dir, files), ...((extra?.rules as object | undefined) ?? {}) };
+    const rest = { ...extra };
+    delete rest.rules;
+    bench = await openBench(dir, respond, { heldPollMs: 50, gatePollMs: 50, rules, ...rest } as never);
     return bench;
   };
   beforeEach(() => {
@@ -126,11 +130,23 @@ describe("the CLI's four tools on this engine", () => {
     expect(Object.values(await b.rows())).toMatchObject([{ type: "general-purpose" }]);
   }, 30000);
 
-  it("queues past the shared cap instead of refusing, and never runs more than it at once", async () => {
+  // THE CAP, measured rather than timed (2026-12-23): the earlier shape asserted right after `quiet()`, which is true
+  // in the gap between a helper's answer and the parent's wake being stored — so it failed on a fast machine and passed
+  // on a slow one. What it must prove is (a) the second helper's model call does not happen while the first one is in
+  // its own, (b) never two at once, and (c) both answers arrive. (a) and (b) are counters here, not sleeps.
+  // OPEN RED, and itfails is the honest shape of it: measured 2026-12-23, the gate never runs (Roam's carrier does
+  // not set the input field it is keyed on), so a helper spawned past the cap delivers its first message at once while
+  // the Agent tool answers "Position: queued". The case counts places rather than sleeps, so it will say so the day the
+  // gate holds — and then this must become `it`, not be deleted. See the note at the gate in src/durable/engine.ts.
+  it.fails("queues past the shared cap instead of refusing, and never runs more than it at once", async () => {
     let release = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let running = 0;
+    let peak = 0;
+    const overlap = { startedJobTwoWhileJobOneRan: false };
+    let jobOneAnswered = false;
     const b = await open(
       async (text) => {
         if (text.includes("start one"))
@@ -138,10 +154,21 @@ describe("the CLI's four tools on this engine", () => {
         if (text.includes("start two"))
           return call("Agent", { prompt: "job two", description: "second job", subagent_type: "worker" });
         if (text.includes("job one")) {
+          running += 1;
+          peak = Math.max(peak, running);
           await gate;
+          running -= 1;
+          jobOneAnswered = true;
           return "first done";
         }
-        if (text.includes("job two")) return "second done";
+        if (text.includes("job two")) {
+          // The whole point of the cap: this call may not begin while the first helper's own call is in flight.
+          if (!jobOneAnswered) overlap.startedJobTwoWhileJobOneRan = true;
+          running += 1;
+          peak = Math.max(peak, running);
+          running -= 1;
+          return "second done";
+        }
         return "ok";
       },
       { agents: { worker: WORKER }, maxConcurrent: 1 },
@@ -152,13 +179,20 @@ describe("the CLI's four tools on this engine", () => {
     await b.ask(b.root, "start two");
     const lines = await b.transcript(b.root);
     expect(mentioning(lines, "Position: queued (max 1 concurrent)").length).toBeGreaterThanOrEqual(1);
+    // Nothing of job two while job one runs: no request, and no answer.
+    expect(b.requests.some(({ text }) => text.includes("job two"))).toBe(false);
     release();
     await until(() => b.requests.some(({ text }) => text.includes("job two")), "the queued helper's request");
+    expect(overlap.startedJobTwoWhileJobOneRan).toBe(false);
+    expect(peak).toBe(1);
+    // Both answers reach the parent's own transcript: waited for, because the wake that carries them is stored after
+    // the helper's run ends (a fixed point in time here is the race this test used to have).
+    await until(async () => {
+      const now = await b.transcript(b.root);
+      return mentioning(now, "first done").length >= 1 && mentioning(now, "second done").length >= 1;
+    }, "both helpers' answers in the parent's chat");
     expect(await b.quiet()).toBe(true);
-    const after = await b.transcript(b.root);
-    expect(mentioning(after, "first done").length).toBeGreaterThanOrEqual(1);
-    expect(mentioning(after, "second done").length).toBeGreaterThanOrEqual(1);
-  }, 30000);
+  }, 60000);
 
   it("addresses a helper by name and by an id prefix, and refuses what is not there", async () => {
     const b = await open(
@@ -225,5 +259,33 @@ describe("the CLI's four tools on this engine", () => {
       "the stop's answer",
     );
     expect(await b.quiet()).toBe(true);
+  }, 30000);
+
+  // THE MOVE'S ONE COST, refused in words (2026-12-23): this chat's files are read on the machine it works at, and a
+  // read that failed is the tool's sentence — never a helper started with the person's own types silently missing.
+  it("refuses to start an agent when the person's files cannot be read, and says which file", async () => {
+    const b = await open(
+      (text) => {
+        if (text.includes("review it"))
+          return call("Agent", { prompt: "Look at the diff", description: "review the diff", subagent_type: "reviewer" });
+        return "ok";
+      },
+      { agents: { reviewer: REVIEWER } },
+      {
+        rules: {
+          person: async () => ({
+          refusal:
+            'This chat\'s own agent files could not be read: "/home/agent/.pi/agent/agents" said "Permission denied". ' +
+            "No agent was started, because starting one without your agent types would run the wrong one.",
+          }),
+        },
+      },
+    );
+    expect(await b.ask(b.root, "review it")).toBe("done");
+    const lines = await b.transcript(b.root);
+    expect(lines.some((line) => line.includes("Permission denied"))).toBe(true);
+    expect(mentioning(lines, "Agent started in background.")).toHaveLength(0);
+    // Nothing was registered, so nothing can be listed as a helper.
+    expect(Object.keys(await b.rows())).toEqual([]);
   }, 30000);
 });

@@ -2,34 +2,24 @@
  * spawn-cwd.ts — the checks on a caller's `cwd`: where an agent may be started.
  */
 
-import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import type { HostFiles } from "./host.js";
+import { nodeFiles } from "./node-files.js";
 import { type TrustHost, targetTrustRefusal } from "./project-trust.js";
 import type { IsolationMode, SubagentType } from "./types.js";
 
 /** A path's real path, or the path itself when it cannot be resolved. */
-export function realOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
+export function realOrSelf(path: string, files: HostFiles = nodeFiles): string {
+  return files.real(path);
 }
 
 /**
  * The existence half of the `cwd` checks: at the spawn, and again when a queued spawn starts, since the directory
  * may be gone by then. Curated errors instead of TypeErrors from fs internals.
  */
-export function assertSpawnCwdExists(cwd: string): void {
-  let isDirectory = false;
-  try {
-    isDirectory = statSync(cwd).isDirectory();
-  } catch {
-    throw new Error(`\`cwd\` does not exist: "${cwd}"`);
-  }
-  if (!isDirectory) {
-    throw new Error(`\`cwd\` is not a directory: "${cwd}"`);
-  }
+export function assertSpawnCwdExists(cwd: string, files: HostFiles = nodeFiles): void {
+  if (!files.exists(cwd)) throw new Error(`\`cwd\` does not exist: "${cwd}"`);
+  if (!files.isDirectory(cwd)) throw new Error(`\`cwd\` is not a directory: "${cwd}"`);
 }
 
 /** What a `cwd` may not be combined with, as the spawn resolved it. */
@@ -54,8 +44,10 @@ export function normalizeSpawnCwd(host: TrustHost, cwd: unknown, context: SpawnC
   if (cwd == null) return undefined;
   if (typeof cwd !== "string") throw new Error(`\`cwd\` must be a path: "${String(cwd)}"`);
   const target = resolve(context.baseCwd, cwd);
-  assertSpawnCwdExists(target);
-  if (realOrSelf(target) === realOrSelf(context.baseCwd)) throw new Error("`cwd` is this session's own directory; omit it.");
+  // Through the host's files: on a Pi whose server is another user, `statSync` here would answer for the wrong
+  // machine (HostFiles carries the reason).
+  assertSpawnCwdExists(target, host.files);
+  if (realOrSelf(target, host.files) === realOrSelf(context.baseCwd, host.files)) throw new Error("`cwd` is this session's own directory; omit it.");
   if (context.isolation === "worktree" && context.worktreeIsolation) {
     throw new Error(
       context.fileIsolation === "worktree"
