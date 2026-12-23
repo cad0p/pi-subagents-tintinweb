@@ -261,6 +261,40 @@ describe("the CLI's four tools on this engine", () => {
     expect(await b.quiet()).toBe(true);
   }, 30000);
 
+  // WHAT THE RETIRED test/roam-engine.test.ts CARRIED, ported (2026-12-23): that file drove Roam's own six tools
+  // (spawn/send/answer/update/stop/list) through act(), which is no longer the surface a model sees — the four tools
+  // are. Its behaviours that still have a meaning are here; the rest tested the tools this change replaced (answer
+  // routing between the six, per-call tools, a reply schema, a model update mid-run) and are gone with them.
+  it("writes to a finished helper, which resumes with its own conversation", async () => {
+    const b = await open(
+      (text) => {
+        if (text.includes("start it"))
+          return call("Agent", { prompt: "first job", description: "first job", subagent_type: "worker" });
+        if (text.includes("first job")) return "first done";
+        if (text.includes("write to it")) return call("SendMessage", { to: "worker", message: "second job" });
+        if (text.includes("second job")) return "second done";
+        return "ok";
+      },
+      { agents: { worker: WORKER } },
+    );
+    await b.ask(b.root, "start it");
+    await until(
+      async () => mentioning(await b.transcript(b.root), "first done").length >= 1,
+      "the first answer in the chat",
+    );
+    await b.ask(b.root, "write to it");
+    await until(
+      async () => mentioning(await b.transcript(b.root), "second done").length >= 1,
+      "the resumed answer in the chat",
+    );
+    // The helper kept ONE conversation: the second task came into it, after the first, with no new helper row.
+    const helper = await b.transcript(await b.conversation("worker"));
+    expect(helper.filter((line) => line.includes("first job")).length).toBeGreaterThanOrEqual(1);
+    expect(helper.filter((line) => line.includes("second job")).length).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(await b.rows())).toHaveLength(1);
+    expect(await b.quiet()).toBe(true);
+  }, 60000);
+
   // THE MOVE'S ONE COST, refused in words (2026-12-23): this chat's files are read on the machine it works at, and a
   // read that failed is the tool's sentence — never a helper started with the person's own types silently missing.
   it("refuses to start an agent when the person's files cannot be read, and says which file", async () => {
