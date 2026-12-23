@@ -24,6 +24,11 @@ const roam = process.env.PC_ROAM_DIR ?? join(root, "node_modules/@earendil-works
 const require_ = createRequire(import.meta.url);
 const { version, name: packageName } = require_(join(roam, "package.json"));
 /** The app's own package: what a plugin imports its API from (`@earendil-works/p4`, `@earendil-works/pi-roam`). */
+// WHICH HOST the bundle is built FOR. `PC_HOST_PACKAGE` names the package a Pi Roam plugin script imports its API
+// from (`@earendil-works/p4` on a pinned slice, `@earendil-works/pi-roam` on npm); left out, the package this
+// repository develops against. bb's half is lane bb-agents' to wire: it takes `createRoamEngine`, `durableHost` and
+// `parseFrontmatter` from this package and gives the engine its own `withChordHost`, because the Chord call scope is
+// its server's, not Pi Roam's.
 const host = process.env.PC_HOST_PACKAGE ?? packageName;
 
 // The engine's source, as the app publishes it: its exports map doesn't name these, so they are the entry, resolved
@@ -115,4 +120,4 @@ const result = await build({
   ],
 });
 const { bytes } = Object.values(result.metafile.outputs)[0];
-console.log(`dist/durable/engine.js ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host}`);
+console.log(`dist/durable/engine.js ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
