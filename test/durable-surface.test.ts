@@ -138,7 +138,7 @@ describe("the CLI's four tools on this engine", () => {
   // not set the input field it is keyed on), so a helper spawned past the cap delivers its first message at once while
   // the Agent tool answers "Position: queued". The case counts places rather than sleeps, so it will say so the day the
   // gate holds — and then this must become `it`, not be deleted. See the note at the gate in src/durable/engine.ts.
-  it.fails("queues past the shared cap instead of refusing, and never runs more than it at once", async () => {
+  it("queues past the shared cap instead of refusing, and never runs more than it at once", async () => {
     let release = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -191,6 +191,88 @@ describe("the CLI's four tools on this engine", () => {
       const now = await b.transcript(b.root);
       return mentioning(now, "first done").length >= 1 && mentioning(now, "second done").length >= 1;
     }, "both helpers' answers in the parent's chat");
+    expect(await b.quiet()).toBe(true);
+  }, 60000);
+
+  it("starts the third of a burst only when one of the first two ends", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const b = await open(
+      async (text) => {
+        // One turn, three spawns: the calls a model makes together when it fans out. Each spawn is made before any
+        // helper has had the chance to take its place.
+        if (text.includes("start three jobs"))
+          return {
+            calls: ["one", "two", "three"].map((name) =>
+              call("Agent", { prompt: "job " + name, name, description: name + " job", subagent_type: "worker" }),
+            ),
+          };
+        if (text.includes("job one") || text.includes("job two")) {
+          await gate;
+          return text.includes("job one") ? "first done" : "second done";
+        }
+        if (text.includes("job three")) return "third done";
+        return "ok";
+      },
+      { agents: { worker: WORKER }, maxConcurrent: 2 },
+    );
+    await b.ask(b.root, "start three jobs");
+    await until(
+      () => b.requests.some(({ text }) => text.includes("job one")) && b.requests.some(({ text }) => text.includes("job two")),
+      "the first two helpers' requests",
+    );
+    const lines = await b.transcript(b.root);
+    expect(mentioning(lines, "Agent started in background.").length).toBe(2);
+    expect(mentioning(lines, "Position: queued (max 2 concurrent)").length).toBe(1);
+    // The third holds no place and has sent nothing.
+    expect(b.requests.some(({ text }) => text.includes("job three"))).toBe(false);
+    release();
+    await until(() => b.requests.some(({ text }) => text.includes("job three")), "the queued helper's request");
+    await until(async () => {
+      const now = await b.transcript(b.root);
+      return mentioning(now, "third done").length >= 1;
+    }, "the queued helper's answer in the parent's chat");
+    expect(await b.quiet()).toBe(true);
+  }, 60000);
+
+  it("stops an agent that is still queued, and its first message is never delivered", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const b = await open(
+      async (text) => {
+        if (text.includes("start one"))
+          return call("Agent", { prompt: "job one", name: "one", description: "first job", subagent_type: "worker" });
+        if (text.includes("start two"))
+          return call("Agent", { prompt: "job two", name: "two", description: "second job", subagent_type: "worker" });
+        if (text.includes("stop two")) return call("TaskStop", { task_id: "two" });
+        if (text.includes("who is running")) return call("ListAgents", {});
+        if (text.includes("job one")) {
+          await gate;
+          return "first done";
+        }
+        if (text.includes("job two")) return "second done";
+        return "ok";
+      },
+      { agents: { worker: WORKER }, maxConcurrent: 1 },
+    );
+    await b.ask(b.root, "start one");
+    await until(() => b.requests.some(({ text }) => text.includes("job one")), "the first helper's request");
+    await b.ask(b.root, "start two");
+    // The roster says what the spawn said: this one waits for a place.
+    await b.ask(b.root, "who is running");
+    const queuedLine = mentioning(await b.transcript(b.root), "Name: two").find((line) => line.includes("Status: queued"));
+    expect(queuedLine).toBeDefined();
+    await b.ask(b.root, "stop two");
+    release();
+    await until(async () => mentioning(await b.transcript(b.root), "first done").length >= 1, "the first helper's answer");
+    expect(mentioning(await b.transcript(b.root), 'Stopped "two"').length).toBe(1);
+    // Stopped while queued: no run to unwind, and its first message is dropped, not delivered late.
+    expect(b.requests.some(({ text }) => text.includes("job two"))).toBe(false);
+    expect(mentioning(await b.transcript(b.root), "second done").length).toBe(0);
     expect(await b.quiet()).toBe(true);
   }, 60000);
 
