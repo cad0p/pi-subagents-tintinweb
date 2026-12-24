@@ -70,6 +70,7 @@ import { isForkType } from "./shared/default-agents.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { assertSpawnCwdExists, normalizeSpawnCwd as normalizeSharedSpawnCwd, type SpawnCwdContext } from "./shared/spawn-cwd.js";
 import { toSingleLine } from "./shared/text-safety.js";
+import { WORKTREE_REFUSAL, worktreeNote } from "./shared/worktree.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, QueuedInput, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
 import { clearChildUI, dropChildDialogs } from "./ui/child-ui.js";
@@ -833,10 +834,7 @@ export class AgentManager {
     if (options.isolation === "worktree" && isWorktreeIsolationEnabled()) {
       const wt = createWorktree(baseCwd, id);
       if (!wt) {
-        throw new Error(
-          'Cannot run with isolation: "worktree" — not a git repo, no commits yet, or `git worktree add` failed. ' +
-          'Initialize git and commit at least once, or omit `isolation`.',
-        );
+        throw new Error(WORKTREE_REFUSAL);
       }
       record.worktree = wt;
       worktreeCwd = wt.path;
@@ -911,10 +909,8 @@ export class AgentManager {
       if (record.worktree && anchor) {
         const wtResult = cleanupWorktree(anchor, record.worktree, options.description);
         record.worktreeResult = wtResult;
-        if (wtResult.hasChanges && wtResult.branch) {
-          record.result = (record.result ?? "") +
-            `\n\n---\nChanges saved to branch \`${wtResult.branch}\`. Merge with: \`git merge ${wtResult.branch}\``;
-        }
+        const note = worktreeNote(wtResult);
+        if (note) record.result = (record.result ?? "") + note;
       }
       return run.text;
     });
@@ -2357,13 +2353,8 @@ export class AgentManager {
       record.completedAt ??= Date.now();
       const priorResult = record.worktreeResult;
       const cleaned = this.cleanupResumedWorktree(record);
-      if (cleaned?.hasChanges && cleaned.branch) {
-        record.result = (record.result ?? "") +
-          `\n\n---\nChanges saved to branch \`${cleaned.branch}\`. Merge with: \`git merge ${cleaned.branch}\``;
-      } else if (cleaned?.branch && priorResult?.branch === cleaned.branch) {
-        record.result = (record.result ?? "") +
-          `\n\n---\nNo new changes; this agent's earlier changes are on branch \`${cleaned.branch}\`.`;
-      }
+      const note = worktreeNote(cleaned, priorResult?.branch);
+      if (note) record.result = (record.result ?? "") + note;
       return run.text;
     });
     this.armCap(record, life);
