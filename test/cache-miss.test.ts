@@ -6,12 +6,15 @@
  * missed fails here; the notice is pinned against pi's wording (`addCacheMissNotice`) with the agent named.
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { type SessionEntry, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { detectCacheMiss as piDetectCacheMiss } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/cache-stats.js";
 import { detectCacheMiss } from "../src/cache-miss.js";
-import { type CacheMiss, cacheMissText } from "../src/shared/cache-miss.js";
+import { type CacheMiss, cacheMissesShown, cacheMissText } from "../src/shared/cache-miss.js";
 
 const MINUTE = 60_000;
 
@@ -110,6 +113,38 @@ describe("detectCacheMiss, held against pi's own", () => {
     expect(detectCacheMiss(total.entries, total.message, models)).toMatchObject({ missedTokens: 50_200, modelChanged: false, idleMs: MINUTE });
   });
 
+});
+
+describe("cacheMissesShown, held against pi's SettingsManager", () => {
+  const on = '{"notices":{"cacheMisses":true}}';
+  const off = '{"notices":{"cacheMisses":false}}';
+  const files: Record<string, [global: string | undefined, project: string | undefined]> = {
+    "no file": [undefined, undefined],
+    "other settings only": ['{"theme":"dark","notices":{"cacheWarming":true}}', undefined],
+    "on in the global file": [on, undefined],
+    "on globally, off in the project": [on, off],
+    "off globally, on in the project": [off, on],
+    "the old name": ['{"showCacheMissNotices":true}', undefined],
+    "the old name against the new one": ['{"showCacheMissNotices":true,"notices":{"cacheMisses":false}}', undefined],
+    "a file that is no JSON": ["{", undefined],
+  };
+  for (const [name, [global, project]] of Object.entries(files)) {
+    it(`agrees with pi on ${name}`, () => {
+      const root = mkdtempSync(join(tmpdir(), "cache-misses-shown-"));
+      try {
+        const agentDir = join(root, "agent");
+        const cwd = join(root, "project");
+        mkdirSync(agentDir);
+        mkdirSync(join(cwd, ".pi"), { recursive: true });
+        if (global !== undefined) writeFileSync(join(agentDir, "settings.json"), global);
+        if (project !== undefined) writeFileSync(join(cwd, ".pi", "settings.json"), project);
+        const pi = SettingsManager.create(cwd, agentDir, { projectTrusted: true }).getNotices().cacheMisses;
+        expect(cacheMissesShown(global, project)).toBe(pi);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 describe("cacheMissText", () => {

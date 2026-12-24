@@ -112,6 +112,26 @@ export function findCacheMiss(before: Iterable<CacheEvent>, answer: CacheAnswer,
   };
 }
 
+/**
+ * pi's `notices.cacheMisses` from the texts of its settings files, the global one first and a later one winning; off
+ * unless a file switches it on. For a host without pi's `SettingsManager`. A text that is no JSON object is skipped.
+ */
+export function cacheMissesShown(...settings: (string | null | undefined)[]): boolean {
+  let shown = false;
+  for (const text of settings) {
+    let file: { notices?: { cacheMisses?: unknown }; showCacheMissNotices?: unknown } | null;
+    try {
+      file = JSON.parse(text ?? "{}");
+    } catch {
+      continue;
+    }
+    // `showCacheMissNotices` is the setting's old name, which pi still reads.
+    const said = file?.notices?.cacheMisses ?? file?.showCacheMissNotices;
+    if (typeof said === "boolean") shown = said;
+  }
+  return shown;
+}
+
 /** pi's footer `formatTokens`. */
 function formatTokens(count: number): string {
   if (count < 1000) return count.toString();
