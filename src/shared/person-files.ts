@@ -13,8 +13,8 @@
  * answers instead of starting a helper with the person's types missing.
  */
 import { join } from "node:path";
-import type { HostFiles } from "../shared/host.js";
-import type { EnvInfo } from "../shared/types.js";
+import type { HostFiles } from "./host.js";
+import type { EnvInfo } from "./types.js";
 
 /** The few members of pi-env's `ExecutionEnv` this module needs (pi-durable's, as a plugin worker sees it). */
 export type PersonEnv = {

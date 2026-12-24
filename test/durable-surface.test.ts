@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { durableHost } from "../src/durable/host.js";
+import { durableHost } from "../src/shared/plain-host.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 type Bench = Awaited<ReturnType<typeof openBench>>;

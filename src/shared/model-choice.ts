@@ -5,7 +5,7 @@
  * The CLI leaves the end of the order to pi (agent-runner.ts: "pi's per-model/default/medium chain"). Pi Roam takes a
  * whole choice or none, and names a provider by an id of its own (`providerOf`), so the chain is spelled out here.
  */
-import type { AgentConfig } from "../shared/index.js";
+import type { AgentConfig } from "./types.js";
 
 /** A model choice as the host's own tools take it. */
 export type ModelChoice = { provider: string; model: string; thinking?: string };

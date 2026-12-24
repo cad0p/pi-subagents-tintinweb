@@ -8,8 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { durableHost } from "../src/durable/host.js";
-import type { PersonEnv } from "../src/durable/person-files.js";
+import type { PersonEnv } from "../src/shared/person-files.js";
+import { durableHost } from "../src/shared/plain-host.js";
 import { call, openBench, type Respond } from "./helpers/roam-engine-bench.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();

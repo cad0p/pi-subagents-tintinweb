@@ -1,5 +1,5 @@
 /**
- * host.ts — the `Host` the shared rules ask for, on a host that keeps no pi session: a folder with the person's
+ * plain-host.ts — the `Host` the shared rules ask for, on a host that keeps no pi session: a folder with the person's
  * agent files, a frontmatter reader, and whatever the host says about trust.
  *
  * Nothing here knows about conversations. It is the same object the CLI builds (`src/pi-host.ts`) reduced to what
@@ -7,8 +7,8 @@
  * (a file read wrongly is worse than a file skipped: the run would follow rules nobody wrote).
  */
 import { join } from "node:path";
-import type { Host, HostFiles, TrustStore } from "../shared/host.js";
-import { nodeFiles } from "../shared/node-files.js";
+import type { Host, HostFiles, TrustStore } from "./host.js";
+import { nodeFiles } from "./node-files.js";
 
 /** A folder the host has not spoken for: every `cwd` outside the session's own is refused in the rules' words. */
 export const NO_TRUST: TrustStore = {

@@ -6,9 +6,9 @@
  * machine, and a read that failed is a sentence, never an empty registry.
  */
 import { describe, expect, it } from "vitest";
-import { durableHost } from "../src/durable/host.js";
-import { homeOf, type PersonEnv, readPersonFiles } from "../src/durable/person-files.js";
 import { loadCustomAgents } from "../src/shared/custom-agents.js";
+import { homeOf, type PersonEnv, readPersonFiles } from "../src/shared/person-files.js";
+import { durableHost } from "../src/shared/plain-host.js";
 
 /** A machine's files as pi-env answers them: `ok`/error results, never throws. */
 function fakeEnv(files: Record<string, string>, options: { denied?: string[]; cwd?: string } = {}): PersonEnv {
