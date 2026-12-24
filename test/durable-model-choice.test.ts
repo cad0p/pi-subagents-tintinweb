@@ -35,6 +35,18 @@ describe("the model a helper starts on", () => {
     expect(modelChoice(helper({}), roam({ ...person, defaultProvider: "gone" }))).toBeUndefined();
   });
 
+  it("is the first model of the list that applies when the person's default isn't on it", () => {
+    const choice = (fields: Partial<AgentConfig>, settings: ModelSettings) => {
+      const made = modelChoice(helper(fields), roam(settings));
+      return made !== undefined && "choice" in made ? made.choice : undefined;
+    };
+    const go = { provider: "id-go", model: "flash", thinking: "low" };
+    expect(choice({ scopedModels: ["gone/one", "opencode-go*/flash:low", "anthropic/sonnet"] }, person)).toEqual(go);
+    expect(choice({ scopedModels: ["opencode-go/flash:low", "anth*/op*:max"] }, person)).toEqual({ provider: "id-claude", model: "opus", thinking: "max" });
+    expect(choice({}, { ...person, enabledModels: ["opencode-go/flash:low"] })).toEqual(go);
+    expect(choice({ scopedModels: false }, { ...person, enabledModels: ["opencode-go/flash:low"] })?.model).toBe("opus");
+  });
+
   it("is missing, in the file's own words, when no provider here has that name", () => {
     expect(modelChoice(helper({ model: "mistral/large" }), roam(person))).toEqual({ missing: { provider: "mistral", model: "large" } });
   });

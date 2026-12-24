@@ -16,6 +16,8 @@ export type ModelSettings = {
   readonly defaultModel?: string;
   readonly defaultThinkingLevel?: string;
   readonly modelThinkingLevels?: Readonly<Record<string, string>>;
+  /** The person's list of models (pi's scope), which an agent file without a list of its own takes over. */
+  readonly enabledModels?: readonly string[];
 };
 
 /** How this host names a provider and what the person's settings say. Left out: an agent file's words are used as is. */
@@ -41,6 +43,34 @@ function pinned(spec: string): ModelChoice {
   };
 }
 
+/** Whether an entry's pattern ("mistral*") matches a name, whatever the case. */
+function matches(pattern: string, name: string): boolean {
+  const parts = pattern.toLowerCase().split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp("^" + parts.join(".*") + "$").test(name.toLowerCase());
+}
+
+/**
+ * What a file that names no model starts on: the person's default when the list has it (or there is no list), else the
+ * list's first model here (`startingModel` in ../shared/model-scope.ts). This host has no model list to match a "*"
+ * with: in a provider it is read as the provider without it, and an entry with one in the model is passed over.
+ */
+function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels | undefined): ModelChoice | undefined {
+  const { defaultProvider, defaultModel } = settings;
+  const saved =
+    defaultProvider !== undefined && defaultModel !== undefined ? { provider: defaultProvider, model: defaultModel } : undefined;
+  const own = config.scopedModels;
+  const list = (Array.isArray(own) ? own : own === false ? [] : (settings.enabledModels ?? [])).map(pinned);
+  if (saved !== undefined) {
+    const entry = list.find((one) => matches(one.provider, saved.provider) && matches(one.model, saved.model));
+    if (entry !== undefined) return { ...saved, ...(entry.thinking === undefined ? {} : { thinking: entry.thinking }) };
+  }
+  const first = list
+    .filter((one) => !one.model.includes("*"))
+    .map((one) => ({ ...one, provider: one.provider.replaceAll("*", "") }))
+    .find((one) => host === undefined || host.providerOf(one.provider) !== undefined);
+  return first ?? saved;
+}
+
 /**
  * What `config` starts on: `undefined` leaves the helper on its chat's model (a fork without a model, or a person
  * without a default). `missing` is a model the agent file names and this host has no provider for, in the file's words.
@@ -51,13 +81,8 @@ export function modelChoice(
 ): { choice: ModelChoice; named: ModelChoice } | { missing: ModelChoice } | undefined {
   const settings = host?.settings() ?? {};
   const pin = config.model ? pinned(config.model) : undefined;
-  const { defaultProvider, defaultModel } = settings;
   // A fork is its chat's own request over again: only its own file moves it.
-  const saved =
-    config.name !== "fork" && defaultProvider !== undefined && defaultModel !== undefined
-      ? { provider: defaultProvider, model: defaultModel }
-      : undefined;
-  const named: ModelChoice | undefined = pin ?? saved;
+  const named: ModelChoice | undefined = pin ?? (config.name === "fork" ? undefined : unpinned(config, settings, host));
   if (named === undefined) return undefined;
   const provider = host === undefined ? named.provider : host.providerOf(named.provider);
   if (provider === undefined) return pin === undefined ? undefined : { missing: named };
