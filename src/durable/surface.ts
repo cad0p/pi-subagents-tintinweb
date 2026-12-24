@@ -129,6 +129,11 @@ export function notFoundText(query: string): string {
   return `No agent "${query}" exists in this host: it was archived or removed, or the process that owned it exited. Nothing was delivered.`;
 }
 
+/** The CLI's refusal of a type whose model this host can't run now: it names the model, and nothing was started. */
+export function modelMissingText(type: string, model: { provider: string; model: string }): string {
+  return `Agent "${type}" refused: ${model.provider}/${model.model}, the model its agent file names, isn't available here. Connect an account that serves it, or change the model in the file.`;
+}
+
 /** `"name" (id)`, or the id when it has no name. */
 export function labelOf(record: Pick<Record_, "conversation" | "name">): string {
   return record.name === "" ? record.conversation : `"${record.name}" (${record.conversation})`;

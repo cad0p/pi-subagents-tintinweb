@@ -8,14 +8,27 @@
  * the CLI's, from the shared half, and the built-in subagent tools are switched off in pi.json so a model never sees
  * two sets.
  */
-import { contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/p4/v1";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
+import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   HarnessPlugins,
   SessionHarness,
   SessionSettings,
   type SessionObjects,
-} from "@earendil-works/p4/v1/worker/harness";
-import { Cell, createRoamEngine, durableHost, homeOf, readPersonFiles, type PersonEnv } from "./engine.js";
+} from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+  Cell,
+  createRoamEngine,
+  durableHost,
+  envOf,
+  homeOf,
+  type PersonEnv,
+  readPersonFiles,
+  readProviderNaming,
+} from "./engine.js";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
@@ -33,6 +46,7 @@ export default defineFacet((host, self) => {
   contribute(host, subagentsPlugin.id("engine"), (self) => {
     const settings = self.registry(SessionSettings);
     const harness = self.registry(SessionHarness);
+    const runtime = self.registry(WorkerRuntime);
     /** The session's objects as the last call had them; the engine reads the agent thing through this. */
     const given = new Cell<SessionObjects | undefined>(undefined);
 
@@ -86,6 +100,8 @@ export default defineFacet((host, self) => {
         },
       },
       rules: {
+        // An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives.
+        models: { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings },
         host: durableHostFor(),
         cwd: () => process.env.HOME ?? "/",
         // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
@@ -115,8 +131,10 @@ export default defineFacet((host, self) => {
           if (home === undefined) {
             const answer = await homeOf(env as PersonEnv, context);
             if (typeof answer !== "string") return answer;
-            homes.set(String(api.conversationId), answer);
-            home = answer;
+            // On a slice the agent's user isn't the person: it works in a home of its own, the one this server is given
+            // too, and the person's is another folder on the same machine. The release names it.
+            home = answer === process.env.HOME ? (process.env.PC_PERSON_HOME ?? answer) : answer;
+            homes.set(String(api.conversationId), home);
           }
           const person = await readPersonFiles(env as PersonEnv, context, { home });
           if ("refusal" in person) return person;
@@ -128,6 +146,7 @@ export default defineFacet((host, self) => {
               warn: (message: string) => reportWarning(message),
             }),
             cwd: person.cwd,
+            env: await envOf(env as PersonEnv, context),
           };
         },
       },
@@ -138,6 +157,20 @@ export default defineFacet((host, self) => {
     self.contribute(HarnessPlugins, [engine]);
   });
 });
+
+/** The person's pi settings: they say what a helper starts on when its file doesn't. A slice keeps a copy for Pi Roam
+ * in ~/.config/pi; on a person's own computer they are pi's own file. */
+function personSettings() {
+  const own = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+  for (const dir of [join(homedir(), ".config", "pi"), own]) {
+    try {
+      return JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) ?? {};
+    } catch {
+      // none kept here, or one being written
+    }
+  }
+  return {};
+}
 
 /** The person's own agent files, on the machine their Pi runs on. */
 function durableHostFor() {

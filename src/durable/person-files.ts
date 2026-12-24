@@ -14,6 +14,7 @@
  */
 import { join } from "node:path";
 import type { HostFiles } from "../shared/host.js";
+import type { EnvInfo } from "../shared/types.js";
 
 /** The few members of pi-env's `ExecutionEnv` this module needs (pi-durable's, as a plugin worker sees it). */
 export type PersonEnv = {
@@ -61,6 +62,19 @@ export async function homeOf(env: PersonEnv, context: unknown): Promise<string |
     };
   }
   return out.trim();
+}
+
+/** What `detectEnv` tells a CLI child of the folder it works in, asked of the machine: git, the branch, the platform. */
+export async function envOf(env: PersonEnv, context: unknown): Promise<EnvInfo> {
+  let out = "";
+  await env.exec(
+    "uname -s; git rev-parse --is-inside-work-tree && { git branch --show-current || echo unknown; }",
+    { cwd: env.cwd, timeout: 5000, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
+    context,
+  );
+  const [platform = "", inside = "", branch = ""] = out.split("\n").map((line) => line.trim());
+  const isGitRepo = inside === "true";
+  return { isGitRepo, branch: isGitRepo ? branch : "", platform: platform.toLowerCase() || process.platform };
 }
 
 /** A folder's entry names, as `listDir` answers them (a `FileInfo` carries the name). */

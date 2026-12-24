@@ -64,7 +64,9 @@ import {
   TASK_STOP_DESCRIPTION,
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
+import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
 import {
+  modelMissingText,
   nameRefusal,
   notFoundText,
   type Record_,
@@ -73,8 +75,6 @@ import {
   rosterText,
   spawnResultText,
 } from "./surface.js";
-
-type ModelChoice = { provider: string; model: string; thinking?: string };
 
 /**
  * The tier an unresolvable type runs as when the person named no fallback and nothing claims the name — the CLI's
@@ -154,6 +154,8 @@ type Api = {
   readonly registry: RegistrySnapshot;
   commit(change: (tx: Tx) => unknown, context: Context): Promise<unknown>;
   snapshot(token: unknown, ...rest: unknown[]): Promise<unknown>;
+  /** The models this worker can run now. */
+  readonly models: { getModel(provider: string, model: string): unknown };
 };
 /** Chord's `ContextKey`: an identity and a type marker, nothing more. */
 type Key<T> = { readonly token: symbol; readonly valueType?: (value: T) => T };
@@ -260,6 +262,9 @@ export type RoamSession = {
   given: Watchable;
 };
 
+/** The person's files for one call: the host that reads them, the folder they apply in, and what a helper is told of it. */
+export type PersonNow = { host: Host; cwd: string; env?: EnvInfo };
+
 /** The rules' inputs: the person's agent files and settings, and the folder whose project files they include. */
 export type RulesOptions = {
   /** The shared Host: agent folder, frontmatter reader, trust and warnings. */
@@ -274,7 +279,9 @@ export type RulesOptions = {
    * at, and are read through that machine's environment (`person-files.ts`). Answers the host and folder to use for
    * this call, or a refusal: a read that failed is a sentence the model reads, never "no custom agent types".
    */
-  person?: (api: Api, context: Context) => Promise<{ host: Host; cwd: string } | { refusal: string }>;
+  person?: (api: Api, context: Context) => Promise<PersonNow | { refusal: string }>;
+  /** How this host names a model's provider, and the person's defaults. */
+  models?: HostModels;
   /** The host's clock, for the rows' start times (tests use a fake one). */
   now?: () => number;
 };
@@ -322,7 +329,7 @@ export function createRoamEngine(
   const gatePollMs = options.gatePollMs ?? GATE_POLL_MS;
   const now = options.rules?.now ?? (() => Date.now());
   /** The person's files as the call being served resolved them (`rules.person`): the host and folder the rules read. */
-  let personNow: { host: Host; cwd: string } | undefined;
+  let personNow: PersonNow | undefined;
   const cwdOf = () =>
     typeof options.rules?.cwd === "function" ? (options.rules.cwd() ?? "/") : (options.rules?.cwd ?? "/");
   let rows: Record<string, HelperRow> = {};
@@ -411,6 +418,15 @@ export function createRoamEngine(
     return { model: stored?.model ?? null, thinkingLevel: stored?.thinkingLevel ?? null } as Parameters<typeof configure>[2];
   };
 
+  /**
+   * What a type's file adds to the helper being started (instructions, turns), by who starts it and its name. The
+   * spawn below writes it on the helper's conversation before its first message goes out: written after the spawn, it
+   * reached the second request only. An entry stays until the Agent tool has its answer; the helper's carrier waits for
+   * that, so a spawn the tool refuses is never reported a second time as a failed helper.
+   */
+  const firsts = new Map<string, Parameters<typeof configure>[2]>();
+  const firstKey = (parent: string, name: string) => parent + "\n" + name;
+
   /** The engine over shown's helpers; main is who it reports to and calls "main". */
   const makeScope = (main: string, shown: () => [string, HelperRow][]): Scope => {
     const session = options.session;
@@ -445,6 +461,12 @@ export function createRoamEngine(
       // engine its real agent thing has a real grant, and one that does not says what the session's agents may do.
       granted: session?.agent.granted ?? new Set(["spawn", "archive", "configure"]),
       addAgent: async (row, context) => {
+        // Before the row is known to the session: from then on its carrier may send the first message by itself.
+        const first = firsts.get(firstKey(main, row.name));
+        if (first !== undefined)
+          await apiOf(context).commit(async (tx) => {
+            await configure(tx, idOf(row.conversation), first);
+          }, context);
         if (session !== undefined) await session.agent.addAgent(row, context);
         else
           await apiOf(context).commit(async (tx) => {
@@ -643,6 +665,10 @@ export function createRoamEngine(
             // could not be read (the Agent tool already answered that sentence at the spawn).
           }
         }
+        const starting = firstKey(String(parent), String(task.input.name));
+        const end = Date.now() + rowWaitMs;
+        while (firsts.has(starting) && Date.now() < end && !runtime.signal.aborted)
+          await new Promise((resolve) => setTimeout(resolve, 20));
         let ahead = 0;
         let dropped = false;
         await runtime.commit(async (tx: Tx) => {
@@ -832,9 +858,15 @@ export function createRoamEngine(
               'Agent name "' + named + '" is already used by agent "' + taken[1].name + '" — id ' + taken[0] + ". Pick another name, or stop that agent first.",
             );
         }
-        const name = named ?? autoName(type, rows, me);
+        // Two calls of one turn: a name being started is taken too, before its row is here.
+        if (named !== undefined && firsts.has(firstKey(me, named)))
+          return refused('Agent name "' + named + '" is already used by an agent that is starting. Pick another name.');
+        const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)));
 
-        const model = modelOfType(config);
+        const wanted = modelChoice(config, options.rules?.models);
+        // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
+        if (wanted !== undefined && "missing" in wanted) return refused(modelMissingText(type, wanted.missing));
+        const model = wanted?.choice;
         // The file's tool list narrows the host's built-ins; Roam's allowlist is what the helper may use at all. A file
         // that names the whole set (or names none, which the loader reads as the whole set) gives the helper everything
         // its parent has: the CLI's inherit, not a list that would drop the very tools it needs.
@@ -847,12 +879,35 @@ export function createRoamEngine(
         if (model !== undefined) asked.model = model;
         if (toolNames !== null) asked.tools = toolNames;
         if (config.name === "fork") asked.context = "fork";
-        const made = (await spawn.execute(asked as never, withoutEagerSubmit(api) as never, context as never)) as {
-          details?: { conversation?: string };
-          output?: { text?: string }[];
-        };
-        const conversation = made.details?.conversation;
-        if (conversation === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
+        // A fork is the chat's own request over again: its instructions would cost the whole cached prompt.
+        const instructions =
+          config.name === "fork"
+            ? undefined
+            : instructionsFor(config, personNow?.cwd ?? cwdOf(), personNow?.env, parent === undefined ? undefined : rows[me]?.name);
+        const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
+        const starting = firstKey(me, name);
+        firsts.set(starting, {
+          ...(instructions === undefined ? {} : { instructions }),
+          ...(turns === undefined ? {} : { maxTurns: turns }),
+        } as never);
+        let conversation: string | undefined;
+        try {
+          const made = (await spawn.execute(asked as never, withoutEagerSubmit(api) as never, context as never)) as {
+            details?: { conversation?: string };
+            output?: { text?: string }[];
+          };
+          conversation = made.details?.conversation;
+          if (conversation === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
+          // The provider is here; whether it serves this model can only be asked now: Roam defines a model the session
+          // hasn't used yet while it registers the helper that wants it.
+          if (wanted !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
+            await change(conversation, { stopped: true }, undefined, context);
+            await inner(me, "stop").execute({ name, archive: true } as never, api as never, context as never);
+            return refused(modelMissingText(type, wanted.named));
+          }
+        } finally {
+          firsts.delete(starting);
+        }
         // WHAT THE ANSWER SAYS, and it must be true. The spawn has just made this helper's carrier; the places its
         // owner gave to the spawns made BEFORE it are what that carrier's own gate will count a moment from now, by
         // the same rule and from the same table — so the sentence and the wait cannot disagree, however many spawns a
@@ -864,15 +919,6 @@ export function createRoamEngine(
           ahead = mine === undefined ? 0 : spawns.filter((task) => Number(task.id) < Number(mine.id)).length;
         }, context);
         const queued = ahead >= maxConcurrent;
-        const instructions = instructionsFor(config, cwdOf());
-        const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
-        if (instructions !== undefined || turns !== undefined)
-          await apiOf(context).commit(async (tx) => {
-            await configure(tx, idOf(conversation), {
-              ...(instructions === undefined ? {} : { instructions }),
-              ...(turns === undefined ? {} : { maxTurns: turns }),
-            } as never);
-          }, context);
         await change(
           conversation,
           { parent: me, name, type, description: String(args.description).trim(), startedAt: now() },
@@ -1052,9 +1098,10 @@ export function createRoamEngine(
   return defineExtension({ name: "pc.subagents.engine", tasks: [Anchor, Carrier], tools });
 }
 
+export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 export { durableHost, parseFrontmatter } from "./host.js";
 export type { PersonEnv, PersonFiles } from "./person-files.js";
-export { homeOf, readPersonFiles } from "./person-files.js";
+export { envOf, homeOf, readPersonFiles } from "./person-files.js";
 
 function idOf(conversation: string): ConversationId {
   return Number(conversation) as ConversationId;
@@ -1110,21 +1157,9 @@ function modelOf(model: ModelChoice): Parameters<typeof configure>[2] {
   };
 }
 
-/** The model an agent type pins, split as pi-durable names one. */
-function modelOfType(config: AgentConfig): ModelChoice | undefined {
-  const pinned = config.model;
-  if (pinned === undefined || pinned === null || pinned === "") return undefined;
-  const cut = pinned.indexOf("/");
-  const provider = cut === -1 ? pinned : pinned.slice(0, cut);
-  const model = cut === -1 ? pinned : pinned.slice(cut + 1);
-  return { provider, model, ...(config.thinking === undefined ? {} : { thinking: config.thinking }) };
-}
-
-/** The instructions block a type's file carries, in the CLI's child prompt (append mode), or undefined. */
-function instructionsFor(config: AgentConfig, cwd: string): string | undefined {
-  if (config.systemPrompt.trim() === "") return undefined;
-  const env: EnvInfo = { isGitRepo: false, branch: "", platform: process.platform };
-  return buildAgentPrompt(config, cwd, env, { parentRef: undefined });
+/** What the CLI adds to a child's prompt (append mode): that it is a helper and whose, where it works, its file's text. */
+function instructionsFor(config: AgentConfig, cwd: string, env: PersonNow["env"], parentRef: string | undefined): string {
+  return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { parentRef });
 }
 
 /** The parent conversation a stored row names, if any. */
@@ -1133,15 +1168,16 @@ function parentOfRow(rows: HelperRows, conversation: string): string | undefined
 }
 
 /** A name for a helper the caller did not name: readable, and free among this parent's helpers. */
-function autoName(type: string, rows: HelperRows, parent: string): string {
+function autoName(type: string, rows: HelperRows, parent: string, starting: (name: string) => boolean): string {
   const base = type.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 40) || "agent";
   const taken = new Set(
     Object.values(rows)
       .filter((row) => row.parent === parent && row.archived !== true)
       .map((row) => row.name),
   );
-  if (!taken.has(base)) return base;
-  for (let at = 2; at < 1000; at++) if (!taken.has(base + "-" + at)) return base + "-" + at;
+  const free = (name: string) => !taken.has(name) && !starting(name);
+  if (free(base)) return base;
+  for (let at = 2; at < 1000; at++) if (free(base + "-" + at)) return base + "-" + at;
   return base + "-" + Date.now();
 }
 
