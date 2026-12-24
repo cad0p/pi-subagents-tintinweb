@@ -41,6 +41,7 @@ import { parentExtensionFlags } from "./parent-cli.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { DEFAULT_AGENTS } from "./shared/default-agents.js";
 import { resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
+import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { preloadSkills } from "./skill-loader.js";
@@ -1531,9 +1532,7 @@ export async function resolveChildSettings(
   const inheritedMaxDepth = options.nestedRuntime?.maxSubagentDepth ?? getMaxSubagentDepth();
   // A per-agent cap may only tighten the inherited one — an agent can never
   // grant itself more nesting room than the project allows.
-  const effectiveMaxDepth = agentConfig?.maxSubagentDepth === undefined
-    ? inheritedMaxDepth
-    : Math.min(inheritedMaxDepth, agentConfig.maxSubagentDepth);
+  const effectiveMaxDepth = nestedMaxDepth(inheritedMaxDepth, agentConfig?.maxSubagentDepth);
   // At (or past) the cap this agent can never spawn, so it gets no `Agent` and no
   // `TaskStop` — that is what makes maxSubagentDepth 0/1 mean "nesting off"
   // instead of "nesting always fails" — but it keeps the messaging pair: a leaf

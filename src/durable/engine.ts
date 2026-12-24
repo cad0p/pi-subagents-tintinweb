@@ -40,6 +40,7 @@ import {
   buildTypeListText,
   cleanupWorktreeSteps,
   createWorktreeSteps,
+  depthRefusal,
   type EnvInfo,
   envOf,
   getAvailableTypesIn,
@@ -1114,10 +1115,8 @@ export function createRoamEngine(
         if (config.name === "fork" && parent !== undefined)
           return refused("A fork cannot start a fork. Start another agent type, or do the work yourself.");
         const depth = depthOf(rows, me);
-        if (depth + 1 > settings.maxSubagentDepth)
-          return refused(
-            "Nested subagent call blocked (depth=" + (depth + 1) + ", max=" + settings.maxSubagentDepth + "). Complete the task directly.",
-          );
+        const tooDeep = depthRefusal({ depth, maxSubagentDepth: settings.maxSubagentDepth });
+        if (tooDeep !== undefined) return refused(tooDeep);
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {

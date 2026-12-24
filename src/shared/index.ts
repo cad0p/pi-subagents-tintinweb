@@ -14,6 +14,7 @@ export * from "./host.js";
 export * from "./invocation-config.js";
 export * from "./model-choice.js";
 export * from "./model-scope.js";
+export * from "./nesting.js";
 export * from "./node-files.js";
 export * from "./person-files.js";
 export * from "./plain-host.js";
