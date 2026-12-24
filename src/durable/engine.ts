@@ -1569,17 +1569,27 @@ export function createRoamEngine(
           if (files === undefined)
             return refused(`Cannot start agent type "${type}" with its memory and skills — the machine this chat works on can't be reached now.`);
           const agentDir = rules.host.agentDir();
+          const home = dirname(dirname(agentDir));
           try {
-            extras = await readOn(files, dirname(dirname(agentDir)), context, (view) => {
-              const { toolNames, memoryBlock } = agentMemory(view, config, plan.tools ?? rules.host.builtinToolNames, at);
-              if (plan.tools !== null) ownTools = toolNames;
-              if (namesSkill) task = expandSkillTask(view, agentDir, String(args.prompt), at);
-              const skillBlocks = Array.isArray(skills) ? preloadSkills(view, agentDir, skills, at) : [];
-              return {
-                ...(memoryBlock === undefined ? {} : { memoryBlock }),
-                ...(skillBlocks.length === 0 ? {} : { skillBlocks }),
-              };
-            });
+            const { toolNames, memoryBlock } = await readOn(files, home, context, (view) =>
+              agentMemory(view, config, plan.tools ?? rules.host.builtinToolNames, at),
+            );
+            if (plan.tools !== null) ownTools = toolNames;
+            // On a slice one of the places skills lie in (~/.agents) is closed to the agents' user: the others still count.
+            const skillBlocks = await readOn(
+              files,
+              home,
+              context,
+              (view) => {
+                if (namesSkill) task = expandSkillTask(view, agentDir, String(args.prompt), at);
+                return Array.isArray(skills) ? preloadSkills(view, agentDir, skills, at) : [];
+              },
+              { closedIsAbsent: true },
+            );
+            extras = {
+              ...(memoryBlock === undefined ? {} : { memoryBlock }),
+              ...(skillBlocks.length === 0 ? {} : { skillBlocks }),
+            };
           } catch (error) {
             return refused(error instanceof Error ? error.message : String(error));
           }
