@@ -32,7 +32,7 @@ import { agentRef, assertAgentName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
 import { createTaskStopTool } from "./agent-stop.js";
 import { buildAgentToolDescription, buildTypeListText, getOrBuildAgentToolSpec, SEND_MESSAGE_TOOL } from "./agent-tools-text.js";
-import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn, isValidTypeIn, resolveTypeIn } from "./agent-types.js";
+import { buildAgentRegistry, getAgentConfigIn, getAvailableTypesIn } from "./agent-types.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents } from "./custom-agents.js";
 import { deliveryText } from "./delivery-text.js";
 import type { ForkAnchor } from "./fork.js";
@@ -41,7 +41,8 @@ import { resolveSpawnModel } from "./model-resolver.js";
 import { modelScopeWarning } from "./model-scope.js";
 import { resolveAddress } from "./peer-protocol.js";
 import { activePeer, listPeers, peerRoster, sendToPeer } from "./peer-transport.js";
-import { FORK_TYPE, isForkType } from "./shared/default-agents.js";
+import { FORK_TYPE } from "./shared/default-agents.js";
+import { depthRefusal, nestedTypes, resolveNestedTypeIn } from "./shared/nesting.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { SCHEDULE_NESTED_REFUSAL } from "./shared/tool-texts.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, IsolationMode, ThinkingLevel } from "./types.js";
@@ -251,14 +252,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     buildAgentRegistry(
       loadCustomAgents(context.configCwd, false, { refuseRemovedKeys: isStrictAgentFilesEnabled() }),
     );
-  const allowedTypesIn = (registry: Map<string, AgentConfig>, allowed: "all" | string[]): Set<string> | undefined =>
-    allowed === "all"
-      ? undefined
-      : new Set(allowed.map(name => resolveTypeIn(registry, name) ?? name));
-  const availableIn = (registry: Map<string, AgentConfig>, allowed: "all" | string[]): string[] => {
-    const types = allowedTypesIn(registry, allowed);
-    return getAvailableTypesIn(registry).filter(name => types === undefined || types.has(name));
-  };
 
   // The root's frozen spec: the same name, label, description, snippet,
   // guidelines and schema the main session declares. Which types may launch,
@@ -286,44 +279,21 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       if (params.schedule !== undefined) {
         return textResult(SCHEDULE_NESTED_REFUSAL, true);
       }
-      if (context.fork === true && isForkType(params.subagent_type)) {
-        return textResult("A fork cannot start a fork. Start another agent type, or do the work yourself.", true);
-      }
-      // Carried for the parent's tool block, not for use: a fork whose agent never set
+      // A fork carries its caller's pair for the parent's tool block, not for use (#267): one whose agent never set
       // `allowed_subagents` has no types to spawn, and an absent list is how this function says so.
-      if (allowedSubagents === undefined) {
-        return textResult(
-          "Nested subagent call blocked: this agent did not set `allowed_subagents`, so it cannot spawn. Complete the task directly.",
-          true,
-        );
-      }
+      const spawnable = nestedTypes(context, params.subagent_type);
+      if ("refusal" in spawnable) return textResult(spawnable.refusal, true);
       const removedError = removedParamError(params);
       if (removedError) return textResult(removedError, true);
 
-      if (context.depth >= context.maxSubagentDepth) {
-        return textResult(
-          `Nested subagent call blocked (depth=${context.depth}, max=${context.maxSubagentDepth}). Complete the task directly.`,
-          true,
-        );
-      }
+      const tooDeep = depthRefusal(context);
+      if (tooDeep !== undefined) return textResult(tooDeep, true);
 
       // Reloaded per call so new agent files are picked up without a restart.
       const registry = loadRegistry();
-      const rawType = params.subagent_type;
-      const resolvedType = resolveTypeIn(registry, rawType);
-      if (!resolvedType || !isValidTypeIn(registry, resolvedType)) {
-        return textResult(
-          `Unknown or disabled nested agent type: "${rawType}". Available: ${availableIn(registry, allowedSubagents).join(", ") || "none"}.`,
-          true,
-        );
-      }
-      const allowed = allowedTypesIn(registry, allowedSubagents);
-      if (allowed !== undefined && !allowed.has(resolvedType)) {
-        return textResult(
-          `Nested agent type "${resolvedType}" is not allowed for this parent. Allowed: ${[...allowed].join(", ")}.`,
-          true,
-        );
-      }
+      const nested = resolveNestedTypeIn(registry, params.subagent_type, spawnable.allowed);
+      if ("refusal" in nested) return textResult(nested.refusal, true);
+      const resolvedType = nested.type;
 
       // The config resolved here is handed to the run as well: `runAgent` would
       // otherwise resolve the type against the process-global registry, and an
