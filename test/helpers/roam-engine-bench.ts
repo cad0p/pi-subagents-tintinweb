@@ -51,6 +51,8 @@ export async function openBench(
     heldPollMs?: number;
     helperStarted?: (helper: any, runtime: any, context: any) => Promise<void> | void;
     trust?: any;
+    /** Pi Roam's own session things, for what only they refuse. */
+    session?: any;
     /** One more extension of the conversations, beside the engine. */
     extension?: any;
   },

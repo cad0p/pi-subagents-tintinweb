@@ -338,6 +338,8 @@ export function createRoamEngine(
   const cwdOf = () =>
     typeof options.rules?.cwd === "function" ? (options.rules.cwd() ?? "/") : (options.rules?.cwd ?? "/");
   let rows: Record<string, HelperRow> = {};
+  /** Whether the stored rows are in `rows`: before the first call after a restart nobody knows who is a helper. */
+  let rowsRead = false;
   let loading: Promise<void> | undefined;
   const scopes = new Map<string, Scope>();
   const runs = new Map<string, Run>();
@@ -346,6 +348,7 @@ export function createRoamEngine(
   const enter = async (api: Api, context: Context): Promise<Context> => {
     loading ??= readRows(api, context).then((stored) => {
       rows = { ...stored, ...rows };
+      rowsRead = true;
       for (const made of scopes.values()) made.publish();
     });
     try {
@@ -736,10 +739,14 @@ export function createRoamEngine(
     enter: (runtime, context) => enter(runtime as Api, context),
     draft: messageDraft,
     register: async ({ conversation, parent, at, name, description, allow, model }, context) => {
-      // After a restart the session may have it already: a second registration would be refused as a name in use.
+      // After a restart the session may have it already: a second registration would be refused as a name in use. Only
+      // a session whose settings are known can say so, and which names its helpers have.
+      const end = Date.now() + rowWaitMs;
+      while (sessionRows() === undefined && options.session !== undefined && Date.now() < end)
+        await new Promise((resolve) => setTimeout(resolve, 20));
       if (rows[conversation] === undefined && sessionRow(conversation) === undefined)
         await scopeOf(parent).agent.addAgent(
-          { conversation, name: autoName(name, rows, parent, () => false), forkedAt: at } as never,
+          { conversation, name: autoName(name, rows, parent, named), forkedAt: at } as never,
           context,
         );
       const known = rows[conversation]?.name ?? sessionRow(conversation)?.name ?? name;
@@ -760,11 +767,14 @@ export function createRoamEngine(
       await (options.session.harness.value as { ready(context: Context): Promise<void> }).ready(context);
     },
   });
+  /** The session's own rows of its helpers, once its settings are known. */
+  const sessionRows = () =>
+    (options.session?.settings.value as { conversations?: Map<string, { name?: string; archived?: boolean }> } | undefined)
+      ?.conversations;
   /** The session's own row of a helper, once it has applied it. */
-  const sessionRow = (conversation: string): { name?: string } | undefined =>
-    (options.session?.settings.value as { conversations?: Map<string, { name?: string }> } | undefined)?.conversations?.get(
-      conversation,
-    );
+  const sessionRow = (conversation: string) => sessionRows()?.get(conversation);
+  /** Whether a helper of the session has this name: it refuses a second one, whoever's helper it is and whatever our row says (a person may have taken it out of the archive). */
+  const named = (name: string) => [...(sessionRows()?.values() ?? [])].some((row) => row.name === name && row.archived !== true);
   /** A chat fork calls only what its host allowed; every tool stays in its requests (chat-fork.ts says why). */
   const guard = async (call: { name: string }, api: Api, context: Context) => {
     await enter(api, context);
@@ -786,7 +796,9 @@ export function createRoamEngine(
       render: async (input: any, context: Context) => {
         const text = await section.render(input, context);
         const shown: string | undefined = input.shown?.[key];
-        if (text !== undefined || shown === undefined || rows[String(input.conversationId)] === undefined) return text;
+        if (text !== undefined || shown === undefined) return text;
+        // Before the rows are read it is kept for everybody: a request later is soon enough for the main chat to lose it.
+        if (rowsRead && rows[String(input.conversationId)] === undefined) return undefined;
         const [head, tail] = ["<" + key + ">\n", "\n</" + key + ">"];
         return shown.startsWith(head) && shown.endsWith(tail) ? shown.slice(head.length, -tail.length) : undefined;
       },
@@ -936,7 +948,7 @@ export function createRoamEngine(
         // Two calls of one turn: a name being started is taken too, before its row is here.
         if (named !== undefined && firsts.has(firstKey(me, named)))
           return refused('Agent name "' + named + '" is already used by an agent that is starting. Pick another name.');
-        const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)));
+        const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)) || named(one));
 
         const wanted = modelChoice(config, options.rules?.models);
         // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.

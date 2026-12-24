@@ -143,21 +143,25 @@ async function newestWhole(tx: Tx, chat: ConversationId): Promise<{ at?: EntryId
 
 /** What the fork's first request paid again, against the chat's last one up to `seen`: pi's own rule. */
 async function firstMiss(tx: Tx, chat: ConversationId, seen: EntryId, fork: ConversationId, at: number, models: ModelPriceSource) {
+  // From such an entry the context started anew (a compaction, a clear, a rewind): what was before is not in the prompt.
+  const anew = (entry: EntryRecord) => entry.head !== undefined || (entry.kind !== "pi.system" && (entry.edits ?? []).length > 0);
   let first: CacheAnswer | undefined;
+  let compacted = false;
   for await (const entry of back(tx, fork)) {
     if (Number(entry.id) <= at) break;
-    first = answerOf(entry) ?? first;
+    const answer = answerOf(entry);
+    if (answer !== undefined) [first, compacted] = [answer, false];
+    else if (anew(entry)) compacted = true;
   }
-  if (first === undefined) return undefined;
+  if (first === undefined || compacted) return undefined;
   const events: CacheEvent[] = [];
   for await (const entry of back(tx, chat, seen)) {
-    // From here the context started anew (a compaction, a clear, a rewind): what was before is not in the fork's prompt.
-    if (entry.head !== undefined || (entry.kind !== "pi.system" && (entry.edits ?? []).length > 0)) break;
+    if (anew(entry)) break;
     const answer = answerOf(entry);
     if (answer === undefined) continue;
     events.unshift({ kind: "answer", answer });
-    // The rule asks for the last request, and whether any reported a cache.
-    if (answer.usage.cacheRead + answer.usage.cacheWrite > 0) break;
+    // The rule asks for the last request, and whether any reported a cache; after so many without one, none does.
+    if (answer.usage.cacheRead + answer.usage.cacheWrite > 0 || events.length >= 20) break;
   }
   return findCacheMiss(events, first, models);
 }
@@ -241,8 +245,12 @@ export function chatFork(engine: ChatForkEngine) {
           await runtime.commit(() => ended({ conversation: fork, state: "archived", text: "" }), context);
         },
       },
-      abort: (_task: unknown, runtime: Runtime, context: Context) =>
-        runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+      abort: async (task: any, runtime: Runtime, context: Context) => {
+        // The first task owns the fork, which ends with it. A later one only sent a message: what answers it is stopped here.
+        const { phase, fork } = (task.state.checkpoint ?? {}) as Partial<{ phase: string; fork: string }>;
+        if (phase === "settled" && fork !== undefined) await (await runtime.conversation(idOf(fork), context))?.abort(context);
+        await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+      },
     },
   };
 }

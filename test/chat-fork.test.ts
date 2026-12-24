@@ -130,6 +130,41 @@ describe("a fork of a chat that a host's own job asks for", () => {
     expect((await b.transcript(b.root)).at(-1)).toContain("answer to: still there?");
   });
 
+  it("takes another name when a person took an archived fork back out, and after a restart waits to know the names", async () => {
+    // Roam's session refuses a second helper of one name; what is archived there does not count.
+    const names = new Map<string, { name: string; archived?: boolean }>([["900", { name: "notes" }]]);
+    const known = () => ({ known: true, ended: false, main: "1", conversations: new Map(names) });
+    const cell = (value: unknown) => ({ value, watch: async () => ({ value, closed: new Promise(() => {}), start() {}, stop: async () => {} }) });
+    const settings = cell({ known: false });
+    const agent = {
+      granted: new Set(["spawn", "archive", "configure"]),
+      addAgent: async (row: { conversation: string; name: string }) => {
+        if ([...names.values()].some(({ name, archived }) => name === row.name && archived !== true)) throw new Error(row.name + " exists already");
+        names.set(row.conversation, { name: row.name });
+        settings.value = known();
+      },
+      archiveAgent: async () => {},
+      setModel: async () => {},
+      setTools: async () => {},
+      subagents: [],
+      archivedSubagents: [],
+    };
+    const session = { agent, settings, harness: cell({ ready: async () => {}, objects: { agent }, closing: false }), given: cell({ agent }) };
+    const b = await open(answers, { session });
+    await b.ask(b.root, "hello");
+    setTimeout(() => {
+      settings.value = known();
+    }, 300);
+    const made = await fork(b, { name: "notes", allow: [], prompt: "one" });
+    expect(made).toMatchObject({ state: "answered" });
+    expect(names.get(made.conversation)).toEqual({ name: "notes-2" });
+    names.set(made.conversation, { name: "notes-2", archived: true });
+    names.set("900", { name: "notes", archived: true });
+    settings.value = known();
+    const next = await fork(b, { name: "notes", allow: [], prompt: "two" });
+    expect(names.get(next.conversation)).toEqual({ name: "notes" });
+  });
+
   it("refuses every tool its host did not allow, also inside a script", async () => {
     const b = await open(answers);
     await b.ask(b.root, "hello");
