@@ -139,9 +139,14 @@ const result = await build({
   ],
 });
 if (kept.size !== 2) throw new Error("the build did not meet the stored tasks (delivered, reporter); where did plugins/subagents/tasks.ts go?");
-// The same bundle on every machine: a source is named by its package, not by where this machine keeps it.
+// The same bundle on every machine: a source is named by its package, not by where this machine keeps it. The
+// second form is what a package reached through a pnpm store writes — its path runs through .pnpm/<pkg>@<version>/
+// and would otherwise carry this machine's home directory into a public bundle.
 const outfile = join(root, "dist/durable/engine.js");
 const built = await readFile(outfile, "utf8");
-await writeFile(outfile, built.replace(/^\/\/ .*node_modules\/(@[^/\s]+\/[^/\s]+\/\S+)$/gm, "// $1"));
+const named = built
+  .replace(/^\/\/ .*node_modules\/(@[^/\s]+\/[^/\s]+\/\S+)$/gm, "// $1")
+  .replace(/^\/\/ .*node_modules\/(.pnpm\/\S+)$/gm, "// node_modules/$1");
+await writeFile(outfile, named);
 const { bytes } = Object.values(result.metafile.outputs)[0];
 console.log(`dist/durable/engine.js ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
