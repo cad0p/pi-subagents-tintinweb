@@ -60,6 +60,11 @@ describe("normalizeMaxTurns", () => {
   it("clamps negative values to 1", () => {
     expect(normalizeMaxTurns(-3)).toBe(1);
   });
+
+  it("counts whole turns", () => {
+    expect(normalizeMaxTurns(2.5)).toBe(2);
+    expect(normalizeMaxTurns(0.5)).toBe(1);
+  });
 });
 
 describe("setGraceTurns / getGraceTurns", () => {

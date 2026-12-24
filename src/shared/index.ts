@@ -25,5 +25,6 @@ export * from "./settings.js";
 export * from "./spawn-cwd.js";
 export * from "./text-safety.js";
 export * from "./tool-texts.js";
+export * from "./turn-limit.js";
 export * from "./types.js";
 export * from "./worktree.js";
