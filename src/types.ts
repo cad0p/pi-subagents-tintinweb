@@ -8,7 +8,6 @@ import type { IsolationMode, SubagentType, ThinkingLevel } from "./shared/types.
 import type { LifetimeUsage, SessionLike } from "./usage.js";
 import type { WorktreeRecord } from "./worktree.js";
 
-export * from "./shared/types.js";
 
 /**
  * How `AgentManager.deliver` took a message: "queued" (no session yet), "delivered" (steered into the running
@@ -16,7 +15,8 @@ export * from "./shared/types.js";
  * interrupted record — crashed, or stopped at a shutdown — restarted from its file with a note on its interruption), "held" (parked until a teardown or a hand-over's
  * adoption ends), or false (nothing was delivered: still settling, stopped with its parent, or no session left to reopen).
  */
-export type DeliverOutcome = "delivered" | "queued" | "resumed" | "resumedAfterCrash" | "held" | false;
+export type { DeliverOutcome } from "./shared/delivery-text.js";
+export * from "./shared/types.js";
 
 /** One input parked for later: the text, who sent it (absent = the owner), and the sending agent's short id. */
 export type QueuedInput = { text: string; from?: string; fromId?: string };

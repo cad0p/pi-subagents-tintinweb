@@ -6,10 +6,11 @@
  *
  * A `Record` here is one agent as this host knows it: its conversation, its name, who started it and what it is doing.
  */
+import { stopYourselfText } from "../shared/delivery-text.js";
 import { MIN_AGENT_ID_PREFIX, queuedInBackgroundText } from "../shared/tool-texts.js";
 
-/** What an agent is doing, as the roster spells it: the CLI's statuses. */
-export type RunState = "starting" | "running" | "queued" | "waiting" | "idle" | "failed" | "stopped";
+/** What an agent is doing, or how its last run ended: the CLI's statuses. */
+export type RunState = "running" | "queued" | "completed" | "error" | "stopped";
 
 /** One agent, as this host knows it. */
 export type Record_ = {
@@ -61,7 +62,13 @@ function addressable(me: string, records: readonly Record_[]) {
  * exact id; a unique id prefix of at least four characters; the caller itself. A `session:` address is not local: it
  * comes back as `session`, for the engine to deliver to another chat.
  */
-export function resolveAddress(query: string, me: string, parent: string | undefined, records: readonly Record_[]): Addressed {
+export function resolveAddress(
+  query: string,
+  me: string,
+  parent: string | undefined,
+  records: readonly Record_[],
+  doing: "delivered" | "stopped" = "delivered",
+): Addressed {
   const asked = query.trim();
   if (asked === "") return { kind: "refused", message: 'The "to" field is empty; name an agent by name, id or wildcard.' };
 
@@ -91,11 +98,9 @@ export function resolveAddress(query: string, me: string, parent: string | undef
   if (asked.toLowerCase() === "@parent") {
     if (parent !== undefined) {
       const record = records.find((one) => one.conversation === parent);
-      return record === undefined
-        ? { kind: "refused", message: notFoundText("@parent") }
-        : { kind: "parent", record };
+      return record === undefined ? { kind: "main" } : { kind: "parent", record };
     }
-    return { kind: "main" };
+    return { kind: "refused", message: 'The main session has no parent. Address an agent by name or id, or use "*".' };
   }
 
   if (asked.toLowerCase() === "main") {
@@ -108,7 +113,7 @@ export function resolveAddress(query: string, me: string, parent: string | undef
   if (byName !== undefined) return { kind: "agent", record: byName };
   const byId = mine.find((record) => record.conversation === asked);
   if (byId !== undefined) return { kind: "agent", record: byId };
-  if (asked.length < MIN_AGENT_ID_PREFIX && /^\d+$/.test(asked)) return { kind: "refused", message: `${notFoundText(asked)} ${shortIdNote}` };
+  if (asked.length < MIN_AGENT_ID_PREFIX && /^\d+$/.test(asked)) return { kind: "refused", message: `${notFoundText(asked, doing)} ${shortIdNote}` };
   const prefixed = mine.filter((record) => record.conversation.startsWith(asked.toLowerCase()) || record.conversation.startsWith(asked));
   if (prefixed.length === 1) return { kind: "agent", record: prefixed[0]! };
   if (prefixed.length > 1)
@@ -119,14 +124,40 @@ export function resolveAddress(query: string, me: string, parent: string | undef
 
   const self = records.find((record) => record.conversation === me);
   if (self !== undefined && (self.name.toLowerCase() === asked.toLowerCase() || self.conversation === asked))
-    return { kind: "refused", message: `"${self.name || self.conversation}" is you; a message to yourself is not delivered.` };
+    return {
+      kind: "refused",
+      message:
+        doing === "stopped"
+          ? stopYourselfText(self.name || self.conversation)
+          : `"${self.name || self.conversation}" is you; a message to yourself is not delivered.`,
+    };
 
-  return { kind: "refused", message: notFoundText(asked) };
+  return { kind: "refused", message: notFoundText(asked, doing) };
 }
 
 /** The CLI's not-found sentence, for this host: no eviction, and no "start a new Agent" that only the CLI needs. */
-export function notFoundText(query: string): string {
-  return `No agent "${query}" exists in this host: it was archived or removed, or the process that owned it exited. Nothing was delivered.`;
+export function notFoundText(query: string, doing: "delivered" | "stopped" = "delivered"): string {
+  return `No agent "${query}" exists in this host: it was archived or removed, or the process that owned it exited. Nothing was ${doing}.`;
+}
+
+/** Whoever started a record, in a form the caller can copy into `to`. */
+export function ownerOf(record: Record_, records: readonly Record_[]): string {
+  const owner = records.find((one) => one.conversation === record.parent);
+  return owner === undefined ? "main" : owner.name || owner.conversation;
+}
+
+/** How an answer names one agent: `name (type)`. */
+export function agentLabelOf({ name, type, conversation }: Record_): string {
+  if (type === undefined) return name || conversation;
+  return name === "" ? type : `${name} (${type})`;
+}
+
+/** Whether a record is one `me` started, or one of those started. The chat itself started them all. */
+export function startedBy(me: string, record: Record_, records: readonly Record_[]): boolean {
+  if (!records.some((one) => one.conversation === me)) return true;
+  for (let at: Record_ | undefined = record; at !== undefined; at = records.find((one) => one.conversation === at?.parent))
+    if (at.parent === me) return true;
+  return false;
 }
 
 /** `"name" (id)`, or the id when it has no name. */
@@ -147,13 +178,13 @@ export function elapsedText(record: Record_, now: number): string {
 }
 
 /** One roster line, the CLI's `rosterLine` word for word: the fields a person reads before interrupting anyone. */
-export function rosterLine(record: Record_, now: number): string {
+export function rosterLine(record: Record_, records: readonly Record_[], now: number): string {
   return [
     `Name: ${record.name === "" ? "-" : record.name}`,
     `Id: ${record.conversation}`,
-    `Owner: ${record.parent ?? "main"}`,
+    `Owner: ${ownerOf(record, records)}`,
     `Type: ${record.type ?? "-"}`,
-    `Status: ${record.run ?? "idle"}`,
+    `Status: ${record.run ?? "completed"}`,
     `Elapsed: ${elapsedText(record, now)}`,
     `Tool: ${record.tool ?? "-"}`,
     `Last: ${record.last ?? record.description ?? "-"}`,
@@ -165,7 +196,7 @@ export function rosterText(records: readonly Record_[], now: number): string {
   if (records.length === 0) return "No agents in this process.";
   return [...records]
     .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-    .map((record) => rosterLine(record, now))
+    .map((record) => rosterLine(record, records, now))
     .join("\n");
 }
 

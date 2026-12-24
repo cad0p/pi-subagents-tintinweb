@@ -4,7 +4,7 @@
  * retry will fix.
  */
 import { describe, expect, it } from "vitest";
-import { deliveryText } from "../src/delivery-text.js";
+import { deliveryText } from "../src/shared/delivery-text.js";
 
 describe("deliveryText", () => {
   const refusal =

@@ -36,7 +36,7 @@ const host = process.env.PC_HOST_PACKAGE ?? packageName;
 // from the host's own folder.
 const entry = [
   'export { subagentTools } from "./plugins/subagents/tool.ts";',
-  'export { Anchor, carrier, messageDraft } from "./plugins/subagents/tasks.ts";',
+  'export { Anchor, carrier, messageDraft, report } from "./plugins/subagents/tasks.ts";',
   'export { installedTool } from "./plugins/harness/installed-tool.ts";',
   'export { allowedTools } from "./plugins/harness/tool-allowlist.ts";',
   // A tool behind code mode is granted by its NAMESPACE, never by its own name (tool-allowlist.ts says so), so a host

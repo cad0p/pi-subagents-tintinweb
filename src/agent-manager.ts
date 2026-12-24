@@ -67,6 +67,7 @@ import {
 import { readForkEntry, writeRoleEntry } from "./session-role.js";
 import { cacheMissText } from "./shared/cache-miss.js";
 import { isForkType } from "./shared/default-agents.js";
+import { SENT_TO_MAIN, unreadText } from "./shared/delivery-text.js";
 import { forkSpawnRefusal } from "./shared/fork-rule.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { assertSpawnCwdExists, normalizeSpawnCwd as normalizeSharedSpawnCwd, type SpawnCwdContext } from "./shared/spawn-cwd.js";
@@ -1843,9 +1844,7 @@ export class AgentManager {
     record.sentFramed = undefined;
     const queued = record.session?.clearQueue();
     if (queued) lost.push(...queued.steering, ...queued.followUp);
-    if (lost.length === 0) return "";
-    const quoted = lost.map((text) => `"${text}"`).join(", ");
-    return `Input not delivered because the agent finished first: ${quoted}.`;
+    return unreadText(lost);
   }
 
   /**
@@ -3022,7 +3021,7 @@ export class AgentManager {
    */
   sendToMain(pi: ExtensionAPI, from: string, text: string, fromId?: string): string {
     frameSendToMain(pi, from, text, true, fromId);
-    return "Message handed to the main session.";
+    return SENT_TO_MAIN;
   }
 
   /** Send a steering message from the UI or the RPC. Fires `onSteered` on every outcome that took the text. */

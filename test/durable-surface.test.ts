@@ -334,10 +334,48 @@ describe("the CLI's four tools on this engine", () => {
     await b.ask(b.root, "stop two");
     release();
     await until(async () => mentioning(await b.transcript(b.root), "first done").length >= 1, "the first helper's answer");
-    expect(mentioning(await b.transcript(b.root), 'Stopped "two"').length).toBe(1);
+    expect(mentioning(await b.transcript(b.root), 'Stopped "two (worker)"').length).toBe(1);
+    // Its owner reads that it stopped, as for one that ran.
+    await until(
+      async () => mentioning(await b.transcript(b.root), "second job** (STOPPED BY YOU WITH TaskStop").length === 1,
+      "the stopped helper's report",
+    );
     // Stopped while queued: no run to unwind, and its first message is dropped, not delivered late.
     expect(b.requests.some(({ text }) => text.includes("job two"))).toBe(false);
     expect(mentioning(await b.transcript(b.root), "second done").length).toBe(0);
+    expect(await b.quiet()).toBe(true);
+  }, 60000);
+
+  it("names the messages an agent never read because it was stopped while its model answered, and drops them", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const b = await open(
+      async (text) => {
+        if (text.includes("start one"))
+          return call("Agent", { prompt: "job one", name: "one", description: "first job", subagent_type: "worker" });
+        if (text.includes("write one")) return call("SendMessage", { to: "one", message: "hurry up" });
+        if (text.includes("stop one")) return call("TaskStop", { task_id: "one" });
+        if (text.includes("wake one")) return call("SendMessage", { to: "one", message: "go on" });
+        if (text.includes("go on")) return "went on";
+        if (text.includes("job one")) await gate;
+        return "ok";
+      },
+      { agents: { worker: WORKER } },
+    );
+    await b.ask(b.root, "start one");
+    await until(() => b.requests.some(({ text }) => text.includes("job one")), "the helper's request");
+    await b.ask(b.root, "write one");
+    await b.ask(b.root, "stop one");
+    await until(
+      async () => mentioning(await b.transcript(b.root), "Input not delivered because the agent finished first").length === 1,
+      "the stopped helper's report",
+    );
+    release();
+    await b.ask(b.root, "wake one");
+    await until(async () => mentioning(await b.transcript(b.root), "went on").length >= 1, "the woken helper's answer");
+    expect(mentioning(await b.transcript(await b.conversation("one")), "hurry up")).toHaveLength(0);
     expect(await b.quiet()).toBe(true);
   }, 60000);
 
@@ -402,7 +440,7 @@ describe("the CLI's four tools on this engine", () => {
     await until(async () => Object.keys(await b.rows()).length === 2, "both helpers to be registered");
     await b.ask(b.root, "stop it");
     await until(
-      async () => (await b.transcript(b.root)).some((line) => line.includes('Stopped "outer" (id ')),
+      async () => (await b.transcript(b.root)).some((line) => line.includes('Stopped "outer (worker)" (id ')),
       "the stop's answer",
     );
     expect(await b.quiet()).toBe(true);
