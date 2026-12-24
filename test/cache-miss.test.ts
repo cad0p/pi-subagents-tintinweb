@@ -1,7 +1,7 @@
 /**
  * cache-miss.test.ts — the port of pi's cache-miss detection and notice (#372).
  *
- * pi exports neither `detectCacheMiss` nor its notice, so src/cache-miss.ts carries both. The detection is held
+ * pi exports neither `detectCacheMiss` nor its notice, so src/shared/cache-miss.ts carries both. The detection is held
  * against pi's own (`dist/core/cache-stats.js` in the installed pi) on the same entries, so a pi change that the port
  * missed fails here; the notice is pinned against pi's wording (`addCacheMissNotice`) with the agent named.
  */
@@ -10,7 +10,8 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { detectCacheMiss as piDetectCacheMiss } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/cache-stats.js";
-import { type CacheMiss, cacheMissNoticeText, detectCacheMiss } from "../src/cache-miss.js";
+import { detectCacheMiss } from "../src/cache-miss.js";
+import { type CacheMiss, cacheMissText } from "../src/shared/cache-miss.js";
 
 const MINUTE = 60_000;
 
@@ -111,24 +112,30 @@ describe("detectCacheMiss, held against pi's own", () => {
 
 });
 
-describe("cacheMissNoticeText", () => {
+describe("cacheMissText", () => {
   const miss = (over: Partial<CacheMiss>): CacheMiss => ({ missedTokens: 45_000, missedCost: 0.12, idleMs: MINUTE, modelChanged: false, ...over });
 
   it("words a miss as pi does, naming the agent", () => {
-    expect(cacheMissNoticeText("reviewer", miss({}))).toBe("Cache miss in agent reviewer: 45k tokens re-billed (~$0.12)");
+    expect(cacheMissText(miss({}), "reviewer")).toBe("Cache miss in agent reviewer: 45k tokens re-billed (~$0.12)");
+  });
+
+  it("words the main agent's own miss as pi's notice, with no agent named", () => {
+    expect(cacheMissText(miss({}))).toBe("Cache miss: 45k tokens re-billed (~$0.12)");
+    expect(cacheMissText(miss({ modelChanged: true }))).toBe("Cache miss after model switch: 45k tokens re-billed (~$0.12)");
+    expect(cacheMissText(miss({ idleMs: 7 * MINUTE }))).toBe("Cache miss after 7m idle: 45k tokens re-billed (~$0.12)");
   });
 
   it("names pi's causes: a model switch first, then an idle gap past the TTL", () => {
-    expect(cacheMissNoticeText("a1b2c3", miss({ modelChanged: true, idleMs: 10 * MINUTE }))).toBe(
+    expect(cacheMissText(miss({ modelChanged: true, idleMs: 10 * MINUTE }), "a1b2c3")).toBe(
       "Cache miss in agent a1b2c3 after model switch: 45k tokens re-billed (~$0.12)",
     );
-    expect(cacheMissNoticeText("a1b2c3", miss({ idleMs: 7 * MINUTE }))).toBe("Cache miss in agent a1b2c3 after 7m idle: 45k tokens re-billed (~$0.12)");
+    expect(cacheMissText(miss({ idleMs: 7 * MINUTE }), "a1b2c3")).toBe("Cache miss in agent a1b2c3 after 7m idle: 45k tokens re-billed (~$0.12)");
   });
 
   it("stays silent below pi's threshold, and drops a cost under a cent", () => {
-    expect(cacheMissNoticeText("r", miss({ missedTokens: 19_999, missedCost: 0.09 }))).toBeUndefined();
-    expect(cacheMissNoticeText("r", miss({ missedTokens: 20_000, missedCost: 0.005 }))).toBe("Cache miss in agent r: 20k tokens re-billed");
-    expect(cacheMissNoticeText("r", miss({ missedTokens: 5_000, missedCost: 0.1 }))).toBe("Cache miss in agent r: 5.0k tokens re-billed (~$0.10)");
-    expect(cacheMissNoticeText("r", miss({ missedTokens: 1_500_000, missedCost: 4.5 }))).toBe("Cache miss in agent r: 1.5M tokens re-billed (~$4.50)");
+    expect(cacheMissText(miss({ missedTokens: 19_999, missedCost: 0.09 }), "r")).toBeUndefined();
+    expect(cacheMissText(miss({ missedTokens: 20_000, missedCost: 0.005 }), "r")).toBe("Cache miss in agent r: 20k tokens re-billed");
+    expect(cacheMissText(miss({ missedTokens: 5_000, missedCost: 0.1 }), "r")).toBe("Cache miss in agent r: 5.0k tokens re-billed (~$0.10)");
+    expect(cacheMissText(miss({ missedTokens: 1_500_000, missedCost: 4.5 }), "r")).toBe("Cache miss in agent r: 1.5M tokens re-billed (~$4.50)");
   });
 });

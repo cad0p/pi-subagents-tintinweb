@@ -44,7 +44,7 @@ import {
   teardownChildSession,
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
-import { cacheMissNoticeText, detectCacheMiss } from "./cache-miss.js";
+import { detectCacheMiss } from "./cache-miss.js";
 import { type ForkAnchor, forkSpawnRefusal } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, resumedEntry, SHUTDOWN_NOTICE_ENTRY, spawnedEntry } from "./ledger.js";
@@ -65,6 +65,7 @@ import {
   toSpawnData,
 } from "./reload-handover.js";
 import { readForkEntry, writeRoleEntry } from "./session-role.js";
+import { cacheMissText } from "./shared/cache-miss.js";
 import { isForkType } from "./shared/default-agents.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { assertSpawnCwdExists, normalizeSpawnCwd as normalizeSharedSpawnCwd, type SpawnCwdContext } from "./shared/spawn-cwd.js";
@@ -1893,7 +1894,7 @@ export class AgentManager {
         const sink = this.cacheMissNotices;
         if (!sink?.enabled()) return;
         const miss = detectCacheMiss(session.sessionManager.getEntries(), event.message, session.modelRuntime);
-        const text = miss && cacheMissNoticeText(agentRef(record), miss);
+        const text = miss && cacheMissText(miss, agentRef(record));
         if (text) sink.show(record, text);
       } catch (err) {
         console.warn(`[pi-subagents] cache-miss check for ${record.id} failed: ${err instanceof Error ? err.message : String(err)}`);
