@@ -97,6 +97,8 @@ export type HelperRow = {
   model?: ModelChoice | null;
   /** Left out or null: everything its parent may give. */
   tools?: string[] | null;
+  /** The models it may go on with when its own runs out, in its agent file's words. Left out: the person's list. */
+  models?: string[];
   /** The agent type it was started as, for ListAgents and for a person reading the list. */
   type?: string;
   /** The short description the caller wrote, shown in a list. */
@@ -424,7 +426,7 @@ export function createRoamEngine(
    * reached the second request only. An entry stays until the Agent tool has its answer; the helper's carrier waits for
    * that, so a spawn the tool refuses is never reported a second time as a failed helper.
    */
-  const firsts = new Map<string, Parameters<typeof configure>[2]>();
+  const firsts = new Map<string, { agent: Parameters<typeof configure>[2]; models?: string[] }>();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
   /** The engine over shown's helpers; main is who it reports to and calls "main". */
@@ -465,7 +467,7 @@ export function createRoamEngine(
         const first = firsts.get(firstKey(main, row.name));
         if (first !== undefined)
           await apiOf(context).commit(async (tx) => {
-            await configure(tx, idOf(row.conversation), first);
+            await configure(tx, idOf(row.conversation), first.agent);
           }, context);
         if (session !== undefined) await session.agent.addAgent(row, context);
         else
@@ -480,7 +482,14 @@ export function createRoamEngine(
           }, context);
         await change(
           row.conversation,
-          { parent: main, name: row.name, model: row.model ?? null, tools: row.tools ?? null, startedAt: now() },
+          {
+            parent: main,
+            name: row.name,
+            model: row.model ?? null,
+            tools: row.tools ?? null,
+            startedAt: now(),
+            ...(first?.models === undefined ? {} : { models: first.models }),
+          },
           undefined,
           context,
         );
@@ -886,10 +895,14 @@ export function createRoamEngine(
             : instructionsFor(config, personNow?.cwd ?? cwdOf(), personNow?.env, parent === undefined ? undefined : rows[me]?.name);
         const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
         const starting = firstKey(me, name);
+        const { scopedModels } = config;
         firsts.set(starting, {
-          ...(instructions === undefined ? {} : { instructions }),
-          ...(turns === undefined ? {} : { maxTurns: turns }),
-        } as never);
+          agent: {
+            ...(instructions === undefined ? {} : { instructions }),
+            ...(turns === undefined ? {} : { maxTurns: turns }),
+          } as never,
+          ...(Array.isArray(scopedModels) ? { models: scopedModels } : scopedModels === false ? { models: [] } : {}),
+        });
         let conversation: string | undefined;
         try {
           const made = (await spawn.execute(asked as never, withoutEagerSubmit(api) as never, context as never)) as {
