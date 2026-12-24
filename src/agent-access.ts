@@ -10,7 +10,7 @@
 import { ambiguousAgentIdText, idPrefixNote, resolveAgentRecord } from "./agent-id.js";
 import type { Sender } from "./agent-manager.js";
 import { agentLabel, agentRef } from "./agent-name.js";
-import { broadcastAnswer, type DeliverOutcome, onlyOwnerResumesText } from "./shared/delivery-text.js";
+import { broadcastAnswer, type DeliverOutcome, matchesPattern, noMatchText, onlyOwnerResumesText } from "./shared/delivery-text.js";
 import type { AgentRecord } from "./types.js";
 
 /**
@@ -104,15 +104,6 @@ export interface TargetContext {
   senderRecord?: AgentRecord;
 }
 
-/** A pattern's `*` is the only metacharacter; everything else is literal. */
-function globToRegExp(pattern: string): RegExp {
-  const body = pattern
-    .split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${body}$`, "i");
-}
-
 /**
  * The records a wildcard reaches: running or queued only, never the sender
  * itself. `"*"` reaches unnamed agents too; any other pattern matches names
@@ -123,21 +114,18 @@ export function wildcardTargets(
   pattern: string,
   senderAgentId?: string,
 ): AgentRecord[] {
-  const query = pattern.trim();
-  const matcher = query === "*" ? undefined : globToRegExp(query);
   return records.filter(
     (record) =>
       (record.status === "running" || record.status === "queued") &&
       record.id !== senderAgentId &&
-      (matcher === undefined || (record.name !== undefined && matcher.test(record.name))),
+      matchesPattern(pattern, record.name),
   );
 }
 
 /** The refusal for a wildcard that reached nothing, naming who could have matched. */
 export function wildcardNoMatchText(pattern: string, records: readonly AgentRecord[]): string {
   const active = records.filter((record) => record.status === "running" || record.status === "queued");
-  const listed = active.length > 0 ? `Running and queued agents: ${active.map(agentRef).join(", ")}.` : "None are running or queued.";
-  return `No running or queued agent matches "${pattern.trim()}". Nothing was delivered. ${listed}`;
+  return noMatchText(pattern, active.map(agentRef));
 }
 
 /**

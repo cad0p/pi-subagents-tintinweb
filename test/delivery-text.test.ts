@@ -4,7 +4,29 @@
  * retry will fix.
  */
 import { describe, expect, it } from "vitest";
-import { deliveryText } from "../src/shared/delivery-text.js";
+import { deliveryText, matchesPattern, noMatchText } from "../src/shared/delivery-text.js";
+
+describe("a pattern as an address", () => {
+  it("'*' means every agent, any other pattern whole names only", () => {
+    expect(matchesPattern(" * ", undefined)).toBe(true);
+    expect(matchesPattern("*", "voice-a")).toBe(true);
+    expect(matchesPattern("voice-*", undefined)).toBe(false);
+    expect(matchesPattern("voice-*", "")).toBe(false);
+    expect(matchesPattern("VOICE-*", "voice-a")).toBe(true);
+    expect(matchesPattern("voice-*", "revoice-a")).toBe(false);
+    expect(matchesPattern("*-a", "voice-a")).toBe(true);
+    expect(matchesPattern("v*c*a", "voice-a")).toBe(true);
+    expect(matchesPattern("a*a", "a")).toBe(false);
+    expect(matchesPattern("voice?", "voicea")).toBe(false);
+  });
+
+  it("names who could have been meant when nobody was", () => {
+    expect(noMatchText(" v* ", ["recon", "abcd1234"])).toBe(
+      'No running or queued agent matches "v*". Nothing was delivered. Running and queued agents: recon, abcd1234.',
+    );
+    expect(noMatchText("v*", [])).toBe('No running or queued agent matches "v*". Nothing was delivered. None are running or queued.');
+  });
+});
 
 describe("deliveryText", () => {
   const refusal =
