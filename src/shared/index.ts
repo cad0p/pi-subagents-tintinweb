@@ -9,6 +9,7 @@ export * from "./cache-miss.js";
 export * from "./custom-agents.js";
 export * from "./default-agents.js";
 export * from "./fleet-keys.js";
+export * from "./fork-rule.js";
 export * from "./helper-plan.js";
 export * from "./host.js";
 export * from "./invocation-config.js";

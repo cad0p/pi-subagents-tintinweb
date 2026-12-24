@@ -1,28 +1,18 @@
 /**
- * fork.ts — the fork gate and the fork projection (#267, #304, #366).
+ * fork.ts — the fork projection and its tools (#267, #304, #366).
  *
  * A `fork` child is a real fork of its parent's session: pi's
  * `createBranchedSession` copies the parent's branch up to the spawn call into a fresh session
  * file, so the child's request starts with the parent's own bytes and the provider cache hits.
  * That only holds when the child rebuilds the parent's prompt and declares the parent's tools; a
- * spawn that would differ is refused here, before any record exists, so the main Agent tool, the
- * nested one and the RPC all answer the same text.
+ * spawn that would differ is refused (`shared/fork-rule.ts`, and the tools here), before any record
+ * exists, so the main Agent tool, the nested one and the RPC all answer the same text.
  */
 
 import { existsSync } from "node:fs";
 import { SessionManager, type SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
-import type { IsolationMode } from "./types.js";
-
-/** Everything the gate reads: values the caller already resolved. */
-export interface ForkSpawnRequest {
-  /** Nesting depth of the fork being spawned. */
-  childDepth: number;
-  /** The caller's cap. */
-  maxSubagentDepth: number;
-  /** Resolved by the Agent tool, passed through by the RPC. */
-  isolation: IsolationMode | undefined;
-}
+import { forkRefusal, NOTHING_TO_FORK } from "./shared/fork-rule.js";
 
 /**
  * The parent's leaf and the id of the tool call that spawns the child, captured synchronously in
@@ -55,33 +45,6 @@ export interface ForkSettings {
   tools?: string[];
   /** The `<sub_agent_context>` block that opens the child's first prompt. Spawn only: a reopen re-prompts. */
   identity?: string;
-}
-
-/** The sentence every fork refusal ends with: the way out. */
-const REFUSAL_TAIL = "Start another agent type instead.";
-
-/** A fork refusal naming what would differ. */
-export function forkRefusal(difference: string): string {
-  return `Cannot start a fork: ${difference}. ${REFUSAL_TAIL}`;
-}
-
-/**
- * Why this fork would not be the caller, or undefined when it would be. A fork always takes the
- * caller's model, tools and prompt (#366), so only the spawn's own shape can make it differ. Every
- * applicable reason is listed, so a call that trips two names both.
- */
-export function forkSpawnRefusal(request: ForkSpawnRequest): string | undefined {
-  const reasons: string[] = [];
-  if (request.childDepth >= request.maxSubagentDepth) {
-    reasons.push(
-      `the fork would be at the nesting depth cap (depth ${request.childDepth} of ${request.maxSubagentDepth}), so it would not carry Agent or TaskStop`,
-    );
-  }
-  if (request.isolation === "worktree") {
-    reasons.push("the fork would run in a worktree, so its working directory and system prompt would differ");
-  }
-  if (reasons.length === 0) return undefined;
-  return forkRefusal(reasons.join("; "));
 }
 
 /** A forked session: the manager that now IS the child's session, and the entry the copy ends at. */
@@ -117,7 +80,7 @@ export function forkPointOf(manager: SessionManager, anchor: ForkAnchor): string
   if (anchorId === undefined) return anchor.leafId;
   const parentId = manager.getEntry(anchorId)?.parentId;
   if (!parentId) {
-    throw new Error(forkRefusal("your session has no message to fork from, only the call being made now"));
+    throw new Error(NOTHING_TO_FORK);
   }
   return parentId;
 }
