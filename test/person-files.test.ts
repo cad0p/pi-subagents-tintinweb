@@ -6,7 +6,9 @@
  * machine, and a read that failed is a sentence, never an empty registry.
  */
 import { describe, expect, it } from "vitest";
+import { durableHost } from "../src/durable/host.js";
 import { homeOf, type PersonEnv, readPersonFiles } from "../src/durable/person-files.js";
+import { loadCustomAgents } from "../src/shared/custom-agents.js";
 
 /** A machine's files as pi-env answers them: `ok`/error results, never throws. */
 function fakeEnv(files: Record<string, string>, options: { denied?: string[]; cwd?: string } = {}): PersonEnv {
@@ -68,6 +70,9 @@ describe("the person's files on their machine", () => {
     expect(person.files.list("/home/agent/.pi/agent/agents")).toEqual(["reviewer.md"]);
     expect(person.files.read("/home/agent/.pi/agent/agents/reviewer.md")).toBe(REVIEWER);
     expect(person.files.read("/home/agent/.pi/agent/subagents.json")).toBe('{"maxConcurrent": 1}');
+    // And the rules find the type in them: this is what the Agent tool offers.
+    const host = durableHost({ agentDir: person.agentDir, builtinToolNames: ["read"], files: person.files, warn: () => {} });
+    expect(loadCustomAgents(host, person.cwd).get("reviewer")).toMatchObject({ model: "faux/helper-model", source: "global" });
     expect(person.files.read("/home/agent/.pi/subagents.json")).toBe('{"maxDepth": 1}');
     expect(person.files.isDirectory("/home/agent")).toBe(true);
     expect(person.files.exists("/home/agent/.pi/agent/agents")).toBe(true);
