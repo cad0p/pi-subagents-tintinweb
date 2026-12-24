@@ -160,12 +160,12 @@ describe("the CLI's four tools on this engine", () => {
       ["stubborn work 9 times", 7, 1, "turn_limit"],
     ] as const) {
       const b = await open(
-        (text) =>
+        (text, model, given) =>
           text.includes("start it")
             ? call("Agent", { prompt, description: "work", subagent_type: "worker", max_turns: 2 })
-            : text.includes("outcome=")
+            : model === "main-model"
               ? "ok"
-              : next(text),
+              : next(given),
         { agents: { worker: WORKER } },
         { afterTool: (given: string) => (given.includes("start it") ? "ok" : next(given)) },
       );
