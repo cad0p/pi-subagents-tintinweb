@@ -7,7 +7,7 @@
 import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "pi-cli-tools";
-import { type HostFiles, normalizeSpawnCwd, type PersonEnv, readOn, type SpawnCwdContext, type TrustHost, targetTrustRefusal } from "../shared/index.js";
+import { assertSpawnCwdExists, type HostFiles, normalizeSpawnCwd, type PersonEnv, readOn, type SpawnCwdContext, type TrustHost, targetTrustRefusal } from "../shared/index.js";
 import { type Machine, onMachine } from "./pi-tools-machine.js";
 
 /** What `rule` says with the files and the list of trusted folders of the machine of `env`. */
@@ -36,6 +36,9 @@ function withTrust<T>(env: PersonEnv, agentDir: string, context: Context, rule: 
 export const spawnFolder = (env: PersonEnv, agentDir: string, cwd: unknown, call: SpawnCwdContext, context: Context): Promise<string | undefined> =>
   withTrust(env, agentDir, context, (host) => normalizeSpawnCwd(host, cwd, call));
 
-/** Why an agent may not go on in `folder`, by the list as it is now; undefined: it may. */
+/** Why an agent may not go on in `folder`, by the list as it is now; undefined: it may. Thrown when it is gone. */
 export const folderRefusal = (env: PersonEnv, agentDir: string, folder: string, context: Context): Promise<string | undefined> =>
-  withTrust(env, agentDir, context, (host) => targetTrustRefusal(host, folder));
+  withTrust(env, agentDir, context, (host) => {
+    assertSpawnCwdExists(folder, host.files);
+    return targetTrustRefusal(host, folder);
+  });

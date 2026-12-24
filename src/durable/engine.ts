@@ -558,6 +558,9 @@ export function createRoamEngine(
       return undefined;
     }
   };
+  /** Where a conversation works. Pi Roam keeps it in its session, by machine and folder; another host, on the conversation. */
+  const locationOf = async (conversation: unknown, context: Context): Promise<object | undefined> =>
+    (options.session?.harness.value as { location(of: unknown, context: Context): Promise<object | undefined> } | undefined)?.location(conversation, context);
   /** The other folder a helper works in: its own, or that of the agent above it that was started there. */
   const folderOf = (helper: string): string | undefined =>
     [helper, ...above(rows, helper)].map((id) => rows[id]?.folder).find((folder) => folder !== undefined);
@@ -574,14 +577,19 @@ export function createRoamEngine(
   const checkedFolders = new Set<string>();
   /** Why a helper may not go on in its other folder: the person may have taken its trust back since it was started. */
   const folderRefused = async (helper: string, context: Context): Promise<string | undefined> => {
-    const folder = folderOf(helper);
-    if (folder === undefined) return undefined;
+    // The agent that was started there says where that is: its own place, kept with the machine and the real path.
+    const there = [helper, ...above(rows, helper)].find((id) => rows[id]?.folder !== undefined);
+    if (there === undefined) return undefined;
     try {
-      const { parent } = rows[helper]!;
-      const [machine, person] = [await machineOf(parent, context), await personOf(parent, context)];
-      if (machine === undefined || person === undefined || "refusal" in person || person.env === undefined)
+      const place = (await locationOf(idOf(there), context)) as { folder?: string } | undefined;
+      const machine = await machineOf(there, context);
+      const person = await options.rules?.person?.({ conversationId: idOf(there) } as Api, context);
+      if (place?.folder === undefined || machine === undefined || person === undefined || "refusal" in person || person.env === undefined)
         return "the machine it works on can't be reached";
-      return await folderRefusal(machine, person.host.agentDir(), folder, context);
+      const refusal = await folderRefusal(machine, person.host.agentDir(), place.folder, context);
+      if (refusal !== undefined) return refusal;
+      const moved = JSON.stringify(await locationOf(idOf(there), context)) !== JSON.stringify(place);
+      return moved ? "it was moved while its folder was checked" : undefined;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -1147,11 +1155,8 @@ export function createRoamEngine(
     if (allow !== undefined && !allow.includes(call.name))
       return { block: "Not in this copy of the chat: it may call only " + (allow.join(", ") || "nothing") + "." };
     // A person may write to a settled helper in its own tab: its folder is checked and its copy made again here, as SendMessage does.
-    if (!checkedFolders.has(me)) {
-      const why = await folderRefused(me, inside);
-      if (why !== undefined) return { block: "Cannot resume " + me + ": " + why };
-      checkedFolders.add(me);
-    }
+    const why = await folderUnchecked(me, inside);
+    if (why !== undefined) return { block: "Cannot resume " + me + ": " + why };
     const { refusal, lost } = rows[me]?.worktree === undefined ? {} : await openCopy(me, inside);
     if (refusal !== undefined) return { block: "Cannot resume " + me + ": " + refusal };
     return lost === undefined ? undefined : { block: lost };
@@ -1160,12 +1165,26 @@ export function createRoamEngine(
     limit: async (api, context) =>
       (rowsRead ? rows : await readRows(api as never, context))[String(api.conversationId)]?.turnLimit,
   });
+  /** Once in each run of a helper: why it may not go on in its other folder. */
+  const folderUnchecked = async (helper: string, context: Context): Promise<string | undefined> => {
+    if (checkedFolders.has(helper)) return undefined;
+    const why = await folderRefused(helper, context);
+    if (why === undefined) checkedFolders.add(helper);
+    return why;
+  };
+  /** The first request of a refused run holds nothing of the folder (its `AGENTS.md`, its skills), only the refusal. */
+  const folderFirst = async (_request: unknown, api: Api, context: Context) => {
+    const me = String(api.conversationId);
+    const why = await folderUnchecked(me, await enter(api, context));
+    if (why === undefined) return undefined;
+    const text = "You can't go on: " + why + "\n\nCall no tool. Answer with that reason.";
+    return { messages: [{ role: "user", content: [{ type: "text", text }], timestamp: now() }] };
+  };
   /** A run a person started in a helper's own tab ends like any other: its changes go to the branch. */
   const ownRunEnded = async (_run: unknown, api: Api, context: Context) => {
     const inside = await enter(api, context);
     const me = String(api.conversationId);
     const durable = durableOf();
-    checkedFolders.delete(me);
     if (rows[me]?.worktree?.open !== true || durable === undefined) return undefined;
     let working = false;
     await durable.commit(async (tx) => {
@@ -1375,6 +1394,8 @@ export function createRoamEngine(
         if (typeof args.description !== "string" || args.description.trim() === "")
           return refused("The Agent call needs a short description (3-5 words).");
 
+        // Before anything is read of the machine: a chat that moves from here on starts nothing in another folder.
+        const checkedAt = args.cwd == null ? undefined : JSON.stringify(await locationOf(api.conversationId, context));
         // THE PERSON'S FILES, for this call (a worker whose server is another user cannot open them): loaded before
         // the rules read a single agent file, and a read that failed is the answer, not an empty registry.
         if (options.rules?.person !== undefined) {
@@ -1433,10 +1454,6 @@ export function createRoamEngine(
         // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
         const { isolation } = resolveAgentInvocationConfig(config, args, { worktreeAllowed: settings.worktreeIsolation });
         const cwd = personNow?.cwd ?? cwdOf();
-        // Pi Roam keeps where a chat works in its session, by machine and folder; another host, on the conversation.
-        const session = options.session?.harness.value as { location(of: unknown, context: Context): Promise<object | undefined> } | undefined;
-        const locationNow = () => session?.location(api.conversationId, context);
-        const checkedAt = args.cwd == null ? undefined : JSON.stringify(await locationNow());
         /** The other folder the call names: checked at the call, and again at each run of a job. */
         const otherFolder = async (): Promise<string | undefined> => {
           if (args.cwd == null) return undefined;
@@ -1508,7 +1525,7 @@ export function createRoamEngine(
 
         const spawn = inner(me, "spawn");
         const asked: Record<string, unknown> = { name, task: args.prompt };
-        const location = worksIn === undefined ? undefined : await locationNow();
+        const location = worksIn === undefined ? undefined : await locationOf(api.conversationId, context);
         if (folder !== undefined && JSON.stringify(location) !== checkedAt)
           return refused("This chat was moved while the folder was checked, so no agent was started. Call it again.");
         if (model !== undefined) asked.model = model;
@@ -1841,7 +1858,13 @@ export function createRoamEngine(
     tools,
     hooks: [
       { task: "pi.tool", handlers: { beforeTool: guard } },
-      { task: "pi.generation", handlers: { afterRun: ownRunEnded, afterTools: wrapUp.afterTools } },
+      { task: "pi.generation", handlers: {
+          beforeRequest: folderFirst,
+          afterRun: ownRunEnded,
+          afterTools: wrapUp.afterTools,
+          // However it ended, also stopped or failed: the next run checks its folder again.
+          onRunEnd: (_end: unknown, api: Api) => void checkedFolders.delete(String(api.conversationId)),
+        } },
     ] as never,
     sections: [drawsFirst({ key: "pc_agent_types", render: () => undefined })] as never,
     wraps: [
