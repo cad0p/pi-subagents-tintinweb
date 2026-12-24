@@ -68,6 +68,8 @@ const maker = [
   `export const subagentsPlugin = plugin("pc.subagents");`,
 ].join("\n");
 
+/** The stored definitions whose version the build kept (below): a source that moved must not pass without them. */
+const kept = new Set();
 const result = await build({
   absWorkingDir: root,
   entryPoints: ["src/durable/engine.ts"],
@@ -107,6 +109,7 @@ const result = await build({
             if (found === null || !["1", "3"].includes(found[2]))
               throw new Error(`${args.path}: "${name}" isn't at version 1 or 3; compare its stored shape before you build`);
             contents = contents.replace(at, "$13$3");
+            kept.add(name);
           }
           return { contents, loader: "ts" };
         });
@@ -135,5 +138,6 @@ const result = await build({
     },
   ],
 });
+if (kept.size !== 2) throw new Error("the build did not meet the stored tasks (delivered, reporter); where did plugins/subagents/tasks.ts go?");
 const { bytes } = Object.values(result.metafile.outputs)[0];
 console.log(`dist/durable/engine.js ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);

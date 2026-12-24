@@ -8,14 +8,27 @@
  * the CLI's, from the shared half, and the built-in subagent tools are switched off in pi.json so a model never sees
  * two sets.
  */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
+import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   HarnessPlugins,
   SessionHarness,
   SessionSettings,
   type SessionObjects,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { Cell, createRoamEngine, durableHost, gitOf, homeOf, readPersonFiles, type PersonEnv } from "./engine.js";
+import {
+  Cell,
+  createRoamEngine,
+  durableHost,
+  envOf,
+  homeOf,
+  type PersonEnv,
+  readPersonFiles,
+  readProviderNaming,
+} from "./engine.js";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
@@ -33,6 +46,7 @@ export default defineFacet((host, self) => {
   contribute(host, subagentsPlugin.id("engine"), (self) => {
     const settings = self.registry(SessionSettings);
     const harness = self.registry(SessionHarness);
+    const runtime = self.registry(WorkerRuntime);
     /** The session's objects as the last call had them; the engine reads the agent thing through this. */
     const given = new Cell<SessionObjects | undefined>(undefined);
 
@@ -86,6 +100,8 @@ export default defineFacet((host, self) => {
         },
       },
       rules: {
+        // An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives.
+        models: { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings },
         host: durableHostFor(),
         cwd: () => process.env.HOME ?? "/",
         // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
@@ -130,7 +146,7 @@ export default defineFacet((host, self) => {
               warn: (message: string) => reportWarning(message),
             }),
             cwd: person.cwd,
-            git: await gitOf(env as PersonEnv, context),
+            env: await envOf(env as PersonEnv, context),
           };
         },
       },
@@ -141,6 +157,15 @@ export default defineFacet((host, self) => {
     self.contribute(HarnessPlugins, [engine]);
   });
 });
+
+/** The person's pi settings, as this Pi keeps them: they say what a helper starts on when its file doesn't. */
+function personSettings() {
+  try {
+    return JSON.parse(readFileSync(join(homedir(), ".config", "pi", "settings.json"), "utf8")) ?? {};
+  } catch {
+    return {}; // none kept, or one being written
+  }
+}
 
 /** The person's own agent files, on the machine their Pi runs on. */
 function durableHostFor() {

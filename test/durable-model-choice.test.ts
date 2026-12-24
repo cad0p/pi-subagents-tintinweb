@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import { type ModelSettings, modelChoice } from "../src/durable/model-choice.js";
+import type { AgentConfig } from "../src/shared/index.js";
+
+const helper = (fields: Partial<AgentConfig>) => ({ name: "worker", ...fields }) as AgentConfig;
+const roam = (settings: ModelSettings = {}) => ({
+  providerOf: (name: string) => ({ "opencode-go": "id-go", anthropic: "id-claude" })[name],
+  settings: () => settings,
+});
+const person: ModelSettings = { defaultProvider: "anthropic", defaultModel: "opus", defaultThinkingLevel: "high" };
+
+describe("the model a helper starts on", () => {
+  it("is the one its file names, under the host's own provider id", () => {
+    expect(modelChoice(helper({ model: "opencode-go/flash", thinking: "max" }), roam(person))).toMatchObject({
+      choice: { provider: "id-go", model: "flash", thinking: "max" },
+    });
+  });
+
+  it("takes the level from the file, then the model's suffix, then the person's settings, then medium", () => {
+    const level = (fields: Partial<AgentConfig>, settings: ModelSettings) => {
+      const made = modelChoice(helper(fields), roam(settings));
+      return made !== undefined && "choice" in made ? made.choice : undefined;
+    };
+    expect(level({ model: "anthropic/opus:low", thinking: "max" }, person)?.thinking).toBe("max");
+    expect(level({ model: "anthropic/opus:low" }, person)).toEqual({ provider: "id-claude", model: "opus", thinking: "low" });
+    expect(level({ model: "anthropic/opus" }, { ...person, modelThinkingLevels: { "anthropic/opus": "xhigh" } })?.thinking).toBe("xhigh");
+    expect(level({ model: "anthropic/opus" }, person)?.thinking).toBe("high");
+    expect(level({ model: "anthropic/opus" }, {})?.thinking).toBe("medium");
+    expect(level({ model: "anthropic/llama:free" }, person)?.model).toBe("llama:free");
+  });
+
+  it("is the person's default when the file names none, and the chat's own for a fork", () => {
+    expect(modelChoice(helper({}), roam(person))).toMatchObject({ choice: { provider: "id-claude", model: "opus", thinking: "high" } });
+    expect(modelChoice(helper({ name: "fork" }), roam(person))).toBeUndefined();
+    expect(modelChoice(helper({}), roam({ ...person, defaultProvider: "gone" }))).toBeUndefined();
+  });
+
+  it("is missing, in the file's own words, when no provider here has that name", () => {
+    expect(modelChoice(helper({ model: "mistral/large" }), roam(person))).toEqual({ missing: { provider: "mistral", model: "large" } });
+  });
+
+  it("is the file's own words on a host that names providers as the person does", () => {
+    expect(modelChoice(helper({ model: "anthropic-2/opus" }), undefined)).toMatchObject({ choice: { provider: "anthropic-2", model: "opus" } });
+    expect(modelChoice(helper({}), undefined)).toBeUndefined();
+  });
+});

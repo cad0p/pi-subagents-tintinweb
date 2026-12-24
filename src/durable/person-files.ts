@@ -14,6 +14,7 @@
  */
 import { join } from "node:path";
 import type { HostFiles } from "../shared/host.js";
+import type { EnvInfo } from "../shared/types.js";
 
 /** The few members of pi-env's `ExecutionEnv` this module needs (pi-durable's, as a plugin worker sees it). */
 export type PersonEnv = {
@@ -63,19 +64,17 @@ export async function homeOf(env: PersonEnv, context: unknown): Promise<string |
   return out.trim();
 }
 
-/** Whether `env`'s folder is a git repository and on which branch: what `detectEnv` tells a CLI child, asked of the machine. */
-export async function gitOf(env: PersonEnv, context: unknown): Promise<{ isGitRepo: boolean; branch: string }> {
-  const git = async (args: string): Promise<string | undefined> => {
-    let out = "";
-    const result = await env.exec(
-      "git " + args,
-      { cwd: env.cwd, timeout: 5000, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
-      context,
-    );
-    return result.ok && result.value.exitCode === 0 ? out.trim() : undefined;
-  };
-  if ((await git("rev-parse --is-inside-work-tree")) !== "true") return { isGitRepo: false, branch: "" };
-  return { isGitRepo: true, branch: (await git("branch --show-current")) ?? "unknown" };
+/** What `detectEnv` tells a CLI child of the folder it works in, asked of the machine: git, the branch, the platform. */
+export async function envOf(env: PersonEnv, context: unknown): Promise<EnvInfo> {
+  let out = "";
+  await env.exec(
+    "uname -s; git rev-parse --is-inside-work-tree && { git branch --show-current || echo unknown; }",
+    { cwd: env.cwd, timeout: 5000, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
+    context,
+  );
+  const [platform = "", inside = "", branch = ""] = out.split("\n").map((line) => line.trim());
+  const isGitRepo = inside === "true";
+  return { isGitRepo, branch: isGitRepo ? branch : "", platform: platform.toLowerCase() || process.platform };
 }
 
 /** A folder's entry names, as `listDir` answers them (a `FileInfo` carries the name). */

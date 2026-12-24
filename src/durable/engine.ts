@@ -64,6 +64,7 @@ import {
   TASK_STOP_DESCRIPTION,
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
+import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
 import {
   modelMissingText,
   nameRefusal,
@@ -74,8 +75,6 @@ import {
   rosterText,
   spawnResultText,
 } from "./surface.js";
-
-type ModelChoice = { provider: string; model: string; thinking?: string };
 
 /**
  * The tier an unresolvable type runs as when the person named no fallback and nothing claims the name — the CLI's
@@ -263,8 +262,8 @@ export type RoamSession = {
   given: Watchable;
 };
 
-/** The person's files for one call: the host that reads them, the folder they apply in, and that folder's git state. */
-export type PersonNow = { host: Host; cwd: string; git?: Pick<EnvInfo, "isGitRepo" | "branch"> };
+/** The person's files for one call: the host that reads them, the folder they apply in, and what a helper is told of it. */
+export type PersonNow = { host: Host; cwd: string; env?: EnvInfo };
 
 /** The rules' inputs: the person's agent files and settings, and the folder whose project files they include. */
 export type RulesOptions = {
@@ -281,6 +280,8 @@ export type RulesOptions = {
    * this call, or a refusal: a read that failed is a sentence the model reads, never "no custom agent types".
    */
   person?: (api: Api, context: Context) => Promise<PersonNow | { refusal: string }>;
+  /** How this host names a model's provider, and the person's defaults. */
+  models?: HostModels;
   /** The host's clock, for the rows' start times (tests use a fake one). */
   now?: () => number;
 };
@@ -665,7 +666,9 @@ export function createRoamEngine(
           }
         }
         const starting = firstKey(String(parent), String(task.input.name));
-        while (firsts.has(starting) && !runtime.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 20));
+        const end = Date.now() + rowWaitMs;
+        while (firsts.has(starting) && Date.now() < end && !runtime.signal.aborted)
+          await new Promise((resolve) => setTimeout(resolve, 20));
         let ahead = 0;
         let dropped = false;
         await runtime.commit(async (tx: Tx) => {
@@ -855,9 +858,15 @@ export function createRoamEngine(
               'Agent name "' + named + '" is already used by agent "' + taken[1].name + '" — id ' + taken[0] + ". Pick another name, or stop that agent first.",
             );
         }
-        const name = named ?? autoName(type, rows, me);
+        // Two calls of one turn: a name being started is taken too, before its row is here.
+        if (named !== undefined && firsts.has(firstKey(me, named)))
+          return refused('Agent name "' + named + '" is already used by an agent that is starting. Pick another name.');
+        const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)));
 
-        const model = modelOfType(config);
+        const wanted = modelChoice(config, options.rules?.models);
+        // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
+        if (wanted !== undefined && "missing" in wanted) return refused(modelMissingText(type, wanted.missing));
+        const model = wanted?.choice;
         // The file's tool list narrows the host's built-ins; Roam's allowlist is what the helper may use at all. A file
         // that names the whole set (or names none, which the loader reads as the whole set) gives the helper everything
         // its parent has: the CLI's inherit, not a list that would drop the very tools it needs.
@@ -874,7 +883,7 @@ export function createRoamEngine(
         const instructions =
           config.name === "fork"
             ? undefined
-            : instructionsFor(config, personNow?.cwd ?? cwdOf(), personNow?.git, parent === undefined ? undefined : rows[me]?.name);
+            : instructionsFor(config, personNow?.cwd ?? cwdOf(), personNow?.env, parent === undefined ? undefined : rows[me]?.name);
         const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
         const starting = firstKey(me, name);
         firsts.set(starting, {
@@ -889,12 +898,12 @@ export function createRoamEngine(
           };
           conversation = made.details?.conversation;
           if (conversation === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
-          // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model. It can only be asked
-          // now: Roam defines a model the session hasn't used yet while it registers the helper that wants it.
-          if (model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
+          // The provider is here; whether it serves this model can only be asked now: Roam defines a model the session
+          // hasn't used yet while it registers the helper that wants it.
+          if (wanted !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
             await change(conversation, { stopped: true }, undefined, context);
             await inner(me, "stop").execute({ name, archive: true } as never, api as never, context as never);
-            return refused(modelMissingText(type, model));
+            return refused(modelMissingText(type, wanted.named));
           }
         } finally {
           firsts.delete(starting);
@@ -1089,9 +1098,10 @@ export function createRoamEngine(
   return defineExtension({ name: "pc.subagents.engine", tasks: [Anchor, Carrier], tools });
 }
 
+export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 export { durableHost, parseFrontmatter } from "./host.js";
 export type { PersonEnv, PersonFiles } from "./person-files.js";
-export { gitOf, homeOf, readPersonFiles } from "./person-files.js";
+export { envOf, homeOf, readPersonFiles } from "./person-files.js";
 
 function idOf(conversation: string): ConversationId {
   return Number(conversation) as ConversationId;
@@ -1147,19 +1157,9 @@ function modelOf(model: ModelChoice): Parameters<typeof configure>[2] {
   };
 }
 
-/** The model an agent type pins, split as pi-durable names one. */
-function modelOfType(config: AgentConfig): ModelChoice | undefined {
-  const pinned = config.model;
-  if (pinned === undefined || pinned === null || pinned === "") return undefined;
-  const cut = pinned.indexOf("/");
-  const provider = cut === -1 ? pinned : pinned.slice(0, cut);
-  const model = cut === -1 ? pinned : pinned.slice(cut + 1);
-  return { provider, model, ...(config.thinking === undefined ? {} : { thinking: config.thinking }) };
-}
-
 /** What the CLI adds to a child's prompt (append mode): that it is a helper and whose, where it works, its file's text. */
-function instructionsFor(config: AgentConfig, cwd: string, git: PersonNow["git"], parentRef: string | undefined): string {
-  return buildAgentPrompt(config, cwd, { isGitRepo: false, branch: "", ...git, platform: process.platform }, { parentRef });
+function instructionsFor(config: AgentConfig, cwd: string, env: PersonNow["env"], parentRef: string | undefined): string {
+  return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { parentRef });
 }
 
 /** The parent conversation a stored row names, if any. */
@@ -1168,15 +1168,16 @@ function parentOfRow(rows: HelperRows, conversation: string): string | undefined
 }
 
 /** A name for a helper the caller did not name: readable, and free among this parent's helpers. */
-function autoName(type: string, rows: HelperRows, parent: string): string {
+function autoName(type: string, rows: HelperRows, parent: string, starting: (name: string) => boolean): string {
   const base = type.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 40) || "agent";
   const taken = new Set(
     Object.values(rows)
       .filter((row) => row.parent === parent && row.archived !== true)
       .map((row) => row.name),
   );
-  if (!taken.has(base)) return base;
-  for (let at = 2; at < 1000; at++) if (!taken.has(base + "-" + at)) return base + "-" + at;
+  const free = (name: string) => !taken.has(name) && !starting(name);
+  if (free(base)) return base;
+  for (let at = 2; at < 1000; at++) if (free(base + "-" + at)) return base + "-" + at;
   return base + "-" + Date.now();
 }
 
