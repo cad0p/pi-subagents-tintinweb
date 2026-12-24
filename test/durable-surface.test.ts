@@ -369,7 +369,7 @@ describe("the CLI's four tools on this engine", () => {
     await b.ask(b.root, "write one");
     // The bench's model doesn't hear the stop, so its answer has to come for the stop to end.
     const stopping = b.ask(b.root, "stop one");
-    await until(async () => (await b.rows() as any)[String(await b.conversation("one"))]?.stoppedByOwner === true, "the stop");
+    await until(async () => (await b.rows() as any)[String((await b.conversation("one")).id)]?.stoppedByOwner === true, "the stop");
     await sleep(200);
     release();
     await stopping;
