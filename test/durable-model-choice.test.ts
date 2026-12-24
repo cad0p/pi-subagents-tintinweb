@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type ModelSettings, modelChoice } from "../src/durable/model-choice.js";
 import type { AgentConfig } from "../src/shared/index.js";
+import { type ModelSettings, modelChoice } from "../src/shared/model-choice.js";
 
 const helper = (fields: Partial<AgentConfig>) => ({ name: "worker", ...fields }) as AgentConfig;
 const roam = (settings: ModelSettings = {}) => ({

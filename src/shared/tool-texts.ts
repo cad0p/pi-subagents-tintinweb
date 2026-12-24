@@ -83,3 +83,13 @@ export function scheduledText(job: { name: string; id: string; scheduleType: str
 export function scheduleFailedText(job: { name: string; id: string }, error: string, after: string): string {
   return `Scheduled agent "${job.name}" (job ${job.id}) failed to spawn: ${/[.!?]$/.test(error) ? error : `${error}.`} ${after}`;
 }
+
+/** The CLI's refusal of a type whose model this host can't run now: it names the model, and nothing was started. */
+export function modelMissingText(type: string, model: { provider: string; model: string }): string {
+  return `Agent "${type}" refused: ${model.provider}/${model.model}, the model its agent file names, isn't available here. Connect an account that serves it, or change the model in the file.`;
+}
+
+/** The refusal of a type no agent file here describes. */
+export function unknownTypeText(type: string): string {
+  return `No agent type "${type}" exists on this host. Nothing was started.`;
+}

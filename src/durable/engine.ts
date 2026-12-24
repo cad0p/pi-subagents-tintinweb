@@ -35,30 +35,27 @@ import {
 } from "@earendil-works/pi-durable";
 import { Anchor, allowedTools, carrier, messageDraft, subagentTools, withChordHost } from "roam-engine";
 import {
-  type AgentConfig,
   agentToolSchema,
-  buildAgentPrompt,
-  buildAgentRegistry,
   buildAgentToolDescription,
   buildTypeListText,
   cleanupWorktreeSteps,
   createWorktreeSteps,
-  DEFAULT_AGENTS,
-  DEFAULT_SETTINGS,
   type EnvInfo,
-  formatToolsSuffix,
-  getAgentConfigIn,
+  envOf,
   getAvailableTypesIn,
   type Host,
-  IMPLICIT_FALLBACK,
-  loadCustomAgents,
-  loadSettings,
+  type HostModels,
+  helperInstructions,
+  helperPlan,
+  type ModelChoice,
+  modelMissingText,
+  type PersonEnv,
+  type PersonRules,
+  personRules,
   recreateWorktreeSteps,
   removedParamError,
   resolveAgentInvocationConfig,
-  resolveSpawnTypeIn,
   SUBAGENT_TOOL_NAMES,
-  type SubagentsSettings,
   validateWorktreeSteps,
   WORKTREE_REFUSAL,
   type WorktreeCleanupResult,
@@ -78,11 +75,8 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
-import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
-import { envOf, type PersonEnv } from "./person-files.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import {
-  modelMissingText,
   nameRefusal,
   notFoundText,
   type Record_,
@@ -92,14 +86,6 @@ import {
   spawnResultText,
 } from "./surface.js";
 import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
-
-/**
- * The tier an unresolvable type runs as when the person named no fallback and nothing claims the name — the CLI's
- * hardcoded all-tools general-purpose (`getConfigIn`'s last arm). A person who wants it refused sets
- * `fallbackSubagent: "none"`, and `resolveSpawnTypeIn` then refuses before this is reached.
- */
-const FALLBACK_TYPE = IMPLICIT_FALLBACK;
-const FALLBACK_CONFIG: AgentConfig = DEFAULT_AGENTS.get(IMPLICIT_FALLBACK)!;
 
 /** One helper: its parent conversation, its name (unique among that parent's helpers not archived) and its choices. */
 export type HelperRow = {
@@ -443,17 +429,8 @@ export function createRoamEngine(
   };
 
   /** The rules as they are now: the person's settings, agent files and the cap. */
-  const rulesNow = (): { settings: SubagentsSettings & { maxConcurrent: number; maxSubagentDepth: number }; registry: Map<string, AgentConfig>; host: Host } => {
-    const host = personNow?.host ?? options.rules?.host ?? fallbackHost();
-    const cwd = personNow?.cwd ?? cwdOf();
-    const settings = loadSettings(host, cwd);
-    const userAgents = loadCustomAgents(host, cwd, false);
-    return {
-      settings: { ...DEFAULT_SETTINGS, ...settings },
-      registry: buildAgentRegistry(userAgents, { disableDefaults: settings.disableDefaultAgents === true }),
-      host,
-    };
-  };
+  const rulesNow = (): PersonRules =>
+    personRules(personNow?.host ?? options.rules?.host ?? fallbackHost(), personNow?.cwd ?? cwdOf());
 
   const toolsFor = (allowed: string[] | null | undefined, context: Context) => {
     const { registry } = apiOf(context);
@@ -1128,17 +1105,11 @@ export function createRoamEngine(
           if ("refusal" in person) return refused(person.refusal);
           personNow = person;
         }
-        const { settings, registry } = rulesNow();
-        const resolved = resolveSpawnTypeIn(registry, args.subagent_type, settings.fallbackSubagent);
-        if (!resolved.ok) return refused(resolved.message);
-        const type = resolved.type;
-        const config = getAgentConfigIn(registry, type) ?? (type === FALLBACK_TYPE ? FALLBACK_CONFIG : undefined);
-        if (config === undefined) return refused(notFoundText(type));
-        if (config.promptMode === "replace")
-          return refused(
-            'Agent type "' + type + '" asks to replace the session\'s instructions (prompt_mode: replace); this host appends ' +
-              "an agent's instructions to its own, so it cannot run here. Use a type with prompt_mode: append.",
-          );
+        const rules = rulesNow();
+        const { settings } = rules;
+        const plan = helperPlan(rules, args, options.rules?.models);
+        if ("refusal" in plan) return refused(plan.refusal);
+        const { type, config } = plan;
         const parent = rows[me]?.parent;
         if (config.name === "fork" && parent !== undefined)
           return refused("A fork cannot start a fork. Start another agent type, or do the work yourself.");
@@ -1163,10 +1134,7 @@ export function createRoamEngine(
           return refused('Agent name "' + named + '" is already used by an agent that is starting. Pick another name.');
         const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)) || nameTaken(one));
 
-        const wanted = modelChoice(config, options.rules?.models);
-        // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
-        if (wanted !== undefined && "missing" in wanted) return refused(modelMissingText(type, wanted.missing));
-        const model = wanted?.choice;
+        const model = plan.model?.choice;
         if (settings.schedulingEnabled === false && (scheduled !== undefined || args.schedule !== undefined)) return refused(SCHEDULING_OFF);
         if (args.schedule !== undefined) {
           if (config.name === "fork") return refused(SCHEDULE_FORK_REFUSAL);
@@ -1184,16 +1152,11 @@ export function createRoamEngine(
             await api.commit(async (tx) => {
               job = await addJob(tx, api.conversationId, Schedule, call, String(args.schedule), now());
             }, context);
-            return answered(fellBack(resolved, type) + scheduledText(job!, new Date(job!.due).toISOString(), MANAGE_JOBS));
+            return answered(plan.note + scheduledText(job!, new Date(job!.due).toISOString(), MANAGE_JOBS));
           } catch (error) {
             return refused(error instanceof Error ? error.message : String(error));
           }
         }
-        // The file's tool list narrows the host's built-ins; Roam's allowlist is what the helper may use at all. A file
-        // that names the whole set (or names none, which the loader reads as the whole set) gives the helper everything
-        // its parent has: the CLI's inherit, not a list that would drop the very tools it needs.
-        const whole = formatToolsSuffix(options.rules?.host ?? fallbackHost(), config) === "*";
-        const toolNames = whole ? null : (config.builtinToolNames ?? null);
         const maxConcurrent = settings.maxConcurrent;
 
         // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
@@ -1218,26 +1181,26 @@ export function createRoamEngine(
         const session = options.session?.harness.value as { location(of: unknown, context: Context): Promise<object | undefined> } | undefined;
         const location = copy === undefined ? undefined : await session?.location(api.conversationId, context);
         if (model !== undefined) asked.model = model;
-        if (toolNames !== null) asked.tools = toolNames;
+        // The file's tool list narrows the host's built-ins; Roam's allowlist is what the helper may use at all.
+        if (plan.tools !== null) asked.tools = plan.tools;
         if (config.name === "fork") asked.context = "fork";
         // A fork is the chat's own request over again: its instructions would cost the whole cached prompt.
         const instructions =
           config.name === "fork"
             ? undefined
-            : instructionsFor(
+            : helperInstructions(
                 config,
                 copy?.path ?? cwd,
                 copy === undefined ? personNow?.env : await envOf(machine!, context, copy.path),
                 parent === undefined ? undefined : rows[me]?.name,
                 copy === undefined ? undefined : { path: copy.path, parentCwd: cwd },
               );
-        const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
         const starting = firstKey(me, name);
         const { scopedModels } = config;
         firsts.set(starting, {
           agent: {
             ...(instructions === undefined ? {} : { instructions }),
-            ...(turns === undefined ? {} : { maxTurns: turns }),
+            ...(plan.maxTurns === undefined ? {} : { maxTurns: plan.maxTurns }),
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
           ...(scheduled === undefined ? {} : { scheduled }),
@@ -1256,10 +1219,10 @@ export function createRoamEngine(
           seenCopies.add(started);
           // The provider is here; whether it serves this model can only be asked now: Roam defines a model the session
           // hasn't used yet while it registers the helper that wants it.
-          if (wanted !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
+          if (plan.model !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
             await change(started, { stopped: true }, undefined, context);
             await inner(me, "stop").execute({ name, archive: true } as never, api as never, context as never);
-            return refused(modelMissingText(type, wanted.named));
+            return refused(modelMissingText(type, plan.model.named));
           }
           conversation = started;
         } finally {
@@ -1286,7 +1249,7 @@ export function createRoamEngine(
           context,
         );
         return answered(
-          fellBack(resolved, type) +
+          plan.note +
             spawnResultText({
               id: conversation,
               name,
@@ -1492,9 +1455,8 @@ export function createRoamEngine(
 }
 
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
-export { durableHost, parseFrontmatter } from "./host.js";
-export type { PersonEnv, PersonFiles } from "./person-files.js";
-export { envOf, homeOf, readPersonFiles } from "./person-files.js";
+export type { PersonEnv, PersonFiles } from "../shared/index.js";
+export { durableHost, envOf, homeOf, parseFrontmatter, readPersonFiles } from "../shared/index.js";
 
 function idOf(conversation: string): ConversationId {
   return Number(conversation) as ConversationId;
@@ -1563,11 +1525,6 @@ function scheduledCall(runtime: Api, job: string): Api {
   }) as Api;
 }
 
-/** The note before an answer whose agent type wasn't known. */
-function fellBack(resolved: { fellBackFrom?: string }, type: string): string {
-  return resolved.fellBackFrom === undefined ? "" : 'Note: Unknown agent type "' + resolved.fellBackFrom + '" — using ' + type + ".\n";
-}
-
 /** A model choice as pi-durable stores it. */
 function modelOf(model: ModelChoice): Parameters<typeof configure>[2] {
   const thinkingLevel = model.thinking as never;
@@ -1575,17 +1532,6 @@ function modelOf(model: ModelChoice): Parameters<typeof configure>[2] {
     model: { provider: model.provider, modelId: model.model },
     ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
   };
-}
-
-/** What the CLI adds to a child's prompt (append mode): that it is a helper and whose, where it works, its file's text. */
-function instructionsFor(
-  config: AgentConfig,
-  cwd: string,
-  env: PersonNow["env"],
-  parentRef: string | undefined,
-  worktree: { path: string; parentCwd: string } | undefined,
-): string {
-  return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { parentRef, worktree });
 }
 
 /** A report's draft with `note` after its last words: an input, or the entry written for a sender that is archived. */

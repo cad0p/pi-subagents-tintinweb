@@ -2,8 +2,9 @@
  * worktree.ts — the worktree rules (`shared/worktree.ts`) on the machine a conversation works on: each step is a git
  * command or a look at a path through that machine's environment, as the user the agent's own tools run as.
  */
+
+import type { PersonEnv } from "../shared/person-files.js";
 import type { WorktreeInfo, WorktreeStep, WorktreeSteps } from "../shared/worktree.js";
-import type { PersonEnv } from "./person-files.js";
 
 /** What a command on the machine printed; a command that failed throws, with what it said on `stderr`. */
 async function printed(env: PersonEnv, command: readonly string[], cwd: string, timeoutMs: number, context: unknown): Promise<string> {
