@@ -494,8 +494,8 @@ describe("the CLI's four tools on this engine", () => {
     try {
       const b = await open(
         (text) => {
-          if (text.includes("start it")) return call("Agent", { prompt: "first job", description: "first job", subagent_type: "worker" });
-          if (text.includes("first job")) {
+          if (text.includes("start it")) return call("Agent", { prompt: "look at the first", description: "first job", subagent_type: "worker" });
+          if (text.includes("look at the first")) {
             if (++tries === 1) throw new Error("400: the first model does not take this");
             return "answered by the second";
           }
@@ -518,7 +518,7 @@ describe("the CLI's four tools on this engine", () => {
       expect(await b.quiet()).toBe(true);
       const lines = await b.transcript(b.root);
       expect(mentioning(lines, "answered by the second")).toHaveLength(1);
-      expect(mentioning(lines, "Agent completed: first job")).toHaveLength(1);
+      expect(mentioning(lines, "completed: first job")).toHaveLength(1);
       expect(mentioning(lines, "does not take this")).toEqual([]);
     } finally {
       delete world[GOES_ON];
@@ -538,18 +538,18 @@ describe("the CLI's four tools on this engine", () => {
     try {
       const b = await open(
         (text) => {
-          if (text.includes("start it")) return call("Agent", { prompt: "first job", description: "first job", subagent_type: "worker" });
-          if (text.includes("start another")) return call("Agent", { prompt: "second job", description: "second job", subagent_type: "worker", name: "other" });
+          if (text.includes("start it")) return call("Agent", { prompt: "look at the first", description: "first job", subagent_type: "worker" });
+          if (text.includes("start another")) return call("Agent", { prompt: "look at the second", description: "second job", subagent_type: "worker", name: "other" });
           if (text.includes("stop it")) return call("TaskStop", { task_id: "other" });
-          if (text.includes("first job") || text.includes("second job")) throw new Error("400: no model takes this");
+          if (text.includes("look at the first") || text.includes("look at the second")) throw new Error("400: no model takes this");
           return "ok";
         },
         { agents: { worker: WORKER } },
       );
       await b.ask(b.root, "start it");
-      await until(() => b.requests.some(({ text }) => text.includes("first job")), "the first helper's turn");
+      await until(() => b.requests.some(({ text }) => text.includes("look at the first")), "the first helper's turn");
       goesOn = false;
-      await until(async () => mentioning(await b.transcript(b.root), "Agent error: first job").length > 0, "the failure in the chat");
+      await until(async () => mentioning(await b.transcript(b.root), "error: first job").length > 0, "the failure in the chat");
       expect(mentioning(await b.transcript(b.root), "no model takes this")).toHaveLength(1);
 
       goesOn = true;
