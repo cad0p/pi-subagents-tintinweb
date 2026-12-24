@@ -175,13 +175,18 @@ export default defineFacet((host, self) => {
   });
 });
 
-/** The person's pi settings, as this Pi keeps them: they say what a helper starts on when its file doesn't. */
+/** The person's pi settings: they say what a helper starts on when its file doesn't. A slice keeps a copy for Pi Roam
+ * in ~/.config/pi; on a person's own computer they are pi's own file. */
 function personSettings() {
-  try {
-    return JSON.parse(readFileSync(join(homedir(), ".config", "pi", "settings.json"), "utf8")) ?? {};
-  } catch {
-    return {}; // none kept, or one being written
+  const own = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+  for (const dir of [join(homedir(), ".config", "pi"), own]) {
+    try {
+      return JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) ?? {};
+    } catch {
+      // none kept here, or one being written
+    }
   }
+  return {};
 }
 
 /** The person's own agent files, on the machine their Pi runs on. */
