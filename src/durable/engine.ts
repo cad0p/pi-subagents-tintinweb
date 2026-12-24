@@ -35,6 +35,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { Anchor, allowedTools, carrier, messageDraft, subagentTools, withChordHost } from "roam-engine";
 import {
+  type AgentConfig,
   agentToolSchema,
   buildAgentToolDescription,
   buildTypeListText,
@@ -43,19 +44,25 @@ import {
   depthRefusal,
   type EnvInfo,
   envOf,
+  getAgentConfigIn,
   getAvailableTypesIn,
   type Host,
   type HostModels,
   helperInstructions,
   helperPlan,
+  isForkType,
   type ModelChoice,
   modelMissingText,
+  type Nesting,
+  nestedMaxDepth,
+  nestedTypes,
   type PersonEnv,
   type PersonRules,
   personRules,
   recreateWorktreeSteps,
   removedParamError,
   resolveAgentInvocationConfig,
+  resolveNestedTypeIn,
   SUBAGENT_TOOL_NAMES,
   validateWorktreeSteps,
   WORKTREE_REFUSAL,
@@ -145,6 +152,39 @@ export function depthOf(rows: HelperRows, conversation: ConversationId | string)
   let depth = 0;
   for (let at = rows[String(conversation)]?.parent; at !== undefined; at = rows[at]?.parent) depth++;
   return depth;
+}
+
+/**
+ * What decides a conversation's own `Agent` calls: undefined for the main chat, which is not a helper and names every
+ * type. A helper answers with its own agent file; a fork is its caller (#366 in the CLI), so it answers with the file
+ * of the caller it copies. A helper whose own type this engine never wrote into its row — one started before rows
+ * carried it — keeps every type too, so a chat that was already running is never left unable to delegate.
+ */
+export function ownNestingIn(
+  rows: HelperRows,
+  conversation: ConversationId | string,
+  registry: Map<string, AgentConfig>,
+  inheritedMaxDepth: number,
+): Nesting | undefined {
+  const row = rows[String(conversation)];
+  if (row === undefined) return undefined;
+  const depth = depthOf(rows, conversation);
+  // The file that speaks for this conversation: its own, or for a fork each caller's up the chain.
+  let at: HelperRow | undefined = row;
+  while (at !== undefined && at.type !== undefined && isForkType(at.type)) at = rows[at.parent];
+  const file = at?.type === undefined ? undefined : getAgentConfigIn(registry, at.type);
+  return {
+    depth,
+    maxSubagentDepth: nestedMaxDepth(inheritedMaxDepth, file?.maxSubagentDepth),
+    // No file speaks for it — its row has no type, or the type is gone from the person's files: every type, as the
+    // main chat has, so a running chat is never left unable to delegate.
+    ...(file === undefined
+      ? { allowedSubagents: "all" as const }
+      : file.allowedSubagents === undefined
+        ? {}
+        : { allowedSubagents: file.allowedSubagents }),
+    ...(isForkType(row.type ?? "") ? { fork: true } : {}),
+  };
 }
 
 /** The helpers conversation started, oldest first; archived ones only when asked. */
@@ -1108,15 +1148,30 @@ export function createRoamEngine(
         }
         const rules = rulesNow();
         const { settings } = rules;
-        const plan = helperPlan(rules, args, options.rules?.models);
+        const parent = rows[me]?.parent;
+        // WHAT THE CALLER MAY START IS ITS OWN FILE'S WORD, not the type it names (src/shared/nesting.ts, the CLI's
+        // rule and its sentences). A helper answers in the CLI's order: a fork never starts a fork, a file that never
+        // set `allowed_subagents` starts no one, then the depth, then the type it named. The main chat is not a
+        // helper — it has no row, so it is no fork and it names every type, with the person's fallback — and neither
+        // is a helper this engine started before its row carried its type.
+        const own = ownNestingIn(rows, me, rules.registry, settings.maxSubagentDepth);
+        const requested = typeof args.subagent_type === "string" ? args.subagent_type : "";
+        let plan: ReturnType<typeof helperPlan>;
+        if (own === undefined) {
+          // The CLI's main Agent tool has no depth rule: 0/1 leaves a helper no room to nest, not the chat none.
+          plan = helperPlan(rules, args, options.rules?.models);
+        } else {
+          const spawnable = nestedTypes(own, requested);
+          if ("refusal" in spawnable) return refused(spawnable.refusal);
+          const tooDeep = depthRefusal(own);
+          if (tooDeep !== undefined) return refused(tooDeep);
+          const nested = resolveNestedTypeIn(rules.registry, requested, spawnable.allowed);
+          // Resolved once: the plan may not fall back to a type the caller's file does not allow.
+          plan =
+            "refusal" in nested ? nested : helperPlan(rules, { ...args, subagent_type: nested.type }, options.rules?.models);
+        }
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
-        const parent = rows[me]?.parent;
-        if (config.name === "fork" && parent !== undefined)
-          return refused("A fork cannot start a fork. Start another agent type, or do the work yourself.");
-        const depth = depthOf(rows, me);
-        const tooDeep = depthRefusal({ depth, maxSubagentDepth: settings.maxSubagentDepth });
-        if (tooDeep !== undefined) return refused(tooDeep);
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {

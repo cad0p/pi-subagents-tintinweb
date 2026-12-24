@@ -38,9 +38,24 @@ const REVIEWER = agentFile([
   "Review the change, then report in one line.",
 ]);
 
+// `allowed_subagents` IS THE FILE'S OWN WORD (src/shared/nesting.ts, the CLI's rule): a helper whose file leaves it
+// out may start no one, whatever the caller names. The nesting case below needs it, so this file has it.
 const WORKER = agentFile([
   "---",
   'description: "Works through a list."',
+  "prompt_mode: append",
+  "extensions: true",
+  "skills: true",
+  "allowed_subagents: all",
+  "model: faux/helper-model",
+  "---",
+  "Do the task and report.",
+]);
+
+/** The same helper, with no opt-in: the CLI's own sentence answers its Agent call. */
+const LEAF = agentFile([
+  "---",
+  'description: "Works alone."',
   "prompt_mode: append",
   "extensions: true",
   "skills: true",
@@ -354,6 +369,75 @@ describe("the CLI's four tools on this engine", () => {
       async () => (await b.transcript(b.root)).some((line) => line.includes('Stopped "outer" (id ')),
       "the stop's answer",
     );
+    expect(await b.quiet()).toBe(true);
+  }, 30000);
+
+  it("refuses a helper whose file never opted into nesting, in the CLI's words, and it goes on working", async () => {
+    const b = await open(
+      async (text) => {
+        if (text.includes("use a leaf"))
+          return call("Agent", { prompt: "leaf work", description: "a leaf helper", subagent_type: "leaf", name: "leaf" });
+        if (text.includes("leaf work"))
+          return call("Agent", { prompt: "and more", description: "a second helper", subagent_type: "worker" });
+        if (text.includes("and more")) return "should never start";
+        if (text.includes("report back")) return "the leaf's own answer";
+        return "ok";
+      },
+      { agents: { leaf: LEAF, worker: WORKER } },
+    );
+    await b.ask(b.root, "use a leaf");
+    // The refusal is the CLI's sentence, word for word (src/shared/nesting.ts), and it is an error, not an answer.
+    await until(
+      async () =>
+        mentioning(
+          await b.transcript(await b.conversation("leaf")),
+          "Nested subagent call blocked: this agent did not set `allowed_subagents`, so it cannot spawn. Complete the task directly.",
+        ).length > 0,
+      "the leaf's refusal",
+    );
+    // Only the leaf exists: the type it named was never started, and the refusal did not end its run.
+    expect(Object.keys(await b.rows())).toHaveLength(1);
+    await b.ask(await b.conversation("leaf"), "report back");
+    await until(
+      async () => mentioning(await b.transcript(b.root), "the leaf's own answer").length > 0,
+      "the leaf's answer after the refusal",
+    );
+    expect(await b.quiet()).toBe(true);
+  }, 30000);
+
+  it("refuses a type the helper's file does not list, and names what it may start", async () => {
+    const narrow = agentFile([
+      "---",
+      'description: "Starts only workers."',
+      "prompt_mode: append",
+      "extensions: true",
+      "skills: true",
+      "allowed_subagents:",
+      "  - worker",
+      "model: faux/helper-model",
+      "---",
+      "Do the task and report.",
+    ]);
+    const b = await open(
+      async (text) => {
+        if (text.includes("go narrow"))
+          return call("Agent", { prompt: "narrow work", description: "a narrow helper", subagent_type: "narrow", name: "narrow" });
+        if (text.includes("narrow work"))
+          return call("Agent", { prompt: "and one more", description: "a helper of its own", subagent_type: "leaf" });
+        return "ok";
+      },
+      { agents: { narrow, leaf: LEAF, worker: WORKER } },
+    );
+    await b.ask(b.root, "go narrow");
+    await until(
+      async () =>
+        mentioning(
+          await b.transcript(await b.conversation("narrow")),
+          'Nested agent type "leaf" is not allowed for this parent. Allowed: worker.',
+        ).length > 0,
+      "the narrow helper's refusal",
+    );
+    expect(Object.keys(await b.rows())).toHaveLength(1);
     expect(await b.quiet()).toBe(true);
   }, 30000);
 
