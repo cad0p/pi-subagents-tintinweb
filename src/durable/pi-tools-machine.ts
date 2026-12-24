@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { Context } from "@earendil-works/chord/context";
+import type { MachineFiles } from "../shared/index.js";
 
 type Kind = "file" | "directory" | "symlink";
 type Answer<T> = { ok: true; value: T } | { ok: false; error: { code: string; message?: string } };
@@ -25,12 +26,13 @@ export type Machine = {
   ): Promise<Answer<{ exitCode: number }>>;
 };
 
-type Call = { env: Machine; home: string; context: Context };
+/** `files`: for the calls that don't wait (`readOn`'s view), which the list of trusted folders makes. */
+type Call = { env: Machine; home: string; context: Context; files?: MachineFiles };
 
 const calls = new AsyncLocalStorage<Call & { kinds: Map<string, Kind> }>();
 
 /** Runs `work`, a call of one of the tools, with the machine in `call` under it. */
-export const onMachine = <T>(call: Call, work: () => Promise<T>): Promise<T> => calls.run({ ...call, kinds: new Map() }, work);
+export const onMachine = <T>(call: Call, work: () => T): T => calls.run({ ...call, kinds: new Map() }, work);
 
 const here = () => {
   const call = calls.getStore();
@@ -44,12 +46,15 @@ const CODES: Record<string, [code: string, words: string]> = {
   permission_denied: ["EACCES", "permission denied"],
 };
 
+const unanswered = (code: string, words: string, what: string, path: string) =>
+  Object.assign(new Error(`${code}: ${words}, ${what} '${path}'`), { code });
+
 /** The value, or Node's error for what went wrong. */
 function unwrap<T>(answer: Answer<T>, what: string, path: string): T {
   if (answer.ok) return answer.value;
   const { code, message } = answer.error;
   const [node, words] = CODES[code] ?? [code, message ?? code];
-  throw Object.assign(new Error(`${node}: ${words}, ${what} '${path}'`), { code: node });
+  throw unanswered(node, words, what, path);
 }
 
 const statsOf = (kind: Kind) => ({ isDirectory: () => kind === "directory" });
@@ -77,6 +82,26 @@ export async function readdir(path: string): Promise<string[]> {
 }
 
 export const homedir = (): string => here().home;
+
+const now = () => {
+  const { files } = here();
+  if (files === undefined) throw new Error("pi-tools: not on this host");
+  return files;
+};
+
+export const existsSync = (path: string): boolean => now().real(path) !== undefined;
+
+export function realpathSync(path: string): string {
+  const real = now().real(path);
+  if (real === undefined) throw unanswered("ENOENT", "no such file or directory", "realpath", path);
+  return real;
+}
+
+export function readFileSync(path: string): string {
+  const text = now().read(path);
+  if (text === undefined) throw unanswered("EACCES", "can't be read", "open", path);
+  return text;
+}
 
 const programs = new Map<string, string>();
 

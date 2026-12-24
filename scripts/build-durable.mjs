@@ -44,23 +44,27 @@ const entry = [
   `export { namespacesOf, withChordHost } from "${host}/v1/worker";`,
 ].join("\n");
 
-// PI'S OWN grep, find AND ls come from the CLI's files, which its package's exports don't name. PC_CLI_DIR is the
+// PI'S OWN grep, find AND ls, AND ITS LIST OF TRUSTED FOLDERS come from the CLI's files, which its package's exports don't all name. PC_CLI_DIR is the
 // installed CLI to take them from; left out, this repository's dev dependency.
 const cli = process.env.PC_CLI_DIR ?? join(root, "node_modules/@earendil-works/pi-coding-agent");
-const cliTools = ["grep", "find", "ls"].map((name) => `export * from "./dist/core/tools/${name}.js";`).join("\n");
+const cliTools = ["tools/grep", "tools/find", "tools/ls", "trust-manager"].map((name) => `export * from "./dist/core/${name}.js";`).join("\n");
 /** What those files import of Node and of the CLI's program finder: the machine the chat works on. */
 const MACHINE = /^((node:)?(fs(\/promises)?|child_process|os)|.*\/tools-manager\.js)$/;
-/** What they import and never use here: how the terminal draws a result, Windows, and calls that don't wait. */
-const UNUSED = /(\/renderers\/\w+\.js|\/tool-definition-wrapper\.js|\/child-process\.js|^minimatch)$/;
+/** What they import and never use here: how the terminal draws a result, Windows, and what writes the list of folders. */
+const UNUSED = /(\/renderers\/\w+\.js|\/tool-definition-wrapper\.js|\/child-process\.js|^minimatch|^proper-lockfile|\/config\.js)$/;
 const machine = [
   `export * from ${JSON.stringify(join(root, "src/durable/pi-tools-machine.ts"))};`,
   "export const constants = { F_OK: 0 };",
+  "export const mkdirSync = () => undefined;",
   "const never = () => { throw new Error('pi-tools: not on this host'); };",
-  "export { never as accessSync, never as lstatSync, never as existsSync, never as realpathSync, never as statSync };",
+  "export { never as accessSync, never as lstatSync, never as statSync, never as writeFileSync };",
 ].join("\n");
 const unused = [
   "export const grepRenderers = {}, findRenderers = {}, lsRenderers = {};",
   "export const wrapToolDefinition = undefined, spawnProcessSync = undefined, Minimatch = undefined;",
+  // The list of folders is only read here: no lock is taken, and the folder it lies in isn't made.
+  "export default { lockSync: () => () => {} };",
+  "export const CONFIG_DIR_NAME = '.pi';",
 ].join("\n");
 /** The schemas they write, as TypeBox makes them: of the package, half the bundle would be code nobody calls. */
 const schema = [
@@ -157,6 +161,13 @@ const result = await build({
           const contents =
             args.path === "maker" ? maker : args.path === "reply" ? 'export const REPLY_TOOL = "reply";' : entry;
           return { contents, loader: "ts", resolveDir: roam };
+        });
+        // The home is the person's, on the chat's machine; this process's HOME is another account's.
+        b.onLoad({ filter: /[/\\]pi-coding-agent[/\\]dist[/\\]core[/\\]trust-manager\.js$/ }, async (args) => {
+          const contents = await readFile(args.path, "utf8");
+          const own = "process.env.HOME || homedir()";
+          if (!contents.includes(own)) throw new Error(`${args.path}: the home isn't read as before; look before you build`);
+          return { contents: contents.replaceAll(own, "homedir()"), loader: "js" };
         });
         b.onResolve({ filter: /^pi-cli-tools$/ }, () => ({ path: "cli-tools", namespace: "pi-cli" }));
         b.onResolve({ filter: /.*/ }, (args) => {
