@@ -31,18 +31,23 @@ import {
   LiveDoc,
   type RegistrySnapshot,
   type SettledSubmissionRecord,
+  SubmissionSettled,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { Anchor, allowedTools, carrier, messageDraft, namespacesOf, subagentTools, withChordHost } from "roam-engine";
+import { Anchor, allowedTools, carrier, messageDraft, namespacesOf, report, subagentTools, withChordHost } from "roam-engine";
 import {
   type AgentConfig,
   agentToolSchema,
+  broadcastAnswer,
   buildAgentToolDescription,
   buildTypeListText,
   cleanupWorktreeSteps,
   completionReport,
   createWorktreeSteps,
+  type DeliverOutcome,
+  deliveryStateText,
+  deliveryText,
   depthRefusal,
   type EnvInfo,
   envOf,
@@ -60,6 +65,10 @@ import {
   type Nesting,
   nestedMaxDepth,
   nestedTypes,
+  notRunningText,
+  notStoppableText,
+  notYoursToStopText,
+  onlyOwnerResumesText,
   type PersonEnv,
   type PersonRules,
   personRules,
@@ -67,9 +76,12 @@ import {
   removedParamError,
   resolveAgentInvocationConfig,
   resolveNestedTypeIn,
+  SENT_TO_MAIN,
   SUBAGENT_TOOL_NAMES,
+  stopAcceptedText,
   type TurnLimit,
   turnLimitOf,
+  unreadText,
   validateWorktreeSteps,
   WORKTREE_REFUSAL,
   type WorktreeCleanupResult,
@@ -89,16 +101,19 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
-import { endedRun } from "./report.js";
+import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import {
+  agentLabelOf,
   nameRefusal,
   notFoundText,
+  ownerOf,
   type Record_,
   type RunState,
   resolveAddress,
   rosterText,
   spawnResultText,
+  startedBy,
 } from "./surface.js";
 import { turnLimit } from "./turn-limit.js";
 import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
@@ -110,6 +125,8 @@ export type HelperRow = {
   archived?: boolean;
   /** Stopped before it ever ran: its first message is never delivered (TaskStop on a queued agent). */
   stopped?: boolean;
+  /** Its owner stopped it with TaskStop: its report says so. Left out again once the report is sent. */
+  stoppedByOwner?: boolean;
   /** The folder it works in, when it was started somewhere other than its parent's. */
   cwd?: string;
   /** Left out or null: its parent's. */
@@ -836,25 +853,22 @@ export function createRoamEngine(
   const stoppedBefore = async (tx: Tx, helper: string): Promise<boolean> =>
     (await tx.doc(RowsDoc)).rows[helper]?.stopped === true;
 
-  /** The live spawn carriers of owner that carry a first message to helper (none for a helper that already ran). */
-  const queuedCarriers = async (api: Api, owner: string, helper: string, context: Context): Promise<number[]> => {
-    let found: number[] = [];
-    await api.commit(async (tx) => {
-      found = (await liveSpawns(tx, owner))
-        .filter((task) => String((task.input as { to?: unknown }).to) === helper)
-        .map((task) => Number(task.id));
-    }, context);
-    return found;
-  };
-
   const routed =
     (phase: string): Phase =>
-    async (task, runtime, outer) => {
+    async (carried, runtime, outer) => {
       const context = await enter(runtime, outer);
+      let task = carried;
       if (phase === "setup" && !(await rowThere(String(task.input.to), runtime.signal)))
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       const parent = parentOf(task.input);
       if (parent === undefined) throw new Error("roam-engine: no helper is conversation " + String(task.input.to));
+      // Roam lets the main chat alone start helpers, so its spawn names nobody and its report goes to that chat. One a
+      // helper started answers that helper.
+      const starter = rows[parent];
+      if (task.input.first === true && starter !== undefined) {
+        const { author } = task.input;
+        task = { ...task, input: { ...task.input, from: idOf(parent), author: { ...author, name: starter.name } } };
+      }
       if (phase === "setup" && task.input.first === true) {
         // THE CAP, and why the wait is HERE. Roam's spawn submits a subagent's first message itself, so a helper used
         // to start the moment it was spawned and "Position: queued" was a false sentence to the model that read it.
@@ -874,10 +888,11 @@ export function createRoamEngine(
           dropped = await stoppedBefore(tx, String(task.input.to));
           if (!dropped) ahead = await placesTaken(tx, String(parent), runtime.taskId);
         }, context);
-        // Stopped while it waited: the person or its owner said stop before it ever ran. No report: nothing happened.
+        // Stopped while it waited: its owner is told so when it was the one it stopped, not one below that.
         if (dropped) {
-          await closeCopy(String(task.input.to), context);
-          return runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+          const to = String(task.input.to);
+          await closeCopy(to, context);
+          return tellStop(task, reporting(to, runtime), parent, context, true);
         }
         const { settings } = rulesNow();
         if (ahead >= settings.maxConcurrent && rows[String(task.input.to)]?.scheduled === undefined)
@@ -896,8 +911,25 @@ export function createRoamEngine(
             context,
           );
       }
+      if (phase === "deliver" && task.input.first !== true) {
+        // A message to an agent that still waits for its place waits with it: its task comes first.
+        let gone = false;
+        let early = false;
+        await runtime.commit(async (tx: Tx) => {
+          gone = await stoppedBefore(tx, String(task.input.to));
+          if (gone) return { status: "terminal", outcome: { status: "aborted" } };
+          early = (await queuedIn(tx, [parent])).has(String(task.input.to));
+          return early ? { status: "sleeping", until: runtime.now() + gatePollMs, checkpoint: task.state.checkpoint } : undefined;
+        }, context);
+        if (gone || early) return;
+      }
       if (phase === "setup") return scopeOf(parent).phases[phase](task, reporting(String(task.input.to), runtime), context);
       if (phase !== "settled") return scopeOf(parent).phases[phase](task, runtime, context);
+      // Only its owner hears what an agent answers; another agent that wrote to it hears back when it writes, as in the
+      // CLI. The owner's own message is still under way: nobody else can wake a finished agent.
+      const { from, author, first } = task.input;
+      if (first !== true && author.kind === "conversation" && String(from ?? author.conversation) !== parent)
+        return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       // A helper is done when its own helpers are, and when no other model takes its run over: its report waits for
       // them, and carries its newest answer.
       let newest: number | undefined;
@@ -916,8 +948,33 @@ export function createRoamEngine(
       if (held) return;
       const note = more ? "" : await closeCopy(String(task.input.to), context);
       await readPerson(context);
-      await scopeOf(parent).phases[phase](task, reporting(String(task.input.to), runtime, newest, note, failure), context);
+      const told = reporting(String(task.input.to), runtime, newest, note, failure);
+      const settled = await told.readSignal(SubmissionSettled, "settled-1", context);
+      const stopped = settled?.kind === "value" && settled.value.status === "unanswered" && settled.value.reason === "aborted";
+      if (stopped && rows[String(task.input.to)]?.stoppedByOwner === true) return tellStop(task, told, parent, context);
+      await scopeOf(parent).phases[phase](task, told, context);
     };
+
+  /**
+   * The end of a message to a helper that its owner stopped: the owner reads what became of it, once, as in the CLI.
+   * Roam's own carrier says nothing of a stop an agent made. One that `neverRan` is marked as stopped in its own chat
+   * too, where the page would otherwise read it as starting.
+   */
+  const tellStop = async (task: any, told: any, parent: string, context: Context, neverRan = false): Promise<void> => {
+    const to = String(task.input.to);
+    const owner = await told.conversation(idOf(parent), context);
+    await told.commit(async (tx: Tx) => {
+      const row = (await tx.doc(RowsDoc)).rows[to];
+      if (row?.stoppedByOwner === true) {
+        await owner.admit(tx, report(task.input.to, String(task.input.name), { state: "stopped", text: "" }));
+        delete row.stoppedByOwner;
+      }
+      if (neverRan) (await tx.doc(LiveDoc, task.input.to)).runFailure = { taskId: told.taskId, inputs: [], reason: "aborted" };
+      return { status: "terminal", outcome: { status: "aborted" } };
+    }, context);
+    const { stoppedByOwner: _told, ...row } = rows[to]!;
+    rows = { ...rows, [to]: row };
+  };
 
   /** The person's settings and agent files as they are now; what was read last stays when they can't be read. */
   const readPerson = async (context: Context): Promise<void> => {
@@ -929,33 +986,54 @@ export function createRoamEngine(
     }
   };
 
+  /** What a read of helper's use needs of the agents around it. */
+  const around = (helper: string, api: Pick<Api, "models">): Around => ({
+    below: below(rows, helper).map(idOf),
+    above: above(rows, helper).map(idOf),
+    contextWindow: (provider, model) => (api.models.getModel(provider, model) as { contextWindow?: number } | undefined)?.contextWindow,
+  });
+
   /** runtime, whose report of helper is the CLI's: how it ended, what it took, its answer, then `note`. */
-  const reporting = (helper: string, runtime: any, newest?: number, note = "", failed?: RunFailure): unknown =>
+  const reporting = (helper: string, runtime: any, newest?: number, note = "", failed?: RunFailure): any =>
     answering(runtime, newest, failed, async (tx, failure, settled) => {
       const { settings, registry, host } = rulesNow();
       const row = rows[helper];
       const type = row?.type ?? "";
+      const owner = row?.parent;
       const run = await endedRun(tx, idOf(helper), settled, {
-        below: below(rows, helper).map(idOf),
-        above: above(rows, helper).map(idOf),
+        ...around(helper, runtime),
         failure,
         showCost: settings.showCost !== false,
         now: runtime.now(),
-        contextWindow: (provider, model) => (runtime.models.getModel(provider, model) as { contextWindow?: number } | undefined)?.contextWindow,
       });
+      const nested = owner !== undefined && rows[owner] !== undefined;
+      const stopped =
+        row?.stoppedByOwner !== true
+          ? {}
+          : {
+              status: "stopped",
+              error: undefined,
+              stoppedBy: nested ? { agentId: owner } : ("main" as const),
+              ...(nested ? { parentAgentId: owner } : {}),
+            };
       const named = type.toLowerCase() === IMPLICIT_FALLBACK || getAgentConfigIn(registry, type) !== undefined;
-      return (
-        completionReport(
+      const unread = await unreadAfterStop(tx, idOf(helper), settled);
+      const ends = note + (unread.length === 0 ? "" : "\n\n" + unreadText(unread.map(({ text }) => text)));
+      return {
+        text: completionReport(
           {
             ...run,
+            ...stopped,
+            ...(ends === "" ? {} : { result: (run.result ?? run.error ?? "") + ends }),
             id: helper,
             agent: named ? getConfigIn(host, registry, type).displayName : type,
             description: row?.description,
             maxTurns: row?.turnLimit?.wrapUpAt,
           },
           settings,
-        ) + note
-      );
+        ),
+        after: () => dropUnread(tx, idOf(helper), unread),
+      };
     });
   /** A helper about to run: its copy, made at the spawn, is the repo as it is now that it has its place. */
   const startCopy = (helper: string, context: Context): Promise<void> =>
@@ -1082,18 +1160,15 @@ export function createRoamEngine(
     return found;
   };
 
-  /** The rows this conversation may see, with what each one is doing, for ListAgents and for addressing. */
+  /** Every agent of this conversation's chat, at any depth, with what each one is doing, for ListAgents and for addressing. */
   const recordsOf = async (api: Api, me: string, context: Context): Promise<Record_[]> => {
-    const parent = rows[me]?.parent;
-    const visible = new Map<string, HelperRow>();
-    for (const [id, row] of Object.entries(rows)) {
-      if (row.parent === me || (parent !== undefined && row.parent === parent)) visible.set(id, row);
-    }
+    const chat = above(rows, me).at(-1) ?? me;
+    const visible = below(rows, chat).map((id) => [id, rows[id]!] as const);
     // Who of them is still waiting for a place: their carrier has not delivered a first message yet. One read for the
-    // whole roster (the two conversations its helpers hang under), not one per helper.
+    // whole roster, not one per helper.
     let waiting = new Set<string>();
     await api.commit(async (tx) => {
-      waiting = await queuedIn(tx, parent === undefined ? [me] : [me, parent]);
+      waiting = await queuedIn(tx, [...new Set(visible.map(([, row]) => row.parent))]);
     }, context);
     const records: Record_[] = [];
     for (const [conversation, row] of visible) {
@@ -1108,10 +1183,10 @@ export function createRoamEngine(
             : waiting.has(conversation)
               ? "queued"
               : live?.runFailure === undefined
-                ? "idle"
+                ? "completed"
                 : live.runFailure.reason === "aborted"
                   ? "stopped"
-                  : "failed";
+                  : "error";
       records.push({
         conversation,
         name: row.name,
@@ -1124,7 +1199,11 @@ export function createRoamEngine(
         startedAt: row.startedAt,
       });
     }
-    return records;
+    // An agent whose own agents still work isn't done: it reports when they are.
+    const working = new Set(
+      records.filter(({ run }) => run === "running" || run === "queued").flatMap(({ conversation }) => above(rows, conversation)),
+    );
+    return records.map((record) => (record.run === "completed" && working.has(record.conversation) ? { ...record, run: "running" } : record));
   };
 
   /** What the model reads of the Agent tool: the person's own types, and the CLI's fields without the ones this host can't honour. */
@@ -1284,7 +1363,10 @@ export function createRoamEngine(
         if (named !== undefined) {
           const bad = nameRefusal(named);
           if (bad !== undefined) return refused(bad);
-          const taken = Object.entries(rows).find(([, row]) => row.parent === me && row.name === named && row.archived !== true);
+          const chat = above(rows, me).at(-1) ?? me;
+          const taken = below(rows, chat)
+            .map((id) => [id, rows[id]!] as const)
+            .find(([id, row]) => row.name === named && !(sessionRow(id)?.archived ?? row.archived === true));
           if (taken !== undefined)
             return refused(
               'Agent name "' + named + '" is already used by agent "' + taken[1].name + '" — id ' + taken[0] + ". Pick another name, or stop that agent first.",
@@ -1487,32 +1569,45 @@ export function createRoamEngine(
         if (addressed.kind === "refused") return refused(addressed.message);
         if (addressed.kind === "session") return await sendToChat(addressed.query, message, api, context);
         const send = inner(me, "send");
-        const targets =
-          addressed.kind === "agent"
-            ? [addressed.record.name]
-            : addressed.kind === "parent"
-              ? [addressed.record.name]
-              : addressed.kind === "main"
-                ? ["main"]
-                : addressed.kind === "wildcard"
-                  ? addressed.records.map((record) => record.name)
-                  : [];
-        const delivered: string[] = [];
-        for (const to of targets) {
-          const helper = records.find((one) => one.name === to && rows[one.conversation]?.worktree !== undefined)?.conversation;
-          const { refusal } = to === "main" || helper === undefined ? {} : await openCopy(helper, context);
-          if (refusal !== undefined) {
-            if (targets.length === 1) return refused("Cannot resume " + helper + ": " + refusal);
-            delivered.push("Cannot resume " + helper + ": " + refusal);
-            continue;
-          }
-          // The CLI's answer ("Message sent to agent <id>."), not Roam's own structured `{ sent: true }`: the six
-          // Roam answers to `send` with `resolved()`, which puts the JSON where the model reads a sentence.
-          await send.execute({ to, message } as never, api as never, context as never);
-          const record = records.find((one) => one.name === to && one.run !== undefined) ?? records.find((one) => one.name === to);
-          delivered.push("Message sent to agent " + (record?.conversation ?? to) + ".");
+        if (addressed.kind === "main") {
+          await send.execute({ to: "main", message } as never, api as never, context as never);
+          return answered(SENT_TO_MAIN);
         }
-        return answered(delivered.join("\n"));
+        const deliver = async (record: Record_): Promise<{ outcome: DeliverOutcome; reason?: string }> => {
+          const helper = record.conversation;
+          const outcome = record.run === "queued" ? "queued" : record.run === "running" ? "delivered" : "resumed";
+          if (outcome === "resumed") {
+            // Waking a finished agent is its owner's: the answer goes to whoever wakes it.
+            if (record.parent !== me)
+              return {
+                outcome: false,
+                reason: onlyOwnerResumesText({ label: agentLabelOf(record), id: helper, owner: ownerOf(record, records) }),
+              };
+            if (rows[helper]?.stopped === true) return { outcome: false };
+          }
+          const { refusal } = rows[helper]?.worktree === undefined ? {} : await openCopy(helper, context);
+          if (refusal !== undefined) return { outcome: false, reason: refusal };
+          if (outcome === "resumed" && rows[helper]?.stoppedByOwner !== undefined)
+            await change(helper, { stoppedByOwner: undefined }, undefined, context);
+          await send.execute({ to: record.name, message } as never, api as never, context as never);
+          return { outcome };
+        };
+        if (addressed.kind === "wildcard") {
+          const results: { label: string; outcome: DeliverOutcome; reason?: string }[] = [];
+          for (const record of addressed.records) results.push({ label: agentLabelOf(record), ...(await deliver(record)) });
+          const { text, isError } = broadcastAnswer(results);
+          return isError ? refused(text) : answered(text);
+        }
+        const { conversation: helper } = addressed.record;
+        const { outcome, reason } = await deliver(addressed.record);
+        if (outcome === false) return refused(deliveryText(helper, false, reason));
+        if (rows[me] !== undefined) return answered(deliveryText(helper, outcome));
+        // The chat itself also reads what the agent has used so far.
+        let state = "";
+        await api.commit(async (tx) => {
+          state = deliveryStateText(await usedBy(tx, idOf(helper), around(helper, api)));
+        }, context);
+        return answered(deliveryText(helper, outcome) + "\n" + state);
       },
     },
     {
@@ -1552,7 +1647,7 @@ export function createRoamEngine(
             '"' + asked + '" names no agent you can stop: TaskStop takes one agent in your subtree, by name or id. Nothing was stopped.',
           );
         const records = await recordsOf(api, me, context);
-        const addressed = resolveAddress(asked, me, rows[me]?.parent, records);
+        const addressed = resolveAddress(asked, me, rows[me]?.parent, records, "stopped");
         const job = addressed.kind === "agent" ? undefined : (await jobsOf(api, context)).find(({ id, name }) => id === asked || name === asked);
         if (job !== undefined) {
           await api.commit(async (tx) => {
@@ -1563,7 +1658,21 @@ export function createRoamEngine(
           return answered('Cancelled the scheduled agent "' + job.name + '" (job ' + job.id + "). An agent it started before goes on.");
         }
         if (addressed.kind !== "agent")
-          return refused(addressed.kind === "refused" ? addressed.message : notFoundText(asked));
+          return refused(
+            (addressed.kind === "refused" ? addressed.message : notFoundText(asked, "stopped")) +
+              notStoppableText(
+                records
+                  .filter(
+                    (one) =>
+                      one.conversation !== me && (one.run === "running" || one.run === "queued") && startedBy(me, one, records),
+                  )
+                  .map((one) => one.name),
+              ),
+          );
+        const { conversation: helper, run: status = "completed" } = addressed.record;
+        const target = { label: agentLabelOf(addressed.record), id: helper, owner: ownerOf(addressed.record, records) };
+        if (!startedBy(me, addressed.record, records)) return refused(notYoursToStopText(target));
+        if (status !== "running" && status !== "queued") return refused(notRunningText({ ...target, status }));
         // Its own helpers stop with it: the CLI's rule, which one stop does not reach (each helper is its own chat and
         // its own anchor). Each is named in its own parent's scope, which is the one that can see it.
         const victims = [
@@ -1575,30 +1684,22 @@ export function createRoamEngine(
         ];
         // A spawn still waiting for a place has NO run for Roam's stop to reach: its carrier is a background task of the
         // conversation that spawned it, which a conversation's abort does not cascade to, so a plain stop would let a
-        // queued agent deliver its first message after it was stopped. A queued one is marked stopped first (the
-        // carrier drops the message when it wakes, even after a restart) and its carrier is aborted at once.
+        // queued agent deliver its first message after it was stopped. A queued one is marked stopped: its carrier
+        // drops the message when it wakes, even after a restart, and tells its owner.
         const copies = victims.filter((victim) => rows[victim.conversation]?.worktree?.open === true);
-        const queued: number[] = [];
-        for (const victim of victims) {
-          const carriers = await queuedCarriers(api, victim.owner, victim.conversation, context);
-          if (carriers.length === 0) continue;
-          await change(victim.conversation, { stopped: true }, undefined, context);
-          queued.push(...carriers);
-        }
+        await change(helper, { stoppedByOwner: true }, undefined, context);
+        let waiting = new Set<string>();
+        await api.commit(async (tx) => {
+          waiting = await queuedIn(tx, [...new Set(victims.map(({ owner }) => owner))]);
+        }, context);
+        for (const victim of victims)
+          if (waiting.has(victim.conversation)) await change(victim.conversation, { stopped: true }, undefined, context);
         for (const victim of victims) {
           goesOn()?.stop(victim.conversation);
           try {
             await inner(victim.owner, "stop").execute({ name: victim.name } as never, api as never, context as never);
           } catch {
             // Already gone (a person's Stop, or the parent's own abort reaching it first): nothing left to stop.
-          }
-        }
-        const durable = durableOf();
-        for (const id of queued) {
-          try {
-            await durable?.abortTask(id as never, context);
-          } catch {
-            // The mark above holds it either way: a carrier that cannot be aborted here ends at its next wake.
           }
         }
         // One that never ran has a copy nobody touched; a stopped run's own end cleans up its copy.
@@ -1608,9 +1709,7 @@ export function createRoamEngine(
           return copy === undefined || (!copy.open && copy.kept === undefined) ? [] : ["`" + (copy.kept ?? copy.branch) + "`"];
         });
         return answered(
-          'Stopped "' + addressed.record.name + '" (id ' + addressed.record.conversation + '): the stop was accepted; it ' +
-            "unwinds now" +
-            (parentOfRow(rows, addressed.record.conversation) === undefined ? "." : " and its owner is notified.") +
+          stopAcceptedText(target) +
             (branches.length === 0 ? "" : " Changes in its own copy of the repo, if any, are saved to branch " + branches.join(", ") + "."),
         );
       },
@@ -1821,13 +1920,13 @@ type RunFailure = { readonly reason: string; readonly detail?: string };
  * runtime, whose settled answer is newest when that came later than the one that settled the message, and whose report
  * is what `words` makes of the engine's own, in the commit that sends it. A message whose run failed on its model settles
  * there and then; when the helper went on with another model, what came of it is its newest answer, or how the last run
- * failed (`failure`).
+ * failed (`failure`). `after` is done once the report is sent.
  */
 function answering(
   runtime: any,
   newest: number | undefined,
   failure: RunFailure | undefined,
-  words: (tx: Tx, text: string, settled: SettledSubmissionRecord | undefined) => Promise<string>,
+  words: (tx: Tx, text: string, settled: SettledSubmissionRecord | undefined) => Promise<{ text: string; after(): Promise<void> }>,
 ): unknown {
   let settled: SettledSubmissionRecord | undefined;
   return new Proxy(runtime, {
@@ -1844,7 +1943,12 @@ function answering(
                   const member = from[name];
                   if (typeof member !== "function") return member;
                   if (name !== "admit") return member.bind(from);
-                  return async (tx: Tx, draft: object) => member.call(from, tx, saying(draft, await words(tx, said(draft), settled)));
+                  return async (tx: Tx, draft: object) => {
+                    const { text, after } = await words(tx, said(draft), settled);
+                    const sent = await member.call(from, tx, saying(draft, text));
+                    await after();
+                    return sent;
+                  };
                 },
               });
         };

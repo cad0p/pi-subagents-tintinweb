@@ -10,7 +10,8 @@
 import { ambiguousAgentIdText, idPrefixNote, resolveAgentRecord } from "./agent-id.js";
 import type { Sender } from "./agent-manager.js";
 import { agentLabel, agentRef } from "./agent-name.js";
-import type { AgentRecord, DeliverOutcome } from "./types.js";
+import { broadcastAnswer, type DeliverOutcome, onlyOwnerResumesText } from "./shared/delivery-text.js";
+import type { AgentRecord } from "./types.js";
 
 /**
  * A record is owned by the main session when it has no parent, and by an agent
@@ -43,8 +44,7 @@ export function ownerRef(record: AgentRecord, records: readonly AgentRecord[]): 
  * so the sender can ask it instead, which is the whole point of the rule.
  */
 export function resumeOwnerText(record: AgentRecord, records: readonly AgentRecord[]): string {
-  const owner = ownerRef(record, records);
-  return `Agent "${agentLabel(record)}" (id ${record.id}) has finished; only its owner, ${owner}, can resume it. Send your instruction to "${owner}" instead.`;
+  return onlyOwnerResumesText({ label: agentLabel(record), id: record.id, owner: ownerRef(record, records) });
 }
 
 /**
@@ -186,28 +186,7 @@ export interface BroadcastResult {
   reason?: string;
 }
 
-/** The accepted outcomes, worded as the broadcast line's outcome. */
-const OUTCOME_WORD: Record<Exclude<DeliverOutcome, false>, string> = {
-  delivered: "delivered",
-  queued: "queued",
-  resumed: "resumed",
-  resumedAfterCrash: "resumed",
-  held: "held",
-};
-
-/**
- * The wildcard tool answer: one line per target, and a failure only when every
- * target refused. A refusal names its own reason, so one refused target does not
- * hide the others' outcomes.
- */
+/** The wildcard tool answer for records. */
 export function broadcastText(results: readonly BroadcastResult[]): { text: string; isError: boolean } {
-  const lines = results.map((result) => {
-    const label = agentLabel(result.record);
-    return result.outcome === false
-      ? `- ${label}: nothing was delivered: ${result.reason ?? "it finished before the message arrived."}`
-      : `- ${label}: ${OUTCOME_WORD[result.outcome]}`;
-  });
-  const accepted = results.filter((result) => result.outcome !== false).length;
-  if (accepted === 0) return { text: `Nothing was delivered:\n${lines.join("\n")}`, isError: true };
-  return { text: `Sent to ${accepted} agent${accepted === 1 ? "" : "s"}:\n${lines.join("\n")}`, isError: false };
+  return broadcastAnswer(results.map(({ record, outcome, reason }) => ({ label: agentLabel(record), outcome, reason })));
 }

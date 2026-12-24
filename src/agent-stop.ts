@@ -21,6 +21,7 @@ import { ambiguousAgentIdText, idPrefixNote, resolveAgentRecord } from "./agent-
 import type { Sender } from "./agent-manager.js";
 import { agentLabel, agentRef } from "./agent-name.js";
 import { SUBAGENT_TOOL_NAMES, TASK_STOP_TOOL } from "./agent-tools-text.js";
+import { notRunningText, notStoppableText, notYoursToStopText, stopAcceptedText, stopYourselfText } from "./shared/delivery-text.js";
 import type { AgentRecord } from "./types.js";
 
 /** What the tool reads, per call. Both surfaces build it from the same four functions; only the caller differs. */
@@ -72,9 +73,7 @@ function stoppableRefs(records: readonly AgentRecord[], callerAgentId: string | 
       (record.status === "running" || record.status === "queued" || record.endedBy === "pause") &&
       inStopSubtree(record, callerAgentId, records),
   );
-  return active.length > 0
-    ? ` Agents you can stop: ${active.map(agentRef).join(", ")}.`
-    : " Nothing in your subtree is running, queued or paused.";
+  return notStoppableText(active.map(agentRef));
 }
 
 /**
@@ -130,13 +129,13 @@ export function resolveStopTarget(
   if (record.id === callerAgentId) {
     return {
       kind: "refused",
-      reason: `"${agentRef(record)}" is you; TaskStop does not stop the caller. Nothing was stopped.`,
+      reason: stopYourselfText(agentRef(record)),
     };
   }
   if (!inStopSubtree(record, callerAgentId, records)) {
     return {
       kind: "refused",
-      reason: `Agent "${agentLabel(record)}" (id ${record.id}) is not in your subtree: its owner is ${ownerRef(record, records)}. Nothing was stopped. Stop an agent you spawned, or one of its descendants.`,
+      reason: notYoursToStopText({ label: agentLabel(record), id: record.id, owner: ownerRef(record, records) }),
     };
   }
   return { kind: "stop", record };
@@ -151,12 +150,7 @@ function stoppedText(record: AgentRecord, records: readonly AgentRecord[], pause
   if (paused) {
     return `Stopped "${agentLabel(record)}" (id ${record.id}): its pause is cleared, so ${ownerRef(record, records)} is no longer told to continue it; its result stays in the record until it is evicted.`;
   }
-  return `Stopped "${agentLabel(record)}" (id ${record.id}): the stop was accepted; it unwinds now and its owner, ${ownerRef(record, records)}, is notified.`;
-}
-
-/** The refusal for a target that was resolved but that `abort` did not take: its status word says why. */
-function notRunningText(record: AgentRecord): string {
-  return `Agent "${agentLabel(record)}" (id ${record.id}) is not running (status: ${record.status}). Nothing was stopped.`;
+  return stopAcceptedText({ label: agentLabel(record), id: record.id, owner: ownerRef(record, records) });
 }
 
 function textResult(text: string, isError = false) {
@@ -185,7 +179,9 @@ export function createTaskStopTool(deps: TaskStopDeps): ToolDefinition {
       const record = target.record;
       // Read before the stop: a paused child is the one settled record a stop takes, and its pause is gone after.
       const paused = record.endedBy === "pause";
-      if (!deps.stop(record.id, caller)) return textResult(notRunningText(record), true);
+      if (!deps.stop(record.id, caller)) {
+        return textResult(notRunningText({ label: agentLabel(record), id: record.id, status: record.status }), true);
+      }
       return textResult(stoppedText(record, records, paused));
     },
   });

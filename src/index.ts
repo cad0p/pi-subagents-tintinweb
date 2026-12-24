@@ -41,7 +41,6 @@ import { isChildSession } from "./child-sessions.js";
 import { type RpcHandle, registerRpcHandlers, type SpawnOutcome } from "./cross-extension-rpc.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from "./custom-agents.js";
 import { capDebugEnabled } from "./debug.js";
-import { deliveryText } from "./delivery-text.js";
 import { type FleetKeyConfig, type FleetKeys, resolveFleetKeys } from "./fleet-keys.js";
 import { type ImplPublication, MANAGER_KEY, publishImpl, retireImpl, retractImpl, routedToolActivity } from "./impl-route.js";
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
@@ -62,12 +61,13 @@ import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
 import { FORK_TYPE } from "./shared/default-agents.js";
+import { deliveryStateText, deliveryText } from "./shared/delivery-text.js";
 import { completionReport, headerPreview, isValidFailurePreviewCap } from "./shared/report.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./shared/text-safety.js";
 import { SCHEDULE_FORK_REFUSAL, SCHEDULING_OFF, scheduledText, scheduleFailedText } from "./shared/tool-texts.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
-import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatDuration, formatLifetimeTokens, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
+import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatDuration, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
 import { renderAgentMessage } from "./ui/agent-message.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
@@ -2571,14 +2571,13 @@ export default function (pi: ExtensionAPI) {
       const modelFallback = outcome === "resumed" || outcome === "resumedAfterCrash" ? manager.modelFallbackOf(targetId) : undefined;
       const withFallback = (text: string): string => (modelFallback ? `${text}\nWarning: ${modelFallback}` : text);
       if (!current) return sendResult(withFallback(deliveryText(targetId, outcome)), outcome);
-      const stateParts: string[] = [];
-      const tokens = formatLifetimeTokens(current);
-      if (tokens) stateParts.push(tokens);
-      stateParts.push(`${current.toolUses} tool ${current.toolUses === 1 ? "use" : "uses"}`);
-      const contextPercent = current.session ? getSessionContextPercent(current.session) : null;
-      if (contextPercent !== null) stateParts.push(`context ${Math.round(contextPercent)}% full`);
-      if (current.compactionCount) stateParts.push(`${current.compactionCount} compaction${current.compactionCount === 1 ? "" : "s"}`);
-      return sendResult(withFallback(`${deliveryText(current.id, outcome)}\nCurrent state: ${stateParts.join(" · ")}`), outcome);
+      const state = deliveryStateText({
+        tokens: getLifetimeTotal(current.lifetimeUsage),
+        toolUses: current.toolUses,
+        contextPercent: current.session ? getSessionContextPercent(current.session) : null,
+        compactions: current.compactionCount,
+      });
+      return sendResult(withFallback(`${deliveryText(current.id, outcome)}\n${state}`), outcome);
     },
   }));
 

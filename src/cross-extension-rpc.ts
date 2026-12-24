@@ -11,10 +11,10 @@
 
 import { type AgentResolution, ambiguousAgentIdText } from "./agent-id.js";
 import type { DeliverOptions } from "./agent-manager.js";
-import { deliveryText } from "./delivery-text.js";
 import { removedParamError } from "./invocation-config.js";
 import { MAIN_SENDER } from "./message-frame.js";
 import { type ModelRegistry, resolveSpawnModel } from "./model-resolver.js";
+import { deliveryText } from "./shared/delivery-text.js";
 import { toSingleLine } from "./shared/text-safety.js";
 import type { AgentRecord, DeliverOutcome } from "./types.js";
 
