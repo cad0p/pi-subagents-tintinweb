@@ -145,6 +145,8 @@ export async function readPersonFiles(
     }
     const names = namesOf(result.value);
     lists.set(path, names);
+    // It has entries, so it is a folder: the rules ask that before they read its list.
+    dirs.set(path, true);
     return names;
   };
 

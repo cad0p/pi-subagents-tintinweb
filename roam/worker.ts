@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   HarnessPlugins,
@@ -28,11 +28,15 @@ import {
   type PersonEnv,
   readPersonFiles,
   readProviderNaming,
+  readRows,
 } from "./engine.js";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
 const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", "codemode"];
+
+/** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
+const HELPER_MODELS = Symbol.for("pi.helper-models");
 
 /** One tick of the session's agent thing, as Roam's own tools take it. */
 type Ticked = {
@@ -151,6 +155,19 @@ export default defineFacet((host, self) => {
         },
       },
     });
+
+    // Read from the store, not the engine's memory: after a restart a helper can fail before anyone calls a tool.
+    const asked = globalThis as Record<symbol, unknown>;
+    self.open(
+      async () =>
+        (asked[HELPER_MODELS] = async (conversation: string) => {
+          const durable = harness.value?.durable;
+          return durable === undefined ? undefined : (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation]?.models;
+        }),
+      (mine) => {
+        if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
 
     // The engine's own tasks (the anchor and the carrier that resumes after a restart) and its four tools, in every
     // conversation of the session.
