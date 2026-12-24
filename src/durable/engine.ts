@@ -320,6 +320,11 @@ type StoredTask = {
 const ROW_WAIT_MS = 60_000;
 /** How often a report held for a helper's own helpers looks again. */
 const HELD_POLL_MS = 500;
+
+/** Kept by pi-fallback-provider's durable half: whether a helper whose run failed may still go on with the next model
+ * of its list (then the failure is no end yet), and a stop for one that waits for its next try. */
+type GoesOn = { asks(conversation: string): boolean; stop(conversation: string): void };
+const goesOn = (): GoesOn | undefined => (globalThis as Record<symbol, unknown>)[Symbol.for("pi.goes-on")] as GoesOn | undefined;
 /** How often a queued first message looks for a place. */
 const GATE_POLL_MS = 500;
 
@@ -925,21 +930,25 @@ export function createRoamEngine(
       const { from, author, first } = task.input;
       if (first !== true && author.kind === "conversation" && String(from ?? author.conversation) !== parent)
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
-      // A helper is done when its own helpers are: its report waits for them, and carries its newest answer.
+      // A helper is done when its own helpers are, and when no other model takes its run over: its report waits for
+      // them, and carries its newest answer.
       let newest: number | undefined;
+      let failure: RunFailure | undefined;
       let held = false;
       let more = false;
       await runtime.commit(async (tx: Tx) => {
-        held = await busy(tx, task.input.to, runtime.taskId);
+        held = goesOn()?.asks(String(task.input.to)) === true || (await busy(tx, task.input.to, runtime.taskId));
         if (held) return { status: "sleeping", until: runtime.now() + heldPollMs, checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
+        const last = (await tx.doc(LiveDoc, task.input.to)).runFailure;
+        failure = last === undefined ? undefined : { reason: last.reason, detail: last.detail };
         more = rows[String(task.input.to)]?.worktree !== undefined && (await arriving(tx, String(task.input.to), runtime.taskId));
         return undefined;
       }, context);
       if (held) return;
       const note = more ? "" : await closeCopy(String(task.input.to), context);
       await readPerson(context);
-      const told = reporting(String(task.input.to), runtime, newest, note);
+      const told = reporting(String(task.input.to), runtime, newest, note, failure);
       const settled = await told.readSignal(SubmissionSettled, "settled-1", context);
       const stopped = settled?.kind === "value" && settled.value.status === "unanswered" && settled.value.reason === "aborted";
       if (stopped && rows[String(task.input.to)]?.stoppedByOwner === true) return tellStop(task, told, parent, context);
@@ -985,8 +994,8 @@ export function createRoamEngine(
   });
 
   /** runtime, whose report of helper is the CLI's: how it ended, what it took, its answer, then `note`. */
-  const reporting = (helper: string, runtime: any, newest?: number, note = ""): any =>
-    answering(runtime, newest, async (tx, failure, settled) => {
+  const reporting = (helper: string, runtime: any, newest?: number, note = "", failed?: RunFailure): any =>
+    answering(runtime, newest, failed, async (tx, failure, settled) => {
       const { settings, registry, host } = rulesNow();
       const row = rows[helper];
       const type = row?.type ?? "";
@@ -1169,7 +1178,7 @@ export function createRoamEngine(
       const run: RunState =
         row.stopped === true
           ? "stopped"
-          : live?.run !== undefined
+          : live?.run !== undefined || goesOn()?.asks(conversation) === true
             ? "running"
             : waiting.has(conversation)
               ? "queued"
@@ -1686,6 +1695,7 @@ export function createRoamEngine(
         for (const victim of victims)
           if (waiting.has(victim.conversation)) await change(victim.conversation, { stopped: true }, undefined, context);
         for (const victim of victims) {
+          goesOn()?.stop(victim.conversation);
           try {
             await inner(victim.owner, "stop").execute({ name: victim.name } as never, api as never, context as never);
           } catch {
@@ -1903,13 +1913,19 @@ async function newestAnswer(tx: Tx, conversation: ConversationId): Promise<numbe
   return undefined;
 }
 
+/** How a helper's newest run failed. */
+type RunFailure = { readonly reason: string; readonly detail?: string };
+
 /**
  * runtime, whose settled answer is newest when that came later than the one that settled the message, and whose report
- * is what `words` makes of the engine's own, in the commit that sends it; `after` is done once it is sent.
+ * is what `words` makes of the engine's own, in the commit that sends it. A message whose run failed on its model settles
+ * there and then; when the helper went on with another model, what came of it is its newest answer, or how the last run
+ * failed (`failure`). `after` is done once the report is sent.
  */
 function answering(
   runtime: any,
   newest: number | undefined,
+  failure: RunFailure | undefined,
   words: (tx: Tx, text: string, settled: SettledSubmissionRecord | undefined) => Promise<{ text: string; after(): Promise<void> }>,
 ): unknown {
   let settled: SettledSubmissionRecord | undefined;
@@ -1942,8 +1958,11 @@ function answering(
         const signal = read?.kind === "value" ? read.value : undefined;
         if (signal?.status !== "done" && signal?.status !== "unanswered") return read;
         settled = signal;
-        if (signal.status !== "done" || newest === undefined || newest <= signal.answer) return read;
-        settled = { ...signal, answer: newest };
+        if (signal.status === "unanswered" && signal.reason === "model_error") {
+          const { reason, detail, ...message } = signal;
+          if (failure !== undefined) settled = { ...signal, detail, ...failure };
+          else if (newest !== undefined) settled = { ...message, status: "done", answer: newest };
+        } else if (signal.status === "done" && newest !== undefined && newest > signal.answer) settled = { ...signal, answer: newest };
         return { ...read, value: settled };
       };
     },

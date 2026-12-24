@@ -521,6 +521,88 @@ describe("the CLI's four tools on this engine", () => {
   // (spawn/send/answer/update/stop/list) through act(), which is no longer the surface a model sees — the four tools
   // are. Its behaviours that still have a meaning are here; the rest tested the tools this change replaced (answer
   // routing between the six, per-call tools, a reply schema, a model update mid-run) and are gone with them.
+  /** pi-fallback-provider's half: whether a helper whose run failed may still go on with another model. */
+  const GOES_ON = Symbol.for("pi.goes-on");
+  const world = globalThis as unknown as Record<symbol, unknown>;
+
+  it("tells the chat nothing of a failed model while the helper goes on with the next, then its answer, once", async () => {
+    let goesOn = true;
+    let tries = 0;
+    world[GOES_ON] = { asks: () => goesOn, stop: () => {} };
+    try {
+      const b = await open(
+        (text) => {
+          if (text.includes("start it")) return call("Agent", { prompt: "first job", description: "first job", subagent_type: "worker" });
+          if (text.includes("first job")) {
+            if (++tries === 1) throw new Error("400: the first model does not take this");
+            return "answered by the second";
+          }
+          return "ok";
+        },
+        { agents: { worker: WORKER } },
+      );
+      await b.ask(b.root, "start it");
+      await until(() => tries === 1, "the first model's failure");
+      const helper = await b.conversation("worker");
+      await helper.waitForIdle(b.context);
+      await sleep(200);
+      expect((await b.transcript(b.root)).filter((line) => line.includes("does not take this"))).toEqual([]);
+
+      await helper.submit({ type: "continue", requestId: "go-on" }, b.context);
+      await until(() => tries === 2, "the second model's turn");
+      await helper.waitForIdle(b.context);
+      goesOn = false;
+      await until(async () => mentioning(await b.transcript(b.root), "answered by the second").length > 0, "the answer in the chat");
+      expect(await b.quiet()).toBe(true);
+      const lines = await b.transcript(b.root);
+      expect(mentioning(lines, "answered by the second")).toHaveLength(1);
+      expect(mentioning(lines, "Agent completed: first job")).toHaveLength(1);
+      expect(mentioning(lines, "does not take this")).toEqual([]);
+    } finally {
+      delete world[GOES_ON];
+    }
+  }, 30000);
+
+  it("says a helper failed once its last model did, and stops one that waits for its next try", async () => {
+    let goesOn = true;
+    const stopped: string[] = [];
+    world[GOES_ON] = {
+      asks: () => goesOn,
+      stop: (conversation: string) => {
+        stopped.push(conversation);
+        goesOn = false;
+      },
+    };
+    try {
+      const b = await open(
+        (text) => {
+          if (text.includes("start it")) return call("Agent", { prompt: "first job", description: "first job", subagent_type: "worker" });
+          if (text.includes("start another")) return call("Agent", { prompt: "second job", description: "second job", subagent_type: "worker", name: "other" });
+          if (text.includes("stop it")) return call("TaskStop", { task_id: "other" });
+          if (text.includes("first job") || text.includes("second job")) throw new Error("400: no model takes this");
+          return "ok";
+        },
+        { agents: { worker: WORKER } },
+      );
+      await b.ask(b.root, "start it");
+      await until(() => b.requests.some(({ text }) => text.includes("first job")), "the first helper's turn");
+      goesOn = false;
+      await until(async () => mentioning(await b.transcript(b.root), "Agent error: first job").length > 0, "the failure in the chat");
+      expect(mentioning(await b.transcript(b.root), "no model takes this")).toHaveLength(1);
+
+      goesOn = true;
+      await b.ask(b.root, "start another");
+      const other = await b.conversation("other");
+      await other.waitForIdle(b.context);
+      await b.ask(b.root, "stop it");
+      await until(() => stopped.length > 0, "the stop");
+      expect(stopped).toEqual([String(other.id)]);
+      expect(await b.quiet()).toBe(true);
+    } finally {
+      delete world[GOES_ON];
+    }
+  }, 30000);
+
   it("writes to a finished helper, which resumes with its own conversation", async () => {
     const b = await open(
       (text) => {
