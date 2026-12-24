@@ -13,10 +13,10 @@ export const WRAP_UP_TEXT = "You have reached your turn limit. Wrap up immediate
 /** The turn after which an agent is told to wrap up, and the one after which it is stopped. */
 export type TurnLimit = { wrapUpAt: number; stopAt: number };
 
-/** Normalize max turns. undefined or 0 = unlimited, otherwise minimum 1. */
+/** Normalize max turns. undefined or 0 = unlimited, otherwise a whole number, minimum 1. */
 export function normalizeMaxTurns(n: number | undefined): number | undefined {
   if (n == null || n === 0) return undefined;
-  return Math.max(1, n);
+  return Math.max(1, Math.floor(n));
 }
 
 /** `maxTurns` is the agent file's or the call's; without one the person's `defaultMaxTurns` counts. undefined: no limit. */
@@ -26,8 +26,7 @@ export function turnLimitOf(
 ): TurnLimit | undefined {
   const limit = normalizeMaxTurns(maxTurns ?? settings.defaultMaxTurns);
   if (limit === undefined) return undefined;
-  const wrapUpAt = Math.floor(limit);
-  return { wrapUpAt, stopAt: wrapUpAt + Math.max(1, settings.graceTurns ?? DEFAULT_SETTINGS.graceTurns) };
+  return { wrapUpAt: limit, stopAt: limit + Math.max(1, settings.graceTurns ?? DEFAULT_SETTINGS.graceTurns) };
 }
 
 /** What happens to an agent whose turn number `count` has ended. `calledTools`: that turn wasn't its answer. */
