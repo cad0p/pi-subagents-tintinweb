@@ -20,7 +20,12 @@ export interface CacheMiss {
   missedCost: number;
   idleMs: number;
   modelChanged: boolean;
+  /** Set when the request was the first after a rewind past a compaction or a clear. */
+  rewoundPast?: RewoundPast;
 }
+
+/** What a rewind went back over: the marker that had started the context anew. */
+export type RewoundPast = "compaction" | "clear";
 
 /** A request's prompt tokens, by where they came from. */
 export interface PromptUsage {
@@ -42,10 +47,13 @@ export interface CacheAnswer {
 /**
  * What happened in a conversation, as far as its prompt cache goes. `reset`: the context legitimately changed (a
  * compaction, a rewind), so the next prompt is new content, not re-billed content. `refresh`: a cache refresh.
+ * `rewind`: the context is again the one `answer` ended, from before a compaction or a clear, so what that request had
+ * cached is paid again. pi has no such notice (it treats every rewind as a reset); a host that says it reports this event.
  */
 export type CacheEvent =
   | { kind: "answer"; answer: CacheAnswer }
   | { kind: "reset" }
+  | { kind: "rewind"; past: RewoundPast; answer: CacheAnswer }
   | { kind: "refresh"; provider: string; model: string; timestamp: number; usage: PromptUsage };
 
 /** The pricing lookup the detection needs, satisfied by pi's `ModelRuntime`. Cost is $/million tokens. */
@@ -58,6 +66,7 @@ interface PreviousRequest {
   modelKey: string;
   timestamp: number;
   reportedCache: boolean;
+  rewoundPast?: RewoundPast;
 }
 
 const promptOf = (usage: PromptUsage): number => usage.input + usage.cacheRead + usage.cacheWrite;
@@ -83,6 +92,7 @@ function previousRequest(before: Iterable<CacheEvent>): PreviousRequest | undefi
         modelKey: servedModelKey(event.answer),
         timestamp: event.answer.timestamp,
         reportedCache: prev?.reportedCache === true || usage.cacheRead + usage.cacheWrite > 0,
+        ...(event.kind === "rewind" ? { rewoundPast: event.past } : {}),
       };
   }
   return prev;
@@ -109,6 +119,7 @@ export function findCacheMiss(before: Iterable<CacheEvent>, answer: CacheAnswer,
     missedCost: missedTokens * Math.max(0, paidPerToken - readPerToken),
     idleMs: Math.max(0, answer.timestamp - prev.timestamp),
     modelChanged: servedModelKey(answer) !== prev.modelKey,
+    ...(prev.rewoundPast === undefined ? {} : { rewoundPast: prev.rewoundPast }),
   };
 }
 
@@ -144,15 +155,18 @@ function formatTokens(count: number): string {
 /**
  * pi's cache-miss notice, or undefined below pi's own threshold (20k tokens or $0.10): "Cache miss after 7m idle: 45k
  * tokens re-billed (~$0.12)". With `agentRef` it names the agent that paid: "Cache miss in agent <ref> after …".
+ * A rewind past a compaction or a clear is named before pi's own causes: it is what made the request pay.
  */
 export function cacheMissText(miss: CacheMiss, agentRef?: string): string | undefined {
   if (miss.missedTokens < NOTICE_TOKENS && miss.missedCost < NOTICE_COST) return undefined;
   const who = agentRef === undefined ? "" : ` in agent ${agentRef}`;
   const cost = miss.missedCost >= 0.01 ? ` (~$${miss.missedCost.toFixed(2)})` : "";
-  const cause = miss.modelChanged
-    ? " after model switch"
-    : miss.idleMs >= CACHE_TTL_MS
-      ? ` after ${Math.round(miss.idleMs / 60_000)}m idle`
-      : "";
+  const cause = miss.rewoundPast !== undefined
+    ? ` after a rewind past a ${miss.rewoundPast}`
+    : miss.modelChanged
+      ? " after model switch"
+      : miss.idleMs >= CACHE_TTL_MS
+        ? ` after ${Math.round(miss.idleMs / 60_000)}m idle`
+        : "";
   return `Cache miss${who}${cause}: ${formatTokens(miss.missedTokens)} tokens re-billed${cost}`;
 }
