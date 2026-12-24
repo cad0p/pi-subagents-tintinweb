@@ -103,6 +103,7 @@ import {
 import { chatFork } from "./chat-fork.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
+import { spawnFolder } from "./spawn-folder.js";
 import {
   agentLabelOf,
   nameRefusal,
@@ -115,7 +116,6 @@ import {
   spawnResultText,
   startedBy,
 } from "./surface.js";
-import { spawnFolder } from "./spawn-folder.js";
 import { turnLimit } from "./turn-limit.js";
 import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
 
@@ -1392,7 +1392,6 @@ export function createRoamEngine(
           if (args.cwd == null) return undefined;
           const env = await machineOf(me, context);
           if (env === undefined) throw new Error("`cwd` can't be checked: the machine this chat works on can't be reached now.");
-          const agentDir = rules.host.agentDir();
           const call = {
             baseCwd: cwd,
             isolation,
@@ -1401,7 +1400,7 @@ export function createRoamEngine(
             fork: config.name === "fork",
             worktreeIsolation: settings.worktreeIsolation !== false,
           };
-          return await spawnFolder({ env, home: dirname(dirname(agentDir)), agentDir }, args.cwd, call, context);
+          return await spawnFolder(env, rules.host.agentDir(), args.cwd, call, context);
         };
 
         const model = plan.model?.choice;

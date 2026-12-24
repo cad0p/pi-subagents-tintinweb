@@ -4,19 +4,22 @@
  * The rule and its sentences are the CLI's (`shared/spawn-cwd.ts`), and so is the list of trusted folders: the
  * person's `~/.pi/agent/trust.json`, read by the CLI's own file (`pi-cli-tools`). Nothing here writes to that list.
  */
+import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "pi-cli-tools";
 import { type HostFiles, normalizeSpawnCwd, type PersonEnv, readOn, type SpawnCwdContext } from "../shared/index.js";
 import { type Machine, onMachine } from "./pi-tools-machine.js";
 
-/** The absolute folder `cwd` names, or the refusal, thrown. `agentDir` is the person's, in their `home`. */
-export const spawnFolder = (
-  { env, home, agentDir }: { env: PersonEnv; home: string; agentDir: string },
+/** The absolute folder `cwd` names, or the refusal, thrown. `agentDir` is the person's (`<home>/.pi/agent`). */
+export function spawnFolder(
+  env: PersonEnv,
+  agentDir: string,
   cwd: unknown,
   call: SpawnCwdContext,
   context: Context,
-): Promise<string | undefined> =>
-  readOn(env, home, context, (machine) => {
+): Promise<string | undefined> {
+  const home = dirname(dirname(agentDir));
+  return readOn(env, home, context, (machine) => {
     const files: HostFiles = {
       read: (path) => machine.read(path) ?? null,
       list: () => [],
@@ -35,3 +38,4 @@ export const spawnFolder = (
       normalizeSpawnCwd({ files, trust }, cwd, call),
     );
   });
+}
