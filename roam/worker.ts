@@ -128,7 +128,7 @@ export default defineFacet((host, self) => {
       return narrowed as unknown as Ticked;
     };
 
-    /** The home each conversation was told by its machine (asked once, kept: the answer is the person's, not ours). */
+    /** The home each conversation was told by each machine it worked on (asked once, kept: the answer is the person's, not ours). */
     const homes = new Map<string, string>();
 
     /** The machine a conversation works on: its files and its commands, as the user the agent's tools run as. */
@@ -186,7 +186,8 @@ export default defineFacet((host, self) => {
           }
           // WHERE THE PERSON'S HOME IS: asked of the machine, once per conversation (a chat in a project still has the
           // person's global agent files, and a guess from the conversation's folder would read the project's instead).
-          const known = homes.get(String(api.conversationId));
+          const at = String(api.conversationId) + " " + (env as unknown as { id: string }).id;
+          const known = homes.get(at);
           let home = known;
           if (home === undefined) {
             const answer = await homeOf(env as PersonEnv, context);
@@ -194,7 +195,7 @@ export default defineFacet((host, self) => {
             // On a slice the agent's user isn't the person: it works in a home of its own, the one this server is given
             // too, and the person's is another folder on the same machine. The release names it.
             home = answer === process.env.HOME ? (process.env.PC_PERSON_HOME ?? answer) : answer;
-            homes.set(String(api.conversationId), home);
+            homes.set(at, home);
           }
           const person = await readPersonFiles(env as PersonEnv, context, { home });
           if ("refusal" in person) return person;

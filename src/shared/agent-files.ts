@@ -32,6 +32,12 @@ class NotRead {
   }
 }
 
+/** Only the machine's own "it isn't there" means so. Any other error is no answer, and no rule may take it for one. */
+function absent(path: string, error: { code: string; message?: string }): undefined {
+  if (error.code === "not_found" || error.code === "not_directory") return undefined;
+  throw new Error("the machine didn't answer for " + path + ": " + (error.message ?? error.code));
+}
+
 type MachineEnv = PersonEnv & {
   createDir(path: string, options: { recursive?: boolean }, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
 };
@@ -56,12 +62,12 @@ export async function readOn<T>(env: PersonEnv, home: string, context: unknown, 
   const kind = (path: string) =>
     ask("kind", path, async () => {
       const info = await env.fileInfo(path, context);
-      return info.ok ? (info.value.kind ?? "file") : undefined;
+      return info.ok ? (info.value.kind ?? "file") : absent(path, info.error);
     });
   const real = (path: string) =>
     ask("real", path, async () => {
       const at = await env.canonicalPath(path, context);
-      return at.ok ? at.value : undefined;
+      return at.ok ? at.value : absent(path, at.error);
     });
   const files: MachineFiles = {
     home,
