@@ -746,7 +746,7 @@ export function createRoamEngine(
         await new Promise((resolve) => setTimeout(resolve, 20));
       if (rows[conversation] === undefined && sessionRow(conversation) === undefined)
         await scopeOf(parent).agent.addAgent(
-          { conversation, name: autoName(name, rows, parent, named), forkedAt: at } as never,
+          { conversation, name: autoName(name, rows, parent, nameTaken), forkedAt: at } as never,
           context,
         );
       const known = rows[conversation]?.name ?? sessionRow(conversation)?.name ?? name;
@@ -774,7 +774,7 @@ export function createRoamEngine(
   /** The session's own row of a helper, once it has applied it. */
   const sessionRow = (conversation: string) => sessionRows()?.get(conversation);
   /** Whether a helper of the session has this name: it refuses a second one, whoever's helper it is and whatever our row says (a person may have taken it out of the archive). */
-  const named = (name: string) => [...(sessionRows()?.values() ?? [])].some((row) => row.name === name && row.archived !== true);
+  const nameTaken = (name: string) => [...(sessionRows()?.values() ?? [])].some((row) => row.name === name && row.archived !== true);
   /** A chat fork calls only what its host allowed; every tool stays in its requests (chat-fork.ts says why). */
   const guard = async (call: { name: string }, api: Api, context: Context) => {
     await enter(api, context);
@@ -948,7 +948,7 @@ export function createRoamEngine(
         // Two calls of one turn: a name being started is taken too, before its row is here.
         if (named !== undefined && firsts.has(firstKey(me, named)))
           return refused('Agent name "' + named + '" is already used by an agent that is starting. Pick another name.');
-        const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)) || named(one));
+        const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)) || nameTaken(one));
 
         const wanted = modelChoice(config, options.rules?.models);
         // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
