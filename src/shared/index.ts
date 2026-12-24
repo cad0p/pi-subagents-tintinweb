@@ -3,6 +3,7 @@
  * imports a host (`test/shared-boundary.test.ts`); what one must supply is `Host`.
  */
 
+export * from "./agent-files.js";
 export * from "./agent-tool.js";
 export * from "./agent-types.js";
 export * from "./cache-miss.js";
@@ -15,6 +16,7 @@ export * from "./fork-rule.js";
 export * from "./helper-plan.js";
 export * from "./host.js";
 export * from "./invocation-config.js";
+export * from "./memory.js";
 export * from "./model-choice.js";
 export * from "./model-scope.js";
 export * from "./nesting.js";
@@ -25,6 +27,7 @@ export * from "./project-trust.js";
 export * from "./prompts.js";
 export * from "./report.js";
 export * from "./settings.js";
+export * from "./skill-loader.js";
 export * from "./spawn-cwd.js";
 export * from "./text-safety.js";
 export * from "./tool-texts.js";
