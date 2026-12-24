@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
-import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   HarnessPlugins,
   SessionHarness,
@@ -30,6 +30,7 @@ import {
   readProviderNaming,
   readRows,
 } from "./engine.js";
+import { type AgentNote, AgentNotes, AgentNotesHere } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
@@ -47,6 +48,24 @@ type Ticked = {
 };
 
 export default defineFacet((host, self) => {
+  host.serve(AgentNotesHere, (_params, self) => {
+    const notes = self.writable<readonly AgentNote[]>([]);
+    return {
+      notes: self.derive([notes], ([value]) => [...value]),
+      tell: async (now) => {
+        if (JSON.stringify(now) !== JSON.stringify(notes.value)) notes.set(now);
+        return null;
+      },
+    };
+  });
+  host.serve(
+    AgentNotes,
+    (_params, _principal, _admitted, self) => {
+      const { notes } = self.get(AgentNotesHere, {});
+      return { notes: () => self.derive([notes], ([value]) => [...value]) };
+    },
+    { admit: admitBySessionAccess(AgentNotes) },
+  );
   contribute(host, subagentsPlugin.id("engine"), (self) => {
     const settings = self.registry(SessionSettings);
     const harness = self.registry(SessionHarness);
@@ -67,6 +86,35 @@ export default defineFacet((host, self) => {
     // ran (ListAgents said "idle" for ever, no request left the worker).
     objects();
     self.on(harness, () => void objects());
+
+    // What the page draws of each agent (contract.ts), read from the store: when the harness opens, and after a start.
+    // Archived ones too: a person can bring one back.
+    const noted = self.get(AgentNotesHere, {});
+    const note = async (): Promise<readonly AgentNote[]> => {
+      const durable = harness.value?.durable;
+      if (durable === undefined) return [];
+      const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
+      const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt }]) => ({
+        conversation,
+        parent,
+        ...(type === undefined ? {} : { type }),
+        ...(description === undefined ? {} : { description }),
+        ...(startedAt === undefined ? {} : { startedAt }),
+      }));
+      await noted.tell(now, BACKGROUND_CONTEXT);
+      return now;
+    };
+    const noteNow = () => void note().catch(() => {});
+    noteNow();
+    self.on(harness, noteNow);
+    // The engine writes a new agent's description only once Pi Roam's own start is through, which can take a while.
+    const noteUntilTold = async (conversation: string): Promise<void> => {
+      for (const ms of [0, 300, 700, 1000, 2000, 4000, 8000, 16_000, 30_000]) {
+        await new Promise((done) => setTimeout(done, ms));
+        const notes = await note().catch(() => []);
+        if (notes.some((one) => one.conversation === conversation && one.description !== undefined)) return;
+      }
+    };
 
     /** The agent thing as this call may use it, narrowed to one tick (Roam's own rule, withTicks). */
     const agentFor = (tick: "spawn" | "archive" | "configure"): Ticked => {
@@ -99,7 +147,11 @@ export default defineFacet((host, self) => {
             const agent = objects()?.agent as unknown as { granted?: ReadonlySet<string> } | undefined;
             return agent?.granted;
           },
-          addAgent: (row, context) => agentFor("spawn").addAgent(row, context),
+          addAgent: async (row, context) => {
+            const made = await agentFor("spawn").addAgent(row, context);
+            void noteUntilTold(String((row as { conversation: unknown }).conversation));
+            return made;
+          },
           archiveAgent: (change, context) => agentFor("archive").archiveAgent(change, context),
           setModel: (change, context) => agentFor("configure").setModel(change, context),
           setTools: (change, context) => agentFor("configure").setTools(change, context),

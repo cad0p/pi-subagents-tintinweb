@@ -1,0 +1,96 @@
+// The agents of a chat, the ones at work first, then the newest; one started by another agent stands under it.
+import { NO_TIME } from "@earendil-works/pi-roam/v1";
+import type { SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
+import type { AgentNote } from "./contract.ts";
+
+/** `waiting`: its own turn is over and an agent it started still works. `queued`: it has no place yet. */
+export type AgentState = "running" | "waiting" | "queued" | "failed" | "stopped" | "done";
+
+export type AgentLine = {
+  readonly row: SubagentRow;
+  readonly depth: number;
+  readonly state: AgentState;
+  /** What it was asked, in the caller's few words; its name where none was kept. */
+  readonly title: string;
+  /** Its type, left out where the title is its name already. */
+  readonly type: string | undefined;
+  /** Since when it runs, waits or rests this time, not since it was first started. */
+  readonly since: number;
+};
+
+export type AgentCount = { readonly state: "running" | "failed" | "waiting" | "done"; readonly count: number };
+
+/** Which stands first. */
+const RANK: Readonly<Record<AgentState, number>> = { running: 0, waiting: 1, queued: 1, failed: 2, stopped: 3, done: 3 };
+
+const LIVE: ReadonlySet<AgentState> = new Set(["running", "waiting", "queued"]);
+export const isLive = ({ state }: AgentLine): boolean => LIVE.has(state);
+
+function ownState({ run, lastActivityAt }: SubagentRow): AgentState {
+  switch (run.kind) {
+    case "busy":
+      return "running";
+    case "failed":
+      return "failed";
+    case "stopped":
+      return "stopped";
+    case "idle":
+      return lastActivityAt === NO_TIME ? "queued" : "done";
+  }
+}
+
+/** Every agent not archived, each under the one that started it. */
+export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[]): readonly AgentLine[] {
+  const noteOf = new Map(notes.map((note) => [note.conversation, note]));
+  const known = new Set(rows.map((row) => String(row.conversation)));
+  const startOf = (row: SubagentRow) => noteOf.get(String(row.conversation))?.startedAt ?? row.lastActivityAt;
+  // An agent woken hours after its start counts from now, as in Pi Roam's own list.
+  const sinceOf = (row: SubagentRow) =>
+    (row.run.kind === "busy" ? row.run.work?.startedAt : undefined) ?? (row.lastActivityAt === NO_TIME ? startOf(row) : row.lastActivityAt);
+  const under = new Map<string, SubagentRow[]>();
+  for (const row of rows.toSorted((a, b) => startOf(b) - startOf(a))) {
+    const parent = noteOf.get(String(row.conversation))?.parent;
+    const at = parent !== undefined && known.has(parent) ? parent : "";
+    under.set(at, [...(under.get(at) ?? []), row]);
+  }
+  /** The agents started by `at`, each with its own under it, as one block: the best-ranked block first. */
+  const linesUnder = (at: string, depth: number): readonly AgentLine[] => {
+    const blocks = (under.get(at) ?? []).map((row): readonly AgentLine[] => {
+      const id = String(row.conversation);
+      const below = linesUnder(id, depth + 1);
+      const own = ownState(row);
+      const state = own === "done" && below.some(isLive) ? "waiting" : own;
+      const { description, type } = noteOf.get(id) ?? {};
+      return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), since: sinceOf(row) }, ...below];
+    });
+    const rankOf = (block: readonly AgentLine[]) => Math.min(...block.map(({ state }) => RANK[state]));
+    // `toSorted` keeps the order of equals: the newest first.
+    return blocks.toSorted((a, b) => rankOf(a) - rankOf(b)).flat();
+  };
+  return linesUnder("", 0);
+}
+
+/** How many are in each state worth a word, in the rows' order; a queued one waits, a stopped one is done. */
+export function countsOf(lines: readonly AgentLine[]): readonly AgentCount[] {
+  const count = (...states: readonly AgentState[]) => lines.filter(({ state }) => states.includes(state)).length;
+  const counts: readonly AgentCount[] = [
+    { state: "running", count: count("running") },
+    { state: "failed", count: count("failed") },
+    { state: "waiting", count: count("waiting", "queued") },
+    { state: "done", count: count("done", "stopped") },
+  ];
+  return counts.filter(({ count }) => count > 0);
+}
+
+/**
+ * The lines worth a place while agents work: the live ones, and those that ended since the first of these began.
+ * None once all are done: Pi Roam's own chip and list keep them.
+ */
+export function roundOf(lines: readonly AgentLine[]): readonly AgentLine[] {
+  const live = lines.filter(isLive);
+  if (live.length === 0) return [];
+  // One without a time yet says nothing about the round.
+  const since = Math.min(...live.map(({ since }) => since).filter((at) => at !== NO_TIME));
+  const keep = new Set(live.map(({ row }) => row.conversation));
+  return lines.filter(({ row }) => keep.has(row.conversation) || row.lastActivityAt >= since);
+}

@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import { countsOf, linesOf, roundOf } from "../roam/agents.ts";
+import type { AgentNote } from "../roam/contract.ts";
+
+type Rows = Parameters<typeof linesOf>[0];
+
+/** A row of Pi Roam's own list, as far as the lines read it. */
+const row = (id: string, run: "busy" | "idle" | "failed" | "stopped", lastActivityAt: number) => ({
+  conversation: id,
+  name: `name-${id}`,
+  run: { kind: run },
+  lastActivityAt,
+});
+const note = (id: string, startedAt: number, parent = "main"): AgentNote => ({
+  conversation: id,
+  parent,
+  type: "general-purpose",
+  description: `does ${id}`,
+  startedAt,
+});
+const lines = (rows: readonly ReturnType<typeof row>[], notes: readonly AgentNote[]) => linesOf(rows as unknown as Rows, notes);
+const ids = (from: ReturnType<typeof linesOf>) => from.map(({ row, depth }) => `${"-".repeat(depth)}${row.conversation}`);
+
+describe("the agents above Pi Roam's message box", () => {
+  it("puts the running ones first, the newest of them on top, then the failed, then the done", () => {
+    const rows = [row("done", "idle", 50), row("failed", "failed", 60), row("old", "busy", 70), row("new", "busy", 70)];
+    const notes = [note("done", 4), note("failed", 3), note("old", 1), note("new", 2)];
+    expect(ids(lines(rows, notes))).toEqual(["new", "old", "failed", "done"]);
+  });
+
+  it("puts an agent under the one that started it, which waits for it", () => {
+    const rows = [row("parent", "idle", 20), row("child", "busy", 30), row("other", "idle", 40)];
+    const all = lines(rows, [note("parent", 1), note("child", 2, "parent"), note("other", 3)]);
+    expect(ids(all)).toEqual(["parent", "-child", "other"]);
+    expect(all[0]?.state).toBe("waiting");
+  });
+
+  it("says what an agent was asked, or its name when nothing was kept", () => {
+    const [told, untold] = lines([row("a", "busy", 2), row("b", "busy", 1)], [note("a", 2)]);
+    expect([told?.title, told?.type]).toEqual(["does a", "general-purpose"]);
+    expect([untold?.title, untold?.type]).toEqual(["name-b", undefined]);
+  });
+
+  it("keeps the ones that ended in this round, and nothing once all are done", () => {
+    const notes = [note("before", 1), note("ended", 11), note("live", 10)];
+    const rows = [row("before", "idle", 5), row("ended", "idle", 15)];
+    expect(ids(roundOf(lines([...rows, row("live", "busy", 12)], notes)))).toEqual(["live", "ended"]);
+    expect(roundOf(lines([...rows, row("live", "idle", 20)], notes))).toEqual([]);
+  });
+
+  it("counts an agent woken again from now, not from its first start", () => {
+    const woken = { ...row("woken", "busy", 900), run: { kind: "busy" as const, work: { startedAt: 900 } } };
+    const all = lines([woken, row("long-done", "idle", 500)], [note("woken", 1), note("long-done", 2)]);
+    expect(all[0]?.since).toBe(900);
+    expect(ids(roundOf(all))).toEqual(["woken"]);
+  });
+
+  it("brings nothing old back for an agent that has no time yet", () => {
+    const all = lines([row("new", "idle", 0), row("live", "busy", 90), row("long-done", "idle", 5)], [note("long-done", 2)]);
+    expect(ids(roundOf(all))).toEqual(["live", "new"]);
+  });
+
+  it("counts each state for the folded line, a stopped one among the done", () => {
+    const rows = [row("a", "busy", 1), row("b", "failed", 1), row("c", "stopped", 1), row("d", "idle", 1)];
+    expect(countsOf(lines(rows, []))).toEqual([
+      { state: "running", count: 1 },
+      { state: "failed", count: 1 },
+      { state: "done", count: 2 },
+    ]);
+  });
+});
