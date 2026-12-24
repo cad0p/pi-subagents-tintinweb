@@ -43,6 +43,7 @@ import { resolveAddress } from "./peer-protocol.js";
 import { activePeer, listPeers, peerRoster, sendToPeer } from "./peer-transport.js";
 import { FORK_TYPE, isForkType } from "./shared/default-agents.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
+import { SCHEDULE_NESTED_REFUSAL } from "./shared/tool-texts.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, IsolationMode, ThinkingLevel } from "./types.js";
 import { isWorktreeIsolationEnabled } from "./worktree.js";
 
@@ -283,10 +284,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // for parity, and a child that fills it is told so here. It comes first: the reason a call
       // fails is the surface it asked for, not the opt-in the child lacks (#331 F6).
       if (params.schedule !== undefined) {
-        return textResult(
-          'Scheduling is available only from the main session: a subagent cannot register a scheduled job. Omit "schedule" to start this agent now.',
-          true,
-        );
+        return textResult(SCHEDULE_NESTED_REFUSAL, true);
       }
       if (context.fork === true && isForkType(params.subagent_type)) {
         return textResult("A fork cannot start a fork. Start another agent type, or do the work yourself.", true);

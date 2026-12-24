@@ -64,6 +64,7 @@ import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILIN
 import { FORK_TYPE } from "./shared/default-agents.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./shared/text-safety.js";
+import { SCHEDULE_FORK_REFUSAL, SCHEDULING_OFF, scheduledText, scheduleFailedText } from "./shared/tool-texts.js";
 import { getStatusNote } from "./status-note.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
 import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatLifetimeTokens, formatMs, formatTokens, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
@@ -1352,7 +1353,7 @@ export default function (pi: ExtensionAPI) {
         pi.sendMessage(
           {
             customType: "subagent-schedule-error",
-            content: `Scheduled agent "${job.name}" (job ${job.id}) failed to spawn: ${/[.!?]$/.test(error) ? error : `${error}.`} The job is kept; fix or cancel it via /agents → Scheduled jobs.`,
+            content: scheduleFailedText(job, error, "The job is kept; fix or cancel it via /agents → Scheduled jobs."),
             display: true,
           },
           { deliverAs: "steer", triggerTurn: true },
@@ -2377,10 +2378,10 @@ export default function (pi: ExtensionAPI) {
       // ---- Schedule: register a job, don't spawn now ----
       if (params.schedule) {
         if (!isSchedulingEnabled()) {
-          return refusal("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
+          return refusal(`${SCHEDULING_OFF} Enable via /agents → Settings → Scheduling.`);
         }
         if (inheritContext) {
-          return refusal('Cannot schedule a fork: there is no conversation to fork at fire time. Start another agent type, or omit "schedule".');
+          return refusal(SCHEDULE_FORK_REFUSAL);
         }
         if (!scheduler.isActive()) {
           return refusal("Scheduler is not active in this session yet. Try again after the session has fully started.");
@@ -2411,11 +2412,7 @@ export default function (pi: ExtensionAPI) {
           await warnOnOutOfScopeModel();
           notifyPinWarning();
           const next = scheduler.getNextRun(job.id);
-          return textResult(
-            `${fallbackNote}Scheduled "${job.name}" (id: ${job.id}, type: ${job.scheduleType}). ` +
-            `Next run: ${next ?? "(unknown)"}. ` +
-            `Manage via /agents → Scheduled jobs.`,
-          );
+          return textResult(fallbackNote + scheduledText(job, next, "Manage via /agents → Scheduled jobs."));
         } catch (err) {
           return refusal(err instanceof Error ? err.message : String(err));
         }

@@ -20,7 +20,7 @@ import { targetTrustRefusal } from "../src/shared/project-trust.js";
 const SHARED = fileURLToPath(new URL("../src/shared", import.meta.url));
 
 /** Small, pure packages a shared module may import. Adding one makes every host install it. */
-const ALLOWED_PACKAGES: ReadonlySet<string> = new Set();
+const ALLOWED_PACKAGES: ReadonlySet<string> = new Set(["croner"]);
 
 const scratch: string[] = [];
 function scratchDir(): string {
