@@ -48,8 +48,8 @@ writeFileSync(
   join(stage, "package.json"),
   JSON.stringify(
     {
+      // No version here (plugin.json has it): Pi Roam says "Needs install" of a plugin whose package.json changed.
       name: "pc-subagents",
-      version,
       private: true,
       type: "module",
       peerDependencies: { [host]: "^${hostVersion}".replace("${hostVersion}", hostVersion) },
