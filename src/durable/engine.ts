@@ -372,6 +372,14 @@ export function createRoamEngine(
     return { model: stored?.model ?? null, thinkingLevel: stored?.thinkingLevel ?? null } as Parameters<typeof configure>[2];
   };
 
+  /**
+   * What a type's file adds to the helper being started (instructions, turns), by who starts it and its name. The
+   * spawn below writes it on the helper's conversation before its first message goes out: written after the spawn, it
+   * reached the second request only.
+   */
+  const firsts = new Map<string, Parameters<typeof configure>[2]>();
+  const firstKey = (parent: string, name: string) => parent + "\n" + name;
+
   /** The engine over shown's helpers; main is who it reports to and calls "main". */
   const makeScope = (main: string, shown: () => [string, HelperRow][]): Scope => {
     const session = options.session;
@@ -406,6 +414,12 @@ export function createRoamEngine(
       // engine its real agent thing has a real grant, and one that does not says what the session's agents may do.
       granted: session?.agent.granted ?? new Set(["spawn", "archive", "configure"]),
       addAgent: async (row, context) => {
+        // Before the row is known to the session: from then on its carrier may send the first message by itself.
+        const first = firsts.get(firstKey(main, row.name));
+        if (first !== undefined)
+          await apiOf(context).commit(async (tx) => {
+            await configure(tx, idOf(row.conversation), first);
+          }, context);
         if (session !== undefined) await session.agent.addAgent(row, context);
         else
           await apiOf(context).commit(async (tx) => {
@@ -715,21 +729,21 @@ export function createRoamEngine(
         if (model !== undefined) asked.model = model;
         if (toolNames !== null) asked.tools = toolNames;
         if (config.name === "fork") asked.context = "fork";
-        const made = (await spawn.execute(asked as never, api as never, context as never)) as {
-          details?: { conversation?: string };
-          output?: { text?: string }[];
-        };
-        const conversation = made.details?.conversation;
-        if (conversation === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
         const instructions = instructionsFor(config, cwdOf());
         const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
         if (instructions !== undefined || turns !== undefined)
-          await apiOf(context).commit(async (tx) => {
-            await configure(tx, idOf(conversation), {
-              ...(instructions === undefined ? {} : { instructions }),
-              ...(turns === undefined ? {} : { maxTurns: turns }),
-            } as never);
-          }, context);
+          firsts.set(firstKey(me, name), {
+            ...(instructions === undefined ? {} : { instructions }),
+            ...(turns === undefined ? {} : { maxTurns: turns }),
+          } as never);
+        let made: { details?: { conversation?: string }; output?: { text?: string }[] };
+        try {
+          made = (await spawn.execute(asked as never, api as never, context as never)) as typeof made;
+        } finally {
+          firsts.delete(firstKey(me, name));
+        }
+        const conversation = made.details?.conversation;
+        if (conversation === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
         await change(
           conversation,
           { parent: me, name, type, description: String(args.description).trim(), startedAt: now() },
