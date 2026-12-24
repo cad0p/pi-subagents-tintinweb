@@ -157,10 +157,17 @@ export default defineFacet((host, self) => {
     });
 
     // Read from the store, not the engine's memory: after a restart a helper can fail before anyone calls a tool.
-    (globalThis as Record<symbol, unknown>)[HELPER_MODELS] = async (conversation: string) => {
-      const durable = harness.value?.durable;
-      return durable === undefined ? undefined : (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation]?.models;
-    };
+    const asked = globalThis as Record<symbol, unknown>;
+    self.open(
+      async () =>
+        (asked[HELPER_MODELS] = async (conversation: string) => {
+          const durable = harness.value?.durable;
+          return durable === undefined ? undefined : (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation]?.models;
+        }),
+      (mine) => {
+        if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
 
     // The engine's own tasks (the anchor and the carrier that resumes after a restart) and its four tools, in every
     // conversation of the session.
