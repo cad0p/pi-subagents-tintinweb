@@ -51,6 +51,8 @@ export async function openBench(
     heldPollMs?: number;
     helperStarted?: (helper: any, runtime: any, context: any) => Promise<void> | void;
     trust?: any;
+    /** One more extension of the conversations, beside the engine. */
+    extension?: any;
   },
 ) {
   mkdirSync(dir, { recursive: true });
@@ -83,6 +85,7 @@ export async function openBench(
   registry.install(createCodemodeExtension({ sandbox: new CodemodeSandbox(), inlineBudget: 0 } as any));
   const engine = createRoamEngine({ heldPollMs: 50, ...options });
   registry.install(engine);
+  if (options?.extension !== undefined) registry.install(options.extension);
   const reports: string[] = [];
   const storage = await openNodeSqliteStorage(`${dir}/harness.db`);
   const harness: any = await Harness.open(

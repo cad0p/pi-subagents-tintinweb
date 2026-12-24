@@ -12,8 +12,8 @@ type Bench = Awaited<ReturnType<typeof openBench>>;
 describe("a fork of a chat that a host's own job asks for", () => {
   let dir: string;
   let bench: Bench | undefined;
-  const open = async (respond: Respond) => {
-    bench = await openBench(dir, respond);
+  const open = async (respond: Respond, options?: Parameters<typeof openBench>[2]) => {
+    bench = await openBench(dir, respond, options);
     return bench;
   };
   beforeEach(() => {
@@ -66,12 +66,56 @@ describe("a fork of a chat that a host's own job asks for", () => {
     expect(await b.transcript(b.root)).toEqual(before);
     expect((await b.rows())[made.conversation]).toMatchObject({ name: "your-notes", type: "fork", allow: ["codemode"] });
     const again = await fork(b, { to: made.conversation, prompt: "and now?" });
-    expect(again).toEqual({ conversation: made.conversation, state: "answered", text: "answer to: and now?" });
+    expect(again).toEqual({ conversation: made.conversation, tookMs: expect.any(Number), state: "answered", text: "answer to: and now?" });
     expect(await fork(b, { to: made.conversation, archive: true })).toMatchObject({ state: "archived" });
     expect((await b.rows())[made.conversation].archived).toBe(true);
     // Put away, its name is free again.
     const next = await fork(b, { name: "your-notes", allow: [], prompt: "once more" });
     expect((await b.rows())[next.conversation].name).toBe("your-notes");
+  });
+
+  it("starts while the chat works, behind the last round that has all its results", async () => {
+    let end = () => {};
+    const over = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    let held = () => {};
+    const holding = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    const hold = {
+      name: "hold",
+      description: "Waits.",
+      parameters: { type: "object", properties: {} },
+      direct: true,
+      execute: async () => {
+        held();
+        await over;
+        return { output: [{ type: "text", text: "held" }] };
+      },
+    };
+    const b = await open((text, ...rest) => (text.includes("wait in a tool") ? call("hold", {}) : answers(text, ...rest)), {
+      extension: { name: "test.hold", tools: [hold] },
+    });
+    await b.ask(b.root, "my cat is called Miso. " + "It likes fish. ".repeat(800));
+    const working = b.ask(b.root, "wait in a tool");
+    await holding;
+    const made = await fork(b, { name: "notes", allow: [], prompt: "what is new?" });
+    expect(made).toMatchObject({ state: "answered", text: "answer to: what is new?" });
+    const { given } = b.requests.find(({ text }) => text.includes("what is new?"))!;
+    expect(given).toContain("my cat is called Miso");
+    expect(given).toContain("wait in a tool");
+    const read = await b.transcript(await b.harness.conversation(Number(made.conversation), b.context));
+    expect(read.join()).not.toContain("<toolCall>");
+    // The test's provider keeps a cache per conversation, so this fork pays its chat's whole prompt again, and says so.
+    expect(made.miss).toMatchObject({ missedTokens: expect.any(Number), modelChanged: false });
+    expect(made.miss.missedTokens).toBeGreaterThan(2_000);
+    end();
+    expect(await working).toBe("done");
+    // Once the round is whole, a fork starts behind it.
+    const later = await fork(b, { name: "notes", allow: [], prompt: "and now?" });
+    expect(later.at).toBeGreaterThan(made.at);
+    expect(b.requests.find(({ text }) => text.includes("and now?"))!.given).toContain("held");
   });
 
   it("is stopped when its host's time is over, and the chat goes on", async () => {
