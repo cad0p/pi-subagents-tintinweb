@@ -67,15 +67,20 @@ import {
 } from "../shared/index.js";
 import {
   LIST_AGENTS_DESCRIPTION,
+  SCHEDULE_FORK_REFUSAL,
+  SCHEDULE_NESTED_REFUSAL,
+  SCHEDULING_OFF,
   SEND_MESSAGE_DESCRIPTION,
   SEND_MESSAGE_MESSAGE_TEXT,
   SEND_MESSAGE_TO_TEXT,
+  scheduledText,
   TASK_STOP_DESCRIPTION,
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
 import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
 import { envOf, type PersonEnv } from "./person-files.js";
+import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import {
   modelMissingText,
   nameRefusal,
@@ -121,6 +126,8 @@ export type HelperRow = {
   allow?: string[];
   /** Its own copy of the repo (`isolation: "worktree"`); left out: it works in its parent's folder. */
   worktree?: HelperWorktree;
+  /** The scheduled job that started it: it runs at its time, also past the cap. */
+  scheduled?: string;
 };
 
 /** A helper's own copy of the repo, as its row keeps it. */
@@ -186,6 +193,8 @@ type Api = {
   snapshot(token: unknown, ...rest: unknown[]): Promise<unknown>;
   /** The models this worker can run now. */
   readonly models: { getModel(provider: string, model: string): unknown };
+  /** The job whose run this is (`scheduledCall`); a model's call has none. */
+  readonly scheduled?: string;
 };
 /** Chord's `ContextKey`: an identity and a type marker, nothing more. */
 type Key<T> = { readonly token: symbol; readonly valueType?: (value: T) => T };
@@ -468,7 +477,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object }
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -624,6 +633,7 @@ export function createRoamEngine(
             startedAt: now(),
             ...(first?.models === undefined ? {} : { models: first.models }),
             ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
+            ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
           },
           undefined,
           context,
@@ -835,7 +845,7 @@ export function createRoamEngine(
           return runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
         }
         const { settings } = rulesNow();
-        if (ahead >= settings.maxConcurrent)
+        if (ahead >= settings.maxConcurrent && rows[String(task.input.to)]?.scheduled === undefined)
           return runtime.sleepUntil(runtime.now() + gatePollMs, { phase: "setup" }, context);
         await startCopy(String(task.input.to), context);
         if (options.helperStarted !== undefined)
@@ -1022,7 +1032,8 @@ export function createRoamEngine(
         conversation,
         name: row.name,
         parent: row.parent,
-        archived: row.archived === true,
+        // A person archives a helper, and takes it out again, in the session's own list.
+        archived: sessionRow(conversation)?.archived ?? row.archived === true,
         run,
         type: row.type,
         description: row.description,
@@ -1036,17 +1047,45 @@ export function createRoamEngine(
   const bootHost = options.rules?.host ?? fallbackHost();
   const agentDir = bootHost.agentDir();
   const typeList = buildTypeListText(bootHost, getAvailableTypesIn(bootRegistry), (name) => bootRegistry.get(name));
-  void bootSettings;
   // The CLI's own fields, without the ones this host can't honour.
   const { cwd: _cwd, ...agentFields } = agentToolSchema(bootHost, {
     isolation: options.rules?.machine !== undefined,
-    schedule: false,
+    // Switched off later, the call is refused in words.
+    schedule: bootSettings.schedulingEnabled !== false,
   }).properties;
 
   /** A result that is a failure the model must see (never a success with sad words in it). */
   const refused = (message: string): any => ({ isError: true, output: [{ type: "text", text: message }] });
   /** A result the model reads as an answer. */
   const answered = (text: string): any => ({ output: [{ type: "text", text }] });
+
+  const Schedule = scheduleTask({
+    start: async ({ id, call }, runtime, outer) => {
+      await putAwayRuns(id, runtime as Api, await enter(runtime as Api, outer));
+      const agent = tools.find(({ name }) => name === SUBAGENT_TOOL_NAMES.AGENT)!;
+      const said = (await agent.execute(call, scheduledCall(runtime as Api, id) as never, outer as never)) as any;
+      return said.isError === true ? said.output[0].text : undefined;
+    },
+    draft: (text, requestId) => messageDraft(text, { kind: "plugin", plugin: "pc.subagents", name: "Schedule" }, requestId),
+  });
+  /** The settled agents of a job's earlier runs go to the archive: a job every few minutes would fill the list. */
+  const putAwayRuns = async (job: string, runtime: Api, context: Context) => {
+    const chat = String(runtime.conversationId);
+    const earlier = Object.entries(rows)
+      .filter(([id, row]) => row.scheduled === job && !(sessionRow(id)?.archived ?? row.archived === true))
+      .map(([id]) => id);
+    for (const conversation of earlier) {
+      // A helper whose first message is still on its way looks idle too.
+      let working = false;
+      await runtime.commit(async (tx) => {
+        working = await messageUnderWay(tx, (_task, to) => to === conversation || rows[to]?.parent === conversation);
+      }, context);
+      const live = (await runtime.snapshot(LiveDoc, idOf(conversation), context)) as { run?: unknown } | undefined;
+      if (!working && live?.run === undefined) await scopeOf(chat).agent.archiveAgent({ conversation, archived: true }, context);
+    }
+  };
+  const jobsOf = async (api: Pick<Api, "snapshot">, context: Context): Promise<Job[]> =>
+    Object.values(((await api.snapshot(JobsDoc, (api as Api).conversationId, context)) as { jobs: Record<string, Job> } | undefined)?.jobs ?? {});
 
   // THE FOUR ARE THE MODEL'S OWN TOOLS, NOT A CODE-MODE NAMESPACE. Roam's harness installs a tool behind code mode
   // (`deferred`, `callers: ["tools"]`) unless it says `direct`, and the CLI's four are what the model reads and calls
@@ -1066,10 +1105,12 @@ export function createRoamEngine(
       execute: async (args: any, api: Api, outer: Context) => {
         const context = await enter(api, outer);
         const me = String(api.conversationId);
+        /** A scheduled job's run (`scheduledCall`), not a model's call. */
+        const { scheduled } = api;
         const removed = removedParamError(args);
         if (removed !== undefined) return refused(removed);
+        if (args.schedule !== undefined && rows[me] !== undefined) return refused(SCHEDULE_NESTED_REFUSAL);
         const unsupported: [string, string][] = [
-          ["schedule", 'The "schedule" field is not available here: nothing schedules a helper on this host. Omit it.'],
           ["cwd", 'The "cwd" field is not available here: a helper works in your folder. Omit it, and say in the prompt where to look.'],
           ["location", 'The "location" field is not available here: a helper works in your folder. Omit it.'],
           ["schema", 'The "schema" field is not available here: ask for JSON in the task instead.'],
@@ -1126,6 +1167,28 @@ export function createRoamEngine(
         // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
         if (wanted !== undefined && "missing" in wanted) return refused(modelMissingText(type, wanted.missing));
         const model = wanted?.choice;
+        if (settings.schedulingEnabled === false && (scheduled !== undefined || args.schedule !== undefined)) return refused(SCHEDULING_OFF);
+        if (args.schedule !== undefined) {
+          if (config.name === "fork") return refused(SCHEDULE_FORK_REFUSAL);
+          const { max_turns, isolation } = args;
+          const call: JobCall = {
+            // The caller's own type, not what it resolved to: it is resolved again at each run.
+            subagent_type: args.subagent_type,
+            prompt: args.prompt,
+            description: args.description.trim(),
+            ...(max_turns === undefined ? {} : { max_turns }),
+            ...(isolation === undefined ? {} : { isolation }),
+          };
+          try {
+            let job: Job | undefined;
+            await api.commit(async (tx) => {
+              job = await addJob(tx, api.conversationId, Schedule, call, String(args.schedule), now());
+            }, context);
+            return answered(fellBack(resolved, type) + scheduledText(job!, new Date(job!.due).toISOString(), MANAGE_JOBS));
+          } catch (error) {
+            return refused(error instanceof Error ? error.message : String(error));
+          }
+        }
         // The file's tool list narrows the host's built-ins; Roam's allowlist is what the helper may use at all. A file
         // that names the whole set (or names none, which the loader reads as the whole set) gives the helper everything
         // its parent has: the CLI's inherit, not a list that would drop the very tools it needs.
@@ -1177,6 +1240,7 @@ export function createRoamEngine(
             ...(turns === undefined ? {} : { maxTurns: turns }),
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
+          ...(scheduled === undefined ? {} : { scheduled }),
           ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
           ...(location === undefined ? {} : { location: { ...location, folder: copy!.path } }),
           ...(Array.isArray(scopedModels) ? { models: scopedModels } : scopedModels === false ? { models: [] } : {}),
@@ -1214,16 +1278,15 @@ export function createRoamEngine(
           const mine = spawns.find((task) => String((task.input as { to?: unknown }).to) === conversation);
           ahead = mine === undefined ? 0 : spawns.filter((task) => Number(task.id) < Number(mine.id)).length;
         }, context);
-        const queued = ahead >= maxConcurrent;
+        const queued = ahead >= maxConcurrent && scheduled === undefined;
         await change(
           conversation,
           { parent: me, name, type, description: String(args.description).trim(), startedAt: now() },
           undefined,
           context,
         );
-        const note = resolved.fellBackFrom === undefined ? "" : 'Note: Unknown agent type "' + resolved.fellBackFrom + '" — using ' + type + ".\n";
         return answered(
-          note +
+          fellBack(resolved, type) +
             spawnResultText({
               id: conversation,
               name,
@@ -1295,8 +1358,9 @@ export function createRoamEngine(
       direct: true,
       execute: async (_args: any, api: Api, outer: Context) => {
         const context = await enter(api, outer);
-        const records = await recordsOf(api, String(api.conversationId), context);
-        return answered(rosterText(records, now()));
+        const records = (await recordsOf(api, String(api.conversationId), context)).filter(({ archived }) => archived !== true);
+        const jobs = await jobsOf(api, context);
+        return answered(rosterText(records, now()) + (jobs.length === 0 ? "" : "\n" + jobLines(jobs)));
       },
     },
     {
@@ -1324,6 +1388,15 @@ export function createRoamEngine(
           );
         const records = await recordsOf(api, me, context);
         const addressed = resolveAddress(asked, me, rows[me]?.parent, records);
+        const job = addressed.kind === "agent" ? undefined : (await jobsOf(api, context)).find(({ id, name }) => id === asked || name === asked);
+        if (job !== undefined) {
+          await api.commit(async (tx) => {
+            delete (await tx.doc(JobsDoc, api.conversationId)).jobs[job.id];
+          }, context);
+          // Its task ends by itself at its next wake; where the harness can be asked, it ends now.
+          await durableOf()?.abortTask(Number(job.task) as never, context).catch(() => undefined);
+          return answered('Cancelled the scheduled agent "' + job.name + '" (job ' + job.id + "). An agent it started before goes on.");
+        }
         if (addressed.kind !== "agent")
           return refused(addressed.kind === "refused" ? addressed.message : notFoundText(asked));
         // Its own helpers stop with it: the CLI's rule, which one stop does not reach (each helper is its own chat and
@@ -1408,7 +1481,7 @@ export function createRoamEngine(
   // (the bundle renames Roam's maker), so a stored carrier resumes under this definition and no other.
   return defineExtension({
     name: "pc.subagents.engine",
-    tasks: [Anchor, Carrier, ChatFork as never],
+    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never],
     tools,
     hooks: [
       { task: "pi.tool", handlers: { beforeTool: guard } },
@@ -1466,6 +1539,33 @@ function withoutEagerSubmit(api: Api): Api {
       };
     },
   }) as Api;
+}
+
+/**
+ * A stored task's runtime as the api of a tool call, for the Agent call a scheduled job makes: its commit answers with
+ * what the change returned, where a task's own takes that for the task's next state.
+ */
+function scheduledCall(runtime: Api, job: string): Api {
+  return new Proxy(runtime as object, {
+    get(target, key) {
+      if (key === "scheduled") return job;
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      if (key !== "commit") return value.bind(target);
+      return async (change: (tx: Tx) => unknown, context: Context) => {
+        let answer: unknown;
+        await runtime.commit(async (tx) => {
+          answer = await change(tx);
+        }, context);
+        return answer;
+      };
+    },
+  }) as Api;
+}
+
+/** The note before an answer whose agent type wasn't known. */
+function fellBack(resolved: { fellBackFrom?: string }, type: string): string {
+  return resolved.fellBackFrom === undefined ? "" : 'Note: Unknown agent type "' + resolved.fellBackFrom + '" — using ' + type + ".\n";
 }
 
 /** A model choice as pi-durable stores it. */

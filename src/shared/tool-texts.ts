@@ -64,3 +64,22 @@ export const MIN_AGENT_ID_PREFIX = 4;
 export function queuedInBackgroundText(maxConcurrent: number): string {
   return `Position: queued (max ${maxConcurrent} concurrent)`;
 }
+
+/** The Agent tool's `schedule`, refused: the person switched it off. A host adds where it's switched on again. */
+export const SCHEDULING_OFF = "Scheduling is disabled in this project.";
+/** A fork has a conversation to start from only now. */
+export const SCHEDULE_FORK_REFUSAL =
+  'Cannot schedule a fork: there is no conversation to fork at fire time. Start another agent type, or omit "schedule".';
+/** Scheduling is a main-session surface (#304). */
+export const SCHEDULE_NESTED_REFUSAL =
+  'Scheduling is available only from the main session: a subagent cannot register a scheduled job. Omit "schedule" to start this agent now.';
+
+/** What the Agent tool answers for a job; `manage` says where a person or the model finds and cancels it. */
+export function scheduledText(job: { name: string; id: string; scheduleType: string }, next: string | undefined, manage: string): string {
+  return `Scheduled "${job.name}" (id: ${job.id}, type: ${job.scheduleType}). Next run: ${next ?? "(unknown)"}. ${manage}`;
+}
+
+/** What the main session hears when a job's agent couldn't start; `after` says what becomes of the job. */
+export function scheduleFailedText(job: { name: string; id: string }, error: string, after: string): string {
+  return `Scheduled agent "${job.name}" (job ${job.id}) failed to spawn: ${/[.!?]$/.test(error) ? error : `${error}.`} ${after}`;
+}
