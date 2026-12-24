@@ -63,6 +63,21 @@ export async function homeOf(env: PersonEnv, context: unknown): Promise<string |
   return out.trim();
 }
 
+/** Whether `env`'s folder is a git repository and on which branch: what `detectEnv` tells a CLI child, asked of the machine. */
+export async function gitOf(env: PersonEnv, context: unknown): Promise<{ isGitRepo: boolean; branch: string }> {
+  const git = async (args: string): Promise<string | undefined> => {
+    let out = "";
+    const result = await env.exec(
+      "git " + args,
+      { cwd: env.cwd, timeout: 5000, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
+      context,
+    );
+    return result.ok && result.value.exitCode === 0 ? out.trim() : undefined;
+  };
+  if ((await git("rev-parse --is-inside-work-tree")) !== "true") return { isGitRepo: false, branch: "" };
+  return { isGitRepo: true, branch: (await git("branch --show-current")) ?? "unknown" };
+}
+
 /** A folder's entry names, as `listDir` answers them (a `FileInfo` carries the name). */
 function namesOf(value: readonly unknown[]): string[] {
   const out: string[] = [];

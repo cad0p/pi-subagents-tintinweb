@@ -8,14 +8,14 @@
  * the CLI's, from the shared half, and the built-in subagent tools are switched off in pi.json so a model never sees
  * two sets.
  */
-import { contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/p4/v1";
+import { contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
 import {
   HarnessPlugins,
   SessionHarness,
   SessionSettings,
   type SessionObjects,
-} from "@earendil-works/p4/v1/worker/harness";
-import { Cell, createRoamEngine, durableHost, homeOf, readPersonFiles, type PersonEnv } from "./engine.js";
+} from "@earendil-works/pi-roam/v1/worker/harness";
+import { Cell, createRoamEngine, durableHost, gitOf, homeOf, readPersonFiles, type PersonEnv } from "./engine.js";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
@@ -115,8 +115,10 @@ export default defineFacet((host, self) => {
           if (home === undefined) {
             const answer = await homeOf(env as PersonEnv, context);
             if (typeof answer !== "string") return answer;
-            homes.set(String(api.conversationId), answer);
-            home = answer;
+            // On a slice the agent's user isn't the person: it works in a home of its own, the one this server is given
+            // too, and the person's is another folder on the same machine. The release names it.
+            home = answer === process.env.HOME ? (process.env.PC_PERSON_HOME ?? answer) : answer;
+            homes.set(String(api.conversationId), home);
           }
           const person = await readPersonFiles(env as PersonEnv, context, { home });
           if ("refusal" in person) return person;
@@ -128,6 +130,7 @@ export default defineFacet((host, self) => {
               warn: (message: string) => reportWarning(message),
             }),
             cwd: person.cwd,
+            git: await gitOf(env as PersonEnv, context),
           };
         },
       },

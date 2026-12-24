@@ -14,6 +14,7 @@
 // The host package's NAME and VERSION are the installed ones, not this repository's: a plugin built for a Pi running
 // `@earendil-works/p4` 1.10.0 names that package and bundles that version's engine source. PC_ROAM_DIR and
 // PC_HOST_PACKAGE default to this repository's dev dependency.
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,6 +95,21 @@ const result = await build({
         b.onResolve({ filter: /(^|\/)plugin\.ts$/ }, (args) =>
           args.importer.includes("/plugins/subagents/") ? { path: "maker", namespace: "roam-engine" } : undefined,
         );
+        // THE STORED VERSIONS NEVER GO DOWN. Pi Roam's release restarted its own tasks and documents at version 1, and
+        // its store move renumbers what it stored itself. Ours (`pc.subagents.*`) stay as they were written: version 3,
+        // in the very shape the release calls 1. Durable refuses a record newer than its definition, so a plain rebuild
+        // would leave a chat with an earlier helper unable to use it. A source this doesn't match stops the build.
+        b.onLoad({ filter: /\/plugins\/subagents\/tasks\.ts$/ }, async (args) => {
+          let contents = await readFile(args.path, "utf8");
+          for (const name of ["delivered", "reporter"]) {
+            const at = new RegExp(`(subagentsPlugin\\.id\\("${name}"\\),\\s*version: )(\\d+)(,)`);
+            const found = at.exec(contents);
+            if (found === null || !["1", "3"].includes(found[2]))
+              throw new Error(`${args.path}: "${name}" isn't at version 1 or 3; compare its stored shape before you build`);
+            contents = contents.replace(at, "$13$3");
+          }
+          return { contents, loader: "ts" };
+        });
         // THE HARNESS'S OWN FILES ARE NOT BUNDLED. `harness/tool-allowlist.ts` reads one constant from
         // `harness/reply.ts` (`REPLY_TOOL`), and that file is the built-in harness plugin's own extension: bundled, it
         // would contribute `pi.harness.replies` a second time. The constant is all that is used.
