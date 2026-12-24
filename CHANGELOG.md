@@ -120,6 +120,10 @@ All notable changes to this project will be documented in this file.
 - *(reload)* Free the slots of runs that end between two reloads (closes #383)
 - *(durable)* The Pi Roam build is made from main again, and a helper starts as in the CLI (closes #387)
 
+### 💼 Other
+
+- One rule for a pattern, for the CLI, Pi Roam and bb (closes #426) ([#427](https://github.com/cad0p/pi-subagents-tintinweb/pull/427))
+
 ### 🚜 Refactor
 
 - *(subagents)* FleetView is the only subagent surface (closes #143) ([#145](https://github.com/cad0p/pi-subagents-tintinweb/pull/145))
