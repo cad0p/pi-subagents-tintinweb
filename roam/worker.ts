@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
-import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   HarnessPlugins,
   SessionHarness,
@@ -33,16 +33,36 @@ import {
   readProviderNaming,
   readRows,
 } from "./engine.js";
+import { type AgentNote, AgentNotes, AgentNotesHere } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
-const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES];
+const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
 
 /** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
 const HELPER_PARTS = Symbol.for("pi.helper-parts");
+/** This device's environments, by the id Pi Roam gives them. */
+const THIS_DEVICE = "node:local";
+/** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open. */
+const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
+
+/**
+ * The list as the slice's own service read it, for the home these files are read in. A yes counts only in that home: the
+ * agents work in a container that shares it, and another path there (`/tmp/x`) is another folder than the one trusted.
+ */
+async function trustFilesOf(home: string): Promise<{ list: string | null; settings: string | null }> {
+  const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as (() => Promise<Record<string, unknown>>) | undefined;
+  const { ok, home: theirs, list, settings } = (await read?.()) ?? {};
+  const isText = (value: unknown): value is string | null => value === null || typeof value === "string";
+  if (ok !== true || theirs !== home || !isText(list) || !isText(settings))
+    throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
+  if (list === null || list === "") return { list, settings };
+  const shared = Object.entries(JSON.parse(list)).filter(([folder, yes]) => yes !== true || (folder + "/").startsWith(home + "/"));
+  return { list: JSON.stringify(Object.fromEntries(shared)), settings };
+}
 
 /** One tick of the session's agent thing, as Roam's own tools take it. */
 type Ticked = {
@@ -53,6 +73,24 @@ type Ticked = {
 };
 
 export default defineFacet((host, self) => {
+  host.serve(AgentNotesHere, (_params, self) => {
+    const notes = self.writable<readonly AgentNote[]>([]);
+    return {
+      notes: self.derive([notes], ([value]) => [...value]),
+      tell: async (now) => {
+        if (JSON.stringify(now) !== JSON.stringify(notes.value)) notes.set(now);
+        return null;
+      },
+    };
+  });
+  host.serve(
+    AgentNotes,
+    (_params, _principal, _admitted, self) => {
+      const { notes } = self.get(AgentNotesHere, {});
+      return { notes: () => self.derive([notes], ([value]) => [...value]) };
+    },
+    { admit: admitBySessionAccess(AgentNotes) },
+  );
   contribute(host, subagentsPlugin.id("engine"), (self) => {
     const settings = self.registry(SessionSettings);
     const harness = self.registry(SessionHarness);
@@ -74,6 +112,35 @@ export default defineFacet((host, self) => {
     objects();
     self.on(harness, () => void objects());
 
+    // What the page draws of each agent (contract.ts), read from the store: when the harness opens, and after a start.
+    // Archived ones too: a person can bring one back.
+    const noted = self.get(AgentNotesHere, {});
+    const note = async (): Promise<readonly AgentNote[]> => {
+      const durable = harness.value?.durable;
+      if (durable === undefined) return [];
+      const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
+      const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt }]) => ({
+        conversation,
+        parent,
+        ...(type === undefined ? {} : { type }),
+        ...(description === undefined ? {} : { description }),
+        ...(startedAt === undefined ? {} : { startedAt }),
+      }));
+      await noted.tell(now, BACKGROUND_CONTEXT);
+      return now;
+    };
+    const noteNow = () => void note().catch(() => {});
+    noteNow();
+    self.on(harness, noteNow);
+    // The engine writes a new agent's description only once Pi Roam's own start is through, which can take a while.
+    const noteUntilTold = async (conversation: string): Promise<void> => {
+      for (const ms of [0, 300, 700, 1000, 2000, 4000, 8000, 16_000, 30_000]) {
+        await new Promise((done) => setTimeout(done, ms));
+        const notes = await note().catch(() => []);
+        if (notes.some((one) => one.conversation === conversation && one.description !== undefined)) return;
+      }
+    };
+
     /** The agent thing as this call may use it, narrowed to one tick (Roam's own rule, withTicks). */
     const agentFor = (tick: "spawn" | "archive" | "configure"): Ticked => {
       const agent = objects()?.agent as unknown;
@@ -84,7 +151,7 @@ export default defineFacet((host, self) => {
       return narrowed as unknown as Ticked;
     };
 
-    /** The home each conversation was told by its machine (asked once, kept: the answer is the person's, not ours). */
+    /** The home each conversation was told by each machine it worked on (asked once, kept: the answer is the person's, not ours). */
     const homes = new Map<string, string>();
 
     /** The machine a conversation works on: its files and its commands, as the user the agent's tools run as. */
@@ -105,7 +172,11 @@ export default defineFacet((host, self) => {
             const agent = objects()?.agent as unknown as { granted?: ReadonlySet<string> } | undefined;
             return agent?.granted;
           },
-          addAgent: (row, context) => agentFor("spawn").addAgent(row, context),
+          addAgent: async (row, context) => {
+            const made = await agentFor("spawn").addAgent(row, context);
+            void noteUntilTold(String((row as { conversation: unknown }).conversation));
+            return made;
+          },
           archiveAgent: (change, context) => agentFor("archive").archiveAgent(change, context),
           setModel: (change, context) => agentFor("configure").setModel(change, context),
           setTools: (change, context) => agentFor("configure").setTools(change, context),
@@ -136,17 +207,20 @@ export default defineFacet((host, self) => {
             reportWarning("pc.subagents: the machine's files are not reachable from this chat; reading this Pi's own files instead");
             return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
           }
-          // WHERE THE PERSON'S HOME IS: asked of the machine, once per conversation (a chat in a project still has the
-          // person's global agent files, and a guess from the conversation's folder would read the project's instead).
-          const known = homes.get(String(api.conversationId));
-          let home = known;
+          // WHERE THE PERSON'S HOME IS. On a slice the agents' user isn't the person: it works in a home of its own, the one
+          // this server is given too, and the release names the person's. That machine isn't asked: the answer would come
+          // from the agents' user, and it decides whose files are read. Any other is asked, once per conversation (a chat
+          // in a project still has the person's global agent files; its folder would give the project's instead).
+          const { id } = env as unknown as { id: string };
+          const theirs = process.env.PC_PERSON_HOME;
+          const onSlice = id === THIS_DEVICE && theirs !== undefined && theirs !== process.env.HOME;
+          const at = String(api.conversationId) + " " + id;
+          let home = onSlice ? theirs : homes.get(at);
           if (home === undefined) {
             const answer = await homeOf(env as PersonEnv, context);
             if (typeof answer !== "string") return answer;
-            // On a slice the agent's user isn't the person: it works in a home of its own, the one this server is given
-            // too, and the person's is another folder on the same machine. The release names it.
-            home = answer === process.env.HOME ? (process.env.PC_PERSON_HOME ?? answer) : answer;
-            homes.set(String(api.conversationId), home);
+            home = answer;
+            homes.set(at, home);
           }
           const person = await readPersonFiles(env as PersonEnv, context, { home });
           if ("refusal" in person) return person;
@@ -159,6 +233,7 @@ export default defineFacet((host, self) => {
             }),
             cwd: person.cwd,
             env: await envOf(env as PersonEnv, context),
+            ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
           };
         },
       },

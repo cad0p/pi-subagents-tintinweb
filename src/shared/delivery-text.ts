@@ -60,6 +60,35 @@ const OUTCOME_WORD: Record<Exclude<DeliverOutcome, false>, string> = {
 };
 
 /**
+ * Whether an agent called `name` is meant by `pattern`. `"*"` means every agent, unnamed ones too; any other pattern
+ * matches whole names, case-insensitively, and `*` is its only special character. It reads a name once from left to
+ * right, so a pattern full of `*` costs no more than any other.
+ */
+export function matchesPattern(pattern: string, name: string | undefined): boolean {
+  const asked = pattern.trim();
+  if (asked === "*") return true;
+  if (name === undefined || name === "") return false;
+  const said = name.toLowerCase();
+  const [first = "", ...rest] = asked.toLowerCase().split("*");
+  const last = rest.pop();
+  if (last === undefined) return said === first;
+  if (!said.startsWith(first)) return false;
+  let at = first.length;
+  for (const part of rest) {
+    const found = said.indexOf(part, at);
+    if (found === -1) return false;
+    at = found + part.length;
+  }
+  return said.length - last.length >= at && said.endsWith(last);
+}
+
+/** A pattern that reached nobody. `active` is every running or queued agent, as an address `to` accepts. */
+export function noMatchText(pattern: string, active: readonly string[]): string {
+  const listed = active.length > 0 ? `Running and queued agents: ${active.join(", ")}.` : "None are running or queued.";
+  return `No running or queued agent matches "${pattern.trim()}". Nothing was delivered. ${listed}`;
+}
+
+/**
  * The wildcard tool answer: one line per target, and a failure only when every
  * target refused. A refusal names its own reason, so one refused target does not
  * hide the others' outcomes.

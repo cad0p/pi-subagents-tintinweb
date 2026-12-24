@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { Context } from "@earendil-works/chord/context";
+import type { MachineFiles } from "../shared/index.js";
 
 type Kind = "file" | "directory" | "symlink";
 type Answer<T> = { ok: true; value: T } | { ok: false; error: { code: string; message?: string } };
@@ -25,12 +26,13 @@ export type Machine = {
   ): Promise<Answer<{ exitCode: number }>>;
 };
 
-type Call = { env: Machine; home: string; context: Context };
+/** `files`: for the calls that don't wait (`readOn`'s view), which the list of trusted folders makes. */
+type Call = { env: Machine; home: string; context: Context; files?: MachineFiles };
 
 const calls = new AsyncLocalStorage<Call & { kinds: Map<string, Kind> }>();
 
 /** Runs `work`, a call of one of the tools, with the machine in `call` under it. */
-export const onMachine = <T>(call: Call, work: () => Promise<T>): Promise<T> => calls.run({ ...call, kinds: new Map() }, work);
+export const onMachine = <T>(call: Call, work: () => T): T => calls.run({ ...call, kinds: new Map() }, work);
 
 const here = () => {
   const call = calls.getStore();
@@ -44,57 +46,88 @@ const CODES: Record<string, [code: string, words: string]> = {
   permission_denied: ["EACCES", "permission denied"],
 };
 
+const unanswered = (code: string, words: string, what: string, path: string) =>
+  Object.assign(new Error(`${code}: ${words}, ${what} '${path}'`), { code });
+
 /** The value, or Node's error for what went wrong. */
-function valueOf<T>(answer: Answer<T>, what: string, path: string): T {
+function unwrap<T>(answer: Answer<T>, what: string, path: string): T {
   if (answer.ok) return answer.value;
   const { code, message } = answer.error;
   const [node, words] = CODES[code] ?? [code, message ?? code];
-  throw Object.assign(new Error(`${node}: ${words}, ${what} '${path}'`), { code: node });
+  throw unanswered(node, words, what, path);
 }
 
 const statsOf = (kind: Kind) => ({ isDirectory: () => kind === "directory" });
 
 export async function lstat(path: string) {
   const { env, context } = here();
-  return statsOf(valueOf(await env.fileInfo(path, context), "lstat", path).kind);
+  return statsOf(unwrap(await env.fileInfo(path, context), "lstat", path).kind);
 }
 
 export async function stat(path: string) {
   const { env, context, kinds } = here();
-  const kind = kinds.get(path) ?? valueOf(await env.fileInfo(path, context), "stat", path).kind;
+  const kind = kinds.get(path) ?? unwrap(await env.fileInfo(path, context), "stat", path).kind;
   if (kind !== "symlink") return statsOf(kind);
-  const real = valueOf(await env.canonicalPath(path, context), "stat", path);
-  return statsOf(valueOf(await env.fileInfo(real, context), "stat", path).kind);
+  const real = unwrap(await env.canonicalPath(path, context), "stat", path);
+  return statsOf(unwrap(await env.fileInfo(real, context), "stat", path).kind);
 }
 
 export const access = async (path: string): Promise<void> => void (await stat(path));
 
 export async function readdir(path: string): Promise<string[]> {
   const { env, context, kinds } = here();
-  const entries = valueOf(await env.listDir(path, context), "scandir", path);
+  const entries = unwrap(await env.listDir(path, context), "scandir", path);
   for (const { name, kind } of entries) kinds.set(path.replace(/\/$/, "") + "/" + name, kind);
   return entries.map(({ name }) => name);
 }
 
 export const homedir = (): string => here().home;
 
-const programs = new Map<string, string>();
+const now = () => {
+  const { files } = here();
+  if (files === undefined) throw new Error("pi-tools: not on this host");
+  return files;
+};
 
-/** The program `fd` or `rg` where the chat works. The CLI fetches a missing one; here it has to be installed. */
-export async function ensureTool(tool: "fd" | "rg"): Promise<string | undefined> {
+export const existsSync = (path: string): boolean => now().real(path) !== undefined;
+
+export function realpathSync(path: string): string {
+  const real = now().real(path);
+  if (real === undefined) throw unanswered("ENOENT", "no such file or directory", "realpath", path);
+  return real;
+}
+
+export function readFileSync(path: string): string {
+  const text = now().read(path);
+  if (text === undefined) throw unanswered("EACCES", "can't be read", "open", path);
+  return text;
+}
+
+/**
+ * The program `fd` or `rg` where the chat works. The CLI downloads a missing one; here it has to be installed, so the
+ * answer says that, and what to use until then, in place of the CLI's "could not be downloaded".
+ */
+export async function ensureTool(tool: "fd" | "rg"): Promise<string> {
   const { env, context } = here();
-  const key = env.id + " " + tool;
-  const known = programs.get(key);
-  if (known !== undefined) return known;
   let out = "";
-  await env.exec(
+  const answer = await env.exec(
     (tool === "fd" ? ["fd", "fdfind"] : [tool]).map((name) => "command -v " + name).join(" || "),
-    { onOutput: (text, _context, { stream }) => void (stream === "stdout" && (out += text)) },
+    {
+      onOutput: (text, _context, { stream }) => {
+        if (stream === "stdout") out += text;
+      },
+    },
     context,
   );
+  if (!answer.ok) throw new Error(answer.error.message ?? answer.error.code);
   const found = out.trim();
-  if (found !== "") programs.set(key, found);
-  return found === "" ? undefined : found;
+  if (found === "")
+    throw new Error(
+      tool === "fd"
+        ? "This tool needs the program fd, which isn't installed on this chat's computer. Use bash instead, with `rg --files -g '<pattern>'` or `find`."
+        : "This tool needs the program ripgrep (rg), which isn't installed on this chat's computer. Use bash instead, with `grep -rn`.",
+    );
+  return found;
 }
 
 /** A program started on the machine, as `child_process.spawn` gives one: its output, its end and `kill`. */

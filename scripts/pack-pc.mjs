@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Packs the Pi Roam / bb plugin half as ONE reproducible archive: pc-ext-subagents-<version>.tar.gz.
 //
-// The archive is a plugin folder at its root — plugin.json, plugin.ts, worker.ts, engine.js and the package.json a Pi
-// Roam plugin folder needs (its peer on the host it runs in) — so both hosts reach it the same way: bb lays the
+// The archive is a plugin folder at its root — plugin.json, plugin.ts, worker.ts, engine.js, Pi Roam's page half
+// (web.tsx and what it imports) and the package.json a Pi Roam plugin folder needs (its peer on the host it runs in) — so both hosts reach it the same way: bb lays the
 // folder, Pi Roam loads it as a plugin. Reproducible on purpose (sorted entries, mtime 0, uid/gid 0, gzip without a
 // name or time): the digest in a slice's .pc-archive-sha256 is the archive's own, and two people packing the same
 // commit get the same bytes.
@@ -35,7 +35,8 @@ writeFileSync(join(root, "roam/plugin.json"), JSON.stringify({ ...pluginJson, ve
 
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
-for (const file of ["plugin.json", "plugin.ts", "worker.ts"]) copyFileSync(join(root, "roam", file), join(stage, file));
+const page = ["web.tsx", "web.module.css", "agents.ts", "words.ts", "contract.ts"];
+for (const file of ["plugin.json", "plugin.ts", "worker.ts", ...page]) copyFileSync(join(root, "roam", file), join(stage, file));
 copyFileSync(join(root, "dist/durable/engine.js"), join(stage, "engine.js"));
 // The host package the plugin imports its API from, as a peer (^ the version it was built against).
 // The host the bundle was built for (scripts/build-durable.mjs) and the version it was built against, read from that
@@ -47,8 +48,8 @@ writeFileSync(
   join(stage, "package.json"),
   JSON.stringify(
     {
+      // No version here (plugin.json has it): Pi Roam says "Needs install" of a plugin whose package.json changed.
       name: "pc-subagents",
-      version,
       private: true,
       type: "module",
       peerDependencies: { [host]: "^${hostVersion}".replace("${hostVersion}", hostVersion) },

@@ -14,7 +14,7 @@ import { SCHEDULING_OFF, scheduleFailedText } from "../shared/tool-texts.js";
 export const MANAGE_JOBS = "ListAgents shows it, and TaskStop with its id cancels it.";
 
 /** What the job's agent is started with: the call's own fields, read again at each run. */
-export type JobCall = { subagent_type: string; prompt: string; description: string; max_turns?: number; isolation?: string };
+export type JobCall = { subagent_type: string; prompt: string; description: string; max_turns?: number; isolation?: string; cwd?: string };
 
 export type Job = {
   id: string;

@@ -22,8 +22,7 @@ export type PersonRules = {
   readonly host: Host;
 };
 
-export function personRules(host: Host, cwd: string): PersonRules {
-  const settings = loadSettings(host, cwd);
+export function personRules(host: Host, cwd: string, settings = loadSettings(host, cwd)): PersonRules {
   return {
     settings: { ...DEFAULT_SETTINGS, ...settings },
     registry: buildAgentRegistry(loadCustomAgents(host, cwd, false), { disableDefaults: settings.disableDefaultAgents === true }),
