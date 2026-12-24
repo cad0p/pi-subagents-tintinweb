@@ -117,6 +117,7 @@ All notable changes to this project will be documented in this file.
 - *(fork)* Drop the pre-flight prompt comparison and show a child's cache miss on main (closes #372) ([#374](https://github.com/cad0p/pi-subagents-tintinweb/pull/374))
 - *(durable)* The cap's wait is real in Pi Roam (closes #381)
 - *(reload)* Free the slots of runs that end between two reloads (closes #383)
+- *(durable)* The Pi Roam build is made from main again, and a helper starts as in the CLI (closes #387)
 
 ### 🚜 Refactor
 
