@@ -20,6 +20,7 @@
 // through the app's API"), and it never has to here. A Context is an interface of four members, so the one value this
 // file has to carry — the call's api — is carried by the small derivation below, not by chord's own.
 import type { Context } from "@earendil-works/chord/context";
+import type { Message } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   AssistantEntry,
@@ -54,6 +55,7 @@ import {
   getAgentConfigIn,
   getAvailableTypesIn,
   getConfigIn,
+  type HelperPlan,
   type Host,
   type HostModels,
   helperInstructions,
@@ -102,6 +104,7 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
+import { notAllowedText, type OwnInstructions, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, spawnFolder } from "./spawn-folder.js";
@@ -153,6 +156,8 @@ export type HelperRow = {
   scheduled?: string;
   /** Its turn limit; left out: none. */
   turnLimit?: TurnLimit;
+  /** Its file's instructions are in place of the session's. */
+  ownInstructions?: true;
 };
 
 /** A helper's own copy of the repo, as its row keeps it. */
@@ -397,6 +402,13 @@ export type RulesOptions = {
    * this call, or a refusal: a read that failed is a sentence the model reads, never "no custom agent types".
    */
   person?: (api: Api, context: Context) => Promise<PersonNow | { refusal: string }>;
+  /** How this host asks before an agent file replaces the session's instructions. Left out: such a type is refused. */
+  ownInstructions?: {
+    /** Whether the person said yes to exactly this file and text. */
+    allowed(file: OwnInstructions, context: Context): Promise<boolean>;
+    /** Takes what tells, before a call runs, which file it needs a yes for. */
+    offer(look: (conversation: string, args: any, context: Context) => Promise<OwnInstructions | undefined>): void;
+  };
   /**
    * The machine a conversation works on: its files and its commands, as the user the agent's own tools run as. It makes
    * a helper's own copy of the repo; left out, `isolation: "worktree"` is refused in plain words.
@@ -524,6 +536,35 @@ export function createRoamEngine(
   const rulesNow = (): PersonRules =>
     personRules(personNow?.host ?? options.rules?.host ?? fallbackHost(), personNow?.cwd ?? cwdOf(), personNow?.settings);
 
+  /** What a call starts. WHAT A HELPER MAY START IS ITS OWN FILE'S WORD, not the type it names (src/shared/nesting.ts). */
+  const planOf = (me: string, args: any, rules: PersonRules): HelperPlan | { refusal: string } => {
+    const plan = (call: object) => helperPlan(rules, call, options.rules?.models, options.rules?.ownInstructions !== undefined);
+    const own = ownNestingIn(rows, me, rules.registry, rules.settings.maxSubagentDepth);
+    // The CLI's main Agent tool has no depth rule: 0/1 leaves a helper no room to nest, not the chat none.
+    if (own === undefined) return plan(args);
+    const requested = typeof args.subagent_type === "string" ? args.subagent_type : "";
+    // nestedTypes' fork sentence is the tool's first check; its file sentence is asked here.
+    const spawnable = nestedTypes({ ...own, fork: false }, requested);
+    if ("refusal" in spawnable) return spawnable;
+    const refusal = removedParamError(args) ?? depthRefusal(own);
+    if (refusal !== undefined) return { refusal };
+    const nested = resolveNestedTypeIn(rules.registry, requested, spawnable.allowed);
+    // Resolved once: the plan may not fall back to a type the caller's file does not allow.
+    return "refusal" in nested ? nested : plan({ ...args, subagent_type: nested.type });
+  };
+  const said = (text: unknown) => typeof text === "string" && text.trim() !== "";
+  // Asked before the call runs, so a call that can't start anything asks nobody.
+  options.rules?.ownInstructions?.offer(async (conversation, args, context) => {
+    const durable = durableOf();
+    if (durable === undefined || !said(args.prompt) || !said(args.description)) return undefined;
+    const inside = await enter(durable as unknown as Api, context);
+    const person = await personOf(conversation, inside);
+    if (person === undefined || "refusal" in person || person.env === undefined) return undefined;
+    const rules = personRules(person.host, person.cwd, person.settings);
+    const plan = planOf(conversation, args, rules);
+    return "refusal" in plan ? undefined : ownInstructions(plan.type, plan.config, rules.host);
+  });
+
   const toolsFor = (allowed: string[] | null | undefined, context: Context) => {
     const { registry } = apiOf(context);
     const codemode = registry.tools().find(({ tool }) => tool.name === "codemode")?.extension;
@@ -546,7 +587,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit }
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit; ownInstructions?: true }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -741,6 +782,7 @@ export function createRoamEngine(
             ...(first?.folder === undefined ? {} : { folder: first.folder }),
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
             ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
+            ...(first?.ownInstructions === undefined ? {} : { ownInstructions: first.ownInstructions }),
           },
           undefined,
           context,
@@ -1172,14 +1214,25 @@ export function createRoamEngine(
     if (why === undefined) checkedFolders.add(helper);
     return why;
   };
+  /** Why this run may not go on, also when the chat's own rows can't be read: a hook that throws lets the request go. */
+  const refusedNow = async (api: Api, context: Context, check = folderUnchecked): Promise<string | undefined> => {
+    try {
+      return await check(String(api.conversationId), await enter(api, context));
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
   /** The first request of a refused run holds nothing of the folder (its `AGENTS.md`, its skills), only the refusal. */
-  const folderFirst = async (_request: unknown, api: Api, context: Context) => {
-    const me = String(api.conversationId);
-    const why = await folderUnchecked(me, await enter(api, context));
-    if (why === undefined) return undefined;
+  const beforeRequest = async ({ messages }: { messages: readonly Message[] }, api: Api, context: Context) => {
+    const why = await refusedNow(api, context);
+    if (why === undefined)
+      return rows[String(api.conversationId)]?.ownInstructions === true ? { messages: withOwnInstructions(messages) } : undefined;
     const text = "You can't go on: " + why + "\n\nCall no tool. Answer with that reason.";
     return { messages: [{ role: "user", content: [{ type: "text", text }], timestamp: now() }] };
   };
+  /** A summary is a request too: a refused chat isn't sent to a model for one. It can come between two runs, so it's asked each time. */
+  const beforeCompact = async (_compaction: unknown, api: Api, context: Context) =>
+    (await refusedNow(api, context, folderRefused)) === undefined ? undefined : { kind: "decline" as const };
   /** A run a person started in a helper's own tab ends like any other: its changes go to the branch. */
   const ownRunEnded = async (_run: unknown, api: Api, context: Context) => {
     const inside = await enter(api, context);
@@ -1407,31 +1460,16 @@ export function createRoamEngine(
         const reached = personNow === undefined ? undefined : personNow.env !== undefined;
         const { settings } = rules;
         const parent = rows[me]?.parent;
-        // WHAT THE CALLER MAY START IS ITS OWN FILE'S WORD, not the type it names (src/shared/nesting.ts, the CLI's
-        // rule and its sentences). A helper answers in the CLI's order: a fork never starts a fork, a file that never
-        // set `allowed_subagents` starts no one, then the depth, then the type it named. The main chat is not a
-        // helper — it has no row, so it is no fork and it names every type, with the person's fallback — and neither
-        // is a helper this engine started before its row carried its type.
+        // A helper answers in the CLI's order: a fork never starts a fork, a file that never set `allowed_subagents`
+        // starts no one, then the depth, then the type it named. The main chat has no row: it is no fork and names
+        // every type, with the person's fallback. So does a helper this engine started before its row carried its type.
         const own = ownNestingIn(rows, me, rules.registry, settings.maxSubagentDepth);
-        const requested = typeof args.subagent_type === "string" ? args.subagent_type : "";
-        let plan: ReturnType<typeof helperPlan>;
-        if (own === undefined) {
-          // The CLI's main Agent tool has no depth rule: 0/1 leaves a helper no room to nest, not the chat none.
-          plan = helperPlan(rules, args, options.rules?.models);
-        } else {
-          // nestedTypes' fork sentence has already been answered above; its file sentence has not.
-          const spawnable = nestedTypes({ ...own, fork: false }, requested);
-          if ("refusal" in spawnable) return refused(spawnable.refusal);
-          if (removed !== undefined) return refused(removed);
-          const tooDeep = depthRefusal(own);
-          if (tooDeep !== undefined) return refused(tooDeep);
-          const nested = resolveNestedTypeIn(rules.registry, requested, spawnable.allowed);
-          // Resolved once: the plan may not fall back to a type the caller's file does not allow.
-          plan =
-            "refusal" in nested ? nested : helperPlan(rules, { ...args, subagent_type: nested.type }, options.rules?.models);
-        }
+        const plan = planOf(me, args, rules);
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
+        const needsYes = ownInstructions(type, config, rules.host);
+        if (needsYes !== undefined && (reached !== true || !(await options.rules!.ownInstructions!.allowed(needsYes, context).catch(() => false))))
+          return refused(notAllowedText(needsYes));
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {
@@ -1593,6 +1631,10 @@ export function createRoamEngine(
           } as never,
           ...(scheduled === undefined ? {} : { scheduled }),
           ...(turnLimit === undefined ? {} : { turnLimit }),
+          // A fork's request starts with its parent's, so it leaves out the same.
+          ...((config.name === "fork" ? rows[me]?.ownInstructions === true : config.promptMode === "replace")
+            ? { ownInstructions: true as const }
+            : {}),
           ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
           ...(folder === undefined ? {} : { folder }),
           ...(location === undefined ? {} : { location: { ...location, folder: worksIn! } }),
@@ -1859,12 +1901,13 @@ export function createRoamEngine(
     hooks: [
       { task: "pi.tool", handlers: { beforeTool: guard } },
       { task: "pi.generation", handlers: {
-          beforeRequest: folderFirst,
+          beforeRequest,
           afterRun: ownRunEnded,
           afterTools: wrapUp.afterTools,
           // However it ended, also stopped or failed: the next run checks its folder again.
           onRunEnd: (_end: unknown, api: Api) => void checkedFolders.delete(String(api.conversationId)),
         } },
+      { task: "pi.compaction", handlers: { beforeCompact } },
     ] as never,
     sections: [drawsFirst({ key: "pc_agent_types", render: () => undefined })] as never,
     wraps: [

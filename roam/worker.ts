@@ -40,6 +40,9 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
+/** Between this engine and the plugin that draws the approval cards: which file a call needs a yes for, and whether it has it. */
+const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
+const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
 
 /** One tick of the session's agent thing, as Roam's own tools take it. */
 type Ticked = {
@@ -171,6 +174,24 @@ export default defineFacet((host, self) => {
         host: durableHostFor(),
         cwd: () => process.env.HOME ?? "/",
         machine,
+        ownInstructions: {
+          // No plugin that asks: no yes.
+          allowed: async ({ file, sha256 }, context) => {
+            const allowed = (globalThis as Record<symbol, unknown>)[HAS_A_YES] as
+              | ((asked: { file: string; sha256: string }, context: unknown) => Promise<boolean>)
+              | undefined;
+            return (await allowed?.({ file, sha256 }, context)) === true;
+          },
+          offer: (look) => {
+            const open = globalThis as Record<symbol, unknown>;
+            self.open(
+              async () => (open[NEEDS_A_YES] = look),
+              (mine) => {
+                if (open[NEEDS_A_YES] === mine) delete open[NEEDS_A_YES];
+              },
+            );
+          },
+        },
         // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
         // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
         // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
