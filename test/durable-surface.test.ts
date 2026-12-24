@@ -115,6 +115,20 @@ describe("the CLI's four tools on this engine", () => {
     expect(Object.values(await b.rows())).toMatchObject([{ name: "reviewer", type: "reviewer" }]);
   }, 30000);
 
+  it("keeps the models a type's file lets its helper go on with, and none for a file without a list", async () => {
+    const withList = (line: string) => REVIEWER.replace("extensions: true", "extensions: true\n" + line);
+    const b = await open(
+      (text) => {
+        const type = /start (\w+)/.exec(text)?.[1];
+        return type === undefined ? "ok" : call("Agent", { prompt: "Look", description: "look around", subagent_type: type });
+      },
+      { agents: { listed: withList("scoped_models: mistral*/large:max, openai/luna"), alone: withList("scoped_models: none"), plain: REVIEWER } },
+    );
+    for (const type of ["listed", "alone", "plain"]) await b.ask(b.root, "start " + type);
+    const models = Object.fromEntries(Object.values(await b.rows()).map((row) => [row.type, row.models]));
+    expect(models).toEqual({ listed: ["mistral*/large:max", "openai/luna"], alone: [], plain: undefined });
+  }, 30000);
+
   it("says which type an unknown name fell back to, the built-in types being off", async () => {
     const b = await open(
       (text) => {
