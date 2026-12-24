@@ -44,8 +44,8 @@ const entry = [
   `export { namespacesOf, withChordHost } from "${host}/v1/worker";`,
 ].join("\n");
 
-// PI'S OWN grep, find AND ls, AND ITS LIST OF TRUSTED FOLDERS come from the CLI's files, which its package's exports don't all name. PC_CLI_DIR is the
-// installed CLI to take them from; left out, this repository's dev dependency.
+// PI'S OWN grep, find AND ls, AND ITS LIST OF TRUSTED FOLDERS come from the CLI's files, which its package's exports
+// don't all name. PC_CLI_DIR is the installed CLI to take them from; left out, this repository's dev dependency.
 const cli = process.env.PC_CLI_DIR ?? join(root, "node_modules/@earendil-works/pi-coding-agent");
 const cliTools = ["tools/grep", "tools/find", "tools/ls", "trust-manager"].map((name) => `export * from "./dist/core/${name}.js";`).join("\n");
 /** What those files import of Node and of the CLI's program finder: the machine the chat works on. */
