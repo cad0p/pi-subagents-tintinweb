@@ -157,7 +157,7 @@ describe("the CLI's four tools on this engine", () => {
       ["work 1 times", 2, 0, "answer after 1"],
       ["work 9 times", 3, 1, "answer after 2"],
       ["stubborn work 6 times", 7, 1, "answer after 6"],
-      ["stubborn work 9 times", 7, 1, "turn_limit"],
+      ["stubborn work 9 times", 7, 1, "hit the turn limit before completion"],
     ] as const) {
       const b = await open(
         (text, model, given) =>
