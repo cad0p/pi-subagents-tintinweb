@@ -31,7 +31,7 @@ import { runInChildSessionContext } from "./child-context.js";
 import { registerChildSession, releaseChildSession } from "./child-sessions.js";
 import { extractText } from "./context.js";
 import { detectEnv } from "./env.js";
-import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkProjection, forkRefusal, forkToolMismatch } from "./fork.js";
+import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkProjection, forkToolMismatch } from "./fork.js";
 import { livePublications, retractConstructionPublicationsSince, routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
@@ -40,6 +40,7 @@ import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager
 import { parentExtensionFlags } from "./parent-cli.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { DEFAULT_AGENTS } from "./shared/default-agents.js";
+import { forkRefusal } from "./shared/fork-rule.js";
 import { resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
