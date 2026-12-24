@@ -35,12 +35,14 @@ import {
 } from "@earendil-works/pi-durable";
 import { Anchor, allowedTools, carrier, messageDraft, subagentTools, withChordHost } from "roam-engine";
 import {
-  AGENT_FIELD_TEXT,
   type AgentConfig,
+  agentToolSchema,
   buildAgentPrompt,
   buildAgentRegistry,
   buildAgentToolDescription,
   buildTypeListText,
+  cleanupWorktreeSteps,
+  createWorktreeSteps,
   DEFAULT_AGENTS,
   DEFAULT_SETTINGS,
   type EnvInfo,
@@ -51,10 +53,17 @@ import {
   IMPLICIT_FALLBACK,
   loadCustomAgents,
   loadSettings,
+  recreateWorktreeSteps,
   removedParamError,
+  resolveAgentInvocationConfig,
   resolveSpawnTypeIn,
   SUBAGENT_TOOL_NAMES,
   type SubagentsSettings,
+  validateWorktreeSteps,
+  WORKTREE_REFUSAL,
+  type WorktreeCleanupResult,
+  type WorktreeInfo,
+  worktreeNote,
 } from "../shared/index.js";
 import {
   LIST_AGENTS_DESCRIPTION,
@@ -66,6 +75,7 @@ import {
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
 import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
+import { envOf, type PersonEnv } from "./person-files.js";
 import {
   modelMissingText,
   nameRefusal,
@@ -76,6 +86,7 @@ import {
   rosterText,
   spawnResultText,
 } from "./surface.js";
+import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
 
 /**
  * The tier an unresolvable type runs as when the person named no fallback and nothing claims the name — the CLI's
@@ -108,6 +119,20 @@ export type HelperRow = {
   startedAt?: number;
   /** The only tools it may call (a chat fork's); left out: all it is offered. */
   allow?: string[];
+  /** Its own copy of the repo (`isolation: "worktree"`); left out: it works in its parent's folder. */
+  worktree?: HelperWorktree;
+};
+
+/** A helper's own copy of the repo, as its row keeps it. */
+export type HelperWorktree = Pick<WorktreeInfo, keyof WorktreeInfo> & {
+  /** The folder it was copied from: where its parent works. */
+  from: string;
+  /** Whether the copy is there for a run; a settled run's is removed, and made again for the next message. */
+  open: boolean;
+  /** The branch its earlier runs left their changes on. */
+  kept?: string;
+  /** What the settled run's answer ended with, for a second message the same run answered. */
+  note?: string;
 };
 
 /** The helpers of a store, by conversation id. */
@@ -245,7 +270,7 @@ export type HelperStarted = {
 export type SessionAgent = {
   /** The ticks the session's agents hold on it; Roam's own `withTicks` reads this before any call. */
   readonly granted?: ReadonlySet<string>;
-  addAgent(row: HelperRow & { conversation: string }, context: Context): Promise<unknown>;
+  addAgent(row: HelperRow & { conversation: string; location?: object }, context: Context): Promise<unknown>;
   archiveAgent(change: { conversation: string; archived: boolean }, context: Context): Promise<unknown>;
   setModel(change: { conversation: string; model: ModelChoice | null }, context: Context): Promise<unknown>;
   setTools(change: { conversation: string; tools: string[] | null }, context: Context): Promise<unknown>;
@@ -285,6 +310,11 @@ export type RulesOptions = {
    * this call, or a refusal: a read that failed is a sentence the model reads, never "no custom agent types".
    */
   person?: (api: Api, context: Context) => Promise<PersonNow | { refusal: string }>;
+  /**
+   * The machine a conversation works on: its files and its commands, as the user the agent's own tools run as. It makes
+   * a helper's own copy of the repo; left out, `isolation: "worktree"` is refused in plain words.
+   */
+  machine?: (conversation: string, context: Context) => Promise<PersonEnv | undefined>;
   /** How this host names a model's provider, and the person's defaults. */
   models?: HostModels;
   /** The host's clock, for the rows' start times (tests use a fake one). */
@@ -373,9 +403,9 @@ export function createRoamEngine(
    * carrier is such a task (it is owned by the helper's anchor, not by the conversation that spawned it), so stopping
    * a queued agent asks the harness. A host without one still stops it: the row's mark is what the carrier reads.
    */
-  const durableOf = (): { abortTask(id: unknown, context: Context): Promise<unknown> } | undefined => {
+  const durableOf = (): (Pick<Api, "commit"> & { abortTask(id: unknown, context: Context): Promise<unknown> }) | undefined => {
     const open = options.session?.harness.value as
-      | { durable?: { abortTask(id: unknown, context: Context): Promise<unknown> } }
+      | { durable?: Pick<Api, "commit"> & { abortTask(id: unknown, context: Context): Promise<unknown> } }
       | undefined;
     return open?.durable;
   };
@@ -388,7 +418,11 @@ export function createRoamEngine(
     context: Context,
   ) => {
     let written: HelperRow | undefined;
-    await apiOf(context).commit(async (tx) => {
+    // A hook's api only reads: its write goes through the harness.
+    const api = apiOf(context) as Partial<Api>;
+    const store = api.commit === undefined ? durableOf() : (api as Api);
+    if (store === undefined) throw new Error("roam-engine: this host gives a hook no way to write");
+    await store.commit(async (tx) => {
       const doc = await tx.doc(RowsDoc);
       const row = JSON.parse(JSON.stringify({ ...doc.rows[conversation], ...patch })) as HelperRow;
       doc.rows[conversation] = row;
@@ -432,8 +466,101 @@ export function createRoamEngine(
    * reached the second request only. An entry stays until the Agent tool has its answer; the helper's carrier waits for
    * that, so a spawn the tool refuses is never reported a second time as a failed helper.
    */
-  const firsts = new Map<string, { agent: Parameters<typeof configure>[2]; models?: string[] }>();
+  const firsts = new Map<
+    string,
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object }
+  >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
+
+  /** The machine a conversation works on, or nothing when it can't be reached now. */
+  const machineOf = async (conversation: string, context: Context): Promise<PersonEnv | undefined> => {
+    try {
+      return await options.rules?.machine?.(conversation, context);
+    } catch {
+      return undefined;
+    }
+  };
+  /** The helpers whose copy this process has seen: a copy in a temporary folder may not outlive a restart. */
+  const seenCopies = new Set<string>();
+  /** One thing at a time per helper's copy: a message that comes while it is cleaned up waits, then has it made again. */
+  const copyTurns = new Map<string, Promise<unknown>>();
+  const inCopyTurn = <T>(helper: string, work: () => Promise<T>): Promise<T> => {
+    const mine = (copyTurns.get(helper) ?? Promise.resolve()).then(work, work);
+    copyTurns.set(helper, mine.catch(() => undefined));
+    return mine;
+  };
+
+  /**
+   * Has a helper's copy there before it works, as the CLI does before a resumed run: checked when it is there, made
+   * again on the branch its earlier runs left, else at its base. `refusal`: why it can't be (never a run in the shared
+   * folder instead); `lost`: a copy that was in use is a new one now.
+   */
+  const openCopy = (helper: string, context: Context): Promise<{ refusal?: string; lost?: string }> =>
+    inCopyTurn(helper, async () => {
+      const row = rows[helper];
+      if (row?.worktree === undefined || (row.worktree.open && seenCopies.has(helper))) return {};
+      const machine = await machineOf(row.parent, context);
+      if (machine === undefined) return { refusal: "the machine it works on can't be reached" };
+      const { open, note: _note, ...copy } = row.worktree;
+      let there: boolean;
+      try {
+        there = await existsOn(machine, copy.path, context);
+        const left = copy.kept ?? (await branchLeftBy(copy, machine, context));
+        if (left !== undefined) copy.kept = left;
+      } catch (error) {
+        return { refusal: error instanceof Error ? error.message : String(error) };
+      }
+      const refusal = await runOn(
+        there ? validateWorktreeSteps(copy, copy.commonDir) : recreateWorktreeSteps(copy, copy.commonDir, copy.kept),
+        machine,
+        context,
+      );
+      if (refusal !== undefined) return { refusal };
+      await change(helper, { worktree: { ...copy, open: true } }, undefined, context);
+      seenCopies.add(helper);
+      if (there || !open) return {};
+      const source = copy.kept === undefined ? "the base commit" : "branch `" + copy.kept + "`";
+      return {
+        lost:
+          "Your worktree was recreated at " + copy.path + " from " + source +
+          "; uncommitted changes made before the interruption are not in it. Check state, then go on.",
+      };
+    });
+
+  /**
+   * Cleans up a helper's copy once its run has settled: its changes go to a branch, and what the answer says of it is
+   * returned ("": nothing to say). A copy whose changes can't be saved stays.
+   */
+  const closeCopy = (helper: string, context: Context): Promise<string> =>
+    inCopyTurn(helper, async () => {
+      const row = rows[helper];
+      if (row?.worktree === undefined) return "";
+      if (!row.worktree.open) return row.worktree.note ?? "";
+      const { open: _open, note: _note, kept, ...copy } = row.worktree;
+      let cleaned: WorktreeCleanupResult;
+      try {
+        const machine = await machineOf(row.parent, context);
+        if (machine === undefined) throw new Error("the machine it works on can't be reached");
+        const left = kept ?? (await branchLeftBy(copy, machine, context));
+        cleaned = await runOn(
+          cleanupWorktreeSteps(copy.commonDir, copy, row.description ?? row.name, { keepOnFailure: true }),
+          machine,
+          context,
+        );
+        if (kept === undefined && cleaned.branch === undefined && left !== undefined) cleaned = { hasChanges: true, branch: left };
+      } catch (error) {
+        // The copy stays open: the end of its next run cleans it up.
+        cleaned = { hasChanges: true, path: copy.path, failure: error instanceof Error ? error.message : String(error) };
+      }
+      const note = worktreeNote(cleaned, kept);
+      await change(
+        helper,
+        { worktree: { ...copy, kept: cleaned.branch ?? kept, open: cleaned.failure !== undefined, note } },
+        undefined,
+        context,
+      );
+      return note;
+    });
 
   /** The engine over shown's helpers; main is who it reports to and calls "main". */
   const makeScope = (main: string, shown: () => [string, HelperRow][]): Scope => {
@@ -475,7 +602,8 @@ export function createRoamEngine(
           await apiOf(context).commit(async (tx) => {
             await configure(tx, idOf(row.conversation), first.agent);
           }, context);
-        if (session !== undefined) await session.agent.addAgent(row, context);
+        if (session !== undefined)
+          await session.agent.addAgent(first?.location === undefined ? row : { ...row, location: first.location }, context);
         else
           await apiOf(context).commit(async (tx) => {
             await configure(tx, idOf(row.conversation), {
@@ -495,6 +623,7 @@ export function createRoamEngine(
             tools: row.tools ?? null,
             startedAt: now(),
             ...(first?.models === undefined ? {} : { models: first.models }),
+            ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
           },
           undefined,
           context,
@@ -566,22 +695,31 @@ export function createRoamEngine(
    * Whether the answer of helper helper has to wait: it is still in a run, or a message to one of ITS OWN helpers is
    * under way. A message to a sibling doesn't count: two helpers that write to each other would wait for ever.
    */
-  const busy = async (tx: Tx, helper: ConversationId, self: unknown): Promise<boolean> => {
-    if ((await tx.doc(LiveDoc, helper)).run !== undefined) return true;
-    const query = { kind: like.name, conversationId: undefined, order: "descending" } as const;
+  const busy = async (tx: Tx, helper: ConversationId, self: unknown): Promise<boolean> =>
+    (await tx.doc(LiveDoc, helper)).run !== undefined ||
+    (await messageUnderWay(tx, (task, to) => task.id !== self && rows[to]?.parent === String(helper)));
+
+  /** Whether a message that is still on its way, or waits for its answer, is one `asked` says yes to. */
+  const messageUnderWay = async (tx: Tx, asked: (task: StoredTask, to: string) => boolean): Promise<boolean> => {
     for (const status of ["running", "sleeping", "waiting", "pending"] as const) {
       let cursor: Parameters<Tx["scanTasks"]>[2];
       do {
-        const page = await tx.scanTasks({ kind: query.kind, order: query.order, status } as never, 100, cursor);
-        for (const task of page.items) {
-          const { to } = task.input as { to: ConversationId };
-          if (task.id !== self && rows[String(to)]?.parent === String(helper)) return true;
-        }
+        const page = await tx.scanTasks({ kind: like.name, order: "descending", status } as never, 100, cursor);
+        for (const task of page.items as unknown as StoredTask[])
+          if (asked(task, String((task.input as { to: ConversationId }).to))) return true;
         cursor = page.next;
       } while (cursor !== undefined);
     }
     return false;
   };
+
+  /** Whether another message is about to reach helper: its run needs the copy that is there. */
+  const arriving = (tx: Tx, helper: string, self: unknown): Promise<boolean> =>
+    messageUnderWay(
+      tx,
+      (task, to) =>
+        task.id !== self && to === helper && (task.state.checkpoint as { phase?: string } | undefined)?.phase !== "settled",
+    );
 
   /** One stored task kind for every scope; each phase runs in the scope of whoever started the helper. */
   const like = carrier({ settings: new Cell(undefined), harness: new Cell(undefined), given: new Cell(undefined) })
@@ -692,10 +830,14 @@ export function createRoamEngine(
           if (!dropped) ahead = await placesTaken(tx, String(parent), runtime.taskId);
         }, context);
         // Stopped while it waited: the person or its owner said stop before it ever ran. No report: nothing happened.
-        if (dropped) return runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+        if (dropped) {
+          await closeCopy(String(task.input.to), context);
+          return runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+        }
         const { settings } = rulesNow();
         if (ahead >= settings.maxConcurrent)
           return runtime.sleepUntil(runtime.now() + gatePollMs, { phase: "setup" }, context);
+        await startCopy(String(task.input.to), context);
         if (options.helperStarted !== undefined)
           await options.helperStarted(
             {
@@ -713,14 +855,28 @@ export function createRoamEngine(
       // A helper is done when its own helpers are: its report waits for them, and carries its newest answer.
       let newest: number | undefined;
       let held = false;
+      let more = false;
       await runtime.commit(async (tx: Tx) => {
         held = await busy(tx, task.input.to, runtime.taskId);
         if (held) return { status: "sleeping", until: runtime.now() + heldPollMs, checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
+        more = rows[String(task.input.to)]?.worktree !== undefined && (await arriving(tx, String(task.input.to), runtime.taskId));
         return undefined;
       }, context);
-      if (!held) await scopeOf(parent).phases[phase](task, answering(runtime, newest), context);
+      if (held) return;
+      const note = more ? "" : await closeCopy(String(task.input.to), context);
+      await scopeOf(parent).phases[phase](task, answering(runtime, newest, note), context);
     };
+  /** A helper about to run: its copy, made at the spawn, is the repo as it is now that it has its place. */
+  const startCopy = (helper: string, context: Context): Promise<void> =>
+    inCopyTurn(helper, async () => {
+      const copy = rows[helper]?.worktree;
+      const machine = copy === undefined ? undefined : await machineOf(rows[helper]!.parent, context);
+      if (copy === undefined || machine === undefined) return;
+      const moved = { ...copy };
+      await runOn(moveToHead(moved, copy.from), machine, context);
+      if (moved.baseSha !== copy.baseSha) await change(helper, { worktree: moved }, undefined, context);
+    });
   const rowThere = async (conversation: string, signal: AbortSignal): Promise<boolean> => {
     const end = Date.now() + rowWaitMs;
     while (rows[conversation] === undefined && Date.now() < end && !signal.aborted)
@@ -777,10 +933,28 @@ export function createRoamEngine(
   const nameTaken = (name: string) => [...(sessionRows()?.values() ?? [])].some((row) => row.name === name && row.archived !== true);
   /** A chat fork calls only what its host allowed; every tool stays in its requests (chat-fork.ts says why). */
   const guard = async (call: { name: string }, api: Api, context: Context) => {
-    await enter(api, context);
-    const allow = rows[String(api.conversationId)]?.allow;
-    if (allow === undefined || allow.includes(call.name)) return undefined;
-    return { block: "Not in this copy of the chat: it may call only " + (allow.join(", ") || "nothing") + "." };
+    const inside = await enter(api, context);
+    const me = String(api.conversationId);
+    const allow = rows[me]?.allow;
+    if (allow !== undefined && !allow.includes(call.name))
+      return { block: "Not in this copy of the chat: it may call only " + (allow.join(", ") || "nothing") + "." };
+    // A person may write to a settled helper in its own tab: its copy is made again here, as SendMessage does.
+    const { refusal, lost } = rows[me]?.worktree === undefined ? {} : await openCopy(me, inside);
+    if (refusal !== undefined) return { block: "Cannot resume " + me + ": " + refusal };
+    return lost === undefined ? undefined : { block: lost };
+  };
+  /** A run a person started in a helper's own tab ends like any other: its changes go to the branch. */
+  const ownRunEnded = async (_run: unknown, api: Api, context: Context) => {
+    const inside = await enter(api, context);
+    const me = String(api.conversationId);
+    const durable = durableOf();
+    if (rows[me]?.worktree?.open !== true || durable === undefined) return undefined;
+    let working = false;
+    await durable.commit(async (tx) => {
+      working = await messageUnderWay(tx, (_task, to) => to === me || rows[to]?.parent === me);
+    }, inside);
+    if (!working) await closeCopy(me, inside);
+    return undefined;
   };
 
   /**
@@ -863,6 +1037,11 @@ export function createRoamEngine(
   const agentDir = bootHost.agentDir();
   const typeList = buildTypeListText(bootHost, getAvailableTypesIn(bootRegistry), (name) => bootRegistry.get(name));
   void bootSettings;
+  // The CLI's own fields, without the ones this host can't honour.
+  const { cwd: _cwd, ...agentFields } = agentToolSchema(bootHost, {
+    isolation: options.rules?.machine !== undefined,
+    schedule: false,
+  }).properties;
 
   /** A result that is a failure the model must see (never a success with sad words in it). */
   const refused = (message: string): any => ({ isError: true, output: [{ type: "text", text: message }] });
@@ -880,13 +1059,7 @@ export function createRoamEngine(
       parameters: {
         type: "object",
         required: ["prompt", "description", "subagent_type"],
-        properties: {
-          prompt: { type: "string", description: AGENT_FIELD_TEXT.prompt },
-          description: { type: "string", description: AGENT_FIELD_TEXT.description },
-          subagent_type: { type: "string", description: AGENT_FIELD_TEXT.subagentType(agentDir) },
-          name: { type: "string", description: AGENT_FIELD_TEXT.name },
-          max_turns: { type: "number", description: AGENT_FIELD_TEXT.maxTurns, minimum: 1 },
-        },
+        properties: agentFields,
       },
       replay: "safe",
       direct: true,
@@ -896,7 +1069,6 @@ export function createRoamEngine(
         const removed = removedParamError(args);
         if (removed !== undefined) return refused(removed);
         const unsupported: [string, string][] = [
-          ["isolation", 'The "isolation" field is not available here: a helper works in your folder, beside you. Omit it.'],
           ["schedule", 'The "schedule" field is not available here: nothing schedules a helper on this host. Omit it.'],
           ["cwd", 'The "cwd" field is not available here: a helper works in your folder. Omit it, and say in the prompt where to look.'],
           ["location", 'The "location" field is not available here: a helper works in your folder. Omit it.'],
@@ -961,8 +1133,27 @@ export function createRoamEngine(
         const toolNames = whole ? null : (config.builtinToolNames ?? null);
         const maxConcurrent = settings.maxConcurrent;
 
+        // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
+        const { isolation } = resolveAgentInvocationConfig(config, args, { worktreeAllowed: settings.worktreeIsolation });
+        const cwd = personNow?.cwd ?? cwdOf();
+        const machine = isolation === undefined ? undefined : await machineOf(me, context);
+        if (isolation !== undefined && machine === undefined)
+          return refused(
+            options.rules?.machine === undefined
+              ? 'Isolation "worktree" is not available here: a helper works in your folder, beside you. Omit `isolation`, or use an agent type that does not ask for it.'
+              : 'Cannot run with isolation: "worktree" — the machine this chat works on can\'t be reached now.',
+          );
+        const copy =
+          machine === undefined
+            ? undefined
+            : await runOn(createWorktreeSteps(cwd, crypto.randomUUID().slice(0, 8), await tmpOn(machine, context)), machine, context);
+        if (machine !== undefined && copy === undefined) return refused(WORKTREE_REFUSAL);
+
         const spawn = inner(me, "spawn");
         const asked: Record<string, unknown> = { name, task: args.prompt };
+        // Pi Roam keeps where a chat works in its session, by machine and folder; another host, on the conversation.
+        const session = options.session?.harness.value as { location(of: unknown, context: Context): Promise<object | undefined> } | undefined;
+        const location = copy === undefined ? undefined : await session?.location(api.conversationId, context);
         if (model !== undefined) asked.model = model;
         if (toolNames !== null) asked.tools = toolNames;
         if (config.name === "fork") asked.context = "fork";
@@ -970,7 +1161,13 @@ export function createRoamEngine(
         const instructions =
           config.name === "fork"
             ? undefined
-            : instructionsFor(config, personNow?.cwd ?? cwdOf(), personNow?.env, parent === undefined ? undefined : rows[me]?.name);
+            : instructionsFor(
+                config,
+                copy?.path ?? cwd,
+                copy === undefined ? personNow?.env : await envOf(machine!, context, copy.path),
+                parent === undefined ? undefined : rows[me]?.name,
+                copy === undefined ? undefined : { path: copy.path, parentCwd: cwd },
+              );
         const turns = config.maxTurns ?? (typeof args.max_turns === "number" ? args.max_turns : undefined);
         const starting = firstKey(me, name);
         const { scopedModels } = config;
@@ -978,7 +1175,10 @@ export function createRoamEngine(
           agent: {
             ...(instructions === undefined ? {} : { instructions }),
             ...(turns === undefined ? {} : { maxTurns: turns }),
+            ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
+          ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
+          ...(location === undefined ? {} : { location: { ...location, folder: copy!.path } }),
           ...(Array.isArray(scopedModels) ? { models: scopedModels } : scopedModels === false ? { models: [] } : {}),
         });
         let conversation: string | undefined;
@@ -987,17 +1187,22 @@ export function createRoamEngine(
             details?: { conversation?: string };
             output?: { text?: string }[];
           };
-          conversation = made.details?.conversation;
-          if (conversation === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
+          const started = made.details?.conversation;
+          if (started === undefined) return refused(made.output?.[0]?.text ?? "The agent was not started.");
+          seenCopies.add(started);
           // The provider is here; whether it serves this model can only be asked now: Roam defines a model the session
           // hasn't used yet while it registers the helper that wants it.
           if (wanted !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
-            await change(conversation, { stopped: true }, undefined, context);
+            await change(started, { stopped: true }, undefined, context);
             await inner(me, "stop").execute({ name, archive: true } as never, api as never, context as never);
             return refused(modelMissingText(type, wanted.named));
           }
+          conversation = started;
         } finally {
           firsts.delete(starting);
+          // Nobody works in the copy of an agent that wasn't started.
+          if (conversation === undefined && copy !== undefined)
+            await runOn(cleanupWorktreeSteps(copy.commonDir, copy, name), machine!, context);
         }
         // WHAT THE ANSWER SAYS, and it must be true. The spawn has just made this helper's carrier; the places its
         // owner gave to the spawns made BEFORE it are what that carrier's own gate will count a moment from now, by
@@ -1066,6 +1271,13 @@ export function createRoamEngine(
                   : [];
         const delivered: string[] = [];
         for (const to of targets) {
+          const helper = records.find((one) => one.name === to && rows[one.conversation]?.worktree !== undefined)?.conversation;
+          const { refusal } = to === "main" || helper === undefined ? {} : await openCopy(helper, context);
+          if (refusal !== undefined) {
+            if (targets.length === 1) return refused("Cannot resume " + helper + ": " + refusal);
+            delivered.push("Cannot resume " + helper + ": " + refusal);
+            continue;
+          }
           // The CLI's answer ("Message sent to agent <id>."), not Roam's own structured `{ sent: true }`: the six
           // Roam answers to `send` with `resolved()`, which puts the JSON where the model reads a sentence.
           await send.execute({ to, message } as never, api as never, context as never);
@@ -1127,6 +1339,7 @@ export function createRoamEngine(
         // conversation that spawned it, which a conversation's abort does not cascade to, so a plain stop would let a
         // queued agent deliver its first message after it was stopped. A queued one is marked stopped first (the
         // carrier drops the message when it wakes, even after a restart) and its carrier is aborted at once.
+        const copies = victims.filter((victim) => rows[victim.conversation]?.worktree?.open === true);
         const queued: number[] = [];
         for (const victim of victims) {
           const carriers = await queuedCarriers(api, victim.owner, victim.conversation, context);
@@ -1149,10 +1362,17 @@ export function createRoamEngine(
             // The mark above holds it either way: a carrier that cannot be aborted here ends at its next wake.
           }
         }
+        // One that never ran has a copy nobody touched; a stopped run's own end cleans up its copy.
+        for (const victim of victims) if (rows[victim.conversation]?.stopped === true) await closeCopy(victim.conversation, context);
+        const branches = copies.flatMap(({ conversation }) => {
+          const copy = rows[conversation]?.worktree;
+          return copy === undefined || (!copy.open && copy.kept === undefined) ? [] : ["`" + (copy.kept ?? copy.branch) + "`"];
+        });
         return answered(
           'Stopped "' + addressed.record.name + '" (id ' + addressed.record.conversation + '): the stop was accepted; it ' +
             "unwinds now" +
-            (parentOfRow(rows, addressed.record.conversation) === undefined ? "." : " and its owner is notified."),
+            (parentOfRow(rows, addressed.record.conversation) === undefined ? "." : " and its owner is notified.") +
+            (branches.length === 0 ? "" : " Changes in its own copy of the repo, if any, are saved to branch " + branches.join(", ") + "."),
         );
       },
     },
@@ -1190,7 +1410,10 @@ export function createRoamEngine(
     name: "pc.subagents.engine",
     tasks: [Anchor, Carrier, ChatFork as never],
     tools,
-    hooks: [{ task: "pi.tool", handlers: { beforeTool: guard } }] as never,
+    hooks: [
+      { task: "pi.tool", handlers: { beforeTool: guard } },
+      { task: "pi.generation", handlers: { afterRun: ownRunEnded } },
+    ] as never,
     wraps: [keepsShown("a2a")] as never,
   });
 }
@@ -1255,8 +1478,23 @@ function modelOf(model: ModelChoice): Parameters<typeof configure>[2] {
 }
 
 /** What the CLI adds to a child's prompt (append mode): that it is a helper and whose, where it works, its file's text. */
-function instructionsFor(config: AgentConfig, cwd: string, env: PersonNow["env"], parentRef: string | undefined): string {
-  return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { parentRef });
+function instructionsFor(
+  config: AgentConfig,
+  cwd: string,
+  env: PersonNow["env"],
+  parentRef: string | undefined,
+  worktree: { path: string; parentCwd: string } | undefined,
+): string {
+  return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { parentRef, worktree });
+}
+
+/** A report's draft with `note` after its last words: an input, or the entry written for a sender that is archived. */
+function withNote(draft: any, note: string): unknown {
+  const noted = (content: { text?: string }[]) =>
+    content.map((part, at) => (at === content.length - 1 ? { ...part, text: (part.text ?? "") + note } : part));
+  if (draft.type === "input") return { ...draft, content: noted(draft.content) };
+  const [message, ...rest] = draft.entry.model;
+  return { ...draft, entry: { ...draft.entry, model: [{ ...message, content: noted(message.content) }, ...rest] } };
 }
 
 /** The parent conversation a stored row names, if any. */
@@ -1290,12 +1528,29 @@ async function newestAnswer(tx: Tx, conversation: ConversationId): Promise<numbe
   return undefined;
 }
 
-/** runtime, whose settled answer is newest when that came later than the one that settled the message. */
-function answering(runtime: any, newest: number | undefined): unknown {
+/**
+ * runtime, whose settled answer is newest when that came later than the one that settled the message, and whose report
+ * ends with `note`.
+ */
+function answering(runtime: any, newest: number | undefined, note: string): unknown {
   return new Proxy(runtime, {
     get(target, key) {
       const value = target[key];
       if (typeof value !== "function") return value;
+      if (key === "conversation" && note !== "")
+        return async (...args: unknown[]) => {
+          const reader = await value.apply(target, args);
+          return reader === undefined
+            ? undefined
+            : new Proxy(reader, {
+                get(from, name) {
+                  const member = from[name];
+                  if (typeof member !== "function") return member;
+                  if (name !== "admit") return member.bind(from);
+                  return (tx: Tx, draft: object) => member.call(from, tx, withNote(draft, note));
+                },
+              });
+        };
       if (key !== "readSignal") return value.bind(target);
       return async (...args: unknown[]) => {
         const read = await value.apply(target, args);

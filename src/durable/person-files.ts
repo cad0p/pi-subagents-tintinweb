@@ -23,7 +23,7 @@ export type PersonEnv = {
   listDir(path: string, context: unknown): Promise<{ ok: true; value: readonly unknown[] } | { ok: false; error: { code: string; message?: string } }>;
   fileInfo(path: string, context: unknown): Promise<{ ok: true; value: { kind?: string; isDirectory?: boolean; name?: string } } | { ok: false; error: { code: string; message?: string } }>;
   canonicalPath(path: string, context: unknown): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message?: string } }>;
-  /** The machine's shell: where its own words are needed (`homeOf` asks it for `$HOME`). */
+  /** The machine's shell: where its own words are needed (`homeOf` asks it for `$HOME`). `timeout` is in seconds. */
   exec(
     command: string | readonly string[],
     options: { cwd?: string; timeout?: number; onOutput?: (text: string, context: unknown, info: { stream: "stdout" | "stderr" }) => void },
@@ -43,7 +43,7 @@ export async function homeOf(env: PersonEnv, context: unknown): Promise<string |
   let out = "";
   const result = await env.exec(
     "printf %s \"$HOME\"",
-    { cwd: env.cwd, timeout: 5000, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
+    { cwd: env.cwd, timeout: 5, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
     context,
   );
   if (!result.ok) {
@@ -65,11 +65,11 @@ export async function homeOf(env: PersonEnv, context: unknown): Promise<string |
 }
 
 /** What `detectEnv` tells a CLI child of the folder it works in, asked of the machine: git, the branch, the platform. */
-export async function envOf(env: PersonEnv, context: unknown): Promise<EnvInfo> {
+export async function envOf(env: PersonEnv, context: unknown, cwd = env.cwd): Promise<EnvInfo> {
   let out = "";
   await env.exec(
     "uname -s; git rev-parse --is-inside-work-tree && { git branch --show-current || echo unknown; }",
-    { cwd: env.cwd, timeout: 5000, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
+    { cwd, timeout: 5, onOutput: (text, _context, info) => { if (info.stream === "stdout") out += text; } },
     context,
   );
   const [platform = "", inside = "", branch = ""] = out.split("\n").map((line) => line.trim());

@@ -81,6 +81,14 @@ export default defineFacet((host, self) => {
     /** The home each conversation was told by its machine (asked once, kept: the answer is the person's, not ours). */
     const homes = new Map<string, string>();
 
+    /** The machine a conversation works on: its files and its commands, as the user the agent's tools run as. */
+    const machine = async (conversation: string, context: unknown): Promise<PersonEnv | undefined> => {
+      const open = harness.value;
+      if (open === undefined) return undefined;
+      const at = await open.location(conversation as never, context as never);
+      return at === undefined ? undefined : ((await open.env(at as never, context as never)) as PersonEnv);
+    };
+
     const engine = createRoamEngine({
       session: {
         settings,
@@ -108,20 +116,14 @@ export default defineFacet((host, self) => {
         models: { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings },
         host: durableHostFor(),
         cwd: () => process.env.HOME ?? "/",
+        machine,
         // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
         // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
         // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
         // the project's `.pi` and `subagents.json` through it, and a read that FAILED is the Agent tool's sentence.
         person: async (api, context) => {
-          const open = harness.value;
-          if (open === undefined) return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
-          let env: unknown;
-          try {
-            const at = await open.location(api.conversationId as never, context);
-            if (at !== undefined) env = await open.env(at as never, context);
-          } catch {
-            env = undefined;
-          }
+          if (harness.value === undefined) return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+          const env = await machine(String(api.conversationId), context).catch(() => undefined);
           if (env === undefined) {
             // No environment for this conversation (the machine is not held with Work right now): the files this
             // process can open are the ones we have, and the answer says so rather than pretending.
