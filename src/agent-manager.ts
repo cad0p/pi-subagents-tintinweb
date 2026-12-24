@@ -1133,7 +1133,7 @@ export class AgentManager {
 
   /**
    * Finishes a lifecycle once nothing keeps it running. Stays open while a run is in flight or the session is busy.
-   * A failed run finishes at once; a stopped or soft-limited run finishes once idle. Pending background work parks
+   * A failed run finishes at once; a stopped run, or one that used up its turns, finishes once idle. Pending background work parks
    * the record as waiting and releases its slot. Otherwise two quiet observations at least QUIET_MS apart, with the
    * same run sequence, finish it.
    */
@@ -1182,7 +1182,10 @@ export class AgentManager {
       return;
     }
     this.flushNested(record.id);
-    if (record.turnBudget?.softLimitReached) {
+    const { turnBudget: budget, effectiveMaxTurns: max } = record;
+    if (budget && (budget.softLimitReached || (max !== undefined && budget.turns >= max))) {
+      // Its turns are used up, so it waits for nothing. An answer that leaves work running is a partial one.
+      if (life.lastRun && session && this.pendingWork(session).length > 0) life.lastRun = { ...life.lastRun, steered: true };
       this.finalize(record, life);
       return;
     }

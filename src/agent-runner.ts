@@ -40,11 +40,12 @@ import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager
 import { parentExtensionFlags } from "./parent-cli.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { DEFAULT_AGENTS } from "./shared/default-agents.js";
-import { forkRefusal } from "./shared/fork-rule.js";
+import { forkRefusal, NOTHING_TO_FORK } from "./shared/fork-rule.js";
 import { resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
+import { afterTurn, normalizeMaxTurns, WRAP_UP_TEXT } from "./shared/turn-limit.js";
 import { preloadSkills } from "./skill-loader.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
 import { createChildUIProxy, onChildDialogFlag } from "./ui/child-ui.js";
@@ -316,14 +317,10 @@ function childPromptSection(block: string): InlineExtension {
   };
 }
 
+export { normalizeMaxTurns };
+
 /** Default max turns. undefined = unlimited (no turn limit). */
 let defaultMaxTurns: number | undefined;
-
-/** Normalize max turns. undefined or 0 = unlimited, otherwise minimum 1. */
-export function normalizeMaxTurns(n: number | undefined): number | undefined {
-  if (n == null || n === 0) return undefined;
-  return Math.max(1, n);
-}
 
 /** Get the default max turns value. undefined = unlimited. */
 export function getDefaultMaxTurns(): number | undefined { return defaultMaxTurns; }
@@ -799,10 +796,14 @@ export function attachSessionLifecycle(session: AgentSession): SessionLifecycle 
       budget.turns++;
       hooks?.onTurnEnd?.(budget.turns);
       if (maxTurns != null) {
-        if (!budget.softLimitReached && budget.turns >= maxTurns) {
+        const next = afterTurn(
+          { count: budget.turns, calledTools: event.toolResults.length > 0, told: budget.softLimitReached },
+          { wrapUpAt: maxTurns, stopAt: maxTurns + graceTurns },
+        );
+        if (next === "wrap-up") {
           budget.softLimitReached = true;
-          session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
-        } else if (budget.softLimitReached && budget.turns >= maxTurns + graceTurns) {
+          session.steer(WRAP_UP_TEXT);
+        } else if (next === "stop") {
           runAborted = true;
           session.abort();
         }
@@ -1708,7 +1709,7 @@ function forkParentOf(
 ): ForkTarget {
   if (parentSession === undefined) throw new Error(forkRefusal("your session has no file to fork"));
   const anchor = parent.forkAnchor;
-  if (anchor === undefined) throw new Error(forkRefusal("your session has no message to fork from, only the call being made now"));
+  if (anchor === undefined) throw new Error(NOTHING_TO_FORK);
   const projection = forkProjection(parentSession, configuredSessionDir ?? parentSessionDir, cwd, anchor);
   // Read before the spawn appends anything: the selection pi restores into an unpinned child.
   const { model, thinkingLevel } = projection.manager.buildSessionContext();

@@ -28,6 +28,8 @@ export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve
 export type Respond = (
   text: string,
   model: string,
+  /** All the words it was given, the newest message's too. */
+  given: string,
 ) =>
   | Promise<string | { code: string } | { call: string; args: object } | { calls: { call: string; args: object }[] }>
   | string
@@ -53,6 +55,8 @@ export async function openBench(
     trust?: any;
     /** Pi Roam's own session things, for what only they refuse. */
     session?: any;
+    /** What the model says after a tool's result, from all the words it was given; left out: "ok". */
+    afterTool?: (given: string) => ReturnType<Respond>;
     /** One more extension of the conversations, beside the engine. */
     extension?: any;
   },
@@ -70,7 +74,8 @@ export async function openBench(
     const text = words(last);
     requests.push({ model: model.id, text, given: request.messages.map(words).join("\n") });
     // After a script's result the model has nothing to add.
-    const said = last.role === "toolResult" ? "ok" : await respond(text, model.id);
+    const said =
+      last.role === "toolResult" ? ((await options?.afterTool?.(requests.at(-1)!.given)) ?? "ok") : await respond(text, model.id, requests.at(-1)!.given);
     if (typeof said === "string") return fauxAssistantMessage([fauxText(said)]);
     // A turn with several calls is what a model does when it starts a fan-out: the calls are made together.
     if ("calls" in said)
