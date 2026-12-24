@@ -1140,8 +1140,12 @@ export function createRoamEngine(
         // order its own tool has always had.
         const own0 = rows[me];
         const requested0 = typeof args.subagent_type === "string" ? args.subagent_type : "";
-        if (own0 !== undefined && isForkType(own0.type ?? "") && isForkType(requested0))
-          return refused("A fork cannot start a fork. Start another agent type, or do the work yourself.");
+        if (own0 !== undefined && isForkType(own0.type ?? "")) {
+          // The sentence is src/shared/nesting.ts's own, never a second copy of it: the caller's file has not been read
+          // yet, so the rule is asked with a list that allows everything — only the fork check can answer here.
+          const forked = nestedTypes({ fork: true, depth: 0, maxSubagentDepth: 0, allowedSubagents: "all" }, requested0);
+          if ("refusal" in forked) return refused(forked.refusal);
+        }
         const removed = removedParamError(args);
         if (own0 === undefined && removed !== undefined) return refused(removed);
         const unsupported: [string, string][] = [
@@ -1262,8 +1266,11 @@ export function createRoamEngine(
         // A FORK IS THE EXCEPTION, as in the CLI (`forkCarriesSpawnPair`): it declares the pair so its request prefix
         // matches its parent's byte for byte, and the call itself is refused in words. Taking the pair out would cost
         // the cached prefix and hide the sentence a person reads.
+        // A fork carries the pair only when its own caller had it (`forkCarriesSpawnPair`), so a parent that was
+        // narrowed does not hand its fork a tool it never had.
+        const parentPair = toolsFor(rows[me]?.allow ?? null, context).tools.some(({ name }) => name === SUBAGENT_TOOL_NAMES.AGENT);
         const maySpawn =
-          config.name === "fork" || (config.allowedSubagents !== undefined && childDepth < childCap);
+          (config.name === "fork" && parentPair) || (config.allowedSubagents !== undefined && childDepth < childCap);
         if (plan.tools !== null) asked.tools = plan.tools;
         // NO SPAWN PAIR WHERE IT COULD ONLY BE REFUSED (the CLI declares a helper's tools from its own file, so a leaf
         // never sees Agent or TaskStop). The helper's allowlist is written here, once, so the pair comes out of it.
@@ -1274,13 +1281,20 @@ export function createRoamEngine(
           const namespaces = namespacesOf(api.registry.installed());
           const keep = new Set<string>([SUBAGENT_TOOL_NAMES.AGENT, SUBAGENT_TOOL_NAMES.TASK_STOP]);
           const names = new Set<string>();
+          // A tool the model does not call and whose extension names no namespace cannot be asked for by name: rather
+          // than drop it from a helper that had it, the whole list stays as it was and the call is refused in words.
+          let nameable = true;
           for (const tool of base) {
             if (keep.has(tool.name)) continue;
             const namespace = namespaces.get(tool.name)?.name;
             const called = tool.callers === undefined || tool.callers.includes("model");
-            names.add(namespace !== undefined && !called ? namespace : tool.name);
+            if (!called && namespace === undefined) {
+              nameable = false;
+              break;
+            }
+            names.add(!called && namespace !== undefined ? namespace : tool.name);
           }
-          asked.tools = [...names];
+          if (nameable) asked.tools = [...names];
         }
         if (config.name === "fork") asked.context = "fork";
         // A fork is the chat's own request over again: its instructions would cost the whole cached prompt.
