@@ -41,6 +41,26 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
 
+/** This device's environments, by the id Pi Roam gives them. */
+const THIS_DEVICE = "node:local";
+/** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open. */
+const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
+
+/**
+ * The list as the slice's own service read it, for the home these files are read in. A yes counts only in that home: the
+ * agents work in a container that shares it, and another path there (`/tmp/x`) is another folder than the one trusted.
+ */
+async function trustFilesOf(home: string): Promise<{ list: string | null; settings: string | null }> {
+  const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as (() => Promise<Record<string, unknown>>) | undefined;
+  const { ok, home: theirs, list, settings } = (await read?.()) ?? {};
+  const isText = (value: unknown): value is string | null => value === null || typeof value === "string";
+  if (ok !== true || theirs !== home || !isText(list) || !isText(settings))
+    throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
+  if (list === null || list === "") return { list, settings };
+  const shared = Object.entries(JSON.parse(list)).filter(([folder, yes]) => yes !== true || (folder + "/").startsWith(home + "/"));
+  return { list: JSON.stringify(Object.fromEntries(shared)), settings };
+}
+
 /** One tick of the session's agent thing, as Roam's own tools take it. */
 type Ticked = {
   addAgent(row: object, context: unknown): Promise<unknown>;
@@ -184,17 +204,19 @@ export default defineFacet((host, self) => {
             reportWarning("pc.subagents: the machine's files are not reachable from this chat; reading this Pi's own files instead");
             return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
           }
-          // WHERE THE PERSON'S HOME IS: asked of the machine, once per conversation (a chat in a project still has the
-          // person's global agent files, and a guess from the conversation's folder would read the project's instead).
-          const at = String(api.conversationId) + " " + (env as unknown as { id: string }).id;
-          const known = homes.get(at);
-          let home = known;
+          // WHERE THE PERSON'S HOME IS. On a slice the agents' user isn't the person: it works in a home of its own, the one
+          // this server is given too, and the release names the person's. That machine isn't asked: the answer would come
+          // from the agents' user, and it decides whose files are read. Any other is asked, once per conversation (a chat
+          // in a project still has the person's global agent files; its folder would give the project's instead).
+          const { id } = env as unknown as { id: string };
+          const theirs = process.env.PC_PERSON_HOME;
+          const onSlice = id === THIS_DEVICE && theirs !== undefined && theirs !== process.env.HOME;
+          const at = String(api.conversationId) + " " + id;
+          let home = onSlice ? theirs : homes.get(at);
           if (home === undefined) {
             const answer = await homeOf(env as PersonEnv, context);
             if (typeof answer !== "string") return answer;
-            // On a slice the agent's user isn't the person: it works in a home of its own, the one this server is given
-            // too, and the person's is another folder on the same machine. The release names it.
-            home = answer === process.env.HOME ? (process.env.PC_PERSON_HOME ?? answer) : answer;
+            home = answer;
             homes.set(at, home);
           }
           const person = await readPersonFiles(env as PersonEnv, context, { home });
@@ -208,6 +230,7 @@ export default defineFacet((host, self) => {
             }),
             cwd: person.cwd,
             env: await envOf(env as PersonEnv, context),
+            ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
           };
         },
       },
