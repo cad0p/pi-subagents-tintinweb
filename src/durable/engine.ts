@@ -1118,16 +1118,48 @@ export function createRoamEngine(
     return records;
   };
 
-  const { settings: bootSettings, registry: bootRegistry } = rulesNow();
-  const bootHost = options.rules?.host ?? fallbackHost();
-  const agentDir = bootHost.agentDir();
-  const typeList = buildTypeListText(bootHost, getAvailableTypesIn(bootRegistry), (name) => bootRegistry.get(name));
-  // The CLI's own fields, without the ones this host can't honour.
-  const { cwd: _cwd, ...agentFields } = agentToolSchema(bootHost, {
-    isolation: options.rules?.machine !== undefined,
-    // Switched off later, the call is refused in words.
-    schedule: bootSettings.schedulingEnabled !== false,
-  }).properties;
+  /** What the model reads of the Agent tool: the person's own types, and the CLI's fields without the ones this host can't honour. */
+  const agentSpecOf = ({ settings, registry, host }: PersonRules) => {
+    const { cwd: _cwd, ...properties } = agentToolSchema(host, {
+      isolation: options.rules?.machine !== undefined,
+      // Switched off later, the call is refused in words.
+      schedule: settings.schedulingEnabled !== false,
+    }).properties;
+    return {
+      description: buildAgentToolDescription({
+        typeList: buildTypeListText(host, getAvailableTypesIn(registry), (name) => registry.get(name)),
+        agentDir: host.agentDir(),
+      }),
+      parameters: { type: "object", required: ["prompt", "description", "subagent_type"], properties },
+    };
+  };
+  let agentSpec = agentSpecOf(rulesNow());
+  let drawn: Promise<void> | undefined;
+  /**
+   * The person's files are on the machine, and only an answer from it can say which types they have. They are read once,
+   * before the chat's first request, as the CLI reads them when a session starts; its agents read the same text. A read
+   * that failed is tried again at the next request.
+   */
+  const drawAgentSpec = (conversation: string, context: Context): Promise<void> => {
+    const main = (options.session?.settings.value as { main?: string } | undefined)?.main ?? conversation;
+    drawn ??= (async () => {
+      const person = await options.rules?.person?.({ conversationId: main } as unknown as Api, context);
+      if (person === undefined) return;
+      if ("refusal" in person) throw new Error(person.refusal);
+      agentSpec = agentSpecOf(personRules(person.host, person.cwd));
+    })().catch(() => {
+      drawn = undefined;
+    });
+    return drawn;
+  };
+  /** The section before which the tools are drawn: code mode's own, which prints them, or an empty one of ours without it. */
+  const drawsFirst = (section: any) => ({
+    ...section,
+    render: async (input: any, context: Context) => {
+      await drawAgentSpec(String(input.conversationId), context);
+      return section.render(input, context);
+    },
+  });
 
   /** A result that is a failure the model must see (never a success with sad words in it). */
   const refused = (message: string): any => ({ isError: true, output: [{ type: "text", text: message }] });
@@ -1169,12 +1201,7 @@ export function createRoamEngine(
   const tools: (ToolRegistration<any, any, any> & { readonly direct?: true })[] = [
     {
       name: SUBAGENT_TOOL_NAMES.AGENT,
-      description: buildAgentToolDescription({ typeList, agentDir }),
-      parameters: {
-        type: "object",
-        required: ["prompt", "description", "subagent_type"],
-        properties: agentFields,
-      },
+      ...agentSpec,
       replay: "safe",
       direct: true,
       execute: async (args: any, api: Api, outer: Context) => {
@@ -1616,7 +1643,24 @@ export function createRoamEngine(
       { task: "pi.tool", handlers: { beforeTool: guard } },
       { task: "pi.generation", handlers: { afterRun: ownRunEnded, afterTools: wrapUp.afterTools } },
     ] as never,
-    wraps: [keepsShown("a2a")] as never,
+    sections: [drawsFirst({ key: "pc_agent_types", render: () => undefined })] as never,
+    wraps: [
+      keepsShown("a2a"),
+      { kind: "section", section: "codemode", wrap: drawsFirst },
+      {
+        kind: "tool",
+        tool: SUBAGENT_TOOL_NAMES.AGENT,
+        // Read when a request is made, after the sections: the host copies a tool's fields when it installs it.
+        wrap: (tool: object) =>
+          Object.defineProperties(
+            { ...tool },
+            {
+              description: { enumerable: true, get: () => agentSpec.description },
+              parameters: { enumerable: true, get: () => agentSpec.parameters },
+            },
+          ),
+      },
+    ] as never,
   });
 }
 
