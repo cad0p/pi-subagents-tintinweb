@@ -14,6 +14,8 @@ declare module "roam-engine" {
   export const Anchor: EngineTask;
   /** The task that carries one message to a helper and its answer back. */
   export function carrier(sources: object): EngineTask;
+  /** One message to a helper, as a submission; its settlement wakes task `notify` under the key `settled-1`. */
+  export function messageDraft(text: string, author: object, requestId: string, notify?: unknown): object;
   /** `spawn`, `send`, `answer`, `update`, `stop` and `list`. */
   export function subagentTools(objects: object, sources: object, Carrier: EngineTask): ToolRegistration<any, any, any>[];
   /** A tool as Pi Roam installs it: behind code mode unless it says `direct`. */

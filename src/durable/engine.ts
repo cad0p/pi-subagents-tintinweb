@@ -33,7 +33,7 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { Anchor, allowedTools, carrier, subagentTools, withChordHost } from "roam-engine";
+import { Anchor, allowedTools, carrier, messageDraft, subagentTools, withChordHost } from "roam-engine";
 import {
   AGENT_FIELD_TEXT,
   type AgentConfig,
@@ -64,6 +64,7 @@ import {
   TASK_STOP_DESCRIPTION,
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
+import { chatFork } from "./chat-fork.js";
 import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
 import {
   modelMissingText,
@@ -103,6 +104,8 @@ export type HelperRow = {
   description?: string;
   /** When this host first saw it, in epoch milliseconds. */
   startedAt?: number;
+  /** The only tools it may call (a chat fork's); left out: all it is offered. */
+  allow?: string[];
 };
 
 /** The helpers of a store, by conversation id. */
@@ -224,7 +227,7 @@ const GATE_POLL_MS = 500;
 
 type Run = { kind: "busy" | "idle" | "failed" | "stopped" };
 /** The engine as one conversation sees it. */
-type Scope = { publish(): void; tools: Map<string, ToolRegistration<any, any, any>>; phases: Record<string, Phase> };
+type Scope = { publish(): void; agent: SessionAgent; tools: Map<string, ToolRegistration<any, any, any>>; phases: Record<string, Phase> };
 type Phase = (task: any, runtime: any, context: Context) => Promise<void>;
 
 /** One helper about to receive its first message: who started it, its name and its task. */
@@ -528,6 +531,7 @@ export function createRoamEngine(
     const sources = { settings, harness, given: session?.given ?? new Cell(objects) };
     return {
       publish,
+      agent,
       tools: new Map(subagentTools(objects, sources, Carrier).map((tool) => [tool.name, tool])),
       phases: carrier(sources).definition.phases as unknown as Record<string, Phase>,
     };
@@ -717,6 +721,68 @@ export function createRoamEngine(
       phases: Object.fromEntries(Object.keys(like.phases).map((phase) => [phase, routed(phase)])),
     },
   } as unknown as ReturnType<typeof carrier>;
+
+  /** A fork of a chat that a host's own job asked for (chat-fork.ts), registered like any other helper. */
+  const ChatFork = chatFork({
+    enter: (runtime, context) => enter(runtime as Api, context),
+    draft: messageDraft,
+    register: async ({ conversation, parent, at, name, description, allow, model }, context) => {
+      // After a restart the session may have it already: a second registration would be refused as a name in use.
+      if (rows[conversation] === undefined && sessionRow(conversation) === undefined)
+        await scopeOf(parent).agent.addAgent(
+          { conversation, name: autoName(name, rows, parent, () => false), forkedAt: at } as never,
+          context,
+        );
+      const known = rows[conversation]?.name ?? sessionRow(conversation)?.name ?? name;
+      await change(conversation, { parent, name: known, type: "fork", description, allow, startedAt: now() }, undefined, context);
+      if (model !== undefined) await scopeOf(parent).agent.setModel({ conversation, model }, context);
+    },
+    archive: async (conversation, parent, context) => {
+      if (rows[conversation] === undefined || rows[conversation].archived === true) return;
+      await scopeOf(parent).agent.archiveAgent({ conversation, archived: true }, context);
+    },
+    ready: async (conversation, signal, context) => {
+      if (options.session === undefined) return;
+      const end = Date.now() + rowWaitMs;
+      while (sessionRow(conversation) === undefined && !signal.aborted) {
+        if (Date.now() > end) throw new Error("roam-engine: the session never listed fork " + conversation);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      await (options.session.harness.value as { ready(context: Context): Promise<void> }).ready(context);
+    },
+  });
+  /** The session's own row of a helper, once it has applied it. */
+  const sessionRow = (conversation: string): { name?: string } | undefined =>
+    (options.session?.settings.value as { conversations?: Map<string, { name?: string }> } | undefined)?.conversations?.get(
+      conversation,
+    );
+  /** A chat fork calls only what its host allowed; every tool stays in its requests (chat-fork.ts says why). */
+  const guard = async (call: { name: string }, api: Api, context: Context) => {
+    await enter(api, context);
+    const allow = rows[String(api.conversationId)]?.allow;
+    if (allow === undefined || allow.includes(call.name)) return undefined;
+    return { block: "Not in this copy of the chat: it may call only " + (allow.join(", ") || "nothing") + "." };
+  };
+
+  /**
+   * Pi Roam gives its <a2a> section (mail from another session's agent) to the main chat alone. A fork of that chat has
+   * it in its history, and without it the prompt changes near its start: the provider would read the whole chat again.
+   * So a helper that has it keeps it, word for word; a helper that starts empty never had it.
+   */
+  const keepsShown = (key: string) => ({
+    kind: "section",
+    section: key,
+    wrap: (section: any) => ({
+      ...section,
+      render: async (input: any, context: Context) => {
+        const text = await section.render(input, context);
+        const shown: string | undefined = input.shown?.[key];
+        if (text !== undefined || shown === undefined || rows[String(input.conversationId)] === undefined) return text;
+        const [head, tail] = ["<" + key + ">\n", "\n</" + key + ">"];
+        return shown.startsWith(head) && shown.endsWith(tail) ? shown.slice(head.length, -tail.length) : undefined;
+      },
+    }),
+  });
 
   /** Roam's own tool for one action, in the scope this conversation uses for it. */
   const inner = (me: string, action: string): ToolRegistration<any, any, any> => {
@@ -1095,7 +1161,13 @@ export function createRoamEngine(
   // helper's tab are what a person sees), and it contributes an extension of its own: the same name is refused ("the
   // extension \"pi.subagents.tasks\" is contributed twice"). The tasks and signals inside are `pc.subagents.*` too
   // (the bundle renames Roam's maker), so a stored carrier resumes under this definition and no other.
-  return defineExtension({ name: "pc.subagents.engine", tasks: [Anchor, Carrier], tools });
+  return defineExtension({
+    name: "pc.subagents.engine",
+    tasks: [Anchor, Carrier, ChatFork as never],
+    tools,
+    hooks: [{ task: "pi.tool", handlers: { beforeTool: guard } }] as never,
+    wraps: [keepsShown("a2a")] as never,
+  });
 }
 
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
