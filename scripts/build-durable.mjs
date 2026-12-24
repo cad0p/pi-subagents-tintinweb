@@ -36,7 +36,7 @@ const host = process.env.PC_HOST_PACKAGE ?? packageName;
 // from the host's own folder.
 const entry = [
   'export { subagentTools } from "./plugins/subagents/tool.ts";',
-  'export { Anchor, carrier } from "./plugins/subagents/tasks.ts";',
+  'export { Anchor, carrier, messageDraft } from "./plugins/subagents/tasks.ts";',
   'export { installedTool } from "./plugins/harness/installed-tool.ts";',
   'export { allowedTools } from "./plugins/harness/tool-allowlist.ts";',
   `export { withChordHost } from "${host}/v1/worker";`,
