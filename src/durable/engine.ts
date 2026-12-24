@@ -179,7 +179,8 @@ export function ownNestingIn(
   const chain: HelperRow[] = [];
   for (let one: HelperRow | undefined = row; one !== undefined; one = rows[one.parent]) chain.unshift(one);
   let cap = inheritedMaxDepth;
-  for (const one of chain) cap = nestedMaxDepth(cap, one.type === undefined ? undefined : getAgentConfigIn(registry, one.type)?.maxSubagentDepth);
+  for (const one of chain)
+    cap = nestedMaxDepth(cap, one.type === undefined ? undefined : getAgentConfigIn(registry, one.type)?.maxSubagentDepth);
   return {
     depth,
     maxSubagentDepth: cap,
