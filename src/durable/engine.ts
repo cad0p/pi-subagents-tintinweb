@@ -101,6 +101,7 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
+import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import {
@@ -149,6 +150,8 @@ export type HelperRow = {
   scheduled?: string;
   /** Its turn limit; left out: none. */
   turnLimit?: TurnLimit;
+  /** What its file says about extensions and tools; left out: it has everything its parent may give. */
+  parts?: HelperParts;
 };
 
 /** A helper's own copy of the repo, as its row keeps it. */
@@ -173,6 +176,20 @@ export const RowsDoc = defineDoc<{ rows: Record<string, HelperRow> }>({
   initial: () => ({ rows: {} }),
   checkpointWhen: () => true,
 });
+
+/** The tools this host gives an agent at all: not those kept to a person's own chat. */
+const offeredHere = (installed: RegistrySnapshot): ReadonlySet<string> =>
+  new Set(allowedTools(null, installed, { name: "codemode" }).tools.map(({ name }) => name));
+
+/**
+ * What `conversation` runs with of `installed`, by its row: undefined while it has none yet, null when nothing is taken away.
+ * The host asks at each change of its settings or parts, so one that comes later (an MCP server's) is judged too.
+ */
+export async function helperPartsNow(tx: Tx, conversation: ConversationId, installed: RegistrySnapshot) {
+  const row = (await tx.doc(RowsDoc)).rows[String(conversation)];
+  if (row === undefined) return undefined;
+  return row.parts === undefined ? null : partsOf(JSON.parse(JSON.stringify(row.parts)), installed, offeredHere(installed));
+}
 
 /** How far below a person's conversation conversation is: 0 for a top-level one, 1 for its helper, and so on. */
 export function depthOf(rows: HelperRows, conversation: ConversationId | string): number {
@@ -535,7 +552,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string; turnLimit?: TurnLimit }
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string; turnLimit?: TurnLimit; parts?: HelperParts }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -678,7 +695,7 @@ export function createRoamEngine(
               // A helper that was given no list gets everything its parent may give: the host's default, not a copy of
               // whatever the registry happened to hold at this call (which would drop the very tools a helper starts
               // its own helpers with).
-              ...(row.tools == null ? {} : toolsFor(row.tools, context)),
+              ...(row.tools == null || first?.parts !== undefined ? {} : toolsFor(row.tools, context)),
             });
           }, context);
         await change(
@@ -693,6 +710,7 @@ export function createRoamEngine(
             ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
             ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
+            ...(first?.parts === undefined ? {} : { parts: first.parts }),
           },
           undefined,
           context,
@@ -1437,31 +1455,37 @@ export function createRoamEngine(
         // narrowed does not hand its fork a tool it never had.
         // The caller's own written list is the one that says whether it was ever offered the pair (a row's `tools`;
         // no list means it had everything, which includes them).
-        const parentPair = rows[me]?.tools?.includes(SUBAGENT_TOOL_NAMES.AGENT) ?? true;
+        const parentPair = rows[me]?.parts?.spawns ?? rows[me]?.tools?.includes(SUBAGENT_TOOL_NAMES.AGENT) ?? true;
         const maySpawn =
           (config.name === "fork" && parentPair) || (config.allowedSubagents !== undefined && childDepth < childCap);
-        if (plan.tools !== null) asked.tools = plan.tools;
-        // NO SPAWN PAIR WHERE IT COULD ONLY BE REFUSED (the CLI declares a helper's tools from its own file, so a leaf
-        // never sees Agent or TaskStop). The helper's allowlist is written here, once, so the pair comes out of it.
-        // Names behind code mode are named by their NAMESPACE, exactly as the harness grants them: naming the member
-        // would grant nothing and take the helper's other tools with it.
-        if (!maySpawn) {
-          const base = toolsFor(plan.tools, context).tools;
+        // A fork runs with what its caller has, as in the CLI.
+        const file: HelperParts | undefined =
+          config.name === "fork"
+            ? rows[me]?.parts
+            : {
+                extensions: config.extensions,
+                ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }),
+                ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }),
+                ...(config.disallowedTools === undefined ? {} : { disallowedTools: config.disallowedTools }),
+                tools: plan.tools,
+                spawns: maySpawn,
+              };
+        const parts = file !== undefined && narrows(file) ? file : undefined;
+        const has = parts === undefined ? undefined : partsOf(parts, api.registry, offeredHere(api.registry));
+        if (parts !== undefined && config.name !== "fork")
+          for (const warning of partWarnings(type, parts, api.registry)) rulesNow().host.warn(warning);
+        // The host keeps a list of its own, by tool and by namespace (a tool behind code mode has no other name there):
+        // the nearest it can say. What the helper gets is `has`, which the host asks for (`helperPartsNow`).
+        if (has !== undefined) {
           const namespaces = namespacesOf(api.registry.installed());
-          const keep = new Set<string>([SUBAGENT_TOOL_NAMES.AGENT, SUBAGENT_TOOL_NAMES.TASK_STOP]);
           const names = new Set<string>();
-          // A tool the model does not call and whose extension names no namespace cannot be asked for by name: rather
-          // than drop it from a helper that had it, the whole list stays as it was and the call is refused in words.
+          // A tool the model does not call and whose extension names no namespace cannot be asked for by name.
           let nameable = true;
-          for (const tool of base) {
-            if (keep.has(tool.name)) continue;
+          for (const tool of has.tools) {
             const namespace = namespaces.get(tool.name)?.name;
             const called = tool.callers === undefined || tool.callers.includes("model");
-            if (!called && namespace === undefined) {
-              nameable = false;
-              break;
-            }
-            names.add(!called && namespace !== undefined ? namespace : tool.name);
+            if (!called && namespace === undefined) nameable = false;
+            else names.add(!called && namespace !== undefined ? namespace : tool.name);
           }
           if (nameable) asked.tools = [...names];
         }
@@ -1483,11 +1507,14 @@ export function createRoamEngine(
         firsts.set(starting, {
           agent: {
             ...(instructions === undefined ? {} : { instructions }),
+            // Its conversation starts as a copy of its owner's, which may have less than this one.
+            ...(has ?? (config.name === "fork" ? {} : { extensions: null, tools: null })),
             ...(turnLimit === undefined ? {} : { maxTurns: turnLimit.stopAt }),
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
           ...(scheduled === undefined ? {} : { scheduled }),
           ...(turnLimit === undefined ? {} : { turnLimit }),
+          ...(parts === undefined ? {} : { parts }),
           ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
           ...(location === undefined ? {} : { location: { ...location, folder: copy!.path } }),
           ...(Array.isArray(scopedModels) ? { models: scopedModels } : scopedModels === false ? { models: [] } : {}),

@@ -24,6 +24,7 @@ import {
   createRoamEngine,
   durableHost,
   envOf,
+  helperPartsNow,
   homeOf,
   type PersonEnv,
   readPersonFiles,
@@ -33,10 +34,13 @@ import {
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
-const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", "codemode"];
+const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash"];
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
+
+/** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
+const HELPER_PARTS = Symbol.for("pi.helper-parts");
 
 /** One tick of the session's agent thing, as Roam's own tools take it. */
 type Ticked = {
@@ -168,6 +172,13 @@ export default defineFacet((host, self) => {
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
+
+    self.open(
+      async () => (asked[HELPER_PARTS] = helperPartsNow.bind(undefined)),
+      (mine) => {
+        if (asked[HELPER_PARTS] === mine) delete asked[HELPER_PARTS];
       },
     );
 

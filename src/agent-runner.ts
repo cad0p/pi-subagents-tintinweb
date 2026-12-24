@@ -3,7 +3,8 @@
  */
 
 import { readFileSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { type AssistantMessage, getCurrentSystemMessage, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext, LoadExtensionsResult, ModelRegistry, ScopedModel, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
