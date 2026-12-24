@@ -44,6 +44,25 @@ const entry = [
   `export { namespacesOf, withChordHost } from "${host}/v1/worker";`,
 ].join("\n");
 
+// PI'S OWN grep, find AND ls come from the CLI's files, which its package's exports don't name. PC_CLI_DIR is the
+// installed CLI to take them from; left out, this repository's dev dependency.
+const cli = process.env.PC_CLI_DIR ?? join(root, "node_modules/@earendil-works/pi-coding-agent");
+const cliTools = ["grep", "find", "ls"].map((name) => `export * from "./dist/core/tools/${name}.js";`).join("\n");
+/** What those files import of Node and of the CLI's program finder: the machine the chat works on. */
+const MACHINE = /^((node:)?(fs(\/promises)?|child_process|os)|.*\/tools-manager\.js)$/;
+/** What they import and never use here: how the terminal draws a result, Windows, and calls that don't wait. */
+const UNUSED = /(\/renderers\/\w+\.js|\/tool-definition-wrapper\.js|\/child-process\.js|^minimatch)$/;
+const machine = [
+  `export * from ${JSON.stringify(join(root, "src/durable/pi-tools-machine.ts"))};`,
+  "export const constants = { F_OK: 0 };",
+  "const never = () => { throw new Error('pi-tools: not on this host'); };",
+  "export { never as accessSync, never as lstatSync, never as existsSync, never as realpathSync, never as statSync };",
+].join("\n");
+const unused = [
+  "export const grepRenderers = {}, findRenderers = {}, lsRenderers = {};",
+  "export const wrapToolDefinition = undefined, spawnProcessSync = undefined, Minimatch = undefined;",
+].join("\n");
+
 /**
  * Where a package the source names goes in a plugin script. `null`: bundle it (a leaf with no imports of its own, so
  * its functions keep working and no import is left to refuse).
@@ -126,6 +145,16 @@ const result = await build({
             args.path === "maker" ? maker : args.path === "reply" ? 'export const REPLY_TOOL = "reply";' : entry;
           return { contents, loader: "ts", resolveDir: roam };
         });
+        b.onResolve({ filter: /^pi-cli-tools$/ }, () => ({ path: "cli-tools", namespace: "pi-cli" }));
+        b.onResolve({ filter: /.*/ }, (args) => {
+          if (!/[/\\]pi-coding-agent[/\\]dist[/\\]/.test(args.importer)) return undefined;
+          const path = MACHINE.test(args.path) ? "machine" : UNUSED.test(args.path) ? "unused" : undefined;
+          return path === undefined ? undefined : { path, namespace: "pi-cli", sideEffects: false };
+        });
+        b.onLoad({ filter: /.*/, namespace: "pi-cli" }, ({ path }) => ({
+          contents: path === "machine" ? machine : path === "unused" ? unused : cliTools,
+          resolveDir: cli,
+        }));
         b.onResolve({ filter: /^@earendil-works\// }, (args) => {
           for (const [pattern, where] of HOST_OF) {
             const match = pattern.exec(args.path);
