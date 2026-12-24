@@ -48,9 +48,10 @@ describe("a fork of a chat that a host's own job asks for", () => {
     }
   };
   const answers: Respond = (text) => {
-    if (text.includes("try the script")) return { code: "return await tools.pi__subagents__tools__list({});" };
+    if (text.includes("try the script")) return { code: "return await tools.ListAgents({});" };
     if (text.includes("try to start one")) return call("Agent", { prompt: "x", description: "a b c", subagent_type: "general-purpose" });
-    return "answer to: " + text.slice(0, 40);
+    // The host's message comes with its sender in front.
+    return "answer to: " + text.replace(/^<sender[^>]*>\s*/, "").slice(0, 40);
   };
 
   it("starts at the newest entry, on the chat's model, and answers its host, not the chat", async () => {

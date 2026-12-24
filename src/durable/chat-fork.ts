@@ -146,7 +146,7 @@ export function chatFork(engine: ChatForkEngine) {
           const about = { conversation: fork, tookMs: runtime.now() - Number(sentAt), ...(at === undefined ? {} : { at }) };
           const signal = await runtime.readSignal(SubmissionSettled, KEY, context);
           const settled = signal?.kind === "value" ? signal.value : undefined;
-          if (signal === undefined) {
+          if (signal?.kind !== "value") {
             // The host's time is over: what it runs ends with it, and its chat stays to be read.
             await (await runtime.conversation(idOf(fork), context))?.abort(context);
             return runtime.commit(() => ended({ ...about, state: "stopped", text: TOO_LONG }), context);
