@@ -44,6 +44,21 @@ const HELPER_MODELS = Symbol.for("pi.helper-models");
 const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
 const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
 
+/** This device's environments, by the id Pi Roam gives them. */
+const THIS_DEVICE = "node:local";
+/** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open. */
+const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
+
+/** The list as the slice's own service read it, for the home these files are read in. */
+async function trustFilesOf(home: string): Promise<{ list: string | null; settings: string | null }> {
+  const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as (() => Promise<Record<string, unknown>>) | undefined;
+  const { ok, home: theirs, list, settings } = (await read?.()) ?? {};
+  const isText = (value: unknown): value is string | null => value === null || typeof value === "string";
+  if (ok !== true || theirs !== home || !isText(list) || !isText(settings))
+    throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
+  return { list, settings };
+}
+
 /** One tick of the session's agent thing, as Roam's own tools take it. */
 type Ticked = {
   addAgent(row: object, context: unknown): Promise<unknown>;
@@ -220,6 +235,8 @@ export default defineFacet((host, self) => {
           }
           const person = await readPersonFiles(env as PersonEnv, context, { home });
           if ("refusal" in person) return person;
+          const { id } = env as unknown as { id: string };
+          const onSlice = id === THIS_DEVICE && home === process.env.PC_PERSON_HOME && home !== process.env.HOME;
           return {
             host: durableHost({
               agentDir: person.agentDir,
@@ -229,6 +246,7 @@ export default defineFacet((host, self) => {
             }),
             cwd: person.cwd,
             env: await envOf(env as PersonEnv, context),
+            ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
           };
         },
       },

@@ -107,7 +107,7 @@ import { chatFork } from "./chat-fork.js";
 import { notAllowedText, type OwnInstructions, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
-import { folderRefusal, spawnFolder } from "./spawn-folder.js";
+import { folderRefusal, spawnFolder, type TrustFiles } from "./spawn-folder.js";
 import {
   agentLabelOf,
   nameRefusal,
@@ -385,6 +385,8 @@ export type PersonNow = {
   env?: EnvInfo;
   /** Settings of another folder than `cwd`'s. */
   settings?: ReturnType<typeof loadSettings>;
+  /** The person's trust list, where the user the agents' tools run as may not open it. */
+  trustFiles?: () => Promise<TrustFiles>;
 };
 
 /** The rules' inputs: the person's agent files and settings, and the folder whose project files they include. */
@@ -627,7 +629,7 @@ export function createRoamEngine(
       const person = await options.rules?.person?.({ conversationId: idOf(there) } as Api, context);
       if (place?.folder === undefined || machine === undefined || person === undefined || "refusal" in person || person.env === undefined)
         return "the machine it works on can't be reached";
-      const refusal = await folderRefusal(machine, person.host.agentDir(), place.folder, context);
+      const refusal = await folderRefusal({ env: machine, agentDir: person.host.agentDir(), trustFiles: person.trustFiles }, place.folder, context);
       if (refusal !== undefined) return refusal;
       const moved = JSON.stringify(await locationOf(idOf(there), context)) !== JSON.stringify(place);
       return moved ? "it was moved while its folder was checked" : undefined;
@@ -1457,7 +1459,9 @@ export function createRoamEngine(
           personNow = person;
         }
         const rules = rulesNow();
-        const reached = personNow === undefined ? undefined : personNow.env !== undefined;
+        // This call's own: another call of the session puts its person in `personNow` while this one waits.
+        const mine = personNow;
+        const reached = mine === undefined ? undefined : mine.env !== undefined;
         const { settings } = rules;
         const parent = rows[me]?.parent;
         // A helper answers in the CLI's order: a fork never starts a fork, a file that never set `allowed_subagents`
@@ -1491,7 +1495,7 @@ export function createRoamEngine(
 
         // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
         const { isolation } = resolveAgentInvocationConfig(config, args, { worktreeAllowed: settings.worktreeIsolation });
-        const cwd = personNow?.cwd ?? cwdOf();
+        const cwd = mine?.cwd ?? cwdOf();
         /** The other folder the call names: checked at the call, and again at each run of a job. */
         const otherFolder = async (): Promise<string | undefined> => {
           if (args.cwd == null) return undefined;
@@ -1506,7 +1510,7 @@ export function createRoamEngine(
             fork: config.name === "fork",
             worktreeIsolation: settings.worktreeIsolation !== false,
           };
-          return await spawnFolder(env, rules.host.agentDir(), args.cwd, call, context);
+          return await spawnFolder({ env, agentDir: rules.host.agentDir(), trustFiles: mine?.trustFiles }, args.cwd, call, context);
         };
 
         const model = plan.model?.choice;
@@ -1616,7 +1620,7 @@ export function createRoamEngine(
             : helperInstructions(
                 config,
                 worksIn ?? cwd,
-                worksIn === undefined || machine === undefined ? personNow?.env : await envOf(machine, context, worksIn),
+                worksIn === undefined || machine === undefined ? mine?.env : await envOf(machine, context, worksIn),
                 parent === undefined ? undefined : rows[me]?.name,
                 copy === undefined ? undefined : { path: copy.path, parentCwd: cwd },
               );
