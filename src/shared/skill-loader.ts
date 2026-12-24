@@ -18,9 +18,10 @@
  * Symlinks are rejected for security (deviation from Pi, which follows them).
  */
 
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentFiles } from "./agent-files.js";
 import { isUnsafeName, safeReadFile } from "./memory.js";
+import { parseFrontmatter } from "./plain-host.js";
 
 export interface PreloadedSkill {
   name: string;
@@ -31,10 +32,35 @@ export function preloadSkills(files: AgentFiles, agentDir: string, skillNames: s
   return skillNames.map((name) => ({ name, content: loadSkillContent(files, agentDir, name, cwd) }));
 }
 
+/**
+ * A task that starts with "/skill:<name>", with the skill's text in it, as the CLI sends it to an agent
+ * (pi's AgentSession `_expandSkillCommand`, which a host without its sessions doesn't have). A name that is no skill's
+ * leaves the task as it is.
+ */
+export function expandSkillTask(files: AgentFiles, agentDir: string, task: string, cwd: string): string {
+  if (!task.startsWith("/skill:")) return task;
+  const space = task.indexOf(" ");
+  const name = space === -1 ? task.slice(7) : task.slice(7, space);
+  const args = space === -1 ? "" : task.slice(space + 1).trim();
+  const skill = isUnsafeName(name) ? undefined : findSkill(files, agentDir, name, cwd);
+  if (skill === undefined) return task;
+  const body = parseFrontmatter(skill.content).body.trim();
+  const block = `<skill name="${name}" location="${skill.path}">\nReferences are relative to ${dirname(skill.path)}.\n\n${body}\n</skill>`;
+  return args ? `${block}\n\n${args}` : block;
+}
+
 function loadSkillContent(files: AgentFiles, agentDir: string, name: string, cwd: string): string {
   if (isUnsafeName(name)) {
     return `(Skill "${name}" skipped: name contains path traversal characters)`;
   }
+  return findSkill(files, agentDir, name, cwd)?.content ?? NOT_FOUND(name);
+}
+
+const NOT_FOUND = (name: string) => `(Skill "${name}" not found in .pi/skills/, .agents/skills/, or global skill locations)`;
+
+type FoundSkill = { path: string; content: string };
+
+function findSkill(files: AgentFiles, agentDir: string, name: string, cwd: string): FoundSkill | undefined {
   const roots = [
     join(cwd, ".pi", "skills"), // project — Pi standard
     join(cwd, ".agents", "skills"), // project — Agent Skills spec
@@ -43,21 +69,22 @@ function loadSkillContent(files: AgentFiles, agentDir: string, name: string, cwd
     join(files.home, ".pi", "skills"), // legacy global, pre-Pi
   ];
   for (const root of roots) {
-    const content = findInRoot(files, root, name);
-    if (content !== undefined) return content;
+    const found = findInRoot(files, root, name);
+    if (found !== undefined) return found;
   }
-  return `(Skill "${name}" not found in .pi/skills/, .agents/skills/, or global skill locations)`;
+  return undefined;
 }
 
-function findInRoot(files: AgentFiles, root: string, name: string): string | undefined {
+function findInRoot(files: AgentFiles, root: string, name: string): FoundSkill | undefined {
   if (files.isSymlink(root)) return undefined; // reject symlinked roots entirely
-  const flat = safeReadFile(files, join(root, `${name}.md`))?.trim();
-  if (flat !== undefined) return flat;
+  const path = join(root, `${name}.md`);
+  const flat = safeReadFile(files, path)?.trim();
+  if (flat !== undefined) return { path, content: flat };
   return findSkillDirectory(files, root, name);
 }
 
 /** BFS under `root` for a directory named `name` containing `SKILL.md`. Pi-conforming filters. */
-function findSkillDirectory(files: AgentFiles, root: string, name: string): string | undefined {
+function findSkillDirectory(files: AgentFiles, root: string, name: string): FoundSkill | undefined {
   if (!files.exists(root)) return undefined;
   const queue: string[] = [root];
 
@@ -78,7 +105,7 @@ function findSkillDirectory(files: AgentFiles, root: string, name: string): stri
       if (isSkillDir) {
         if (entry === name) {
           const content = safeReadFile(files, skillMd)?.trim();
-          if (content !== undefined) return content;
+          if (content !== undefined) return { path: skillMd, content };
         }
         continue; // Pi rule: skills don't nest — don't descend into a skill dir
       }

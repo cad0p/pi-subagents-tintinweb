@@ -53,6 +53,7 @@ import {
   depthRefusal,
   type EnvInfo,
   envOf,
+  expandSkillTask,
   getAgentConfigIn,
   getAvailableTypesIn,
   getConfigIn,
@@ -1451,7 +1452,9 @@ export function createRoamEngine(
         const memory = config.name === "fork" ? undefined : config.memory;
         let ownTools = plan.tools;
         let extras: Parameters<typeof helperInstructions>[5];
-        if (memory !== undefined || (Array.isArray(skills) && skills.length > 0)) {
+        let task = String(args.prompt);
+        const namesSkill = config.name !== "fork" && !noSkills && task.startsWith("/skill:");
+        if (memory !== undefined || namesSkill || (Array.isArray(skills) && skills.length > 0)) {
           const files = await machineOf(me, context);
           if (files === undefined)
             return refused(`Cannot start agent type "${type}" with its memory and skills — the machine this chat works on can't be reached now.`);
@@ -1460,6 +1463,7 @@ export function createRoamEngine(
             extras = await readOn(files, dirname(dirname(agentDir)), context, (view) => {
               const { toolNames, memoryBlock } = agentMemory(view, config, plan.tools ?? rules.host.builtinToolNames, cwd);
               if (plan.tools !== null) ownTools = toolNames;
+              if (namesSkill) task = expandSkillTask(view, agentDir, String(args.prompt), cwd);
               const skillBlocks = Array.isArray(skills) ? preloadSkills(view, agentDir, skills, cwd) : [];
               return {
                 ...(memoryBlock === undefined ? {} : { memoryBlock }),
@@ -1484,7 +1488,7 @@ export function createRoamEngine(
         if (machine !== undefined && copy === undefined) return refused(WORKTREE_REFUSAL);
 
         const spawn = inner(me, "spawn");
-        const asked: Record<string, unknown> = { name, task: args.prompt };
+        const asked: Record<string, unknown> = { name, task };
         // Pi Roam keeps where a chat works in its session, by machine and folder; another host, on the conversation.
         const session = options.session?.harness.value as { location(of: unknown, context: Context): Promise<object | undefined> } | undefined;
         const location = copy === undefined ? undefined : await session?.location(api.conversationId, context);
