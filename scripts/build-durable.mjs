@@ -62,6 +62,19 @@ const unused = [
   "export const grepRenderers = {}, findRenderers = {}, lsRenderers = {};",
   "export const wrapToolDefinition = undefined, spawnProcessSync = undefined, Minimatch = undefined;",
 ].join("\n");
+/** The schemas they write, as TypeBox makes them: of the package, half the bundle would be code nobody calls. */
+const schema = [
+  "const optional = Symbol();",
+  "const of = (type) => (options) => ({ type, ...options });",
+  "export const Type = {",
+  "  String: of('string'), Number: of('number'), Boolean: of('boolean'),",
+  "  Optional: (schema) => ({ ...schema, [optional]: true }),",
+  "  Object: (properties) => {",
+  "    const required = Object.keys(properties).filter((key) => !properties[key][optional]);",
+  "    return { type: 'object', ...(required.length === 0 ? {} : { required }), properties };",
+  "  },",
+  "};",
+].join("\n");
 
 /**
  * Where a package the source names goes in a plugin script. `null`: bundle it (a leaf with no imports of its own, so
@@ -148,11 +161,11 @@ const result = await build({
         b.onResolve({ filter: /^pi-cli-tools$/ }, () => ({ path: "cli-tools", namespace: "pi-cli" }));
         b.onResolve({ filter: /.*/ }, (args) => {
           if (!/[/\\]pi-coding-agent[/\\]dist[/\\]/.test(args.importer)) return undefined;
-          const path = MACHINE.test(args.path) ? "machine" : UNUSED.test(args.path) ? "unused" : undefined;
+          const path = MACHINE.test(args.path) ? "machine" : UNUSED.test(args.path) ? "unused" : args.path === "typebox" ? "schema" : undefined;
           return path === undefined ? undefined : { path, namespace: "pi-cli", sideEffects: false };
         });
         b.onLoad({ filter: /.*/, namespace: "pi-cli" }, ({ path }) => ({
-          contents: path === "machine" ? machine : path === "unused" ? unused : cliTools,
+          contents: { machine, unused, schema, "cli-tools": cliTools }[path],
           resolveDir: cli,
         }));
         b.onResolve({ filter: /^@earendil-works\// }, (args) => {
