@@ -1,0 +1,179 @@
+/* The agents' rows above the message box, and the one line they fold to: Pi Roam's own tokens, fills and type only. */
+
+/* As wide as the message box, which hangs out of the column in a wide view (Pi Roam's own chip does the same). */
+.strip {
+	--fold-room: var(--semantic-dimension-size-medium);
+
+	position: relative;
+	margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
+}
+
+/* All of them open: they scroll here, and the message box stays where it is. */
+.rows {
+	margin: 0;
+	padding: 0;
+	max-block-size: min(40vh, 18rem);
+	overflow-y: auto;
+	list-style: none;
+}
+
+.line,
+.more {
+	display: grid;
+	align-items: center;
+	box-sizing: border-box;
+	inline-size: 100%;
+	min-block-size: var(--semantic-dimension-size-small);
+	margin: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: none;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: start;
+	cursor: pointer;
+}
+
+/* Every row leaves the fold button's room at its end, so the times stand in one column. */
+.line {
+	position: relative;
+	grid-template-columns: var(--semantic-dimension-size-icon) minmax(0, 1fr) auto minmax(3.5rem, auto);
+	column-gap: var(--semantic-dimension-space-gap-small);
+	padding-inline-start: calc(var(--semantic-dimension-space-padding-small) + var(--agent-depth, 0) * (var(--semantic-dimension-size-icon) + var(--semantic-dimension-space-gap-small)));
+	padding-inline-end: var(--fold-room);
+}
+
+.more {
+	padding-inline: calc(var(--semantic-dimension-space-padding-small) + var(--semantic-dimension-size-icon) + var(--semantic-dimension-space-gap-small));
+}
+
+@media (hover: hover) {
+	:is(.line, .more):hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+:is(.line, .more):focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+.what {
+	display: flex;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.title,
+.type {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.title {
+	color: var(--semantic-color-text-primary);
+}
+
+.type {
+	flex: none;
+	max-inline-size: 40%;
+}
+
+.line:is([data-state="done"], [data-state="stopped"]) .title {
+	color: var(--semantic-color-text-secondary);
+}
+
+.doing {
+	white-space: nowrap;
+}
+
+.line[data-state="failed"] .doing,
+.counts [data-state="failed"] {
+	color: var(--semantic-color-text-negative);
+}
+
+.when {
+	display: inline-flex;
+	align-items: center;
+	justify-content: flex-end;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* The end of the first row. */
+.strip > .foldButton {
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-end: 0;
+}
+
+.foldButton {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-small);
+	block-size: var(--semantic-dimension-size-small);
+	min-inline-size: 0;
+	min-block-size: 0;
+	padding: 0;
+}
+
+.up {
+	transform: rotate(180deg);
+}
+
+/* Folded: it stands where Pi Roam's own chip does and says the same, so the chip steps aside. */
+.folded {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	inline-size: fit-content;
+	max-inline-size: 100%;
+	min-block-size: var(--semantic-dimension-size-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.folded + [data-subagents-bar] {
+	display: none;
+}
+
+.counts {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* On a phone the type and a running one's step leave (its mark runs): what it was asked and how long fit one line. */
+@media (width < 48rem) {
+	.line .type {
+		display: none;
+	}
+
+	/* Still read aloud: the mark beside it says nothing to a screen reader. */
+	.line[data-state="running"] .doing {
+		position: absolute;
+		inline-size: 1px;
+		block-size: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+
+	.line .when {
+		grid-column: 4;
+	}
+
+	.line {
+		grid-template-columns: var(--semantic-dimension-size-icon) minmax(0, 1fr) auto auto;
+	}
+
+	.line,
+	.more {
+		min-block-size: var(--semantic-dimension-size-medium);
+	}
+
+	.foldButton {
+		inline-size: var(--semantic-dimension-size-medium);
+		block-size: var(--semantic-dimension-size-medium);
+	}
+}
