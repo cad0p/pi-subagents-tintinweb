@@ -39,7 +39,9 @@ const entry = [
   'export { Anchor, carrier, messageDraft } from "./plugins/subagents/tasks.ts";',
   'export { installedTool } from "./plugins/harness/installed-tool.ts";',
   'export { allowedTools } from "./plugins/harness/tool-allowlist.ts";',
-  `export { withChordHost } from "${host}/v1/worker";`,
+  // A tool behind code mode is granted by its NAMESPACE, never by its own name (tool-allowlist.ts says so), so a host
+  // that hands a conversation an allowlist has to be able to name namespaces too.
+  `export { namespacesOf, withChordHost } from "${host}/v1/worker";`,
 ].join("\n");
 
 /**
