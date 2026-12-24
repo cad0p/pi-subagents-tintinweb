@@ -115,17 +115,18 @@ describe("forkPointOf", () => {
     expect(message.message.role).toBe("user");
   });
 
-  it.each(["codemode", "custom-tool"])("cuts before %s spawning a fork through a nested tool call", (toolName) => {
+  it.each([["/1"], ["/1/1"]])("cuts before the call a nested tool call was made under (%s)", (nested) => {
     readTurn();
     user("run a script");
     const scriptCall = "call-script";
     const scriptEntry = assistant([
-      { type: "toolCall", id: scriptCall, name: toolName, arguments: { code: 'await tools.Agent({ subagent_type: "fork" })' } },
+      { type: "toolCall", id: scriptCall, name: "codemode", arguments: { code: 'await tools.Agent({ subagent_type: "fork" })' } },
       { type: "toolCall", id: "call-sibling", name: "bash", arguments: {} },
     ], "toolUse");
-    // The script is still running; only the sibling result is persisted, not the nested Agent call.
+    // The script is still running: pi persists the assistant message before it runs the message's
+    // tools, so the sibling result is on the branch and the nested Agent call inside the script is not.
     toolResult("call-sibling", "sibling result");
-    const anchor = { leafId: parent.getLeafId()!, toolCallId: scriptCall + "/1" };
+    const anchor = { leafId: parent.getLeafId()!, toolCallId: scriptCall + nested };
     const projection = forkProjection(parentFile, childDir, root, anchor);
     expect(projection.forkPointId).toBe(parent.getEntry(scriptEntry)?.parentId);
     expect(projection.manager.getBranch()).toEqual(parent.getBranch(projection.forkPointId));

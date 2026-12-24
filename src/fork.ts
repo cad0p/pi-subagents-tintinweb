@@ -64,14 +64,20 @@ function anchorEntryId(manager: SessionManager, anchor: ForkAnchor): string | un
   return undefined;
 }
 
-/** Whether an assistant message carries the tool call `toolCallId`. */
+/**
+ * Whether an assistant message carries the tool call `toolCallId`, directly or as the call a nested
+ * one was made under. `ctx.executeTool()` is documented to give the calls it makes the id
+ * `<calling id>/<n>` (pi-coding-agent's `extensions/types.d.ts`) and to keep only a bounded record
+ * of them on the calling tool's result, so no assistant message ever carries such an id: the caller
+ * is what is on the branch. Without this, a fork spawned by a codemode script (#409) matched no
+ * message, fell back to the leaf, and copied the script that spawned it.
+ */
 function carriesToolCall(message: SessionMessageEntry["message"], toolCallId: string): boolean {
   if (message.role !== "assistant") return false;
-  // Nested ctx.executeTool calls are recorded only by their enclosing tool call.
   return message.content.some((block) => {
     if (block.type !== "toolCall") return false;
-    return block.id === toolCallId ||
-      (toolCallId.startsWith(block.id + "/") && /^([/][1-9][0-9]*)+$/.test(toolCallId.slice(block.id.length)));
+    if (block.id === toolCallId) return true;
+    return toolCallId.startsWith(block.id + "/") && /^(\/[1-9]\d*)+$/.test(toolCallId.slice(block.id.length));
   });
 }
 
