@@ -1436,6 +1436,11 @@ export function createRoamEngine(
         }
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
+        const note =
+          plan.note +
+          (config.memory === undefined
+            ? ""
+            : 'Note: agent type "' + type + "\" sets memory, which doesn't work in Pi Roam yet: it runs, but reads and keeps no notes of its own.\n");
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {
@@ -1500,7 +1505,7 @@ export function createRoamEngine(
             await api.commit(async (tx) => {
               job = await addJob(tx, api.conversationId, Schedule, call, String(args.schedule), now());
             }, context);
-            return answered(plan.note + scheduledText(job!, new Date(job!.due).toISOString(), MANAGE_JOBS));
+            return answered(note + scheduledText(job!, new Date(job!.due).toISOString(), MANAGE_JOBS));
           } catch (error) {
             return refused(error instanceof Error ? error.message : String(error));
           }
@@ -1643,7 +1648,7 @@ export function createRoamEngine(
           context,
         );
         return answered(
-          plan.note +
+          note +
             spawnResultText({
               id: conversation,
               name,
