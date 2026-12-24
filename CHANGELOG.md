@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- **`isolation: "worktree"` on Pi Roam** (closes #395). A helper there works in its own copy of the repo, as in the pi CLI: its changes come back on a branch its answer names, a later message finds them, and a copy with nothing in it is removed. The rules moved to `src/shared/worktree.ts`, one source for both hosts; the CLI runs them as before. Three things are Pi Roam's own: a message a person writes in a settled helper's tab makes the copy again too, `TaskStop` names the branch a stopped helper's changes went to, and a copy whose changes could not be committed is kept and named instead of removed. A host that gives the engine no machine (`rules.machine`) still refuses the field in plain words.
-
 ### Changed
 
 - **A completion report separates its metadata from the body with a `---` rule instead of a `Result:` label.** The report is a markdown document, not a labelled field: the horizontal rule marks where the metadata (`Agent:`, `Transcript:`, `Error:`) ends and the child's own output begins, renders as a rule in pi's custom-message box rather than as prose, and holds its meaning even when the body itself opens with `---`, a heading or an unbalanced fence. Nothing else about the report changed — same header, same metadata lines, body still last.
