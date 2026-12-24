@@ -19,8 +19,15 @@ async function printed(env: PersonEnv, command: readonly string[], cwd: string, 
   return said.stdout.trim();
 }
 
+/** Is there anything at `path`? A machine that can't say throws: "gone" would let a copy with changes in it be forgotten. */
+export async function existsOn(env: PersonEnv, path: string, context: unknown): Promise<boolean> {
+  const info = await env.fileInfo(path, context);
+  if (!info.ok && info.error.code !== "not_found" && info.error.code !== "not_directory") throw new Error(info.error.message ?? info.error.code);
+  return info.ok;
+}
+
 async function doStep(step: WorktreeStep, env: PersonEnv, context: unknown): Promise<string | boolean> {
-  if ("exists" in step) return (await env.fileInfo(step.exists, context)).ok;
+  if ("exists" in step) return await existsOn(env, step.exists, context);
   if ("real" in step) {
     const real = await env.canonicalPath(step.real, context);
     return real.ok ? real.value : step.real;
@@ -42,6 +49,20 @@ export async function runOn<T>(steps: WorktreeSteps<T>, env: PersonEnv, context:
     at = steps.next(answer);
   }
   return at.value;
+}
+
+/**
+ * The branch a cleanup left when it was cut off before anybody wrote its name down: the copy is gone and its branch is
+ * there. The name was made for this helper alone, so nobody else's branch has it.
+ */
+export async function branchLeftBy(worktree: WorktreeInfo, env: PersonEnv, context: unknown): Promise<string | undefined> {
+  if (await existsOn(env, worktree.path, context)) return undefined;
+  try {
+    await printed(env, ["git", "rev-parse", "--verify", "--quiet", "refs/heads/" + worktree.branch], worktree.commonDir, 5000, context);
+    return worktree.branch;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The folder for temporary files on that machine, as `os.tmpdir()` names it there. */

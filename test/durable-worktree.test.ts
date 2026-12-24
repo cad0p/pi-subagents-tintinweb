@@ -14,6 +14,8 @@ import { call, openBench, type Respond } from "./helpers/roam-engine-bench.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
 
+/** The machine doesn't answer. */
+let away = false;
 /** This computer, as a host hands a conversation's machine to the engine. */
 const here = {
   cwd: tmpdir(),
@@ -27,7 +29,7 @@ const here = {
       });
     }),
   fileInfo: async (path: string) =>
-    existsSync(path) ? { ok: true, value: { isDirectory: statSync(path).isDirectory() } } : { ok: false, error: { code: "not_found" } },
+    away ? { ok: false, error: { code: "unknown", message: "no answer" } } : existsSync(path) ? { ok: true, value: { isDirectory: statSync(path).isDirectory() } } : { ok: false, error: { code: "not_found" } },
   canonicalPath: async (path: string) => ({ ok: true, value: realpathSync(path) }),
 } as unknown as PersonEnv;
 
@@ -48,13 +50,14 @@ describe('isolation: "worktree" on this engine', () => {
     git(repo, "commit", "-m", "initial");
   });
   afterEach(async () => {
+    away = false;
     await bench?.close();
     bench = undefined;
     rmSync(dir, { recursive: true, force: true });
   });
 
   /** A session in `cwd`; its helpers have a tool that writes a file where they work. */
-  const open = async (cwd: string, respond: Respond) => {
+  const open = async (cwd: string, respond: Respond, then: () => void = () => {}) => {
     const agentDir = join(dir, "agent");
     mkdirSync(join(agentDir, "agents"), { recursive: true });
     const worker = ["---", 'description: "Works."', "prompt_mode: append", "model: faux/helper-model", "---", "Do it."];
@@ -71,6 +74,7 @@ describe('isolation: "worktree" on this engine', () => {
             parameters: { type: "object", properties: {} },
             execute: async (_args: object, api: { conversationId: unknown }) => {
               writeFileSync(join(await place(api.conversationId), "made.txt"), "made\n");
+              then();
               return { output: [{ type: "text", text: "written" }] };
             },
           },
@@ -103,6 +107,39 @@ describe('isolation: "worktree" on this engine', () => {
     expect((await b.transcript(b.root)).join("\n")).toContain("No new changes; this agent's earlier changes are on branch `" + branch + "`.");
     expect(existsSync(path)).toBe(false);
     expect(b.reports).toEqual([]);
+  });
+
+  it("finds the changes again when the clean-up was cut off", async () => {
+    const respond: Respond = (text) => {
+      if (text === "begin") return start;
+      if (text === "once more") return call("SendMessage", { to: "worker", message: "look again" });
+      if (text.includes("make the file")) return call("write_here", {});
+      return "done";
+    };
+    // Once the file is written its machine is gone.
+    let b = await open(repo, respond, () => { away = true; });
+    await b.ask(b.root, "begin");
+    expect(await b.quiet()).toBe(true);
+    const [row] = Object.values(await b.rows());
+    const { path, branch, open: stillOpen } = row!.worktree!;
+    expect(stillOpen).toBe(true);
+    expect((await b.transcript(b.root)).join("\n")).toContain("could not be saved to a branch (no answer). They are still in its worktree: `" + path + "`.");
+    expect(existsSync(join(path, "made.txt"))).toBe(true);
+
+    // What a clean-up does before it writes down that it did: then the server stops.
+    await b.close();
+    git(path, "add", "-A");
+    git(path, "commit", "-m", "saved");
+    git(path, "branch", branch);
+    git(repo, "worktree", "remove", "--force", path);
+    away = false;
+
+    b = await open(repo, respond);
+    await b.ask(b.root, "once more");
+    expect(await b.quiet()).toBe(true);
+    expect((await b.transcript(b.root)).join("\n")).toContain("this agent's earlier changes are on branch `" + branch + "`.");
+    expect(git(repo, "show", branch + ":made.txt")).toBe("made");
+    expect(existsSync(path)).toBe(false);
   });
 
   it("starts nobody where there is no repo to copy", async () => {

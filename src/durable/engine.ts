@@ -61,6 +61,7 @@ import {
   type SubagentsSettings,
   validateWorktreeSteps,
   WORKTREE_REFUSAL,
+  type WorktreeCleanupResult,
   type WorktreeInfo,
   worktreeNote,
 } from "../shared/index.js";
@@ -85,7 +86,7 @@ import {
   rosterText,
   spawnResultText,
 } from "./surface.js";
-import { moveToHead, runOn, tmpOn } from "./worktree.js";
+import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
 
 /**
  * The tier an unresolvable type runs as when the person named no fallback and nothing claims the name — the CLI's
@@ -501,7 +502,14 @@ export function createRoamEngine(
       const machine = await machineOf(row.parent, context);
       if (machine === undefined) return { refusal: "the machine it works on can't be reached" };
       const { open, note: _note, ...copy } = row.worktree;
-      const there = (await machine.fileInfo(copy.path, context)).ok;
+      let there: boolean;
+      try {
+        there = await existsOn(machine, copy.path, context);
+        const left = copy.kept ?? (await branchLeftBy(copy, machine, context));
+        if (left !== undefined) copy.kept = left;
+      } catch (error) {
+        return { refusal: error instanceof Error ? error.message : String(error) };
+      }
       const refusal = await runOn(
         there ? validateWorktreeSteps(copy, copy.commonDir) : recreateWorktreeSteps(copy, copy.commonDir, copy.kept),
         machine,
@@ -528,15 +536,22 @@ export function createRoamEngine(
       const row = rows[helper];
       if (row?.worktree === undefined) return "";
       if (!row.worktree.open) return row.worktree.note ?? "";
-      const machine = await machineOf(row.parent, context);
-      // Left open: the end of its next run cleans it up.
-      if (machine === undefined) return "";
       const { open: _open, note: _note, kept, ...copy } = row.worktree;
-      const cleaned = await runOn(
-        cleanupWorktreeSteps(copy.commonDir, copy, row.description ?? row.name, { keepOnFailure: true }),
-        machine,
-        context,
-      );
+      let cleaned: WorktreeCleanupResult;
+      try {
+        const machine = await machineOf(row.parent, context);
+        if (machine === undefined) throw new Error("the machine it works on can't be reached");
+        const left = kept ?? (await branchLeftBy(copy, machine, context));
+        cleaned = await runOn(
+          cleanupWorktreeSteps(copy.commonDir, copy, row.description ?? row.name, { keepOnFailure: true }),
+          machine,
+          context,
+        );
+        if (kept === undefined && cleaned.branch === undefined && left !== undefined) cleaned = { hasChanges: true, branch: left };
+      } catch (error) {
+        // The copy stays open: the end of its next run cleans it up.
+        cleaned = { hasChanges: true, path: copy.path, failure: error instanceof Error ? error.message : String(error) };
+      }
       const note = worktreeNote(cleaned, kept);
       await change(
         helper,
