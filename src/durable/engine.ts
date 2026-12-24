@@ -19,6 +19,7 @@
 // A TYPE ONLY: a Pi Roam plugin may not import Chord at run time (its script loader refuses it: "plugins import Chord
 // through the app's API"), and it never has to here. A Context is an interface of four members, so the one value this
 // file has to carry — the call's api — is carried by the small derivation below, not by chord's own.
+import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import {
   AgentDoc,
@@ -38,6 +39,7 @@ import {
 import { Anchor, allowedTools, carrier, messageDraft, namespacesOf, report, subagentTools, withChordHost } from "roam-engine";
 import {
   type AgentConfig,
+  agentMemory,
   agentToolSchema,
   broadcastAnswer,
   buildAgentToolDescription,
@@ -72,6 +74,8 @@ import {
   type PersonEnv,
   type PersonRules,
   personRules,
+  preloadSkills,
+  readOn,
   recreateWorktreeSteps,
   removedParamError,
   resolveAgentInvocationConfig,
@@ -152,6 +156,8 @@ export type HelperRow = {
   turnLimit?: TurnLimit;
   /** What its file says about extensions and tools; left out: it has everything its parent may give. */
   parts?: HelperParts;
+  /** Its request lists no skills: its file switched them off, or names the ones it was given in full. */
+  noSkills?: boolean;
 };
 
 /** A helper's own copy of the repo, as its row keeps it. */
@@ -552,7 +558,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string; turnLimit?: TurnLimit; parts?: HelperParts }
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string; turnLimit?: TurnLimit; parts?: HelperParts; noSkills?: boolean }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -711,6 +717,7 @@ export function createRoamEngine(
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
             ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
             ...(first?.parts === undefined ? {} : { parts: first.parts }),
+            ...(first?.noSkills === true ? { noSkills: true } : {}),
           },
           undefined,
           context,
@@ -1169,6 +1176,21 @@ export function createRoamEngine(
     }),
   });
 
+  /** The list of skills in a request: not for an agent whose row says so. */
+  const listsSkills = {
+    kind: "section",
+    section: "skills",
+    wrap: (section: any) => ({
+      ...section,
+      render: async (input: any, context: Context) => {
+        // After a restart the store knows before this process does.
+        const durable = durableOf() as unknown as Pick<Api, "snapshot"> | undefined;
+        const known = rowsRead || durable === undefined ? rows : await readRows(durable, context);
+        return known[String(input.conversationId)]?.noSkills === true ? undefined : section.render(input, context);
+      },
+    }),
+  };
+
   /** Roam's own tool for one action, in the scope this conversation uses for it. */
   const inner = (me: string, action: string): ToolRegistration<any, any, any> => {
     const parent = rows[me]?.parent;
@@ -1423,6 +1445,31 @@ export function createRoamEngine(
         // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
         const { isolation } = resolveAgentInvocationConfig(config, args, { worktreeAllowed: settings.worktreeIsolation });
         const cwd = personNow?.cwd ?? cwdOf();
+        // A fork is its caller: nothing of a file is added to it.
+        const skills = config.name === "fork" ? undefined : config.skills;
+        const noSkills = config.name === "fork" ? rows[me]?.noSkills === true : skills === false || Array.isArray(skills);
+        const memory = config.name === "fork" ? undefined : config.memory;
+        let ownTools = plan.tools;
+        let extras: Parameters<typeof helperInstructions>[5];
+        if (memory !== undefined || (Array.isArray(skills) && skills.length > 0)) {
+          const files = await machineOf(me, context);
+          if (files === undefined)
+            return refused(`Cannot start agent type "${type}" with its memory and skills — the machine this chat works on can't be reached now.`);
+          const agentDir = rules.host.agentDir();
+          try {
+            extras = await readOn(files, dirname(dirname(agentDir)), context, (view) => {
+              const { toolNames, memoryBlock } = agentMemory(view, config, plan.tools ?? rules.host.builtinToolNames, cwd);
+              if (plan.tools !== null) ownTools = toolNames;
+              const skillBlocks = Array.isArray(skills) ? preloadSkills(view, agentDir, skills, cwd) : [];
+              return {
+                ...(memoryBlock === undefined ? {} : { memoryBlock }),
+                ...(skillBlocks.length === 0 ? {} : { skillBlocks }),
+              };
+            });
+          } catch (error) {
+            return refused(error instanceof Error ? error.message : String(error));
+          }
+        }
         const machine = isolation === undefined ? undefined : await machineOf(me, context);
         if (isolation !== undefined && machine === undefined)
           return refused(
@@ -1467,7 +1514,7 @@ export function createRoamEngine(
                 ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }),
                 ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }),
                 ...(config.disallowedTools === undefined ? {} : { disallowedTools: config.disallowedTools }),
-                tools: plan.tools,
+                tools: ownTools,
                 spawns: maySpawn,
               };
         const parts = file !== undefined && narrows(file) ? file : undefined;
@@ -1500,6 +1547,7 @@ export function createRoamEngine(
                 copy === undefined ? personNow?.env : await envOf(machine!, context, copy.path),
                 parent === undefined ? undefined : rows[me]?.name,
                 copy === undefined ? undefined : { path: copy.path, parentCwd: cwd },
+                extras,
               );
         const starting = firstKey(me, name);
         const { scopedModels } = config;
@@ -1515,6 +1563,7 @@ export function createRoamEngine(
           ...(scheduled === undefined ? {} : { scheduled }),
           ...(turnLimit === undefined ? {} : { turnLimit }),
           ...(parts === undefined ? {} : { parts }),
+          ...(noSkills ? { noSkills } : {}),
           ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
           ...(location === undefined ? {} : { location: { ...location, folder: copy!.path } }),
           ...(Array.isArray(scopedModels) ? { models: scopedModels } : scopedModels === false ? { models: [] } : {}),
@@ -1561,6 +1610,9 @@ export function createRoamEngine(
         );
         return answered(
           plan.note +
+            (config.sessionDir === undefined
+              ? ""
+              : 'Note: agent type "' + type + '" sets session_dir, which is not followed here: Pi Roam keeps every agent\'s chat itself.\n') +
             spawnResultText({
               id: conversation,
               name,
@@ -1782,6 +1834,7 @@ export function createRoamEngine(
     sections: [drawsFirst({ key: "pc_agent_types", render: () => undefined })] as never,
     wraps: [
       keepsShown("a2a"),
+      listsSkills,
       { kind: "section", section: "codemode", wrap: drawsFirst },
       {
         kind: "tool",
