@@ -64,6 +64,8 @@ describe("schedule on this engine", { timeout: 40_000 }, () => {
     await b.ask(b.root, "begin");
     await b.close();
     b = await open(respond);
+    // What a host does once it's up, with no chat open: stored tasks that are due run.
+    b.harness.resume();
     expect(await until(async () => (await started()) >= 3)).toBe(true);
     // Its earlier runs are put away: the list holds the newest, and one more when that had only just answered.
     expect(Object.values(await b.rows()).filter((row) => row.archived !== true).length).toBeLessThan(3);
