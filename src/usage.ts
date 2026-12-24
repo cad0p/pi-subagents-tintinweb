@@ -3,6 +3,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
 import { ownEntries } from "./session-role.js";
+import { formatContext } from "./shared/report.js";
 
 /**
  * Lifetime usage components: one session's cumulative spend. A record's value is read from
@@ -411,11 +412,6 @@ export function getSessionContextPercent(session: SessionLike | undefined): numb
   } catch { return null; }
 }
 
-/** Format a context-window size for the report: "1.0M" at ≥1M, else "NNNk". */
-function formatContextWindow(contextWindow: number): string {
-  return contextWindow >= 1_000_000 ? "1.0M" : `${(contextWindow / 1000).toFixed(0)}k`;
-}
-
 /**
  * Context-window utilization as `<percent>% of <window>` (e.g. "61.0% of 200k"),
  * or null when unavailable (no model contextWindow, post-compaction, a
@@ -426,10 +422,6 @@ export function formatSessionContext(session: SessionLike | undefined): string |
   if (!session) return null;
   try {
     const usage = session.getSessionStats().contextUsage;
-    const percent = usage?.percent;
-    const contextWindow = usage?.contextWindow;
-    if (percent == null || !Number.isFinite(percent) || percent < 0) return null;
-    if (contextWindow == null || !Number.isFinite(contextWindow) || contextWindow <= 0) return null;
-    return `${percent.toFixed(1)}% of ${formatContextWindow(contextWindow)}`;
+    return formatContext(usage?.percent, usage?.contextWindow);
   } catch { return null; }
 }

@@ -62,12 +62,12 @@ import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
 import { FORK_TYPE } from "./shared/default-agents.js";
+import { completionReport, headerPreview, isValidFailurePreviewCap } from "./shared/report.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./shared/text-safety.js";
 import { SCHEDULE_FORK_REFUSAL, SCHEDULING_OFF, scheduledText, scheduleFailedText } from "./shared/tool-texts.js";
-import { getStatusNote } from "./status-note.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
-import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatCost, formatDuration, formatLifetimeTokens, formatMs, formatTokens, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
+import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatDuration, formatLifetimeTokens, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
 import { renderAgentMessage } from "./ui/agent-message.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
@@ -143,39 +143,6 @@ function createActivityTracker(agentId: () => string | undefined, maxTurns?: num
   return { state, callbacks };
 }
 
-/** Human-readable status word for the completion report header. */
-function getStatusWord(status: string, limitReason?: "time", timeLimit?: "wrapped" | "stopped"): string {
-  if (limitReason === "time") {
-    // Mirrors getStatusNote (src/status-note.ts): change both together.
-    if (timeLimit === "wrapped" && status === "error") return "errored while wrapping up for the time limit";
-    if (timeLimit === "wrapped") return "wrapped up for the time limit";
-    if (timeLimit === "stopped") return "stopped at the time limit";
-    return "time limit reached";
-  }
-  switch (status) {
-    case "completed": return "completed";
-    case "error": return "error";
-    case "stopped": return "stopped";
-    case "interrupted": return "interrupted";
-    case "aborted": return "aborted";
-    case "steered": return "wrapped up (turn limit)";
-    default: return sanitizeHeaderText(String(status)) || "unknown";
-  }
-}
-
-/** Completion-report glyph: success only for terminal success statuses. */
-function getStatusGlyph(status: string): string {
-  switch (status) {
-    case "completed":
-    case "steered": return "✓";
-    case "error":
-    case "stopped":
-    case "interrupted":
-    case "aborted": return "✗";
-    default: return "○";
-  }
-}
-
 /**
  * Collapse newlines/CRs/tabs and strip control/invisible characters from text
  * that is composed into the report header or metadata lines.
@@ -195,13 +162,6 @@ function dim(theme: Pick<Theme, "fg">, line: string): string {
 }
 
 const DEFAULT_FAILURE_PREVIEW_MAX_CHARS = DEFAULT_SETTINGS.failurePreviewMaxChars;
-const HEADER_PREVIEW_MAX_CHARS = 300; // ~one wrapped line; description/error are untrusted input.
-
-/** Bound a sanitized header field to the shared preview cap, marking truncation. */
-function headerPreview(s: string): string {
-  return s.length > HEADER_PREVIEW_MAX_CHARS ? `${safeTruncate(s, HEADER_PREVIEW_MAX_CHARS)}…` : s;
-}
-
 const INSTRUCTION_PREVIEW_SCAN_CHARS = 512;   // per-render sanitizer window for the steer preview
 const INSTRUCTION_PREVIEW_COLS = 80;          // column budget for the steer preview
 
@@ -223,11 +183,6 @@ export function formatInstructionHint(key: string, theme: Pick<Theme, "fg">): st
 /** ` (ctrl+o to expand)` for the user's current binding — omitted when unbound/headless. */
 function instructionHint(theme: Pick<Theme, "fg">): string {
   return formatInstructionHint(keyText("app.tools.expand"), theme);
-}
-
-/** The settings contract for the failure preview cap: a positive integer within the settings ceiling. */
-function isValidFailurePreviewCap(value: number): boolean {
-  return Number.isInteger(value) && value >= 1 && value <= FAILURE_PREVIEW_MAX_CHARS_CEILING;
 }
 
 /**
@@ -256,38 +211,8 @@ export function effectiveFailurePreviewCap(value: number): number {
  *  which tell the generator run apart from other spawns by this value. */
 export const WIZARD_MAX_TURNS = 5;
 
-/** Validate and return `failurePreviewMaxChars` — user-set input, untrusted until checked. */
-function failurePreviewCap(settings: SubagentsSettings): number {
-  const cap = settings.failurePreviewMaxChars;
-  if (typeof cap !== "number" || !isValidFailurePreviewCap(cap)) {
-    throw new Error("failurePreviewMaxChars must be a positive integer within the settings ceiling on failure status");
-  }
-  return cap;
-}
-
-/** Build the result body (below the `---` separator). Caps failure-mode bodies; success/aborted/steered uncapped. */
-function buildResultPreview(record: AgentRecord, settings: SubagentsSettings): string {
-  const isFailure = record.status === "error" || record.status === "stopped" || record.status === "interrupted";
-  // Terminal-safety strip only: markdown structure and XML-ish text pass
-  // through untouched, while escape/control bytes (OSC clipboard writes and
-  // links, CSI screen clears, C0/C1, invisible format characters) never reach
-  // the terminal.
-  const body = stripControlChars(String(record.result ?? record.error ?? ""));
-  // Validate before the empty-body return: the metadata `Error:` line uses the
-  // same cap and must see the same validated value.
-  const cap = isFailure ? failurePreviewCap(settings) : Number.POSITIVE_INFINITY;
-  if (!body) return "No output.";
-  return body.length > cap
-    ? safeTruncate(body, cap) + "\n…(truncated, see transcript)"
-    : body;
-}
-
 /**
- * @internal Format a background completion as a markdown report. The report is
- * both the parent model's context and the text pi renders in its default
- * custom-message box: terminal control sequences are stripped from every field
- * while markdown stays intact, and the body goes last (an unbalanced fence in
- * it cannot swallow the metadata above).
+ * @internal A background completion as its report (src/shared/report.ts).
  *
  * `showCost` is the user's setting, passed in rather than read here so the
  * formatter stays a pure function of its arguments. It gates this report only:
@@ -295,27 +220,6 @@ function buildResultPreview(record: AgentRecord, settings: SubagentsSettings): s
  * unprompted, so the setting covers LLM context too, not just what a human sees.
  */
 export function formatTaskNotification(record: AgentRecord, settings: SubagentsSettings, showCost = false): string {
-  const durationMs = record.completedAt ? record.completedAt - record.startedAt : 0;
-  const totalTokens = getLifetimeTotal(record.lifetimeUsage);
-  const context = formatSessionContext(record.session ?? record.sessionSnapshot);
-
-  const stats: string[] = [];
-  const turnCount = record.turnCount ?? 0;
-  if (Number.isFinite(turnCount) && turnCount > 0) {
-    stats.push(formatTurns(turnCount, Number.isFinite(record.effectiveMaxTurns) ? record.effectiveMaxTurns : undefined));
-  }
-  if (Number.isFinite(record.toolUses) && record.toolUses > 0) stats.push(`${record.toolUses} tool use${record.toolUses === 1 ? "" : "s"}`);
-  if (Number.isFinite(totalTokens) && totalTokens > 0) stats.push(formatTokens(totalTokens));
-  // Omitted when there is no cost to show, so an unpriced model reports tokens
-  // and no dollars rather than a `$0.00` that reads as measured-and-free.
-  const cost = showCost ? formatCost(getLifetimeCost(record.lifetimeUsage)) : "";
-  if (cost) stats.push(cost);
-  if (context !== null) stats.push(`ctx ${context}`);
-  if (Number.isFinite(record.compactionCount) && record.compactionCount > 0) stats.push(`⇊${record.compactionCount}`);
-  if (Number.isFinite(durationMs) && durationMs > 0) stats.push(formatMs(durationMs));
-
-  const descriptionText = sanitizeHeaderText(String(record.description ?? ""));
-  const description = headerPreview(descriptionText) || "(no description)";
   // getAgentConfig, not getConfig: getConfig falls back to general-purpose for an unregistered or disabled type, which would name the wrong agent.
   // A disabled type whose config is still present keeps its own name; only a type absent from the registry shows its record.type string.
   const rawType = typeof record.type === "string" ? record.type : "";
@@ -325,32 +229,33 @@ export function formatTaskNotification(record: AgentRecord, settings: SubagentsS
   const ownName = rawType.toLowerCase() === IMPLICIT_FALLBACK
     ? sanitizeHeaderText(getDisplayName(rawType))
     : config ? sanitizeHeaderText(config.displayName ?? "") || sanitizeHeaderText(config.name) : "";
-  const typeName = ownName || sanitizeHeaderText(rawType);
-  const agentName = headerPreview(typeName) || "Agent";
-  let header = `**${getStatusGlyph(String(record.status))} ${agentName} ${getStatusWord(record.status, record.limitReason, record.timeLimit)}: ${description}**`;
-  const errorText = record.error && (record.status === "error" || record.status === "stopped" || record.status === "interrupted")
-    ? sanitizeHeaderText(String(record.error))
-    : "";
-  const errorPreview = headerPreview(errorText);
-  if (errorPreview) header += ` — ${errorPreview}`;
-  header += getStatusNote(record);
-  if (stats.length > 0) header += ` · ${stats.join(" · ")}`;
-
-  const metadata = [`Agent: ${sanitizeHeaderText(String(record.id))}`];
   // Named only when pi wrote it: `record.sessionFile` is pi's planned path, and a run stopped before its first
   // message leaves no file behind — a dead path here is worse than none (#334).
   const sessionFile = record.sessionFile ? String(record.sessionFile) : "";
-  if (sessionFile && existsSync(sessionFile)) metadata.push(`Session: ${sanitizeHeaderText(sessionFile)}`);
-  const body = buildResultPreview(record, settings);
-  // The header only previews the error. When a partial result replaces the error
-  // in the body, carry the full sanitized error here so its tail is not lost.
-  if (errorText.length > HEADER_PREVIEW_MAX_CHARS && record.result != null) {
-    const cap = failurePreviewCap(settings); // same validated cap as the body
-    const fullError = errorText.length > cap ? `${safeTruncate(errorText, cap)}\n…(truncated, see transcript)` : errorText;
-    metadata.push(`Error: ${fullError}`);
-  }
-
-  return [header, "", metadata.join("\n"), "", "---", "", body].join("\n");
+  return completionReport({
+    status: record.status,
+    limitReason: record.limitReason,
+    capMinutes: record.capMinutes,
+    timeLimit: record.timeLimit,
+    stoppedAtShutdown: record.stoppedAtShutdown,
+    endedBy: record.endedBy,
+    stoppedBy: record.stoppedBy,
+    parentAgentId: record.parentAgentId,
+    id: record.id,
+    agent: ownName || rawType,
+    description: record.description,
+    result: record.result,
+    error: record.error,
+    turns: record.turnCount,
+    maxTurns: record.effectiveMaxTurns,
+    toolUses: record.toolUses,
+    tokens: getLifetimeTotal(record.lifetimeUsage),
+    cost: showCost ? getLifetimeCost(record.lifetimeUsage) : 0,
+    context: formatSessionContext(record.session ?? record.sessionSnapshot),
+    compactions: record.compactionCount,
+    durationMs: record.completedAt ? record.completedAt - record.startedAt : 0,
+    sessionFile: sessionFile && existsSync(sessionFile) ? sessionFile : undefined,
+  }, settings);
 }
 
 export default function (pi: ExtensionAPI) {

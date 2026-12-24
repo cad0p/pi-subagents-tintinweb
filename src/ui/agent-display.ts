@@ -5,9 +5,12 @@
 import { getConfig } from "../agent-types.js";
 import { type ModelRegistry, resolveModelPin } from "../model-resolver.js";
 import { shortModelLabel } from "../shared/agent-tool.js";
+import { formatMs, formatTokens } from "../shared/report.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "../shared/text-safety.js";
 import type { AgentInvocation, AgentRecord, SubagentType } from "../types.js";
 import { getLifetimeTotal, type LifetimeUsage, type SessionLike } from "../usage.js";
+
+export { formatCost, formatMs, formatTokens, formatTurns } from "../shared/report.js";
 
 // ---- Constants ----
 
@@ -114,44 +117,10 @@ export function fgPreservingNestedStyles(theme: Theme, color: string, text: stri
   return theme.fg(color, text.replace(/\u001b\[(?:0|39)m/g, reset => `${reset}${styleStart}`));
 }
 
-/** Format a token count compactly: "33.8k token", "1.2M token". */
-export function formatTokens(count: number): string {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M token`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k token`;
-  return `${count} token`;
-}
-
 /** An agent's lifetime token total, or "" when it recorded none. */
 export function formatLifetimeTokens(o: { lifetimeUsage: LifetimeUsage }): string {
   const total = getLifetimeTotal(o.lifetimeUsage);
   return total > 0 ? formatTokens(total) : "";
-}
-
-/**
- * Format a cost as `~$0.0042`, or "" when there is nothing to show.
- *
- * The tilde is load-bearing: this is pi's own estimate from the model's listed
- * rates, not a billed figure, and the surfaces that print it sit next to token
- * counts that ARE exact.
- *
- * Nothing is printed for zero, which is also what a model with no pricing data
- * reports: `$0.00` beside a local model's tokens would claim its cost was
- * measured and found to be nothing, rather than never measured at all. For the
- * same reason a real cost too small for four decimals reads `<$0.0001` — it was
- * measured, and rounding it to `~$0.0000` would say the opposite.
- */
-export function formatCost(cost: number): string {
-  // Also catches NaN and Infinity: a non-finite total would otherwise render
-  // "~$Infinity" through toFixed.
-  if (!Number.isFinite(cost) || cost <= 0) return "";
-  if (cost < 0.0001) return "<$0.0001";
-  if (cost >= 1) return `~$${cost.toFixed(2)}`;
-  // Under a dollar: cents at minimum, four decimals at most, nothing trailing.
-  // Most single runs land between a tenth of a cent and a dime, where rounding
-  // to cents would collapse a 4x difference in spend into the same figure.
-  const rounded = Number(cost.toFixed(4));
-  const decimals = (String(rounded).split(".")[1] ?? "").length;
-  return `~$${rounded.toFixed(Math.max(2, decimals))}`;
 }
 
 /**
@@ -183,11 +152,6 @@ export function formatSessionTokens(
   return `${tokenStr} (${annot.join(" · ")})`;
 }
 
-/** Format turn count with optional max limit: "↻5≤30" or "↻5". */
-export function formatTurns(turnCount: number, maxTurns?: number | null): string {
-  return maxTurns != null ? `↻${turnCount}≤${maxTurns}` : `↻${turnCount}`;
-}
-
 /** Icon and trailing status text for a finished agent (shared by the FleetView rows and the result views). */
 export function finishedStatus(
   a: { status: string; error?: string; limitReason?: "time"; timeLimit?: "wrapped" | "stopped"; endedBy?: "stop" | "pause" },
@@ -211,11 +175,6 @@ export function finishedStatus(
   }
   // aborted
   return { icon: theme.fg("error", "✗"), statusText: theme.fg("warning", " aborted") };
-}
-
-/** Format milliseconds as human-readable duration. */
-export function formatMs(ms: number): string {
-  return `${(ms / 1000).toFixed(1)}s`;
 }
 
 /** Format duration from start/completed timestamps. */

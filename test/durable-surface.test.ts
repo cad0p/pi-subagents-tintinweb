@@ -157,7 +157,7 @@ describe("the CLI's four tools on this engine", () => {
       ["work 1 times", 2, 0, "answer after 1"],
       ["work 9 times", 3, 1, "answer after 2"],
       ["stubborn work 6 times", 7, 1, "answer after 6"],
-      ["stubborn work 9 times", 7, 1, "turn_limit"],
+      ["stubborn work 9 times", 7, 1, "hit the turn limit before completion"],
     ] as const) {
       const b = await open(
         (text, model, given) =>
@@ -433,9 +433,11 @@ describe("the CLI's four tools on this engine", () => {
     );
     // Only the leaf exists: the type it named was never started, and the refusal did not end its run.
     expect(Object.keys(await b.rows())).toHaveLength(1);
-    await b.ask(await b.conversation("leaf"), "report back");
+    // Asked in its own chat, so that is where it answers: only a message an agent sent is reported to that agent.
+    const leaf = await b.conversation("leaf");
+    await b.ask(leaf, "report back");
     await until(
-      async () => mentioning(await b.transcript(b.root), "the leaf's own answer").length > 0,
+      async () => mentioning(await b.transcript(leaf), "the leaf's own answer").length > 0,
       "the leaf's answer after the refusal",
     );
     expect(await b.quiet()).toBe(true);
