@@ -123,6 +123,7 @@ All notable changes to this project will be documented in this file.
 - Drop isolated from the Agent tool and agent frontmatter (closes #177) ([#179](https://github.com/cad0p/pi-subagents-tintinweb/pull/179))
 - *(view)* Child /model calls pi's exact model match instead of a copy (closes #290) ([#292](https://github.com/cad0p/pi-subagents-tintinweb/pull/292))
 - The subagent rules in src/shared, for pi, bb and Pi Roam (closes #375) ([#378](https://github.com/cad0p/pi-subagents-tintinweb/pull/378))
+- *(shared)* Share the cache-miss rule and sentence with other hosts (closes #385) ([#386](https://github.com/cad0p/pi-subagents-tintinweb/pull/386))
 
 ### 📚 Documentation
 
