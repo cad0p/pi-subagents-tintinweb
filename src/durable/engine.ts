@@ -1268,7 +1268,9 @@ export function createRoamEngine(
         // the cached prefix and hide the sentence a person reads.
         // A fork carries the pair only when its own caller had it (`forkCarriesSpawnPair`), so a parent that was
         // narrowed does not hand its fork a tool it never had.
-        const parentPair = toolsFor(rows[me]?.allow ?? null, context).tools.some(({ name }) => name === SUBAGENT_TOOL_NAMES.AGENT);
+        // The caller's own written list is the one that says whether it was ever offered the pair (a row's `tools`;
+        // no list means it had everything, which includes them).
+        const parentPair = rows[me]?.tools?.includes(SUBAGENT_TOOL_NAMES.AGENT) ?? true;
         const maySpawn =
           (config.name === "fork" && parentPair) || (config.allowedSubagents !== undefined && childDepth < childCap);
         if (plan.tools !== null) asked.tools = plan.tools;
