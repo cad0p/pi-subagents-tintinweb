@@ -64,6 +64,8 @@ import {
   resolveAgentInvocationConfig,
   resolveNestedTypeIn,
   SUBAGENT_TOOL_NAMES,
+  type TurnLimit,
+  turnLimitOf,
   validateWorktreeSteps,
   WORKTREE_REFUSAL,
   type WorktreeCleanupResult,
@@ -93,6 +95,7 @@ import {
   rosterText,
   spawnResultText,
 } from "./surface.js";
+import { turnLimit } from "./turn-limit.js";
 import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
 
 /** One helper: its parent conversation, its name (unique among that parent's helpers not archived) and its choices. */
@@ -122,6 +125,8 @@ export type HelperRow = {
   worktree?: HelperWorktree;
   /** The scheduled job that started it: it runs at its time, also past the cap. */
   scheduled?: string;
+  /** Its turn limit; left out: none. */
+  turnLimit?: TurnLimit;
 };
 
 /** A helper's own copy of the repo, as its row keeps it. */
@@ -503,7 +508,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string }
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string; turnLimit?: TurnLimit }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -660,6 +665,7 @@ export function createRoamEngine(
             ...(first?.models === undefined ? {} : { models: first.models }),
             ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
+            ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
           },
           undefined,
           context,
@@ -979,6 +985,10 @@ export function createRoamEngine(
     if (refusal !== undefined) return { block: "Cannot resume " + me + ": " + refusal };
     return lost === undefined ? undefined : { block: lost };
   };
+  const wrapUp = turnLimit({
+    limit: async (api, context) =>
+      (rowsRead ? rows : await readRows(api as never, context))[String(api.conversationId)]?.turnLimit,
+  });
   /** A run a person started in a helper's own tab ends like any other: its changes go to the branch. */
   const ownRunEnded = async (_run: unknown, api: Api, context: Context) => {
     const inside = await enter(api, context);
@@ -1312,13 +1322,15 @@ export function createRoamEngine(
               );
         const starting = firstKey(me, name);
         const { scopedModels } = config;
+        const turnLimit = turnLimitOf(plan.maxTurns, settings);
         firsts.set(starting, {
           agent: {
             ...(instructions === undefined ? {} : { instructions }),
-            ...(plan.maxTurns === undefined ? {} : { maxTurns: plan.maxTurns }),
+            ...(turnLimit === undefined ? {} : { maxTurns: turnLimit.stopAt }),
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
           ...(scheduled === undefined ? {} : { scheduled }),
+          ...(turnLimit === undefined ? {} : { turnLimit }),
           ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
           ...(location === undefined ? {} : { location: { ...location, folder: copy!.path } }),
           ...(Array.isArray(scopedModels) ? { models: scopedModels } : scopedModels === false ? { models: [] } : {}),
@@ -1559,11 +1571,11 @@ export function createRoamEngine(
   // (the bundle renames Roam's maker), so a stored carrier resumes under this definition and no other.
   return defineExtension({
     name: "pc.subagents.engine",
-    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never],
+    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never, wrapUp.task as never],
     tools,
     hooks: [
       { task: "pi.tool", handlers: { beforeTool: guard } },
-      { task: "pi.generation", handlers: { afterRun: ownRunEnded } },
+      { task: "pi.generation", handlers: { afterRun: ownRunEnded, afterTools: wrapUp.afterTools } },
     ] as never,
     wraps: [keepsShown("a2a")] as never,
   });

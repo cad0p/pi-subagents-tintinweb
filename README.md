@@ -422,6 +422,8 @@ Instead of hard-aborting at the turn limit, agents get a graceful shutdown:
 2. Up to 5 grace turns to finish cleanly
 3. Hard abort only after the grace period
 
+An agent whose turn at the limit is its answer is done: it isn't asked for another one. The turn limit also ends an agent that waits for a timer or a child.
+
 | Status | Meaning | Icon |
 |--------|---------|------|
 | `completed` | Finished naturally | `✓` green |
