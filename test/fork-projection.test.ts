@@ -115,6 +115,22 @@ describe("forkPointOf", () => {
     expect(message.message.role).toBe("user");
   });
 
+  it.each(["codemode", "custom-tool"])("cuts before %s spawning a fork through a nested tool call", (toolName) => {
+    readTurn();
+    user("run a script");
+    const scriptCall = "call-script";
+    const scriptEntry = assistant([
+      { type: "toolCall", id: scriptCall, name: toolName, arguments: { code: 'await tools.Agent({ subagent_type: "fork" })' } },
+      { type: "toolCall", id: "call-sibling", name: "bash", arguments: {} },
+    ], "toolUse");
+    // The script is still running; only the sibling result is persisted, not the nested Agent call.
+    toolResult("call-sibling", "sibling result");
+    const anchor = { leafId: parent.getLeafId()!, toolCallId: scriptCall + "/1" };
+    const projection = forkProjection(parentFile, childDir, root, anchor);
+    expect(projection.forkPointId).toBe(parent.getEntry(scriptEntry)?.parentId);
+    expect(projection.manager.getBranch()).toEqual(parent.getBranch(projection.forkPointId));
+  });
+
   it("forks at the leaf when the leaf is a settled turn", () => {
     readTurn();
     expect(forkPointOf(parent, { leafId: parent.getLeafId()!, toolCallId: "call-not-in-the-branch" })).toBe(parent.getLeafId());

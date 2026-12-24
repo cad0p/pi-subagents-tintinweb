@@ -67,7 +67,12 @@ function anchorEntryId(manager: SessionManager, anchor: ForkAnchor): string | un
 /** Whether an assistant message carries the tool call `toolCallId`. */
 function carriesToolCall(message: SessionMessageEntry["message"], toolCallId: string): boolean {
   if (message.role !== "assistant") return false;
-  return message.content.some((block) => block.type === "toolCall" && block.id === toolCallId);
+  // Nested ctx.executeTool calls are recorded only by their enclosing tool call.
+  return message.content.some((block) => {
+    if (block.type !== "toolCall") return false;
+    return block.id === toolCallId ||
+      (toolCallId.startsWith(block.id + "/") && /^([/][1-9][0-9]*)+$/.test(toolCallId.slice(block.id.length)));
+  });
 }
 
 /**
