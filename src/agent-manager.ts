@@ -568,7 +568,7 @@ export class AgentManager {
 
   /** Pool members waiting for a slot, in arrival order: queued spawns and runs waiting at the gate. */
   private slotFifo: SlotEntry[] = [];
-  /** Ids of the runs holding a pool slot. beginDrain hands this set over, so a draining root's releases reach it. */
+  /** Ids of the runs holding a pool slot. beginDrain hands this set over; from then on the live root's set is the pool's. */
   private slotHolders = new Set<string>();
   /** Open run lifecycles, keyed by record id. A record has at most one; `abort()` and `dispose()` reach it here. */
   private lives = new Map<string, Life>();
@@ -762,7 +762,9 @@ export class AgentManager {
     const knownSessionFile = new Promise<string | undefined>((resolved) => { reportSessionFile = resolved; });
     this.sessionFiles.set(id, { known: knownSessionFile, report: reportSessionFile });
 
-    const queued = occupiesPoolSlot(record) && !options.bypassQueue && (this.slotFifo.length > 0 || this.poolFull());
+    // A handed-over root admits nothing: its nested spawn starts, and its first provider request takes a slot from the
+    // live root at the gate, as a resume does. Its own set no longer sees a release, so a queue here would not drain (#383).
+    const queued = !this.handover && occupiesPoolSlot(record) && !options.bypassQueue && (this.slotFifo.length > 0 || this.poolFull());
     // A queued spawn has no run yet, so nothing is coming to report: answer its agreement with no file now rather
     // than park the spawn result until a slot frees (the run's own report replaces it when it starts).
     if (queued) this.reportSessionFile(record, record.sessionFile);

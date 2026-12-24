@@ -56,7 +56,7 @@ import { resolveAddress } from "./peer-protocol.js";
 import { activePeer, listPeers, notePeerMessagingOff, type PeerListener, peerRoster, sendToPeer, startPeerListener } from "./peer-transport.js";
 import { ApplyQueue, DEFAULT_PROFILE, latestProfileEntry, MainProfile, nextProfile, profileSummary, settingsDefaultModel } from "./profile.js";
 import { ProgramStatusReporter } from "./program-status.js";
-import { type AgentDto, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, slotHoldersOf, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
+import { type AgentDto, adoptableSlots, failedSpecDto, fromDto, type HandoverEvent, type HandoverItem, legacyDelivered, publishHandovers, type ReloadHandover, takeHandovers, takeNudgeEntries, takeStrandedHandovers } from "./reload-handover.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
@@ -1675,7 +1675,7 @@ export default function (pi: ExtensionAPI) {
   // and a read after the hand-over reaches the new activation as a `usage` event.
   async function adoptHandovers(ctx: ExtensionContext): Promise<void> {
     held = takeHandovers(ctx.sessionManager.getSessionId());
-    for (const h of held) manager.adoptSlotHolders(slotHoldersOf(h));
+    manager.adoptSlotHolders(adoptableSlots(held));
     openSlots();
     manager.setDrainingPools(held.map((h) => h.draining));
     if (held.length > 0) {

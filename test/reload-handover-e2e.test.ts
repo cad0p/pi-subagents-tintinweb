@@ -26,6 +26,7 @@ import { listSubagentWork } from "../src/background-work.js";
 import { type EventBus, type RpcReply } from "../src/cross-extension-rpc.js";
 import { IMPL_KEY, type ImplV1, type RootRoute } from "../src/impl-route.js";
 import { type AgentDto, type DrainingPool, fromDto, HANDOVER_KEY, type HandoverEvent, publishHandovers, ReloadHandover, takeHandovers } from "../src/reload-handover.js";
+import { awaitPayloadOnFaux } from "./helpers/await-payload.js";
 import { createFauxModelRuntime } from "./helpers/faux-runtime.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 import { MANAGER_KEY } from "./helpers/subagents-harness.js";
@@ -188,6 +189,8 @@ function spawnOverBus(
 
 let release: () => void = () => {};
 let gate: Promise<void> = Promise.resolve();
+/** Gates of the children `fillPool` spawns, by task tag: a test ends one group while the others still run. */
+const groupGates = new Map<string, { opened: Promise<void>; open: () => void }>();
 let childSignal: AbortSignal | undefined;
 /** Resolves once the nested child's provider call is in flight, so an abort reaches a streaming child. */
 let childStarted: Promise<void> = Promise.resolve();
@@ -238,6 +241,8 @@ function respond(context: { messages: Array<{ role: string; content: unknown }> 
   const text = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
   const child = context.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(CHILD_TASK));
   if (child) {
+    const group = [...groupGates].find(([tag]) => text.includes(`${CHILD_TASK} ${tag} `))?.[1];
+    if (group) return group.opened.then(() => fauxAssistantMessage([fauxText("CHILD-DONE")]));
     childSignal = options?.signal;
     markChildStarted();
     if (childToolStep && last?.role === "user") {
@@ -452,6 +457,8 @@ describe("subagents across a real /reload (faux provider)", () => {
 
   afterEach(async () => {
     release();
+    for (const group of groupGates.values()) group.open();
+    groupGates.clear();
     if (prevCerebrasKey === undefined) delete process.env.CEREBRAS_API_KEY;
     else process.env.CEREBRAS_API_KEY = prevCerebrasKey;
     vi.restoreAllMocks();
@@ -1369,6 +1376,85 @@ describe("subagents across a real /reload (faux provider)", () => {
       { timeout: 10_000 },
     );
     expect(hasMessageText(drainingSession, "STEER-NOTE")).toBe(true);
+  }, 20_000);
+
+  /** Spawns a group of children over the bus and returns their ids; they run until `endGroup`. The default pool holds four. */
+  async function fillPool(tag: string, count: number): Promise<string[]> {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    groupGates.set(tag, { opened, open });
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const reply = await spawnOverBus(publishedRoot().pi.events, `${tag}-${i}`, `${CHILD_TASK} ${tag} ${i}`, { description: `${tag} ${i}` });
+      if (!reply.success || !reply.data) throw new Error("spawn refused");
+      ids.push(reply.data.id);
+    }
+    return ids;
+  }
+
+  const statusesOf = (ids: string[]) => ids.map((id) => liveRegistry().listAgents().find((row) => row.id === id)?.status);
+
+  /** Lets a group answer and waits until each run has settled, so their slots are free. */
+  async function endGroup(tag: string, ids: string[]): Promise<void> {
+    groupGates.get(tag)?.open();
+    await vi.waitFor(() => expect(ids.map((id) => publishedRoot().manager.getRecord(id)?.settled)).toEqual(ids.map(() => true)), { timeout: 10_000 });
+  }
+
+  it("frees the slots of runs that end between two reloads while another run drains through both (#383)", async () => {
+    const root = session;
+    if (!root) throw new Error("no session");
+    vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+    const [long = ""] = await fillPool("long", 1);
+    const ending = await fillPool("ending", 3);
+    await reloadRoot(root);
+    vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+    await endGroup("ending", ending);
+    await reloadRoot(root);
+    expect(statusesOf([long])).toEqual(["running"]);
+
+    const next = await fillPool("next", 4);
+
+    // One run is live, so three of the four fit.
+    expect(statusesOf(next)).toEqual(["running", "running", "running", "queued"]);
+  }, 20_000);
+
+  it("admits the nested child of a draining parent through the reloaded root's pool (#383)", async () => {
+    const root = session;
+    if (!root) throw new Error("no session");
+    mkdirSync(join(tmp, "agents"), { recursive: true });
+    writeFileSync(join(tmp, "agents", "nester.md"), "---\ndescription: delegates to general-purpose\nallowed_subagents: general-purpose\n---\nYou delegate.\n");
+    parentSpawnsOnRelease = true;
+    parentLeavesChild = true;
+    vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+    await root.prompt("spawn-parent-now");
+    const parentId = liveRegistry().listAgents()[0]?.id ?? "";
+    // The pool is full at the reload, then only the parent is left of it.
+    const before = await fillPool("before", 3);
+    await reloadRoot(root);
+    // The gate runs in pi's before_provider_request hook, which a faux request only reaches wrapped.
+    const unwrap = awaitPayloadOnFaux(faux.api);
+    vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+    await endGroup("before", before);
+    await fillPool("staying", 2);
+    const filler = await fillPool("filler", 1);
+    childStarted = new Promise<void>((resolve) => {
+      markChildStarted = resolve;
+    });
+
+    releaseParent();
+    const nested = () => publishedRoot().manager.listAgents().find((r) => r.parentAgentId === parentId);
+    // The live pool is full again: the child waits at the gate for one of its slots.
+    await vi.waitFor(() => expect(nested()?.gated).toBe(true), { timeout: 10_000 });
+
+    await endGroup("filler", filler);
+    await vi.waitFor(() => expect(nested()?.gated).toBe(false), { timeout: 10_000 });
+    expect(nested()?.status).toBe("running");
+    // The parent parks on the child and gives its slot back; the child holds the freed one, so one more run fits.
+    await vi.waitFor(() => expect(publishedRoot().manager.getRecord(parentId)?.waiting).toBeDefined(), { timeout: 10_000 });
+    expect(statusesOf(await fillPool("last", 2))).toEqual(["running", "queued"]);
+    unwrap();
   }, 20_000);
 
   it("drives a nested spawn, ListAgents and steer from a draining parent", async () => {

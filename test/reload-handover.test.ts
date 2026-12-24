@@ -14,6 +14,7 @@ import { IMPL_KEY, publishImpl } from "../src/impl-route.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
 import {
   type AgentDto,
+  adoptableSlots,
   type DrainingPool,
   failedSpecDto,
   fromDto,
@@ -134,6 +135,24 @@ describe("ReloadHandover buffering", () => {
     expect(again.queued).toEqual([]);
     expect(handover.takeNudged()).toEqual([{ id: "n1" }]);
     expect(handover.takeNudged()).toEqual([]);
+  });
+
+  it("drops the slots an older release leaked, and takes the newest hand-over's (#383)", () => {
+    const record = (id: string, over: Partial<AgentRecord>): AgentRecord => ({ ...fromDto(dtoOf(id)), ...over });
+    const pool = (...records: AgentRecord[]): DrainingPool => ({ ...stubPool, ownAgents: () => records });
+    const first = new ReloadHandover([], [], [], pool(
+      record("long", { settled: false }),
+      record("parked", { settled: false, waiting: { since: 0, items: [] } }),
+      record("unwinding", { settled: false, transition: "teardown" }),
+      record("woken", { settled: false }),
+    ), new Map(), new Set(["long", "parked", "unwinding", "woken", "gone"]));
+    // The first root's set is frozen since the second took over; the leak carried "gone" into the second's.
+    const second = new ReloadHandover([], [], [], pool(record("late", { settled: false }), record("done", { settled: true })), new Map(), new Set(["long", "gone", "late", "done"]));
+
+    expect(adoptableSlots([first, second])).toEqual(new Set(["long", "late"]));
+    // An older root admits its parents' children against its own set, so that set loses the dead ids too.
+    expect(first.slotHolders).toEqual(new Set(["long", "woken"]));
+    expect(adoptableSlots([])).toEqual(new Set());
   });
 
   it("reads a hand-over published before the slot gate: no slotHolders, nudges as plain ids", () => {
