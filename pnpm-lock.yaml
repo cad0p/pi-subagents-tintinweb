@@ -24,6 +24,9 @@ importers:
       '@biomejs/biome':
         specifier: ^2.4.14
         version: 2.5.3
+      '@cad0p/pi-fallback-provider':
+        specifier: 0.2.0-20261224.1
+        version: 0.2.0-20261224.1
       '@earendil-works/chord':
         specifier: 1.11.0
         version: 1.11.0(esbuild@0.28.2)(react@19.3.0)(ws@8.23.2)
@@ -245,6 +248,10 @@ packages:
     engines: {node: '>=22.19.0'}
     peerDependencies:
       '@earendil-works/pi-coding-agent': '*'
+
+  '@cad0p/pi-fallback-provider@0.2.0-20261224.1':
+    resolution: {integrity: sha512-FX1KNQ0WWPxMxeDxRmDKkRRihB5RFAZZXTBvUnHNw6zAXb0Z12DgoM9WnMiHo8h0n3k6A/kij+S3k9P+fsXdtQ==}
+    engines: {node: '>=22.19.0'}
 
   '@codemirror/autocomplete@6.20.4':
     resolution: {integrity: sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==}
@@ -1908,6 +1915,8 @@ snapshots:
   '@cad0p/pi-background-work@0.0.2(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))':
     dependencies:
       '@earendil-works/pi-coding-agent': 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2)
+
+  '@cad0p/pi-fallback-provider@0.2.0-20261224.1': {}
 
   '@codemirror/autocomplete@6.20.4':
     dependencies:
