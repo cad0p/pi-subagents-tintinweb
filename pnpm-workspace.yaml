@@ -12,6 +12,7 @@ allowBuilds:
   protobufjs: true
 minimumReleaseAgeExclude:
   - "@cad0p/pi-background-work@0.0.2"
+  - "@cad0p/pi-fallback-provider@0.2.0-20261224.1"
   - "@earendil-works/pi-agent-core@1.8.0"
   - "@earendil-works/pi-ai@1.8.0 || 1.11.0"
   - "@earendil-works/pi-codemode@1.8.0 || 1.11.0"
