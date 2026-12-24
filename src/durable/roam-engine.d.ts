@@ -26,6 +26,8 @@ declare module "roam-engine" {
     installed: RegistrySnapshot,
     codemode: Pick<Extension, "name">,
   ): { readonly tools: ToolRegistration[] };
+  /** Which namespace each installed tool belongs to: a tool behind code mode is granted by its namespace's name. */
+  export function namespacesOf(installed: RegistrySnapshot["installed"] extends never ? never : ReturnType<RegistrySnapshot["installed"]>): Map<string, { name: string }>;
   /** `context` carrying the host the engine makes its calls through. */
   export function withChordHost(host: object, context: Context): Context;
 }

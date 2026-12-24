@@ -33,7 +33,7 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { Anchor, allowedTools, carrier, messageDraft, subagentTools, withChordHost } from "roam-engine";
+import { Anchor, allowedTools, carrier, messageDraft, namespacesOf, subagentTools, withChordHost } from "roam-engine";
 import {
   type AgentConfig,
   agentToolSchema,
@@ -173,9 +173,16 @@ export function ownNestingIn(
   let at: HelperRow | undefined = row;
   while (at !== undefined && at.type !== undefined && isForkType(at.type)) at = rows[at.parent];
   const file = at?.type === undefined ? undefined : getAgentConfigIn(registry, at.type);
+  // THE CAP RUNS DOWN THE CHAIN, as the CLI passes it down (agent-runner.ts: the child's inherited cap is the parent's
+  // effective one). Every helper above may only tighten it for the ones below, so a file's own `max_subagent_depth`
+  // holds for everything under it and not just for its own calls: the chain is read from the top-level helper down.
+  const chain: HelperRow[] = [];
+  for (let one: HelperRow | undefined = row; one !== undefined; one = rows[one.parent]) chain.unshift(one);
+  let cap = inheritedMaxDepth;
+  for (const one of chain) cap = nestedMaxDepth(cap, one.type === undefined ? undefined : getAgentConfigIn(registry, one.type)?.maxSubagentDepth);
   return {
     depth,
-    maxSubagentDepth: nestedMaxDepth(inheritedMaxDepth, file?.maxSubagentDepth),
+    maxSubagentDepth: cap,
     // No file speaks for it — its row has no type, or the type is gone from the person's files: every type, as the
     // main chat has, so a running chat is never left unable to delegate.
     ...(file === undefined
@@ -1125,9 +1132,17 @@ export function createRoamEngine(
         const me = String(api.conversationId);
         /** A scheduled job's run (`scheduledCall`), not a model's call. */
         const { scheduled } = api;
-        const removed = removedParamError(args);
-        if (removed !== undefined) return refused(removed);
         if (args.schedule !== undefined && rows[me] !== undefined) return refused(SCHEDULE_NESTED_REFUSAL);
+        // THE CLI'S ORDER OF THE SENTENCES A HELPER CAN MEET (nested-tools.ts): schedule, then a fork that starts a
+        // fork — decided from the caller's own kind and the name it typed, before anything is read — then the file's
+        // opt-in, then a removed parameter, then the depth, then the type. A main chat has no such chain and keeps the
+        // order its own tool has always had.
+        const own0 = rows[me];
+        const requested0 = typeof args.subagent_type === "string" ? args.subagent_type : "";
+        if (own0 !== undefined && isForkType(own0.type ?? "") && isForkType(requested0))
+          return refused("A fork cannot start a fork. Start another agent type, or do the work yourself.");
+        const removed = removedParamError(args);
+        if (own0 === undefined && removed !== undefined) return refused(removed);
         const unsupported: [string, string][] = [
           ["cwd", 'The "cwd" field is not available here: a helper works in your folder. Omit it, and say in the prompt where to look.'],
           ["location", 'The "location" field is not available here: a helper works in your folder. Omit it.'],
@@ -1161,8 +1176,10 @@ export function createRoamEngine(
           // The CLI's main Agent tool has no depth rule: 0/1 leaves a helper no room to nest, not the chat none.
           plan = helperPlan(rules, args, options.rules?.models);
         } else {
-          const spawnable = nestedTypes(own, requested);
+          // nestedTypes' fork sentence has already been answered above; its file sentence has not.
+          const spawnable = nestedTypes({ ...own, fork: false }, requested);
           if ("refusal" in spawnable) return refused(spawnable.refusal);
+          if (removed !== undefined) return refused(removed);
           const tooDeep = depthRefusal(own);
           if (tooDeep !== undefined) return refused(tooDeep);
           const nested = resolveNestedTypeIn(rules.registry, requested, spawnable.allowed);
@@ -1235,8 +1252,35 @@ export function createRoamEngine(
         const session = options.session?.harness.value as { location(of: unknown, context: Context): Promise<object | undefined> } | undefined;
         const location = copy === undefined ? undefined : await session?.location(api.conversationId, context);
         if (model !== undefined) asked.model = model;
-        // The file's tool list narrows the host's built-ins; Roam's allowlist is what the helper may use at all.
+        // THE SPAWN PAIR IS NOT OFFERED WHERE IT COULD ONLY BE REFUSED, as the CLI builds a helper's tool set: a
+        // helper that may start no one (no `allowed_subagents` in its file, or at its own cap) gets the messaging
+        // pair and nothing that spawns. The file's own list narrows the host's built-ins; Roam's allowlist is what
+        // the helper may use at all, so the pair is taken out of that list here, at the one place it is written.
+        const childDepth = depthOf(rows, me) + 1;
+        const childCap = nestedMaxDepth(own === undefined ? settings.maxSubagentDepth : own.maxSubagentDepth, config.maxSubagentDepth);
+        // A FORK IS THE EXCEPTION, as in the CLI (`forkCarriesSpawnPair`): it declares the pair so its request prefix
+        // matches its parent's byte for byte, and the call itself is refused in words. Taking the pair out would cost
+        // the cached prefix and hide the sentence a person reads.
+        const maySpawn =
+          config.name === "fork" || (config.allowedSubagents !== undefined && childDepth < childCap);
         if (plan.tools !== null) asked.tools = plan.tools;
+        // NO SPAWN PAIR WHERE IT COULD ONLY BE REFUSED (the CLI declares a helper's tools from its own file, so a leaf
+        // never sees Agent or TaskStop). The helper's allowlist is written here, once, so the pair comes out of it.
+        // Names behind code mode are named by their NAMESPACE, exactly as the harness grants them: naming the member
+        // would grant nothing and take the helper's other tools with it.
+        if (!maySpawn) {
+          const base = toolsFor(plan.tools, context).tools;
+          const namespaces = namespacesOf(api.registry.installed());
+          const keep = new Set<string>([SUBAGENT_TOOL_NAMES.AGENT, SUBAGENT_TOOL_NAMES.TASK_STOP]);
+          const names = new Set<string>();
+          for (const tool of base) {
+            if (keep.has(tool.name)) continue;
+            const namespace = namespaces.get(tool.name)?.name;
+            const called = tool.callers === undefined || tool.callers.includes("model");
+            names.add(namespace !== undefined && !called ? namespace : tool.name);
+          }
+          asked.tools = [...names];
+        }
         if (config.name === "fork") asked.context = "fork";
         // A fork is the chat's own request over again: its instructions would cost the whole cached prompt.
         const instructions =
