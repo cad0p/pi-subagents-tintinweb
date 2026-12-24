@@ -45,7 +45,7 @@ import {
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
 import { detectCacheMiss } from "./cache-miss.js";
-import { type ForkAnchor, forkSpawnRefusal } from "./fork.js";
+import type { ForkAnchor } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, resumedEntry, SHUTDOWN_NOTICE_ENTRY, spawnedEntry } from "./ledger.js";
 import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
@@ -67,6 +67,7 @@ import {
 import { readForkEntry, writeRoleEntry } from "./session-role.js";
 import { cacheMissText } from "./shared/cache-miss.js";
 import { isForkType } from "./shared/default-agents.js";
+import { forkSpawnRefusal } from "./shared/fork-rule.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { assertSpawnCwdExists, normalizeSpawnCwd as normalizeSharedSpawnCwd, type SpawnCwdContext } from "./shared/spawn-cwd.js";
 import { toSingleLine } from "./shared/text-safety.js";

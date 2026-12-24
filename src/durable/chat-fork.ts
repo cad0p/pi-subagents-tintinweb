@@ -121,8 +121,11 @@ async function* back(tx: Tx, conversationId: ConversationId, from?: EntryId): As
   } while (cursor !== undefined);
 }
 
-/** The newest entry a chat can go on from: no tool call up to it waits for its result. Only the last round can. */
-async function newestWhole(tx: Tx, chat: ConversationId): Promise<{ at?: EntryId; seen?: EntryId }> {
+/**
+ * The newest entry a chat can go on from: no tool call up to it waits for its result. Only the last round can. Called
+ * while an Agent call runs, it is the entry before the message that makes the call, where the CLI's fork starts too.
+ */
+export async function newestWhole(tx: Tx, chat: ConversationId): Promise<{ at?: EntryId; seen?: EntryId }> {
   const results = new Set<string | undefined>();
   let seen: EntryId | undefined;
   let open = false;

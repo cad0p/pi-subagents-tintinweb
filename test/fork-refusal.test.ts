@@ -9,7 +9,8 @@
 
 import { describe, expect, it } from "vitest";
 import { type ForkPreflightSubject, forkPreflight } from "../src/agent-runner.js";
-import { type ForkSettings, type ForkSpawnRequest, forkSpawnRefusal, forkToolMismatch } from "../src/fork.js";
+import { type ForkSettings, forkToolMismatch } from "../src/fork.js";
+import { type ForkSpawnRequest, forkSpawnRefusal, NOTHING_TO_FORK } from "../src/shared/index.js";
 
 function request(overrides: Partial<ForkSpawnRequest> = {}): ForkSpawnRequest {
   return {
@@ -49,6 +50,12 @@ describe("forkSpawnRefusal", () => {
         "Start another agent type instead.",
     );
   });
+});
+
+it("says so when the call is the caller's first message", () => {
+  expect(NOTHING_TO_FORK).toBe(
+    "Cannot start a fork: your session has no message to fork from, only the call being made now. Start another agent type instead.",
+  );
 });
 
 describe("forkToolMismatch", () => {
