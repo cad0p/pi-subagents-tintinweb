@@ -404,6 +404,8 @@ describe("the CLI's four tools on this engine", () => {
     await b.ask(b.root, "write by name");
     await b.ask(b.root, "write by prefix");
     await b.ask(b.root, "write nowhere");
+    // A message to an agent that hasn't started waits for its task to go first.
+    expect(await b.quiet()).toBe(true);
     const lines = await b.transcript(b.root);
     expect(mentioning(lines, "hi there").length).toBeGreaterThanOrEqual(1);
     expect(mentioning(lines, 'No agent "nobody" exists in this host')).toHaveLength(1);
