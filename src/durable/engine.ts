@@ -1754,18 +1754,21 @@ function modelOf(model: ModelChoice): Parameters<typeof configure>[2] {
   };
 }
 
-/** A report's draft saying `text`: an input, or the entry written for a sender that is archived. */
+/**
+ * A report's draft saying `text`: an input, or the entry written for a sender that is archived. Its last part is what
+ * the helper said; the one before names the helper, and the page leaves it out by its place.
+ */
 function saying(draft: any, text: string): unknown {
-  const content = [{ type: "text", text }];
-  if (draft.type === "input") return { ...draft, content };
+  const said = (parts: readonly unknown[]) => [...parts.slice(0, -1), { type: "text", text }];
+  if (draft.type === "input") return { ...draft, content: said(draft.content) };
   const [message, ...rest] = draft.entry.model;
-  return { ...draft, entry: { ...draft.entry, model: [{ ...message, content }, ...rest] } };
+  return { ...draft, entry: { ...draft.entry, model: [{ ...message, content: said(message.content) }, ...rest] } };
 }
 
 /** What a report's draft says. */
 function said(draft: any): string {
   const content: { text?: string }[] = draft.type === "input" ? draft.content : draft.entry.model[0].content;
-  return content.map((part) => part.text ?? "").join("");
+  return content.at(-1)?.text ?? "";
 }
 
 /** Whoever started conversation, nearest first. */
