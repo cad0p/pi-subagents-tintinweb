@@ -6,7 +6,7 @@
  *
  * A `Record` here is one agent as this host knows it: its conversation, its name, who started it and what it is doing.
  */
-import { stopYourselfText } from "../shared/delivery-text.js";
+import { matchesPattern, noMatchText, stopYourselfText } from "../shared/delivery-text.js";
 import { MIN_AGENT_ID_PREFIX, queuedInBackgroundText } from "../shared/tool-texts.js";
 
 /** What an agent is doing, or how its last run ended: the CLI's statuses. */
@@ -78,20 +78,9 @@ export function resolveAddress(
   const mine = addressable(me, records);
 
   if (asked.includes("*")) {
-    const pattern = new RegExp(`^${asked.toLowerCase().split("*").map(escapeRegExp).join(".*")}$`);
-    const matched = mine.filter((record) => {
-      if (record.run !== "running" && record.run !== "queued") return false;
-      if (asked === "*") return true;
-      return record.name !== "" && pattern.test(record.name.toLowerCase());
-    });
-    if (matched.length === 0) {
-      const live = mine.filter((record) => record.run === "running" || record.run === "queued");
-      return {
-        kind: "refused",
-        message: `No running or queued agent matches "${asked}". Nothing was delivered. ` +
-          (live.length === 0 ? "None are running or queued." : `Running and queued agents: ${live.map(labelOf).join(", ")}.`),
-      };
-    }
+    const live = mine.filter((record) => record.run === "running" || record.run === "queued");
+    const matched = live.filter((record) => matchesPattern(asked, record.name));
+    if (matched.length === 0) return { kind: "refused", message: noMatchText(asked, live.map(labelOf)) };
     return { kind: "wildcard", records: matched };
   }
 
@@ -226,8 +215,4 @@ export function spawnResultText(args: {
       : "Use ListAgents to see what is still running, or SendMessage to message one. Do not duplicate its work.",
   );
   return lines.join("\n");
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
