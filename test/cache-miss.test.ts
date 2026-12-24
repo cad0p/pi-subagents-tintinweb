@@ -14,7 +14,7 @@ import { type SessionEntry, SettingsManager } from "@earendil-works/pi-coding-ag
 import { describe, expect, it } from "vitest";
 import { detectCacheMiss as piDetectCacheMiss } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/cache-stats.js";
 import { detectCacheMiss } from "../src/cache-miss.js";
-import { type CacheMiss, cacheMissesShown, cacheMissText } from "../src/shared/cache-miss.js";
+import { type CacheMiss, cacheMissesShown, cacheMissText, findCacheMiss } from "../src/shared/cache-miss.js";
 
 const MINUTE = 60_000;
 
@@ -145,6 +145,29 @@ describe("cacheMissesShown, held against pi's SettingsManager", () => {
       }
     });
   }
+});
+
+describe("findCacheMiss after a rewind past a compaction or a clear", () => {
+  const anchor = assistant({ input: 200, cacheRead: 150_000 }, 0);
+  const rewound = [{ kind: "reset" }, { kind: "rewind", past: "compaction", answer: anchor }] as const;
+
+  it("measures the request against the one the context went back to, and names the rewind before pi's causes", () => {
+    const miss = findCacheMiss(rewound, assistant({ input: 300, cacheRead: 4_000, cacheWrite: 147_000 }, 60 * MINUTE, { model: "claude-opus" }), models)!;
+    expect(miss).toMatchObject({ missedTokens: 146_200, rewoundPast: "compaction" });
+    expect(cacheMissText(miss)).toBe("Cache miss after a rewind past a compaction: 146k tokens re-billed (~$0.50)");
+    expect(cacheMissText({ ...miss, rewoundPast: "clear" }, "reviewer")).toBe("Cache miss in agent reviewer after a rewind past a clear: 146k tokens re-billed (~$0.50)");
+  });
+
+  it("is silent while the old cache still lives", () => {
+    expect(findCacheMiss(rewound, assistant({ input: 900, cacheRead: 150_000 }, MINUTE), models)).toBeUndefined();
+  });
+
+  it("names it once: the request after that is measured against its own", () => {
+    const paid = { kind: "answer", answer: assistant({ input: 300, cacheWrite: 151_000 }, MINUTE) } as const;
+    const next = findCacheMiss([...rewound, paid], assistant({ input: 151_500 }, 2 * MINUTE), models)!;
+    expect(next.missedTokens).toBe(151_300);
+    expect(next).not.toHaveProperty("rewoundPast");
+  });
 });
 
 describe("cacheMissText", () => {
