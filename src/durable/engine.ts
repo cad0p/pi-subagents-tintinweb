@@ -1047,11 +1047,11 @@ export function createRoamEngine(
   const bootHost = options.rules?.host ?? fallbackHost();
   const agentDir = bootHost.agentDir();
   const typeList = buildTypeListText(bootHost, getAvailableTypesIn(bootRegistry), (name) => bootRegistry.get(name));
-  void bootSettings;
   // The CLI's own fields, without the ones this host can't honour.
   const { cwd: _cwd, ...agentFields } = agentToolSchema(bootHost, {
     isolation: options.rules?.machine !== undefined,
-    schedule: true,
+    // Switched off later, the call is refused in words.
+    schedule: bootSettings.schedulingEnabled !== false,
   }).properties;
 
   /** A result that is a failure the model must see (never a success with sad words in it). */
@@ -1071,9 +1071,18 @@ export function createRoamEngine(
   /** The settled agents of a job's earlier runs go to the archive: a job every few minutes would fill the list. */
   const putAwayRuns = async (job: string, runtime: Api, context: Context) => {
     const chat = String(runtime.conversationId);
-    for (const { conversation, run, archived } of await recordsOf(runtime, chat, context))
-      if (rows[conversation]?.scheduled === job && archived !== true && (run === "idle" || run === "failed" || run === "stopped"))
-        await scopeOf(chat).agent.archiveAgent({ conversation, archived: true }, context);
+    const earlier = Object.entries(rows)
+      .filter(([id, row]) => row.scheduled === job && !(sessionRow(id)?.archived ?? row.archived === true))
+      .map(([id]) => id);
+    for (const conversation of earlier) {
+      // A helper whose first message is still on its way looks idle too.
+      let working = false;
+      await runtime.commit(async (tx) => {
+        working = await messageUnderWay(tx, (_task, to) => to === conversation || rows[to]?.parent === conversation);
+      }, context);
+      const live = (await runtime.snapshot(LiveDoc, idOf(conversation), context)) as { run?: unknown } | undefined;
+      if (!working && live?.run === undefined) await scopeOf(chat).agent.archiveAgent({ conversation, archived: true }, context);
+    }
   };
   const jobsOf = async (api: Pick<Api, "snapshot">, context: Context): Promise<Job[]> =>
     Object.values(((await api.snapshot(JobsDoc, (api as Api).conversationId, context)) as { jobs: Record<string, Job> } | undefined)?.jobs ?? {});

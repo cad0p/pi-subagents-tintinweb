@@ -11,7 +11,7 @@ import { durableHost } from "../src/durable/host.js";
 import { nextRunAfter } from "../src/shared/schedule.js";
 import { call, openBench, type Respond } from "./helpers/roam-engine-bench.js";
 
-describe("schedule on this engine", () => {
+describe("schedule on this engine", { timeout: 40_000 }, () => {
   let dir: string;
   let bench: Awaited<ReturnType<typeof openBench>> | undefined;
 
@@ -64,13 +64,18 @@ describe("schedule on this engine", () => {
     await b.ask(b.root, "begin");
     await b.close();
     b = await open(respond);
-    expect(await until(async () => (await started()) >= 2)).toBe(true);
+    expect(await until(async () => (await started()) >= 3)).toBe(true);
+    // Its earlier runs are put away: the list holds the newest, and one more when that had only just answered.
+    expect(Object.values(await b.rows()).filter((row) => row.archived !== true).length).toBeLessThan(3);
     await b.ask(b.root, "list");
     expect(await said()).toMatch(/Scheduled: The round \| Id: job-\w+ \| Type: worker \| Schedule: 2s/);
     await b.ask(b.root, "cancel");
     expect(await said()).toContain('Cancelled the scheduled agent "The round"');
+    // A run that had begun before the cancel goes on.
+    expect(await b.quiet()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 500));
     const before = await started();
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+    await new Promise((resolve) => setTimeout(resolve, 4500));
     expect(await started()).toBe(before);
   });
 
