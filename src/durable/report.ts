@@ -66,7 +66,9 @@ export async function endedRun(
         break;
       }
       const message = entry.model?.[0];
-      if (ToolResultEntry.is(entry)) toolUses++;
+      // A script's own calls count too, as in the CLI.
+      if (ToolResultEntry.is(entry) && message?.role === "toolResult")
+        toolUses += 1 + ((message.details as { calls?: unknown[] } | undefined)?.calls?.length ?? 0);
       if (CompactionEntry.is(entry)) {
         compactions++;
         // What fills the window now is unknown until the next answer, as in the CLI.
