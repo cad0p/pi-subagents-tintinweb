@@ -141,7 +141,7 @@ export class ReloadHandover {
     readonly draining: DrainingPool,
     /** The draining runs' live activity at hand-over, so their rows keep the running tool and counts. */
     readonly activity: ReadonlyMap<string, AgentActivity> = new Map(),
-    /** The pool slots the draining runs hold. The old manager shares this set, so its releases reach it until adoption. */
+    /** The pool slots held at the hand-over. The old manager shares this set, so its releases reach it until adoption; after that they reach only the live root (`adoptableSlots`). */
     readonly slotHolders: Set<string> = new Set(),
   ) {
     this.items = items;
@@ -326,8 +326,27 @@ function isReadableHandover(value: unknown): value is ReloadHandover {
  * The slots a hand-over's draining runs hold. Fields are read through these accessors, never directly: a hand-over
  * published by an older release lacks what was added after it (`slotHolders` came with the slot gate, #107).
  */
-export function slotHoldersOf(handover: ReloadHandover): Iterable<string> {
-  return (handover as { slotHolders?: Set<string> }).slotHolders ?? [];
+export function slotHoldersOf(handover: ReloadHandover): Set<string> {
+  return (handover as { slotHolders?: Set<string> }).slotHolders ?? new Set();
+}
+
+/**
+ * The slots a reloaded root takes over: the newest hand-over's, whose root was the live one and had taken over every
+ * older one's. An older set is frozen since that root went live, because releases reach only the live root (#383).
+ *
+ * Every set also loses the runs that hold no slot. A release before #383 took over the frozen sets too, so it hands
+ * finished runs on as holders, and its draining roots admit a nested spawn against their own set.
+ */
+export function adoptableSlots(handovers: ReloadHandover[]): Set<string> {
+  const holding = new Set(
+    handovers
+      .flatMap((h) => h.draining.ownAgents())
+      .filter((r) => r.settled === false && r.transition === undefined && r.waiting === undefined)
+      .map((r) => r.id),
+  );
+  const sets = handovers.map(slotHoldersOf);
+  for (const slots of sets) for (const id of slots) if (!holding.has(id)) slots.delete(id);
+  return sets.at(-1) ?? new Set();
 }
 
 /** The pending nudges as entries: releases before nested delivery handed plain ids over. */
