@@ -60,6 +60,7 @@ import {
   helperPlan,
   IMPLICIT_FALLBACK,
   isForkType,
+  loadSettings,
   type ModelChoice,
   modelMissingText,
   type Nesting,
@@ -103,6 +104,7 @@ import {
 import { chatFork } from "./chat-fork.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
+import { folderRefusal, spawnFolder } from "./spawn-folder.js";
 import {
   agentLabelOf,
   nameRefusal,
@@ -145,6 +147,8 @@ export type HelperRow = {
   allow?: string[];
   /** Its own copy of the repo (`isolation: "worktree"`); left out: it works in its parent's folder. */
   worktree?: HelperWorktree;
+  /** The other folder its call named (`cwd`); left out: it works in its parent's folder. */
+  folder?: string;
   /** The scheduled job that started it: it runs at its time, also past the cap. */
   scheduled?: string;
   /** Its turn limit; left out: none. */
@@ -369,7 +373,14 @@ export type RoamSession = {
 };
 
 /** The person's files for one call: the host that reads them, the folder they apply in, and what a helper is told of it. */
-export type PersonNow = { host: Host; cwd: string; env?: EnvInfo };
+export type PersonNow = {
+  host: Host;
+  cwd: string;
+  /** Left out: the machine wasn't reached, and the files are this process's own. */
+  env?: EnvInfo;
+  /** Settings of another folder than `cwd`'s. */
+  settings?: ReturnType<typeof loadSettings>;
+};
 
 /** The rules' inputs: the person's agent files and settings, and the folder whose project files they include. */
 export type RulesOptions = {
@@ -511,7 +522,7 @@ export function createRoamEngine(
 
   /** The rules as they are now: the person's settings, agent files and the cap. */
   const rulesNow = (): PersonRules =>
-    personRules(personNow?.host ?? options.rules?.host ?? fallbackHost(), personNow?.cwd ?? cwdOf());
+    personRules(personNow?.host ?? options.rules?.host ?? fallbackHost(), personNow?.cwd ?? cwdOf(), personNow?.settings);
 
   const toolsFor = (allowed: string[] | null | undefined, context: Context) => {
     const { registry } = apiOf(context);
@@ -535,7 +546,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string; turnLimit?: TurnLimit }
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -545,6 +556,42 @@ export function createRoamEngine(
       return await options.rules?.machine?.(conversation, context);
     } catch {
       return undefined;
+    }
+  };
+  /** Where a conversation works. Pi Roam keeps it in its session, by machine and folder; another host, on the conversation. */
+  const locationOf = async (conversation: unknown, context: Context): Promise<object | undefined> =>
+    (options.session?.harness.value as { location(of: unknown, context: Context): Promise<object | undefined> } | undefined)?.location(conversation, context);
+  /** The other folder a helper works in: its own, or that of the agent above it that was started there. */
+  const folderOf = (helper: string): string | undefined =>
+    [helper, ...above(rows, helper)].map((id) => rows[id]?.folder).find((folder) => folder !== undefined);
+  /** The person's files for one chat. An agent in another folder has the settings of the chat it all began in, as in the CLI. */
+  const personOf = async (chat: string, context: Context): Promise<PersonNow | { refusal: string } | undefined> => {
+    const read = options.rules?.person;
+    if (read === undefined) return undefined;
+    const person = await read({ conversationId: idOf(chat) } as Api, context);
+    if ("refusal" in person || folderOf(chat) === undefined) return person;
+    const first = await read({ conversationId: idOf(above(rows, chat).at(-1)!) } as Api, context);
+    return "refusal" in first ? first : { ...person, settings: loadSettings(first.host, first.cwd) };
+  };
+  /** The helpers whose other folder was checked in the run they are in. */
+  const checkedFolders = new Set<string>();
+  /** Why a helper may not go on in its other folder: the person may have taken its trust back since it was started. */
+  const folderRefused = async (helper: string, context: Context): Promise<string | undefined> => {
+    // The agent that was started there says where that is: its own place, kept with the machine and the real path.
+    const there = [helper, ...above(rows, helper)].find((id) => rows[id]?.folder !== undefined);
+    if (there === undefined) return undefined;
+    try {
+      const place = (await locationOf(idOf(there), context)) as { folder?: string } | undefined;
+      const machine = await machineOf(there, context);
+      const person = await options.rules?.person?.({ conversationId: idOf(there) } as Api, context);
+      if (place?.folder === undefined || machine === undefined || person === undefined || "refusal" in person || person.env === undefined)
+        return "the machine it works on can't be reached";
+      const refusal = await folderRefusal(machine, person.host.agentDir(), place.folder, context);
+      if (refusal !== undefined) return refusal;
+      const moved = JSON.stringify(await locationOf(idOf(there), context)) !== JSON.stringify(place);
+      return moved ? "it was moved while its folder was checked" : undefined;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
     }
   };
   /** The helpers whose copy this process has seen: a copy in a temporary folder may not outlive a restart. */
@@ -691,6 +738,7 @@ export function createRoamEngine(
             startedAt: now(),
             ...(first?.models === undefined ? {} : { models: first.models }),
             ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
+            ...(first?.folder === undefined ? {} : { folder: first.folder }),
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
             ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
           },
@@ -979,7 +1027,7 @@ export function createRoamEngine(
   /** The person's settings and agent files as they are now; what was read last stays when they can't be read. */
   const readPerson = async (context: Context): Promise<void> => {
     try {
-      const person = await options.rules?.person?.(apiOf(context), context);
+      const person = await personOf(String(apiOf(context).conversationId), context);
       if (person !== undefined && !("refusal" in person)) personNow = person;
     } catch {
       // The caller goes on with what it has.
@@ -1106,7 +1154,9 @@ export function createRoamEngine(
     const allow = rows[me]?.allow;
     if (allow !== undefined && !allow.includes(call.name))
       return { block: "Not in this copy of the chat: it may call only " + (allow.join(", ") || "nothing") + "." };
-    // A person may write to a settled helper in its own tab: its copy is made again here, as SendMessage does.
+    // A person may write to a settled helper in its own tab: its folder is checked and its copy made again here, as SendMessage does.
+    const why = await folderUnchecked(me, inside);
+    if (why !== undefined) return { block: "Cannot resume " + me + ": " + why };
     const { refusal, lost } = rows[me]?.worktree === undefined ? {} : await openCopy(me, inside);
     if (refusal !== undefined) return { block: "Cannot resume " + me + ": " + refusal };
     return lost === undefined ? undefined : { block: lost };
@@ -1115,6 +1165,21 @@ export function createRoamEngine(
     limit: async (api, context) =>
       (rowsRead ? rows : await readRows(api as never, context))[String(api.conversationId)]?.turnLimit,
   });
+  /** Once in each run of a helper: why it may not go on in its other folder. */
+  const folderUnchecked = async (helper: string, context: Context): Promise<string | undefined> => {
+    if (checkedFolders.has(helper)) return undefined;
+    const why = await folderRefused(helper, context);
+    if (why === undefined) checkedFolders.add(helper);
+    return why;
+  };
+  /** The first request of a refused run holds nothing of the folder (its `AGENTS.md`, its skills), only the refusal. */
+  const folderFirst = async (_request: unknown, api: Api, context: Context) => {
+    const me = String(api.conversationId);
+    const why = await folderUnchecked(me, await enter(api, context));
+    if (why === undefined) return undefined;
+    const text = "You can't go on: " + why + "\n\nCall no tool. Answer with that reason.";
+    return { messages: [{ role: "user", content: [{ type: "text", text }], timestamp: now() }] };
+  };
   /** A run a person started in a helper's own tab ends like any other: its changes go to the branch. */
   const ownRunEnded = async (_run: unknown, api: Api, context: Context) => {
     const inside = await enter(api, context);
@@ -1206,13 +1271,17 @@ export function createRoamEngine(
     return records.map((record) => (record.run === "completed" && working.has(record.conversation) ? { ...record, run: "running" } : record));
   };
 
+  /** An agent may work in another folder: the session keeps where each chat works, and its machine can be asked. */
+  const otherFolders = options.session !== undefined && options.rules?.machine !== undefined;
+
   /** What the model reads of the Agent tool: the person's own types, and the CLI's fields without the ones this host can't honour. */
   const agentSpecOf = ({ settings, registry, host }: PersonRules) => {
-    const { cwd: _cwd, ...properties } = agentToolSchema(host, {
+    const { cwd, ...others } = agentToolSchema(host, {
       isolation: options.rules?.machine !== undefined,
       // Switched off later, the call is refused in words.
       schedule: settings.schedulingEnabled !== false,
     }).properties;
+    const properties = otherFolders ? { ...others, cwd } : others;
     return {
       description: buildAgentToolDescription({
         typeList: buildTypeListText(host, getAvailableTypesIn(registry), (name) => registry.get(name)),
@@ -1313,7 +1382,9 @@ export function createRoamEngine(
         const removed = removedParamError(args);
         if (own0 === undefined && removed !== undefined) return refused(removed);
         const unsupported: [string, string][] = [
-          ["cwd", 'The "cwd" field is not available here: a helper works in your folder. Omit it, and say in the prompt where to look.'],
+          ...(otherFolders
+            ? []
+            : ([["cwd", 'The "cwd" field is not available here: a helper works in your folder. Omit it, and say in the prompt where to look.']] as [string, string][])),
           ["location", 'The "location" field is not available here: a helper works in your folder. Omit it.'],
           ["schema", 'The "schema" field is not available here: ask for JSON in the task instead.'],
         ];
@@ -1323,14 +1394,17 @@ export function createRoamEngine(
         if (typeof args.description !== "string" || args.description.trim() === "")
           return refused("The Agent call needs a short description (3-5 words).");
 
+        // Before anything is read of the machine: a chat that moves from here on starts nothing in another folder.
+        const checkedAt = args.cwd == null ? undefined : JSON.stringify(await locationOf(api.conversationId, context));
         // THE PERSON'S FILES, for this call (a worker whose server is another user cannot open them): loaded before
         // the rules read a single agent file, and a read that failed is the answer, not an empty registry.
         if (options.rules?.person !== undefined) {
-          const person = await options.rules.person(api, context);
+          const person = (await personOf(me, context))!;
           if ("refusal" in person) return refused(person.refusal);
           personNow = person;
         }
         const rules = rulesNow();
+        const reached = personNow === undefined ? undefined : personNow.env !== undefined;
         const { settings } = rules;
         const parent = rows[me]?.parent;
         // WHAT THE CALLER MAY START IS ITS OWN FILE'S WORD, not the type it names (src/shared/nesting.ts, the CLI's
@@ -1377,18 +1451,45 @@ export function createRoamEngine(
           return refused('Agent name "' + named + '" is already used by an agent that is starting. Pick another name.');
         const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)) || nameTaken(one));
 
+        // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
+        const { isolation } = resolveAgentInvocationConfig(config, args, { worktreeAllowed: settings.worktreeIsolation });
+        const cwd = personNow?.cwd ?? cwdOf();
+        /** The other folder the call names: checked at the call, and again at each run of a job. */
+        const otherFolder = async (): Promise<string | undefined> => {
+          if (args.cwd == null) return undefined;
+          const env = await machineOf(me, context);
+          // Without the machine's own files the list would be this process's, not the person's.
+          if (env === undefined || reached === false) throw new Error("`cwd` can't be checked: the machine this chat works on can't be reached now.");
+          const call = {
+            baseCwd: cwd,
+            isolation,
+            fileIsolation: config.isolation,
+            type,
+            fork: config.name === "fork",
+            worktreeIsolation: settings.worktreeIsolation !== false,
+          };
+          return await spawnFolder(env, rules.host.agentDir(), args.cwd, call, context);
+        };
+
         const model = plan.model?.choice;
         if (settings.schedulingEnabled === false && (scheduled !== undefined || args.schedule !== undefined)) return refused(SCHEDULING_OFF);
         if (args.schedule !== undefined) {
           if (config.name === "fork") return refused(SCHEDULE_FORK_REFUSAL);
-          const { max_turns, isolation } = args;
+          let folder: string | undefined;
+          try {
+            folder = await otherFolder();
+          } catch (error) {
+            return refused(error instanceof Error ? error.message : String(error));
+          }
+          const { max_turns } = args;
           const call: JobCall = {
             // The caller's own type, not what it resolved to: it is resolved again at each run.
             subagent_type: args.subagent_type,
             prompt: args.prompt,
             description: args.description.trim(),
             ...(max_turns === undefined ? {} : { max_turns }),
-            ...(isolation === undefined ? {} : { isolation }),
+            ...(args.isolation === undefined ? {} : { isolation: args.isolation }),
+            ...(folder === undefined ? {} : { cwd: folder }),
           };
           try {
             let job: Job | undefined;
@@ -1402,10 +1503,13 @@ export function createRoamEngine(
         }
         const maxConcurrent = settings.maxConcurrent;
 
-        // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
-        const { isolation } = resolveAgentInvocationConfig(config, args, { worktreeAllowed: settings.worktreeIsolation });
-        const cwd = personNow?.cwd ?? cwdOf();
-        const machine = isolation === undefined ? undefined : await machineOf(me, context);
+        let folder: string | undefined;
+        try {
+          folder = await otherFolder();
+        } catch (error) {
+          return refused(error instanceof Error ? error.message : String(error));
+        }
+        const machine = isolation === undefined && folder === undefined ? undefined : await machineOf(me, context);
         if (isolation !== undefined && machine === undefined)
           return refused(
             options.rules?.machine === undefined
@@ -1413,16 +1517,17 @@ export function createRoamEngine(
               : 'Cannot run with isolation: "worktree" — the machine this chat works on can\'t be reached now.',
           );
         const copy =
-          machine === undefined
+          machine === undefined || isolation === undefined
             ? undefined
             : await runOn(createWorktreeSteps(cwd, crypto.randomUUID().slice(0, 8), await tmpOn(machine, context)), machine, context);
-        if (machine !== undefined && copy === undefined) return refused(WORKTREE_REFUSAL);
+        if (isolation !== undefined && copy === undefined) return refused(WORKTREE_REFUSAL);
+        const worksIn = copy?.path ?? folder;
 
         const spawn = inner(me, "spawn");
         const asked: Record<string, unknown> = { name, task: args.prompt };
-        // Pi Roam keeps where a chat works in its session, by machine and folder; another host, on the conversation.
-        const session = options.session?.harness.value as { location(of: unknown, context: Context): Promise<object | undefined> } | undefined;
-        const location = copy === undefined ? undefined : await session?.location(api.conversationId, context);
+        const location = worksIn === undefined ? undefined : await locationOf(api.conversationId, context);
+        if (folder !== undefined && JSON.stringify(location) !== checkedAt)
+          return refused("This chat was moved while the folder was checked, so no agent was started. Call it again.");
         if (model !== undefined) asked.model = model;
         // THE SPAWN PAIR IS NOT OFFERED WHERE IT COULD ONLY BE REFUSED, as the CLI builds a helper's tool set: a
         // helper that may start no one (no `allowed_subagents` in its file, or at its own cap) gets the messaging
@@ -1472,8 +1577,8 @@ export function createRoamEngine(
             ? undefined
             : helperInstructions(
                 config,
-                copy?.path ?? cwd,
-                copy === undefined ? personNow?.env : await envOf(machine!, context, copy.path),
+                worksIn ?? cwd,
+                worksIn === undefined || machine === undefined ? personNow?.env : await envOf(machine, context, worksIn),
                 parent === undefined ? undefined : rows[me]?.name,
                 copy === undefined ? undefined : { path: copy.path, parentCwd: cwd },
               );
@@ -1489,7 +1594,8 @@ export function createRoamEngine(
           ...(scheduled === undefined ? {} : { scheduled }),
           ...(turnLimit === undefined ? {} : { turnLimit }),
           ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
-          ...(location === undefined ? {} : { location: { ...location, folder: copy!.path } }),
+          ...(folder === undefined ? {} : { folder }),
+          ...(location === undefined ? {} : { location: { ...location, folder: worksIn! } }),
           ...(Array.isArray(scopedModels) ? { models: scopedModels } : scopedModels === false ? { models: [] } : {}),
         });
         let conversation: string | undefined;
@@ -1584,6 +1690,8 @@ export function createRoamEngine(
                 reason: onlyOwnerResumesText({ label: agentLabelOf(record), id: helper, owner: ownerOf(record, records) }),
               };
             if (rows[helper]?.stopped === true) return { outcome: false };
+            const why = await folderRefused(helper, context);
+            if (why !== undefined) return { outcome: false, reason: "Cannot resume " + helper + ": " + why };
           }
           const { refusal } = rows[helper]?.worktree === undefined ? {} : await openCopy(helper, context);
           if (refusal !== undefined) return { outcome: false, reason: refusal };
@@ -1750,7 +1858,13 @@ export function createRoamEngine(
     tools,
     hooks: [
       { task: "pi.tool", handlers: { beforeTool: guard } },
-      { task: "pi.generation", handlers: { afterRun: ownRunEnded, afterTools: wrapUp.afterTools } },
+      { task: "pi.generation", handlers: {
+          beforeRequest: folderFirst,
+          afterRun: ownRunEnded,
+          afterTools: wrapUp.afterTools,
+          // However it ended, also stopped or failed: the next run checks its folder again.
+          onRunEnd: (_end: unknown, api: Api) => void checkedFolders.delete(String(api.conversationId)),
+        } },
     ] as never,
     sections: [drawsFirst({ key: "pc_agent_types", render: () => undefined })] as never,
     wraps: [
