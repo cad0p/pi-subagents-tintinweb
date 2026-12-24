@@ -21,6 +21,7 @@ export * from "./person-files.js";
 export * from "./plain-host.js";
 export * from "./project-trust.js";
 export * from "./prompts.js";
+export * from "./report.js";
 export * from "./settings.js";
 export * from "./spawn-cwd.js";
 export * from "./text-safety.js";
