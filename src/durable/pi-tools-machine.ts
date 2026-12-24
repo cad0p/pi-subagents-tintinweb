@@ -103,19 +103,14 @@ export function readFileSync(path: string): string {
   return text;
 }
 
-const programs = new Map<string, string>();
-
 /**
  * The program `fd` or `rg` where the chat works. The CLI downloads a missing one; here it has to be installed, so the
  * answer says that, and what to use until then, in place of the CLI's "could not be downloaded".
  */
 export async function ensureTool(tool: "fd" | "rg"): Promise<string> {
   const { env, context } = here();
-  const key = env.id + " " + tool;
-  const known = programs.get(key);
-  if (known !== undefined) return known;
   let out = "";
-  await env.exec(
+  const answer = await env.exec(
     (tool === "fd" ? ["fd", "fdfind"] : [tool]).map((name) => "command -v " + name).join(" || "),
     {
       onOutput: (text, _context, { stream }) => {
@@ -124,6 +119,7 @@ export async function ensureTool(tool: "fd" | "rg"): Promise<string> {
     },
     context,
   );
+  if (!answer.ok) throw new Error(answer.error.message ?? answer.error.code);
   const found = out.trim();
   if (found === "")
     throw new Error(
@@ -131,7 +127,6 @@ export async function ensureTool(tool: "fd" | "rg"): Promise<string> {
         ? "This tool needs the program fd, which isn't installed on this chat's computer. Use bash instead, with `rg --files -g '<pattern>'` or `find`."
         : "This tool needs the program ripgrep (rg), which isn't installed on this chat's computer. Use bash instead, with `grep -rn`.",
     );
-  programs.set(key, found);
   return found;
 }
 
