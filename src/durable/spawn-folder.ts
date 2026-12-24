@@ -57,7 +57,11 @@ async function withTrust<T>(person: TrustPerson, context: Context, rule: (host: 
       decision: (dir: string) => new ProjectTrustStore(agentDir).get(dir),
       needsDecision: (dir: string) => hasTrustRequiringProjectResources(dir),
       trustedByDefault: () => JSON.parse(machine.read(agentDir + "/settings.json") ?? "{}")?.defaultProjectTrust === "always",
-      howToTrust: `/trust in a pi CLI session there, by the person whose home is ${home}. Pi Roam can't do that from a chat yet.`,
+      howToTrust: (dir: string) =>
+        brought === undefined || ((machine.real(dir) ?? dir) + "/").startsWith(home + "/")
+          ? `/trust in a pi CLI session there, by the person whose home is ${home}. Pi Roam can't do that from a chat yet.`
+          : `here only folders in ${home} can be trusted, also if the person trusted this one in the pi CLI. Agents work in a container that has ` +
+            "only that home in common with the piercloud, so the same path there is another folder. Move or copy the project into that home.",
     };
     return onMachine({ env: env as unknown as Machine, home, context, files: machine }, () => rule({ files, trust }));
   });
