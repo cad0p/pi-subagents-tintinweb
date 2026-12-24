@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { durableHost } from "../src/shared/plain-host.js";
+import { WRAP_UP_TEXT } from "../src/shared/turn-limit.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 type Bench = Awaited<ReturnType<typeof openBench>>;
@@ -143,6 +144,41 @@ describe("the CLI's four tools on this engine", () => {
     const models = Object.fromEntries(Object.values(await b.rows()).map((row) => [row.type, row.models]));
     expect(models).toEqual({ listed: ["mistral*/large:max", "openai/luna"], alone: [], plain: undefined });
   }, 30000);
+
+  it("tells a helper at its turn limit to wrap up, not one that has answered, and stops it after the grace turns", async () => {
+    // "work 3 times": three turns with a tool call, then the answer. "stubborn" ones don't listen.
+    const next = (given: string) => {
+      const done = given.split("ROUND-OVER").length - 1;
+      const wanted = Number(/work (\d+) times/.exec(given)?.[1] ?? 0);
+      const listens = given.includes(WRAP_UP_TEXT) && !given.includes("stubborn");
+      return listens || done >= wanted ? `answer after ${done}` : { code: 'return "ROUND-" + "OVER"' };
+    };
+    for (const [prompt, requests, told, answer] of [
+      ["work 1 times", 2, 0, "answer after 1"],
+      ["work 9 times", 3, 1, "answer after 2"],
+      ["stubborn work 6 times", 7, 1, "answer after 6"],
+      ["stubborn work 9 times", 7, 1, "hit the turn limit before completion"],
+    ] as const) {
+      const b = await open(
+        (text, model, given) =>
+          text.includes("start it")
+            ? call("Agent", { prompt, description: "work", subagent_type: "worker", max_turns: 2 })
+            : model === "main-model"
+              ? "ok"
+              : next(given),
+        { agents: { worker: WORKER } },
+        { afterTool: (given: string) => (given.includes("start it") ? "ok" : next(given)) },
+      );
+      await b.ask(b.root, "start it");
+      await until(async () => mentioning(await b.transcript(b.root), answer).length > 0, prompt + ": " + answer);
+      const asked = b.requests.filter(({ model }) => model === "helper-model");
+      expect(asked, prompt).toHaveLength(requests);
+      expect(asked.at(-1)!.given.split(WRAP_UP_TEXT).length - 1, prompt).toBe(told);
+      await bench?.close();
+      bench = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 
   it("says which type an unknown name fell back to, the built-in types being off", async () => {
     const b = await open(
@@ -397,9 +433,11 @@ describe("the CLI's four tools on this engine", () => {
     );
     // Only the leaf exists: the type it named was never started, and the refusal did not end its run.
     expect(Object.keys(await b.rows())).toHaveLength(1);
-    await b.ask(await b.conversation("leaf"), "report back");
+    // Asked in its own chat, so that is where it answers: only a message an agent sent is reported to that agent.
+    const leaf = await b.conversation("leaf");
+    await b.ask(leaf, "report back");
     await until(
-      async () => mentioning(await b.transcript(b.root), "the leaf's own answer").length > 0,
+      async () => mentioning(await b.transcript(leaf), "the leaf's own answer").length > 0,
       "the leaf's answer after the refusal",
     );
     expect(await b.quiet()).toBe(true);

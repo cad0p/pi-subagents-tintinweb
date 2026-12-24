@@ -595,7 +595,7 @@ describe("agent-runner resumed max_turns budget", () => {
   it("resumeAgent applies the max_turns it is given, so a resumed run gets a fresh soft limit", async () => {
     const { session, listeners } = createSession("RESUMED");
     session.prompt = vi.fn(async () => {
-      for (const l of listeners) l({ type: "turn_end" });
+      for (const l of listeners) l({ type: "turn_end", toolResults: [{ role: "toolResult" }] });
     });
 
     await resumeAgent(session as any, "go", { maxTurns: 1 });

@@ -30,6 +30,7 @@ import {
   type Extension,
   LiveDoc,
   type RegistrySnapshot,
+  type SettledSubmissionRecord,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
@@ -40,16 +41,19 @@ import {
   buildAgentToolDescription,
   buildTypeListText,
   cleanupWorktreeSteps,
+  completionReport,
   createWorktreeSteps,
   depthRefusal,
   type EnvInfo,
   envOf,
   getAgentConfigIn,
   getAvailableTypesIn,
+  getConfigIn,
   type Host,
   type HostModels,
   helperInstructions,
   helperPlan,
+  IMPLICIT_FALLBACK,
   isForkType,
   type ModelChoice,
   modelMissingText,
@@ -64,6 +68,8 @@ import {
   resolveAgentInvocationConfig,
   resolveNestedTypeIn,
   SUBAGENT_TOOL_NAMES,
+  type TurnLimit,
+  turnLimitOf,
   validateWorktreeSteps,
   WORKTREE_REFUSAL,
   type WorktreeCleanupResult,
@@ -83,6 +89,7 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
+import { endedRun } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import {
   nameRefusal,
@@ -93,6 +100,7 @@ import {
   rosterText,
   spawnResultText,
 } from "./surface.js";
+import { turnLimit } from "./turn-limit.js";
 import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
 
 /** One helper: its parent conversation, its name (unique among that parent's helpers not archived) and its choices. */
@@ -122,6 +130,8 @@ export type HelperRow = {
   worktree?: HelperWorktree;
   /** The scheduled job that started it: it runs at its time, also past the cap. */
   scheduled?: string;
+  /** Its turn limit; left out: none. */
+  turnLimit?: TurnLimit;
 };
 
 /** A helper's own copy of the repo, as its row keeps it. */
@@ -508,7 +518,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string }
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; location?: object; scheduled?: string; turnLimit?: TurnLimit }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -665,6 +675,7 @@ export function createRoamEngine(
             ...(first?.models === undefined ? {} : { models: first.models }),
             ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
+            ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
           },
           undefined,
           context,
@@ -850,16 +861,9 @@ export function createRoamEngine(
         // The engine's Agent tool now hands the spawn a conversation that takes no message (withoutEagerSubmit): the
         // carrier is the only way a first message reaches its helper, and this phase is what waits for a place. A
         // first message waits, it is never refused, and a queued spawn survives a restart (it is a stored task).
-        if (options.rules?.person !== undefined) {
-          try {
-            const person = await options.rules.person(apiOf(context), context);
-            if ("refusal" in person) throw new Error(person.refusal);
-            personNow = person;
-          } catch {
-            // A cap read that failed leaves the host's own default: a place is not refused because a settings file
-            // could not be read (the Agent tool already answered that sentence at the spawn).
-          }
-        }
+        // A cap read that failed leaves the host's own default: a place is not refused because a settings file could
+        // not be read (the Agent tool already answered that sentence at the spawn).
+        await readPerson(context);
         const starting = firstKey(String(parent), String(task.input.name));
         const end = Date.now() + rowWaitMs;
         while (firsts.has(starting) && Date.now() < end && !runtime.signal.aborted)
@@ -892,6 +896,7 @@ export function createRoamEngine(
             context,
           );
       }
+      if (phase === "setup") return scopeOf(parent).phases[phase](task, reporting(String(task.input.to), runtime), context);
       if (phase !== "settled") return scopeOf(parent).phases[phase](task, runtime, context);
       // A helper is done when its own helpers are, and when no other model takes its run over: its report waits for
       // them, and carries its newest answer.
@@ -910,8 +915,48 @@ export function createRoamEngine(
       }, context);
       if (held) return;
       const note = more ? "" : await closeCopy(String(task.input.to), context);
-      await scopeOf(parent).phases[phase](task, answering(runtime, newest, note, failure), context);
+      await readPerson(context);
+      await scopeOf(parent).phases[phase](task, reporting(String(task.input.to), runtime, newest, note, failure), context);
     };
+
+  /** The person's settings and agent files as they are now; what was read last stays when they can't be read. */
+  const readPerson = async (context: Context): Promise<void> => {
+    try {
+      const person = await options.rules?.person?.(apiOf(context), context);
+      if (person !== undefined && !("refusal" in person)) personNow = person;
+    } catch {
+      // The caller goes on with what it has.
+    }
+  };
+
+  /** runtime, whose report of helper is the CLI's: how it ended, what it took, its answer, then `note`. */
+  const reporting = (helper: string, runtime: any, newest?: number, note = "", failed?: RunFailure): unknown =>
+    answering(runtime, newest, failed, async (tx, failure, settled) => {
+      const { settings, registry, host } = rulesNow();
+      const row = rows[helper];
+      const type = row?.type ?? "";
+      const run = await endedRun(tx, idOf(helper), settled, {
+        below: below(rows, helper).map(idOf),
+        above: above(rows, helper).map(idOf),
+        failure,
+        showCost: settings.showCost !== false,
+        now: runtime.now(),
+        contextWindow: (provider, model) => (runtime.models.getModel(provider, model) as { contextWindow?: number } | undefined)?.contextWindow,
+      });
+      const named = type.toLowerCase() === IMPLICIT_FALLBACK || getAgentConfigIn(registry, type) !== undefined;
+      return (
+        completionReport(
+          {
+            ...run,
+            id: helper,
+            agent: named ? getConfigIn(host, registry, type).displayName : type,
+            description: row?.description,
+            maxTurns: row?.turnLimit?.wrapUpAt,
+          },
+          settings,
+        ) + note
+      );
+    });
   /** A helper about to run: its copy, made at the spawn, is the repo as it is now that it has its place. */
   const startCopy = (helper: string, context: Context): Promise<void> =>
     inCopyTurn(helper, async () => {
@@ -988,6 +1033,10 @@ export function createRoamEngine(
     if (refusal !== undefined) return { block: "Cannot resume " + me + ": " + refusal };
     return lost === undefined ? undefined : { block: lost };
   };
+  const wrapUp = turnLimit({
+    limit: async (api, context) =>
+      (rowsRead ? rows : await readRows(api as never, context))[String(api.conversationId)]?.turnLimit,
+  });
   /** A run a person started in a helper's own tab ends like any other: its changes go to the branch. */
   const ownRunEnded = async (_run: unknown, api: Api, context: Context) => {
     const inside = await enter(api, context);
@@ -1321,13 +1370,15 @@ export function createRoamEngine(
               );
         const starting = firstKey(me, name);
         const { scopedModels } = config;
+        const turnLimit = turnLimitOf(plan.maxTurns, settings);
         firsts.set(starting, {
           agent: {
             ...(instructions === undefined ? {} : { instructions }),
-            ...(plan.maxTurns === undefined ? {} : { maxTurns: plan.maxTurns }),
+            ...(turnLimit === undefined ? {} : { maxTurns: turnLimit.stopAt }),
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
           ...(scheduled === undefined ? {} : { scheduled }),
+          ...(turnLimit === undefined ? {} : { turnLimit }),
           ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
           ...(location === undefined ? {} : { location: { ...location, folder: copy!.path } }),
           ...(Array.isArray(scopedModels) ? { models: scopedModels } : scopedModels === false ? { models: [] } : {}),
@@ -1569,11 +1620,11 @@ export function createRoamEngine(
   // (the bundle renames Roam's maker), so a stored carrier resumes under this definition and no other.
   return defineExtension({
     name: "pc.subagents.engine",
-    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never],
+    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never, wrapUp.task as never],
     tools,
     hooks: [
       { task: "pi.tool", handlers: { beforeTool: guard } },
-      { task: "pi.generation", handlers: { afterRun: ownRunEnded } },
+      { task: "pi.generation", handlers: { afterRun: ownRunEnded, afterTools: wrapUp.afterTools } },
     ] as never,
     wraps: [keepsShown("a2a")] as never,
   });
@@ -1659,13 +1710,30 @@ function modelOf(model: ModelChoice): Parameters<typeof configure>[2] {
   };
 }
 
-/** A report's draft with `note` after its last words: an input, or the entry written for a sender that is archived. */
-function withNote(draft: any, note: string): unknown {
-  const noted = (content: { text?: string }[]) =>
-    content.map((part, at) => (at === content.length - 1 ? { ...part, text: (part.text ?? "") + note } : part));
-  if (draft.type === "input") return { ...draft, content: noted(draft.content) };
+/** A report's draft saying `text`: an input, or the entry written for a sender that is archived. */
+function saying(draft: any, text: string): unknown {
+  const content = [{ type: "text", text }];
+  if (draft.type === "input") return { ...draft, content };
   const [message, ...rest] = draft.entry.model;
-  return { ...draft, entry: { ...draft.entry, model: [{ ...message, content: noted(message.content) }, ...rest] } };
+  return { ...draft, entry: { ...draft.entry, model: [{ ...message, content }, ...rest] } };
+}
+
+/** What a report's draft says. */
+function said(draft: any): string {
+  const content: { text?: string }[] = draft.type === "input" ? draft.content : draft.entry.model[0].content;
+  return content.map((part) => part.text ?? "").join("");
+}
+
+/** Whoever started conversation, nearest first. */
+function above(rows: HelperRows, conversation: string): string[] {
+  const parent = parentOfRow(rows, conversation);
+  return parent === undefined ? [] : [parent, ...above(rows, parent)];
+}
+
+/** Every helper started below conversation. */
+function below(rows: HelperRows, conversation: string): string[] {
+  const own = Object.keys(rows).filter((one) => rows[one]!.parent === conversation);
+  return own.flatMap((one) => [one, ...below(rows, one)]);
 }
 
 /** The parent conversation a stored row names, if any. */
@@ -1704,15 +1772,22 @@ type RunFailure = { readonly reason: string; readonly detail?: string };
 
 /**
  * runtime, whose settled answer is newest when that came later than the one that settled the message, and whose report
- * ends with `note`. A message whose run failed on its model settles there and then; when the helper went on with another
- * model, what came of it is its newest answer, or how the last run failed (`failure`).
+ * is what `words` makes of the engine's own, in the commit that sends it. A message whose run failed on its model settles
+ * there and then; when the helper went on with another model, what came of it is its newest answer, or how the last run
+ * failed (`failure`).
  */
-function answering(runtime: any, newest: number | undefined, note: string, failure: RunFailure | undefined): unknown {
+function answering(
+  runtime: any,
+  newest: number | undefined,
+  failure: RunFailure | undefined,
+  words: (tx: Tx, text: string, settled: SettledSubmissionRecord | undefined) => Promise<string>,
+): unknown {
+  let settled: SettledSubmissionRecord | undefined;
   return new Proxy(runtime, {
     get(target, key) {
       const value = target[key];
       if (typeof value !== "function") return value;
-      if (key === "conversation" && note !== "")
+      if (key === "conversation")
         return async (...args: unknown[]) => {
           const reader = await value.apply(target, args);
           return reader === undefined
@@ -1722,23 +1797,23 @@ function answering(runtime: any, newest: number | undefined, note: string, failu
                   const member = from[name];
                   if (typeof member !== "function") return member;
                   if (name !== "admit") return member.bind(from);
-                  return (tx: Tx, draft: object) => member.call(from, tx, withNote(draft, note));
+                  return async (tx: Tx, draft: object) => member.call(from, tx, saying(draft, await words(tx, said(draft), settled)));
                 },
               });
         };
       if (key !== "readSignal") return value.bind(target);
       return async (...args: unknown[]) => {
         const read = await value.apply(target, args);
-        const settled = read?.kind === "value" ? read.value : undefined;
-        if (settled?.status === "unanswered" && settled.reason === "model_error") {
-          const { reason, detail, ...message } = settled;
-          if (failure !== undefined) return { ...read, value: { ...settled, detail, ...failure } };
-          return newest === undefined ? read : { ...read, value: { ...message, status: "done", answer: newest } };
-        }
-        if (settled?.status !== "done" || newest === undefined || newest <= settled.answer) return read;
-        return { ...read, value: { ...settled, answer: newest } };
+        const signal = read?.kind === "value" ? read.value : undefined;
+        if (signal?.status !== "done" && signal?.status !== "unanswered") return read;
+        settled = signal;
+        if (signal.status === "unanswered" && signal.reason === "model_error") {
+          const { reason, detail, ...message } = signal;
+          if (failure !== undefined) settled = { ...signal, detail, ...failure };
+          else if (newest !== undefined) settled = { ...message, status: "done", answer: newest };
+        } else if (signal.status === "done" && newest !== undefined && newest > signal.answer) settled = { ...signal, answer: newest };
+        return { ...read, value: settled };
       };
     },
   });
 }
-
