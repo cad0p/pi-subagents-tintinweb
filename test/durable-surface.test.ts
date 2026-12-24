@@ -367,12 +367,16 @@ describe("the CLI's four tools on this engine", () => {
     await b.ask(b.root, "start one");
     await until(() => b.requests.some(({ text }) => text.includes("job one")), "the helper's request");
     await b.ask(b.root, "write one");
-    await b.ask(b.root, "stop one");
+    // The bench's model doesn't hear the stop, so its answer has to come for the stop to end.
+    const stopping = b.ask(b.root, "stop one");
+    await until(async () => (await b.rows() as any)[String(await b.conversation("one"))]?.stoppedByOwner === true, "the stop");
+    await sleep(200);
+    release();
+    await stopping;
     await until(
       async () => mentioning(await b.transcript(b.root), "Input not delivered because the agent finished first").length === 1,
       "the stopped helper's report",
     );
-    release();
     await b.ask(b.root, "wake one");
     await until(async () => mentioning(await b.transcript(b.root), "went on").length >= 1, "the woken helper's answer");
     expect(mentioning(await b.transcript(await b.conversation("one")), "hurry up")).toHaveLength(0);
