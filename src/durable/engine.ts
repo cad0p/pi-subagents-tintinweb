@@ -39,7 +39,6 @@ import {
 import { Anchor, allowedTools, carrier, messageDraft, namespacesOf, report, subagentTools, withChordHost } from "roam-engine";
 import {
   type AgentConfig,
-  agentMemory,
   agentToolSchema,
   broadcastAnswer,
   buildAgentToolDescription,
@@ -1477,6 +1476,14 @@ export function createRoamEngine(
         }
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
+        const note =
+          plan.note +
+          (config.memory === undefined
+            ? ""
+            : 'Note: agent type "' + type + "\" sets memory, which doesn't work in Pi Roam yet: it runs, but reads and keeps no notes of its own.\n") +
+          (config.sessionDir === undefined
+            ? ""
+            : 'Note: agent type "' + type + '" sets session_dir, which is not followed here: Pi Roam keeps every agent\'s chat itself.\n');
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {
@@ -1541,7 +1548,7 @@ export function createRoamEngine(
             await api.commit(async (tx) => {
               job = await addJob(tx, api.conversationId, Schedule, call, String(args.schedule), now());
             }, context);
-            return answered(plan.note + scheduledText(job!, new Date(job!.due).toISOString(), MANAGE_JOBS));
+            return answered(note + scheduledText(job!, new Date(job!.due).toISOString(), MANAGE_JOBS));
           } catch (error) {
             return refused(error instanceof Error ? error.message : String(error));
           }
@@ -1559,24 +1566,18 @@ export function createRoamEngine(
         // A fork is its caller: nothing of a file is added to it.
         const skills = config.name === "fork" ? undefined : config.skills;
         const noSkills = config.name === "fork" ? rows[me]?.noSkills === true : skills === false || Array.isArray(skills);
-        const memory = config.name === "fork" ? undefined : config.memory;
-        let ownTools = plan.tools;
         let extras: Parameters<typeof helperInstructions>[5];
         let task = String(args.prompt);
         const namesSkill = config.name !== "fork" && !noSkills && task.startsWith("/skill:");
-        if (memory !== undefined || namesSkill || (Array.isArray(skills) && skills.length > 0)) {
+        if (namesSkill || (Array.isArray(skills) && skills.length > 0)) {
           const files = await machineOf(me, context);
           if (files === undefined)
-            return refused(`Cannot start agent type "${type}" with its memory and skills — the machine this chat works on can't be reached now.`);
+            return refused(`Cannot start agent type "${type}" with its skills — the machine this chat works on can't be reached now.`);
           const agentDir = rules.host.agentDir();
           const home = dirname(dirname(agentDir));
           try {
-            const { toolNames, memoryBlock } = await readOn(files, home, context, (view) =>
-              agentMemory(view, config, plan.tools ?? rules.host.builtinToolNames, at),
-            );
-            if (plan.tools !== null) ownTools = toolNames;
             // On a slice one of the places skills lie in (~/.agents) is closed to the agents' user: the others still count.
-            const skillBlocks = await readOn(
+            const blocks = await readOn(
               files,
               home,
               context,
@@ -1586,10 +1587,7 @@ export function createRoamEngine(
               },
               { closedIsAbsent: true },
             );
-            extras = {
-              ...(memoryBlock === undefined ? {} : { memoryBlock }),
-              ...(skillBlocks.length === 0 ? {} : { skillBlocks }),
-            };
+            if (blocks.length > 0) extras = { skillBlocks: blocks };
           } catch (error) {
             return refused(error instanceof Error ? error.message : String(error));
           }
@@ -1639,7 +1637,7 @@ export function createRoamEngine(
                 ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }),
                 ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }),
                 ...(config.disallowedTools === undefined ? {} : { disallowedTools: config.disallowedTools }),
-                tools: ownTools,
+                tools: plan.tools,
                 spawns: maySpawn,
               };
         const parts = file !== undefined && narrows(file) ? file : undefined;
@@ -1735,10 +1733,7 @@ export function createRoamEngine(
           context,
         );
         return answered(
-          plan.note +
-            (config.sessionDir === undefined
-              ? ""
-              : 'Note: agent type "' + type + '" sets session_dir, which is not followed here: Pi Roam keeps every agent\'s chat itself.\n') +
+          note +
             spawnResultText({
               id: conversation,
               name,
