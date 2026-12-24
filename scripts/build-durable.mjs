@@ -14,7 +14,7 @@
 // The host package's NAME and VERSION are the installed ones, not this repository's: a plugin built for a Pi running
 // `@earendil-works/p4` 1.10.0 names that package and bundles that version's engine source. PC_ROAM_DIR and
 // PC_HOST_PACKAGE default to this repository's dev dependency.
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -139,5 +139,9 @@ const result = await build({
   ],
 });
 if (kept.size !== 2) throw new Error("the build did not meet the stored tasks (delivered, reporter); where did plugins/subagents/tasks.ts go?");
+// The same bundle on every machine: a source is named by its package, not by where this machine keeps it.
+const outfile = join(root, "dist/durable/engine.js");
+const built = await readFile(outfile, "utf8");
+await writeFile(outfile, built.replace(/^\/\/ .*node_modules\/(@[^/\s]+\/[^/\s]+\/\S+)$/gm, "// $1"));
 const { bytes } = Object.values(result.metafile.outputs)[0];
 console.log(`dist/durable/engine.js ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
