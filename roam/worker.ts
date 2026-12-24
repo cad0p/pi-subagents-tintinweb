@@ -25,7 +25,9 @@ import {
   durableHost,
   envOf,
   homeOf,
+  PI_TOOL_NAMES,
   type PersonEnv,
+  piTools,
   readPersonFiles,
   readProviderNaming,
   readRows,
@@ -33,7 +35,7 @@ import {
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
-const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", "codemode"];
+const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
@@ -171,9 +173,9 @@ export default defineFacet((host, self) => {
       },
     );
 
-    // The engine's own tasks (the anchor and the carrier that resumes after a restart) and its four tools, in every
-    // conversation of the session.
-    self.contribute(HarnessPlugins, [engine]);
+    // The engine's own tasks (the anchor and the carrier that resumes after a restart) and its four tools, and Pi's
+    // grep, find and ls, in every conversation of the session.
+    self.contribute(HarnessPlugins, [engine, piTools()]);
   });
 });
 
