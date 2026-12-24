@@ -11,7 +11,11 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+<<<<<<< HEAD
 import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
+=======
+import { contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
+>>>>>>> origin/main
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   HarnessPlugins,
@@ -28,7 +32,10 @@ import {
   type PersonEnv,
   readPersonFiles,
   readProviderNaming,
+<<<<<<< HEAD
   readRows,
+=======
+>>>>>>> origin/main
 } from "./engine.js";
 import { subagentsPlugin } from "./plugin.ts";
 
