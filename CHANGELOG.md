@@ -53,6 +53,7 @@ All notable changes to this project will be documented in this file.
 - *(context)* Trim the extension's per-request context (closes #365)
 - *(cwd)* Agent tool cwd runs a child as if pi started in a trusted directory (closes #360)
 - *(durable)* The person's agent files are read on their machine, not in the server's account (closes #379)
+- *(shared)* Name a cache miss after a rewind past a compaction or a clear (closes #389) ([#390](https://github.com/cad0p/pi-subagents-tintinweb/pull/390))
 
 ### 🐛 Bug Fixes
 
