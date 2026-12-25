@@ -112,6 +112,27 @@ export function parseInterval(s: string): number | null {
 }
 
 /**
+ * How many of a job's due times a single run stands for: the ones after `due` that came and went by `now`. A run
+ * that starts late is itself the first miss, so an interval's answer is every beat between `due` and `now`, and a
+ * cron's is every match after `due` up to it. A one-shot has none: it had one run.
+ */
+export function missedRuns(job: Pick<DetectedSchedule, "type" | "intervalMs"> & { schedule: string }, due: number, now: number): number {
+  if (now <= due) return 0;
+  if (job.type === "interval") {
+    const every = job.intervalMs!;
+    return Math.floor((now - due) / every);
+  }
+  if (job.type !== "cron") return 0;
+  const cron = new Cron(job.schedule, { paused: true });
+  let missed = 0;
+  for (let next = cron.nextRun(new Date(due))?.getTime(); next !== undefined && next <= now; ) {
+    missed += 1;
+    next = cron.nextRun(new Date(next))?.getTime();
+  }
+  return missed;
+}
+
+/**
  * When a job that was due at `due` runs next, in epoch milliseconds: an interval keeps its beat and leaves out what
  * has passed by `now`; a one-shot has no next.
  */

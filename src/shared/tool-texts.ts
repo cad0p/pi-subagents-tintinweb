@@ -79,6 +79,16 @@ export function scheduledText(job: { name: string; id: string; scheduleType: str
   return `Scheduled "${job.name}" (id: ${job.id}, type: ${job.scheduleType}). Next run: ${next ?? "(unknown)"}. ${manage}`;
 }
 
+/**
+ * The one line a run that stands for missed ones is started with (Pier, 2026-12-25: "if the automation is the same
+ * every 5 minutes we only want to launch the latest one, aware of the fact that previous didn't run"). `missed` are
+ * the runs after this one that never happened, `since` when the first of them was due: the agent works from the
+ * present, and says so rather than redoing each skip.
+ */
+export function missedRunsText(job: { name: string }, missed: number, since: number): string {
+  return `"${job.name}" was missed ${missed} ${missed === 1 ? "time" : "times"} since ${new Date(since).toISOString()} (nothing was running); this is the latest run, so start from how things are now.`;
+}
+
 /** What the main session hears when a job's agent couldn't start; `after` says what becomes of the job. */
 export function scheduleFailedText(job: { name: string; id: string }, error: string, after: string): string {
   return `Scheduled agent "${job.name}" (job ${job.id}) failed to spawn: ${/[.!?]$/.test(error) ? error : `${error}.`} ${after}`;
