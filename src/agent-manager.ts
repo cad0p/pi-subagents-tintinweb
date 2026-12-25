@@ -884,6 +884,9 @@ export class AgentManager {
         if (record.worktree && anchor) {
           try {
             record.worktreeResult = cleanupWorktree(anchor, record.worktree, options.description);
+            // A copy whose changes git could not save stays put: the failed run's report is the only place that says so.
+            const note = worktreeNote(record.worktreeResult);
+            if (note) record.result = (record.result ?? "") + note;
           } catch { /* ignore cleanup errors */ }
         }
         return "";
@@ -2157,12 +2160,18 @@ export class AgentManager {
    * cleanup outcome, and clears the record's reference so no later path retries
    * it. Cleanup errors are ignored — the failure or stop that triggered the
    * reclaim is the actionable signal.
+   *
+   * The run never made changes, so the rule removes the copy; the one case it
+   * does not is a git call that failed, and then the stop's own report names
+   * where the copy stayed.
    */
   private reclaimWorktree(record: AgentRecord): void {
     const anchor = record.worktree?.commonDir;
     if (!record.worktree || !anchor) return;
     try {
       record.worktreeResult = cleanupWorktree(anchor, record.worktree, record.description);
+      const note = worktreeNote(record.worktreeResult);
+      if (note) record.result = (record.result ?? "") + note;
     } catch { /* ignore cleanup errors */ }
     record.worktree = undefined;
   }
@@ -2344,7 +2353,8 @@ export class AgentManager {
         if (record.status !== "stopped") record.status = "error";
         record.error = failed.error instanceof Error ? failed.error.message : String(failed.error);
         record.completedAt ??= Date.now();
-        this.cleanupResumedWorktree(record);
+        const note = worktreeNote(this.cleanupResumedWorktree(record));
+        if (note) record.result = (record.result ?? "") + note;
         return "";
       }
       // Stop wins; a stopped resume is never overwritten with completed.
