@@ -88,9 +88,13 @@ export function recreateWorktree(worktree: WorktreeRecord, anchor: string, branc
   return run(recreateWorktreeSteps(worktree, anchor, branch));
 }
 
-/** Clean up a worktree after agent completion: its changes go to a branch, the copy is removed. */
+/**
+ * Clean up a worktree after agent completion: its changes go to a branch, the copy is removed — and stays when git
+ * could not save them, with the reason, as on Pi Roam. A settle therefore never loses work: either the branch has it
+ * or the copy it is in is still there, and the answer says which.
+ */
 export function cleanupWorktree(cwd: string, worktree: WorktreeRecord, agentDescription: string): WorktreeCleanupResult {
-  return run(cleanupWorktreeSteps(cwd, worktree, agentDescription));
+  return run(cleanupWorktreeSteps(cwd, worktree, agentDescription, { keepOnFailure: true }));
 }
 
 /**

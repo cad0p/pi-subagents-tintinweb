@@ -10,7 +10,7 @@ import { loadCustomAgents } from "./custom-agents.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import type { Host } from "./host.js";
 import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
-import { buildAgentPrompt } from "./prompts.js";
+import { buildAgentPrompt, type PromptExtras } from "./prompts.js";
 import { DEFAULT_SETTINGS, loadSettings, type SubagentsSettings } from "./settings.js";
 import { modelMissingText, unknownTypeText } from "./tool-texts.js";
 import type { AgentConfig, EnvInfo } from "./types.js";
@@ -87,6 +87,7 @@ export function helperInstructions(
   env: EnvInfo | undefined,
   parentRef?: string,
   worktree?: { path: string; parentCwd: string },
+  extras: Pick<PromptExtras, "memoryBlock" | "skillBlocks"> = {},
 ): string {
-  return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { parentRef, worktree });
+  return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { ...extras, parentRef, worktree });
 }

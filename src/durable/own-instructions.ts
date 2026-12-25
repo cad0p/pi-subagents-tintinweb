@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
 import type { AgentConfig, Host } from "../shared/index.js";
+import { dropsSteering } from "./parts.js";
 
 /** What a file does to the person's rules: it replaces the whole prompt, or it runs without their steering rules. */
 export type OwnReason = "prompt" | "steering";
@@ -32,14 +33,28 @@ export type OwnQuestion = {
 export type OwnRefusal = { readonly refusal: string };
 
 /**
- * Why this file is the person's to allow. `extensions: false` takes every extension away, steering among them; the
- * file's own, finer word for the same thing (`dropsSteering`, src/durable/parts.ts:137) narrows this one function when
- * that branch lands, and nothing else moves with it.
+ * Why this file is the person's to allow: it replaces the whole prompt, or it takes the steering rules away — which is
+ * the file's own word however it says it (`dropsSteering`, src/durable/parts.ts:137: `extensions: false`, an
+ * `exclude_extensions: [pi-steering]`, an `ext:` set that leaves steering out), never this file's opinion of the install.
+ *
+ * A FORK IS ITS CALLER: nothing of a file is added to it, and its request is the parent's over again, so it asks nothing
+ * of its own (the same guard the CLI's own rule carries, engine.ts's plan-first check).
  */
 export function ownReasons(config: AgentConfig): OwnReason[] {
+  if (config.name === "fork") return [];
   const why: OwnReason[] = [];
   if (config.promptMode === "replace") why.push("prompt");
-  if (config.extensions === false) why.push("steering");
+  if (
+    dropsSteering({
+      extensions: config.extensions ?? true,
+      ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }),
+      ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }),
+      ...(config.disallowedTools === undefined ? {} : { disallowedTools: config.disallowedTools }),
+      tools: null,
+      spawns: true,
+    })
+  )
+    why.push("steering");
   return why;
 }
 

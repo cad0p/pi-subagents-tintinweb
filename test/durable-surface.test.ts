@@ -53,7 +53,7 @@ const WORKER = agentFile([
   "Do the task and report.",
 ]);
 
-/** The same helper, with no opt-in: the CLI's own sentence answers its Agent call. */
+/** The same helper, with no opt-in: the CLI offers it no spawn tool at all, so its Agent call is nobody's. */
 const LEAF = agentFile([
   "---",
   'description: "Works alone."',
@@ -452,7 +452,7 @@ describe("the CLI's four tools on this engine", () => {
     expect(await b.quiet()).toBe(true);
   }, 30000);
 
-  it("refuses a helper whose file never opted into nesting, in the CLI's words, and it goes on working", async () => {
+  it("offers a helper that never opted into nesting no spawn tool, so the call it makes anyway is refused and it goes on", async () => {
     const b = await open(
       async (text) => {
         if (text.includes("use a leaf"))
@@ -466,13 +466,13 @@ describe("the CLI's four tools on this engine", () => {
       { agents: { leaf: LEAF, worker: WORKER } },
     );
     await b.ask(b.root, "use a leaf");
-    // The refusal is the CLI's sentence, word for word (src/shared/nesting.ts), and it is an error, not an answer.
+    // THE CLI GIVES SUCH A HELPER NO SPAWN TOOL AT ALL (src/nested-tools.ts: `if (allowedSubagents === undefined &&
+    // context.carriesSpawnPair !== true) return [listAgentsTool, sendMessageTool]`), so this is not the nesting rule's
+    // sentence — that one answers a helper allowed to ask. A model can call a tool it was never offered, and the host
+    // answers the call itself: no tool runs, the result is an error, the run goes on. This engine keeps the pair from
+    // the helper for the same reason (src/durable/parts.ts), so the scripted leaf's call meets the host's own words.
     await until(
-      async () =>
-        mentioning(
-          await b.transcript(await b.conversation("leaf")),
-          "Nested subagent call blocked: this agent did not set `allowed_subagents`, so it cannot spawn. Complete the task directly.",
-        ).length > 0,
+      async () => mentioning(await b.transcript(await b.conversation("leaf")), "Tool Agent is not available").length > 0,
       "the leaf's refusal",
     );
     // Only the leaf exists: the type it named was never started, and the refusal did not end its run.

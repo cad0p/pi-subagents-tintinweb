@@ -24,6 +24,7 @@ import {
   createRoamEngine,
   durableHost,
   envOf,
+  helperPartsNow,
   homeOf,
   PI_TOOL_NAMES,
   type PersonEnv,
@@ -56,6 +57,28 @@ type NeedsAYes = {
   why: readonly ("prompt" | "steering")[];
 };
 
+/** This device's environments, by the id Pi Roam gives them. */
+const THIS_DEVICE = "node:local";
+/** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open. */
+const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
+
+/**
+ * The list as the slice's own service read it, for the home these files are read in. A yes counts only in that home: the
+ * agents work in a container that shares it, and another path there (`/tmp/x`) is another folder than the one trusted.
+ */
+async function trustFilesOf(home: string): Promise<{ list: string | null; settings: string | null }> {
+  const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as (() => Promise<Record<string, unknown>>) | undefined;
+  const { ok, home: theirs, list, settings } = (await read?.()) ?? {};
+  const isText = (value: unknown): value is string | null => value === null || typeof value === "string";
+  if (ok !== true || theirs !== home || !isText(list) || !isText(settings))
+    throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
+  if (list === null || list === "") return { list, settings };
+  const shared = Object.entries(JSON.parse(list)).filter(([folder, yes]) => yes !== true || (folder + "/").startsWith(home + "/"));
+  return { list: JSON.stringify(Object.fromEntries(shared)), settings };
+}
+
+/** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
+const HELPER_PARTS = Symbol.for("pi.helper-parts");
 /** This device's environments, by the id Pi Roam gives them. */
 const THIS_DEVICE = "node:local";
 /** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open. */
@@ -287,6 +310,13 @@ export default defineFacet((host, self) => {
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
+
+    self.open(
+      async () => (asked[HELPER_PARTS] = helperPartsNow.bind(undefined)),
+      (mine) => {
+        if (asked[HELPER_PARTS] === mine) delete asked[HELPER_PARTS];
       },
     );
 
