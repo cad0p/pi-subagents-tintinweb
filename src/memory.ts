@@ -3,9 +3,9 @@ import { ownFiles } from "./own-files.js";
 import * as shared from "./shared/memory.js";
 import type { MemoryScope } from "./types.js";
 
-export { isUnsafeName } from "./shared/memory.js";
 // The files themselves live in their own module (own-files.ts): the runner's tests stand a fake in front of THIS one.
 export { ownFiles } from "./own-files.js";
+export { isUnsafeName } from "./shared/memory.js";
 
 export const isSymlink = ownFiles.isSymlink;
 export const safeReadFile = (path: string) => shared.safeReadFile(ownFiles, path);
