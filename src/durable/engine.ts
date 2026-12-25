@@ -19,6 +19,7 @@
 // A TYPE ONLY: a Pi Roam plugin may not import Chord at run time (its script loader refuses it: "plugins import Chord
 // through the app's API"), and it never has to here. A Context is an interface of four members, so the one value this
 // file has to carry — the call's api — is carried by the small derivation below, not by chord's own.
+import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import {
   AgentDoc,
@@ -51,6 +52,7 @@ import {
   depthRefusal,
   type EnvInfo,
   envOf,
+  expandSkillTask,
   getAgentConfigIn,
   getAvailableTypesIn,
   getConfigIn,
@@ -73,6 +75,8 @@ import {
   type PersonEnv,
   type PersonRules,
   personRules,
+  preloadSkills,
+  readOn,
   recreateWorktreeSteps,
   removedParamError,
   resolveAgentInvocationConfig,
@@ -102,6 +106,7 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
+import { dropsSteering, type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, spawnFolder, type TrustFiles } from "./spawn-folder.js";
@@ -153,6 +158,10 @@ export type HelperRow = {
   scheduled?: string;
   /** Its turn limit; left out: none. */
   turnLimit?: TurnLimit;
+  /** What its file says about extensions and tools; left out: it has everything its parent may give. */
+  parts?: HelperParts;
+  /** Its request lists no skills: its file switched them off, or names the ones it was given in full. */
+  noSkills?: boolean;
 };
 
 /** A helper's own copy of the repo, as its row keeps it. */
@@ -177,6 +186,20 @@ export const RowsDoc = defineDoc<{ rows: Record<string, HelperRow> }>({
   initial: () => ({ rows: {} }),
   checkpointWhen: () => true,
 });
+
+/** The tools this host gives an agent at all: not those kept to a person's own chat. */
+const offeredHere = (installed: RegistrySnapshot): ReadonlySet<string> =>
+  new Set(allowedTools(null, installed, { name: "codemode" }).tools.map(({ name }) => name));
+
+/**
+ * What `conversation` runs with of `installed`, by its row: undefined while it has none yet, null when nothing is taken away.
+ * The host asks at each change of its settings or parts, so one that comes later (an MCP server's) is judged too.
+ */
+export async function helperPartsNow(tx: Tx, conversation: ConversationId, installed: RegistrySnapshot) {
+  const row = (await tx.doc(RowsDoc)).rows[String(conversation)];
+  if (row === undefined) return undefined;
+  return row.parts === undefined ? null : partsOf(JSON.parse(JSON.stringify(row.parts)), installed, offeredHere(installed));
+}
 
 /** How far below a person's conversation conversation is: 0 for a top-level one, 1 for its helper, and so on. */
 export function depthOf(rows: HelperRows, conversation: ConversationId | string): number {
@@ -548,7 +571,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit }
+    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit; parts?: HelperParts; noSkills?: boolean }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -727,7 +750,7 @@ export function createRoamEngine(
               // A helper that was given no list gets everything its parent may give: the host's default, not a copy of
               // whatever the registry happened to hold at this call (which would drop the very tools a helper starts
               // its own helpers with).
-              ...(row.tools == null ? {} : toolsFor(row.tools, context)),
+              ...(row.tools == null || first?.parts !== undefined ? {} : toolsFor(row.tools, context)),
             });
           }, context);
         await change(
@@ -743,6 +766,8 @@ export function createRoamEngine(
             ...(first?.folder === undefined ? {} : { folder: first.folder }),
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
             ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
+            ...(first?.parts === undefined ? {} : { parts: first.parts }),
+            ...(first?.noSkills === true ? { noSkills: true } : {}),
           },
           undefined,
           context,
@@ -1218,6 +1243,21 @@ export function createRoamEngine(
     }),
   });
 
+  /** The list of skills in a request: not for an agent whose row says so. */
+  const listsSkills = {
+    kind: "section",
+    section: "skills",
+    wrap: (section: any) => ({
+      ...section,
+      render: async (input: any, context: Context) => {
+        // After a restart the store knows before this process does.
+        const durable = durableOf() as unknown as Pick<Api, "snapshot"> | undefined;
+        const known = rowsRead || durable === undefined ? rows : await readRows(durable, context);
+        return known[String(input.conversationId)]?.noSkills === true ? undefined : section.render(input, context);
+      },
+    }),
+  };
+
   /** Roam's own tool for one action, in the scope this conversation uses for it. */
   const inner = (me: string, action: string): ToolRegistration<any, any, any> => {
     const parent = rows[me]?.parent;
@@ -1436,11 +1476,27 @@ export function createRoamEngine(
         }
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
+        // A FILE THAT TAKES THE STEERING RULES AWAY (Pier, 2026-12-25 02:06Z: an agent can write such a file itself, so in
+        // Pi Roam it runs only once the person has said yes to exactly its text; the sentinel may answer that later). Asked
+        // HERE, before a worktree is made or a job is written: a refusal must leave nothing behind.
+        if (config.name !== "fork" && dropsSteering({ extensions: config.extensions, ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }), ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }), disallowedTools: config.disallowedTools, tools: null, spawns: true }))
+          return refused(
+            'Agent type "' + type + '" asks its file to switch your steering rules off, and in Pi Roam such a file runs only after ' +
+              "you have said yes to exactly its text (" + (config.sourcePath ?? "its file") + "). That question is not built here yet, " +
+              "so no agent was started. Use a type that keeps your steering rules.",
+          );
+        // A task that names a skill this machine does not hold: the words go as typed, and the answer says so — the one case
+        // where a person could otherwise be sure a skill was read when nothing was (reader, 2026-12-25). Filled below.
+        let skillNote = "";
         const note =
           plan.note +
           (config.memory === undefined
             ? ""
-            : 'Note: agent type "' + type + "\" sets memory, which doesn't work in Pi Roam yet: it runs, but reads and keeps no notes of its own.\n");
+            : 'Note: agent type "' + type + "\" sets memory, which doesn't work in Pi Roam yet: it runs, but reads and keeps no notes of its own.\n") +
+          (config.sessionDir === undefined
+            ? ""
+            : 'Note: agent type "' + type + '" sets session_dir, which is not followed here: Pi Roam keeps every agent\'s chat itself.\n') +
+          skillNote;
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {
@@ -1518,6 +1574,46 @@ export function createRoamEngine(
         } catch (error) {
           return refused(error instanceof Error ? error.message : String(error));
         }
+        // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
+        const at = folder ?? cwd;
+        // A fork is its caller: nothing of a file is added to it.
+        const skills = config.name === "fork" ? undefined : config.skills;
+        const noSkills = config.name === "fork" ? rows[me]?.noSkills === true : skills === false || Array.isArray(skills);
+        let extras: Parameters<typeof helperInstructions>[5];
+        let task = String(args.prompt);
+        const namesSkill = config.name !== "fork" && !noSkills && task.startsWith("/skill:");
+        if (namesSkill || (Array.isArray(skills) && skills.length > 0)) {
+          const files = await machineOf(me, context);
+          if (files === undefined)
+            return refused(`Cannot start agent type "${type}" with its skills — the machine this chat works on can't be reached now.`);
+          const agentDir = rules.host.agentDir();
+          const home = dirname(dirname(agentDir));
+          try {
+            // On a slice one of the places skills lie in (~/.agents) is closed to the agents' user: the others still count.
+            const blocks = await readOn(
+              files,
+              home,
+              context,
+              (view) => {
+                if (namesSkill) {
+                  task = expandSkillTask(view, agentDir, String(args.prompt), at);
+                  if (task === String(args.prompt)) {
+                    const name = String(args.prompt).slice(7).split(" ")[0] ?? "";
+                    skillNote =
+                      'Note: no skill named "' + name + '" is on this machine, so the task went as it was typed. The places looked in are ' +
+                      "this folder's .pi/skills and .agents/skills, your agent folder's skills, and your home's .agents/skills and .pi/skills; " +
+                      "a skills folder that is a symbol link is not followed here.\n";
+                  }
+                }
+                return Array.isArray(skills) ? preloadSkills(view, agentDir, skills, at) : [];
+              },
+              { closedIsAbsent: true },
+            );
+            if (blocks.length > 0) extras = { skillBlocks: blocks };
+          } catch (error) {
+            return refused(error instanceof Error ? error.message : String(error));
+          }
+        }
         const machine = isolation === undefined && folder === undefined ? undefined : await machineOf(me, context);
         if (isolation !== undefined && machine === undefined)
           return refused(
@@ -1533,7 +1629,7 @@ export function createRoamEngine(
         const worksIn = copy?.path ?? folder;
 
         const spawn = inner(me, "spawn");
-        const asked: Record<string, unknown> = { name, task: args.prompt };
+        const asked: Record<string, unknown> = { name, task };
         const location = worksIn === undefined ? undefined : await locationOf(api.conversationId, context);
         if (folder !== undefined && JSON.stringify(location) !== checkedAt)
           return refused("This chat was moved while the folder was checked, so no agent was started. Call it again.");
@@ -1551,31 +1647,37 @@ export function createRoamEngine(
         // narrowed does not hand its fork a tool it never had.
         // The caller's own written list is the one that says whether it was ever offered the pair (a row's `tools`;
         // no list means it had everything, which includes them).
-        const parentPair = rows[me]?.tools?.includes(SUBAGENT_TOOL_NAMES.AGENT) ?? true;
+        const parentPair = rows[me]?.parts?.spawns ?? rows[me]?.tools?.includes(SUBAGENT_TOOL_NAMES.AGENT) ?? true;
         const maySpawn =
           (config.name === "fork" && parentPair) || (config.allowedSubagents !== undefined && childDepth < childCap);
-        if (plan.tools !== null) asked.tools = plan.tools;
-        // NO SPAWN PAIR WHERE IT COULD ONLY BE REFUSED (the CLI declares a helper's tools from its own file, so a leaf
-        // never sees Agent or TaskStop). The helper's allowlist is written here, once, so the pair comes out of it.
-        // Names behind code mode are named by their NAMESPACE, exactly as the harness grants them: naming the member
-        // would grant nothing and take the helper's other tools with it.
-        if (!maySpawn) {
-          const base = toolsFor(plan.tools, context).tools;
+        // A fork runs with what its caller has, as in the CLI.
+        const file: HelperParts | undefined =
+          config.name === "fork"
+            ? rows[me]?.parts
+            : {
+                extensions: config.extensions,
+                ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }),
+                ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }),
+                ...(config.disallowedTools === undefined ? {} : { disallowedTools: config.disallowedTools }),
+                tools: plan.tools,
+                spawns: maySpawn,
+              };
+        const parts = file !== undefined && narrows(file) ? file : undefined;
+        const has = parts === undefined ? undefined : partsOf(parts, api.registry, offeredHere(api.registry));
+        if (parts !== undefined && config.name !== "fork")
+          for (const warning of partWarnings(type, parts, api.registry)) rulesNow().host.warn(warning);
+        // The host keeps a list of its own, by tool and by namespace (a tool behind code mode has no other name there):
+        // the nearest it can say. What the helper gets is `has`, which the host asks for (`helperPartsNow`).
+        if (has !== undefined) {
           const namespaces = namespacesOf(api.registry.installed());
-          const keep = new Set<string>([SUBAGENT_TOOL_NAMES.AGENT, SUBAGENT_TOOL_NAMES.TASK_STOP]);
           const names = new Set<string>();
-          // A tool the model does not call and whose extension names no namespace cannot be asked for by name: rather
-          // than drop it from a helper that had it, the whole list stays as it was and the call is refused in words.
+          // A tool the model does not call and whose extension names no namespace cannot be asked for by name.
           let nameable = true;
-          for (const tool of base) {
-            if (keep.has(tool.name)) continue;
+          for (const tool of has.tools) {
             const namespace = namespaces.get(tool.name)?.name;
             const called = tool.callers === undefined || tool.callers.includes("model");
-            if (!called && namespace === undefined) {
-              nameable = false;
-              break;
-            }
-            names.add(!called && namespace !== undefined ? namespace : tool.name);
+            if (!called && namespace === undefined) nameable = false;
+            else names.add(!called && namespace !== undefined ? namespace : tool.name);
           }
           if (nameable) asked.tools = [...names];
         }
@@ -1590,6 +1692,7 @@ export function createRoamEngine(
                 worksIn === undefined || machine === undefined ? mine?.env : await envOf(machine, context, worksIn),
                 parent === undefined ? undefined : rows[me]?.name,
                 copy === undefined ? undefined : { path: copy.path, parentCwd: cwd },
+                extras,
               );
         const starting = firstKey(me, name);
         const { scopedModels } = config;
@@ -1597,11 +1700,15 @@ export function createRoamEngine(
         firsts.set(starting, {
           agent: {
             ...(instructions === undefined ? {} : { instructions }),
+            // Its conversation starts as a copy of its owner's, which may have less than this one.
+            ...(has ?? (config.name === "fork" ? {} : { extensions: null, tools: null })),
             ...(turnLimit === undefined ? {} : { maxTurns: turnLimit.stopAt }),
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
           ...(scheduled === undefined ? {} : { scheduled }),
           ...(turnLimit === undefined ? {} : { turnLimit }),
+          ...(parts === undefined ? {} : { parts }),
+          ...(noSkills ? { noSkills } : {}),
           ...(copy === undefined ? {} : { worktree: { ...copy, from: cwd, open: true } }),
           ...(folder === undefined ? {} : { folder }),
           ...(location === undefined ? {} : { location: { ...location, folder: worksIn! } }),
@@ -1649,6 +1756,7 @@ export function createRoamEngine(
         );
         return answered(
           note +
+            skillNote +
             spawnResultText({
               id: conversation,
               name,
@@ -1878,6 +1986,7 @@ export function createRoamEngine(
     sections: [drawsFirst({ key: "pc_agent_types", render: () => undefined })] as never,
     wraps: [
       keepsShown("a2a"),
+      listsSkills,
       { kind: "section", section: "codemode", wrap: drawsFirst },
       {
         kind: "tool",

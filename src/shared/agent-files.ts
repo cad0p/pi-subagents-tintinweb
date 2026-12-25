@@ -33,8 +33,8 @@ class NotRead {
 }
 
 /** Only the machine's own "it isn't there" means so. Any other error is no answer, and no rule may take it for one. */
-function absent(path: string, error: { code: string; message?: string }): undefined {
-  if (error.code === "not_found" || error.code === "not_directory") return undefined;
+function absent(path: string, error: { code: string; message?: string }, closedToo: boolean): undefined {
+  if (error.code === "not_found" || error.code === "not_directory" || (closedToo && error.code === "permission_denied")) return undefined;
   throw new Error("the machine didn't answer for " + path + ": " + (error.message ?? error.code));
 }
 
@@ -45,8 +45,16 @@ type MachineEnv = PersonEnv & {
 /**
  * What `rule` makes of the files on the machine of `env`: it is run again after each answer it lacked. The folders it
  * makes are made once it is done; one that can't be made throws, as it does in the rule on a host's own files.
+ * `closedIsAbsent`: what the machine's user may not open counts as not there, as for `existsSync`. Only for a rule that
+ * looks for something in many places; never for one that decides what is allowed.
  */
-export async function readOn<T>(env: PersonEnv, home: string, context: unknown, rule: (files: MachineFiles) => T): Promise<T> {
+export async function readOn<T>(
+  env: PersonEnv,
+  home: string,
+  context: unknown,
+  rule: (files: MachineFiles) => T,
+  { closedIsAbsent = false }: { closedIsAbsent?: boolean } = {},
+): Promise<T> {
   const answers = new Map<string, unknown>();
   const toMake = new Set<string>();
   // Kept here too: a rule may catch what it is thrown and go on without the answer.
@@ -62,12 +70,12 @@ export async function readOn<T>(env: PersonEnv, home: string, context: unknown, 
   const kind = (path: string) =>
     ask("kind", path, async () => {
       const info = await env.fileInfo(path, context);
-      return info.ok ? (info.value.kind ?? "file") : absent(path, info.error);
+      return info.ok ? (info.value.kind ?? "file") : absent(path, info.error, closedIsAbsent);
     });
   const real = (path: string) =>
     ask("real", path, async () => {
       const at = await env.canonicalPath(path, context);
-      return at.ok ? at.value : absent(path, at.error);
+      return at.ok ? at.value : absent(path, at.error, closedIsAbsent);
     });
   const files: MachineFiles = {
     home,

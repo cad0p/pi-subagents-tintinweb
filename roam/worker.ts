@@ -24,6 +24,7 @@ import {
   createRoamEngine,
   durableHost,
   envOf,
+  helperPartsNow,
   homeOf,
   PI_TOOL_NAMES,
   type PersonEnv,
@@ -41,6 +42,8 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
 
+/** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
+const HELPER_PARTS = Symbol.for("pi.helper-parts");
 /** This device's environments, by the id Pi Roam gives them. */
 const THIS_DEVICE = "node:local";
 /** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open. */
@@ -246,6 +249,13 @@ export default defineFacet((host, self) => {
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
+
+    self.open(
+      async () => (asked[HELPER_PARTS] = helperPartsNow.bind(undefined)),
+      (mine) => {
+        if (asked[HELPER_PARTS] === mine) delete asked[HELPER_PARTS];
       },
     );
 

@@ -26,21 +26,23 @@ import {
 import { shortAgentId } from "./agent-id.js";
 import { agentRef } from "./agent-name.js";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
-import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.js";
 import { runInChildSessionContext } from "./child-context.js";
 import { registerChildSession, releaseChildSession } from "./child-sessions.js";
 import { extractText } from "./context.js";
 import { detectEnv } from "./env.js";
 import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkProjection, forkToolMismatch } from "./fork.js";
 import { livePublications, retractConstructionPublicationsSince, routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
-import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { resolvePiModelPatterns } from "./model-scope.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
+import { ownFiles } from "./own-files.js";
 import { parentExtensionFlags } from "./parent-cli.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { DEFAULT_AGENTS } from "./shared/default-agents.js";
+import { extensionCanonicalName, extensionScope, toolNameMatcher } from "./shared/extension-scope.js";
 import { forkRefusal, NOTHING_TO_FORK } from "./shared/fork-rule.js";
+import { agentMemory } from "./shared/memory.js";
 import { resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
@@ -53,20 +55,7 @@ import { createChildUIProxy, onChildDialogFlag } from "./ui/child-ui.js";
 /** Names of tools registered by this extension that subagents must NOT inherit. */
 export const EXCLUDED_TOOL_NAMES: string[] = Object.values(SUBAGENT_TOOL_NAMES);
 
-/**
- * Canonical name of an extension for `extensions: [...]` allowlist matching.
- * Lowercased — extension names match case-insensitively so `extensions: [Mcp]`
- * resolves the same as `[mcp]`. Tool names within `ext:foo/bar` are not affected.
- * Directory extensions (`foo/index.ts`) resolve to the parent directory name;
- * single-file extensions to the basename minus `.ts`/`.js`.
- */
-export function extensionCanonicalName(extPath: string): string {
-  const base = basename(extPath);
-  const name = base === "index.ts" || base === "index.js"
-    ? basename(dirname(extPath))
-    : base.replace(/\.(ts|js)$/, "");
-  return name.toLowerCase();
-}
+export { extensionCanonicalName, parseExtensionsSpec, parseExtSelectors } from "./shared/extension-scope.js";
 
 /**
  * The unscoped, lowercased npm short name of the pi package that DECLARES
@@ -141,99 +130,6 @@ async function resolveExtensionFiles(packageManager: PackageManager, sources: st
   if (sources.length === 0) return new Set();
   const resolved = await packageManager.resolveExtensionSources(sources, { temporary: true });
   return new Set(resolved.extensions.filter((r) => r.enabled).map((r) => r.path));
-}
-
-/**
- * Classify `extensions: string[]` frontmatter entries for the loader-level filter.
- *
- * An entry is a PATH iff it contains a path separator or starts with `~`; otherwise
- * it is a NAME. `"*"` sets the wildcard flag (keep all default-discovered extensions).
- *
- * Path entries are resolved (`~` expanded, made absolute against `cwd`) into `paths`
- * — and their canonical name is also added to `names`. The loader override matches
- * everything by canonical name, so path-loaded extensions are matched via their name
- * rather than their post-staging `Extension.path`.
- */
-export function parseExtensionsSpec(
-  entries: string[],
-  cwd: string,
-): { names: Set<string>; paths: string[]; wildcard: boolean } {
-  const names = new Set<string>();
-  const paths: string[] = [];
-  let wildcard = false;
-  for (const entry of entries) {
-    if (!entry) continue;
-    if (entry === "*") {
-      wildcard = true;
-      continue;
-    }
-    const isPathEntry = entry.includes("/") || entry.includes("\\") || entry.startsWith("~");
-    if (!isPathEntry) {
-      names.add(entry.toLowerCase());
-      continue;
-    }
-    let p = entry;
-    if (p === "~" || p.startsWith("~/") || p.startsWith("~\\")) {
-      p = homedir() + p.slice(1);
-    }
-    const abs = isAbsolute(p) ? p : resolve(cwd, p);
-    paths.push(abs);
-    names.add(extensionCanonicalName(abs));
-  }
-  return { names, paths, wildcard };
-}
-
-/**
- * Parse raw `ext:` selector strings (from the `tools:` CSV) into the set of
- * extension names to keep loaded and a per-extension tool-narrowing map.
- *
- * `ext:foo` → `extNames` has `foo`, no narrowing entry (all of foo's tools).
- * `ext:foo/bar` → `extNames` has `foo`, `narrowing.foo` has `bar` (only `bar`).
- * A name lands in `narrowing` only when a `/tool` form is seen, so a bare
- * `ext:foo` alongside `ext:foo/bar` leaves narrowing in effect (narrowing wins).
- * The split is on the first `/`; extension canonical names never contain `/`.
- */
-export function parseExtSelectors(entries: string[]): {
-  extNames: Set<string>;
-  narrowing: Map<string, Set<string>>;
-} {
-  const extNames = new Set<string>();
-  const narrowing = new Map<string, Set<string>>();
-  for (const raw of entries) {
-    if (!raw) continue;
-    const body = raw.slice("ext:".length);
-    const slash = body.indexOf("/");
-    // Extension name matches case-insensitively (matches the loader-side canonical
-    // name). Tool names are case-preserved — they're matched against pi-mono's
-    // registered identifiers, which are case-sensitive.
-    const name = (slash === -1 ? body : body.slice(0, slash)).trim().toLowerCase();
-    if (!name) continue;
-    extNames.add(name);
-    if (slash === -1) continue;
-    const tool = body.slice(slash + 1).trim();
-    if (!tool) continue;
-    let set = narrowing.get(name);
-    if (!set) {
-      set = new Set();
-      narrowing.set(name, set);
-    }
-    set.add(tool);
-  }
-  return { extNames, narrowing };
-}
-
-/**
- * Mirror of pi's `createToolNameMatcher` (mcp-servers.js): exact names plus `*`
- * globs. `disallowed_tools` is handed to pi verbatim, so pi removes a wildcard
- * match from the registry — this side has to agree, or the prompt advertises a
- * tool pi already dropped and the scope gate would let it through.
- */
-function toolNameMatcher(entries: readonly string[]): (name: string) => boolean {
-  const exact = new Set(entries.filter((entry) => !entry.includes("*")));
-  const patterns = entries
-    .filter((entry) => entry.includes("*"))
-    .map((entry) => new RegExp(`^${entry.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
-  return (name) => exact.has(name) || patterns.some((pattern) => pattern.test(name));
 }
 
 /** Set once the child's tool scope is known; until then the gate admits everything. */
@@ -1038,36 +934,26 @@ async function buildChildSession(
   // the LLM. They do NOT control loading — `extensions:` is the sole authority for
   // which extensions load. `ext:foo` against an extension that `extensions:` excluded
   // is an orphan and warns after reload.
-  const { extNames, narrowing } = parseExtSelectors(extSelectors);
-  const noExtensions = extensions === false;
+  const scope = extensionScope({ extensions, excludeExtensions, extSelectors }, typeRoot);
+  const noExtensions = scope.none;
   const disallowed = agentConfig?.disallowedTools?.length
     ? toolNameMatcher(agentConfig.disallowedTools)
     : undefined;
 
-  const extensionsSpec = Array.isArray(extensions)
-    ? parseExtensionsSpec(extensions, typeRoot)
-    : undefined;
-  const keepNames = extensionsSpec?.names ?? new Set<string>();
-  // `exclude_extensions:` is a denylist applied AFTER the include set — exclude wins.
-  // Plain canonical names only (case-insensitive). Note: excluded extensions'
-  // factories still run once during reload() (see comment above) — exclusion
+  // The override filters loaded extensions down to the ones the file keeps (exclude wins). It's only
+  // needed when we're neither loading everything without excludes nor nothing (`noExtensions`).
+  // Excluded extensions' factories still run once during reload() (see comment above) — exclusion
   // suppresses handler binding and tool registration; it is not a sandbox.
-  const excludeNames = new Set((excludeExtensions ?? []).map((n) => n.toLowerCase()));
-  const hasExcludes = excludeNames.size > 0;
-  // The override filters loaded extensions down to `keepNames` minus `excludeNames`.
-  // It's only needed when we're neither loading everything without excludes
-  // (`extensions: true` or a `"*"` wildcard) nor nothing (`noExtensions`).
-  const loadAll = extensions === true || extensionsSpec?.wildcard === true;
   // #92: the child follows the parent's CLI `-e` paths unless the agent says
   // `extensions: false`. Identical paths dedupe, as pi's own merge does.
   const parentExtensionPaths = noExtensions ? [] : parentExtensionFlags.extensionPaths;
-  const childExtensionPaths = [...new Set([...parentExtensionPaths, ...(extensionsSpec?.paths ?? [])])];
+  const childExtensionPaths = [...new Set([...parentExtensionPaths, ...scope.paths])];
   const additionalExtensionPaths = childExtensionPaths.length > 0 ? childExtensionPaths : undefined;
   // Same inputs as the loader's own package manager, so the sources resolve as pi resolves them.
   const settingsManager = SettingsManager.create(configCwd, agentDir, { projectTrusted });
   const packageManager = new DefaultPackageManager({ cwd: configCwd, agentDir, settingsManager });
   const parentFiles = await resolveExtensionFiles(packageManager, parentExtensionPaths);
-  const agentFiles = await resolveExtensionFiles(packageManager, extensionsSpec?.paths ?? []);
+  const agentFiles = await resolveExtensionFiles(packageManager, scope.paths);
   const ownFiles = new Set([...parentFiles, ...agentFiles]);
   // Pre-filter discovered set, captured by the override — the exclude-typo warning
   // must compare against this, not the surviving set (absence from survivors is
@@ -1077,7 +963,7 @@ async function buildChildSession(
   // copy of an extension the parent loaded with `-e` is dropped. Pi dedupes by realpath only; dropping
   // by canonical name is this fork's rule.
   const extensionsOverride: ((base: LoadExtensionsResult) => LoadExtensionsResult) | undefined =
-    noExtensions || (loadAll && !hasExcludes && parentFiles.size === 0)
+    noExtensions || (scope.all && !scope.excludes && parentFiles.size === 0)
       ? undefined
       : (base) => {
           discoveredNames = new Set(base.extensions.flatMap((e) => extensionCanonicalNames(e.path)));
@@ -1094,8 +980,7 @@ async function buildChildSession(
               // A discovered copy yields to a loaded parent `-e` extension of the same name. Files the parent
               // or the agent names are never dropped.
               if (!ownFiles.has(e.path) && canons.some((n) => parentNames.has(n))) return false;
-              if (canons.some((n) => excludeNames.has(n))) return false; // exclude wins
-              return loadAll || canons.some((n) => keepNames.has(n));
+              return scope.keeps(canons);
             }),
           };
         };
@@ -1130,19 +1015,14 @@ async function buildChildSession(
   const scopedExtensionTools = (loaded: LoadExtensionsResult): Map<string, ToolDefinition> => {
     const tools = new Map<string, ToolDefinition>();
     if (noExtensions) return tools;
-    const optInActive = extNames.size > 0;
     for (const extension of loaded.extensions) {
       const canons = extensionCanonicalNames(extension.path);
-      if (optInActive && !canons.some((c) => extNames.has(c))) continue;
-      // First alias that carries a narrowing set — a user won't narrow one
-      // extension under two different names, so first-match is correct.
-      const narrowed = canons.map((c) => narrowing.get(c)).find(Boolean);
       for (const [toolName, tool] of extension.tools) {
-        if (narrowed && !narrowed.has(toolName)) continue;
+        if (!scope.offers(canons, toolName)) continue;
         tools.set(toolName, tool.definition);
         // Every tool reaching this line belongs to an extension the agent named,
         // so it is selected on purpose rather than merely loaded.
-        if (optInActive) explicitlySelected.add(toolName);
+        if (scope.selective) explicitlySelected.add(toolName);
       }
     }
     return tools;
@@ -1274,50 +1154,9 @@ async function buildChildSession(
   //   - `tools: ext:foo` but foo isn't in the loaded set (because `extensions:`
   //     didn't include it). Since v0.9, `ext:` no longer pulls extensions in;
   //     loading is `extensions:`-authoritative.
-  // An exclude_extensions: alongside extensions: false is contradictory — nothing
-  // loads, so there is nothing to exclude.
-  if (hasExcludes && noExtensions) {
-    options.onToolActivity?.({
-      type: "end",
-      toolName: `extension-error:exclude_extensions has no effect for agent "${type}" — extensions: false loads nothing`,
-    });
-  }
-  // Exclude typo check: compares against the PRE-filter discovered set (an excluded
-  // name absent from the surviving set is the exclude working as intended). Also
-  // flags path-like and "*" entries — excludes are plain names only.
-  if (hasExcludes && discoveredNames) {
-    for (const name of excludeNames) {
-      if (!discoveredNames.has(name)) {
-        options.onToolActivity?.({
-          type: "end",
-          toolName: `extension-error:exclude_extensions: "${name}" for agent "${type}" did not match any discovered extension`,
-        });
-      }
-    }
-  }
-  if (keepNames.size > 0 || extNames.size > 0) {
-    const survivingNames = new Set(
-      loader.getExtensions().extensions.flatMap((e) => extensionCanonicalNames(e.path)),
-    );
-    for (const name of keepNames) {
-      if (!survivingNames.has(name)) {
-        options.onToolActivity?.({
-          type: "end",
-          toolName: excludeNames.has(name)
-            ? `extension-error:extension "${name}" is in both extensions: and exclude_extensions: for agent "${type}" — exclude wins`
-            : `extension-error:extension "${name}" requested by agent "${type}" was not loaded`,
-        });
-      }
-    }
-    for (const name of extNames) {
-      if (!survivingNames.has(name)) {
-        options.onToolActivity?.({
-          type: "end",
-          toolName: `extension-error:ext:${name} referenced by agent "${type}" but extension "${name}" is not loaded (check extensions:/exclude_extensions:)`,
-        });
-      }
-    }
-  }
+  const surviving = new Set(loader.getExtensions().extensions.flatMap((e) => extensionCanonicalNames(e.path)));
+  for (const warning of scope.warnings(type, surviving, discoveredNames))
+    options.onToolActivity?.({ type: "end", toolName: `extension-error:${warning}` });
 
   const extensionTools = scopedExtensionTools(loader.getExtensions());
   const allowedTools = forkToolNames() ?? scopedToolNames(extensionTools);
@@ -1471,25 +1310,10 @@ export async function resolveChildSettings(
 
   let toolNames = resolvedConfig ? [...config.builtinToolNames] : getToolNamesForType(type);
 
-  // Persistent memory: detect write capability and branch accordingly.
-  // Account for disallowedTools — a tool in the base set but on the denylist is not truly available.
-  if (agentConfig?.memory) {
-    const existingNames = new Set(toolNames);
-    const denied = agentConfig.disallowedTools ? new Set(agentConfig.disallowedTools) : undefined;
-    const effectivelyHas = (name: string) => existingNames.has(name) && !denied?.has(name);
-    const hasWriteTools = effectivelyHas("write") || effectivelyHas("edit");
-
-    if (hasWriteTools) {
-      // Read-write memory: add any missing memory tool names (read/write/edit)
-      const extraNames = getMemoryToolNames(existingNames);
-      if (extraNames.length > 0) toolNames = [...toolNames, ...extraNames];
-      extras.memoryBlock = buildMemoryBlock(agentConfig.name, agentConfig.memory, configCwd);
-    } else {
-      // Read-only memory: only add read tool name, use read-only prompt
-      const extraNames = getReadOnlyMemoryToolNames(existingNames);
-      if (extraNames.length > 0) toolNames = [...toolNames, ...extraNames];
-      extras.memoryBlock = buildReadOnlyMemoryBlock(agentConfig.name, agentConfig.memory, configCwd);
-    }
+  if (agentConfig) {
+    const memory = agentMemory(ownFiles, agentConfig, toolNames, configCwd);
+    toolNames = memory.toolNames;
+    if (memory.memoryBlock !== undefined) extras.memoryBlock = memory.memoryBlock;
   }
 
   // A fork keeps the parent's system prompt and tool declarations, and carries its own identity in

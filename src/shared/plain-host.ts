@@ -40,19 +40,75 @@ function stripComment(line: string): string {
 function scalar(raw: string): unknown {
   const text = raw.trim();
   if (text === "") return null;
-  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
-    return text.slice(1, -1).replace(/\\"/g, '"');
-  if (text === "true") return true;
-  if (text === "false") return false;
-  if (text === "null" || text === "~") return null;
+  if (text.length > 1 && text.startsWith('"') && text.endsWith('"')) return text.slice(1, -1).replace(/\\"/g, '"');
+  // YAML's single quotes: a doubled one is the character itself ('it''s' is it's), and nothing inside is an escape.
+  if (text.length > 1 && text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1).replaceAll("''", "'");
+  // YAML reads the booleans in either case (True, FALSE), as the CLI's parser does.
+  if (text === "true" || text === "True" || text === "TRUE") return true;
+  if (text === "false" || text === "False" || text === "FALSE") return false;
+  if (text === "null" || text === "~" || text === "Null" || text === "NULL") return null;
   if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
   return text;
 }
 
 /**
- * A frontmatter block as the fields the rules read: scalars, and a key with no value whose indented lines are a list
- * of scalars. Anything else — a block scalar (`|`, `>`), a nested map, a flow collection, a tab — is refused by
- * name, because a host that guessed would run an agent nobody described.
+ * A one-line list (`[a, "b", 3]`) as its plain values, or undefined when it holds anything else: an item that is
+ * itself a collection, a YAML anchor or a tag. `undefined` is answered rather than guessed at.
+ */
+function flowList(raw: string): unknown[] | undefined {
+  const text = raw.trim();
+  if (!text.endsWith("]")) return undefined;
+  const inner = text.slice(1, -1);
+  if (inner.trim() === "") return [];
+  const items: string[] = [];
+  let current = "";
+  let quote: string | undefined;
+  for (const character of inner) {
+    if (quote !== undefined) {
+      if (character === quote) quote = undefined;
+      current += character;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      current += character;
+      continue;
+    }
+    if (character === "[" || character === "{" || character === "]" || character === "}") return undefined;
+    if (character === ",") {
+      items.push(current);
+      current = "";
+      continue;
+    }
+    current += character;
+  }
+  if (quote !== undefined) return undefined;
+  items.push(current);
+  // A comma just before the closing bracket (YAML's trailing comma) leaves one empty item, at the end only.
+  if (items.length > 1 && items[items.length - 1]!.trim() === "") items.pop();
+  const values: unknown[] = [];
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (trimmed === "") return undefined;
+    // What a plain value is not: an anchor or a tag, a block sequence item, a quoted value with something after it, a
+    // mapping's key and value. js-yaml reads each of these as something other than a plain value, so a list holding one
+    // is not this: the file's author meant something this reader cannot honestly answer.
+    if (/^[|>&*!@]/.test(trimmed)) return undefined;
+    if (/^-\s/.test(trimmed) || trimmed === "-") return undefined;
+    if (/^["'].*["'][^"']+$/.test(trimmed)) return undefined;
+    if (/^[^"']*: /.test(trimmed) || /^[^"']*:$/.test(trimmed)) return undefined;
+    values.push(scalar(trimmed));
+  }
+  return values;
+}
+
+/**
+ * A frontmatter block as the fields the rules read: scalars, a key with no value whose indented lines are a list of
+ * scalars, and a list of plain values on the key's own line (`extensions: [a, b]`) — the CLI reads its files with a
+ * full YAML parser, so an agent file written as `skills: [notes]` runs there and must run here (2026-12-25: a file this
+ * refused was skipped whole, and the type the person asked for silently became general-purpose). Anything else — a
+ * block scalar (`|`, `>`), a nested map, a list holding another collection, a tab — is refused by name, because a
+ * host that guessed would run an agent nobody described.
  */
 export function parseFrontmatter(text: string): { frontmatter: Record<string, unknown>; body: string } {
   const matched = FRONTMATTER.exec(text.replace(/^\uFEFF/, ""));
@@ -67,9 +123,12 @@ export function parseFrontmatter(text: string): { frontmatter: Record<string, un
     if (/^\t/.test(line)) throw new Error(`frontmatter line ${index + 1}: a tab cannot indent YAML`);
     const indented = /^\s+\S/.test(line);
     const keyed = /^([A-Za-z0-9_.-]+):(.*)$/.exec(line);
-    if (indented) {
+    // A list item is an item whether it sits indented under its key or at the key's own column: YAML reads both, and so
+    // does the CLI's parser, so `skills:` and then `- a` on the next line is a list of one.
+    // (the item's own text is what follows the dash; a bare dash is an empty item)
+    const item = /^\s*-\s(.*)$/.exec(line) ?? (/^\s*-$/.test(line) ? ({ 1: "" } as unknown as RegExpExecArray) : null);
+    if (indented || (item !== null && openKey !== undefined && keyed === null)) {
       if (openKey === undefined) throw new Error(`frontmatter line ${index + 1}: an indented line with no key above it`);
-      const item = /^\s*-\s?(.*)$/.exec(line);
       if (item === null) throw new Error(`frontmatter "${openKey}": only a list of values is read, not a nested block`);
       openList ??= [];
       openList.push(scalar(item[1] ?? ""));
@@ -81,8 +140,20 @@ export function parseFrontmatter(text: string): { frontmatter: Record<string, un
     const value = rest ?? "";
     if (/^\s*[|>]/.test(value))
       throw new Error(`frontmatter "${key}": a block of text (| or >) is not read here; write it on one line`);
-    if (/^\s*[{[]/.test(value))
-      throw new Error(`frontmatter "${key}": a collection written on one line is not read here; use a list of lines`);
+    if (/^\s*\[/.test(value)) {
+      const flow = flowList(value);
+      if (flow === undefined)
+        throw new Error(
+          `frontmatter "${key}": a one-line list is read when it holds plain values, and this one holds something else; ` +
+            "use a list of lines",
+        );
+      openKey = key;
+      openList = undefined;
+      frontmatter[key] = flow;
+      continue;
+    }
+    if (/^\s*\{/.test(value))
+      throw new Error(`frontmatter "${key}": only a list of plain values is read, not a nested map`);
     openKey = key;
     openList = undefined;
     frontmatter[key] = value.trim() === "" ? null : scalar(value);
