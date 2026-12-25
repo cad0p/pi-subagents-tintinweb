@@ -106,7 +106,7 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
-import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
+import { dropsSteering, type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, spawnFolder, type TrustFiles } from "./spawn-folder.js";
@@ -1476,6 +1476,9 @@ export function createRoamEngine(
         }
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
+        // A task that names a skill this machine does not hold: the words go as typed, and the answer says so — the one case
+        // where a person could otherwise be sure a skill was read when nothing was (reader, 2026-12-25). Filled below.
+        let skillNote = "";
         const note =
           plan.note +
           (config.memory === undefined
@@ -1483,7 +1486,8 @@ export function createRoamEngine(
             : 'Note: agent type "' + type + "\" sets memory, which doesn't work in Pi Roam yet: it runs, but reads and keeps no notes of its own.\n") +
           (config.sessionDir === undefined
             ? ""
-            : 'Note: agent type "' + type + '" sets session_dir, which is not followed here: Pi Roam keeps every agent\'s chat itself.\n');
+            : 'Note: agent type "' + type + '" sets session_dir, which is not followed here: Pi Roam keeps every agent\'s chat itself.\n') +
+          skillNote;
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {
@@ -1582,7 +1586,16 @@ export function createRoamEngine(
               home,
               context,
               (view) => {
-                if (namesSkill) task = expandSkillTask(view, agentDir, String(args.prompt), at);
+                if (namesSkill) {
+                  task = expandSkillTask(view, agentDir, String(args.prompt), at);
+                  if (task === String(args.prompt)) {
+                    const name = String(args.prompt).slice(7).split(" ")[0] ?? "";
+                    skillNote =
+                      'Note: no skill named "' + name + '" is on this machine, so the task went as it was typed. The places looked in are ' +
+                      "this folder's .pi/skills and .agents/skills, your agent folder's skills, and your home's .agents/skills and .pi/skills; " +
+                      "a skills folder that is a symbol link is not followed here.\n";
+                  }
+                }
                 return Array.isArray(skills) ? preloadSkills(view, agentDir, skills, at) : [];
               },
               { closedIsAbsent: true },
@@ -1640,6 +1653,15 @@ export function createRoamEngine(
                 tools: plan.tools,
                 spawns: maySpawn,
               };
+        // A FILE THAT TAKES THE STEERING RULES AWAY (Pier, 2026-12-25 02:06Z: an agent can write such a file itself, so in
+        // Pi Roam it runs only once the person has said yes to exactly its text; the sentinel may answer that later). The
+        // card is not built yet, so the answer says what it waits for and nothing starts.
+        if (file !== undefined && config.name !== "fork" && dropsSteering(file))
+          return refused(
+            'Agent type "' + type + '" asks its file to switch your steering rules off, and in Pi Roam such a file runs only after ' +
+              "you have said yes to exactly its text (" + (config.sourcePath ?? "its file") + "). That question is not built here yet, " +
+              "so no agent was started. Use a type that keeps your steering rules.",
+          );
         const parts = file !== undefined && narrows(file) ? file : undefined;
         const has = parts === undefined ? undefined : partsOf(parts, api.registry, offeredHere(api.registry));
         if (parts !== undefined && config.name !== "fork")

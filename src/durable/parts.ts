@@ -109,11 +109,12 @@ export function partsOf(
     const names = namesOf(part);
     return scope.keeps(names) && scope.offers(names, tool);
   };
-  // Steering's own answer for this file, by every name it answers to: what it keeps, rules-first keeps (see RULES_FIRST).
-  // Every file may take steering away, as in the CLI (Pier, 2026-12-24 15:27Z: "No it must be all off"); what may not go
-  // with it is the person's yes and the secrets' protection, which are the server's, not an agent's parts.
-  const steering = (installed.installed() as readonly Extension[]).filter(({ name }) => namesOf(name).includes("pi-steering"));
-  const keepsSteering = steering.some(({ name }) => scope.keeps(namesOf(name)));
+  // THE FILE'S OWN WORD, never the install's (reader, 2026-12-25: with steering absent from the install every file looked
+  // like one that keeps it, so rules-first stayed at the side of nothing, and with steering present they agreed). What
+  // matters is whether the file asks to keep steering: if it does, rules-first stays to fail closed when steering cannot
+  // load; if it does not, both go. Every file may take steering away, as in the CLI (Pier, 2026-12-24 15:27Z: "No it must
+  // be all off"), and Pi Roam answers such a file in plain words until the person's yes for it exists (engine.ts).
+  const keepsSteering = scope.keeps(namesOf("pc.steering.gate"));
   const extensions = (installed.installed() as readonly Extension[]).filter(
     ({ name }) => (under(name, RULES_FIRST) ? keepsSteering : PI_ITSELF.some((one) => under(name, one)) || scope.keeps(namesOf(name))),
   );
@@ -129,6 +130,11 @@ export function partsOf(
     extensions: tools.has("codemode") ? extensions : extensions.filter(({ name }) => name !== "codemode"),
     tools: [...tools.values()],
   };
+}
+
+/** Whether `file` takes the steering rules away, by any of the ways a file narrows what it runs with. */
+export function dropsSteering(file: HelperParts): boolean {
+  return !extensionScope(file, "/").keeps(namesOf("pc.steering.gate"));
 }
 
 /** What `file`, an agent of type `type`, names that isn't here, in the CLI's words. */
