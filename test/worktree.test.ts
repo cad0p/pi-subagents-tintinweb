@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { worktreeNote } from "../src/shared/worktree.js";
 import { cleanupWorktree, createWorktree, pruneWorktrees } from "../src/worktree.js";
 
 /**
@@ -193,6 +194,33 @@ describe("worktree", () => {
       // Cleanup
       try { execFileSync("git", ["branch", "-D", result1.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
       try { execFileSync("git", ["branch", "-D", result2.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
+    });
+
+    it("keeps the copy and names it when git could not save its changes", () => {
+      // A settle whose preservation commit fails — no git identity, a signing failure, a broken copy: the work must
+      // not go with the copy. Signing stands in for any such failure: it is not a hook, so --no-verify cannot skip it.
+      execFileSync("git", ["config", "commit.gpgsign", "true"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "gpg.program", "/bin/false"], { cwd: repoDir, stdio: "pipe" });
+
+      const wt = createWorktree(repoDir, "kept-1")!;
+      writeFileSync(join(wt.path, "kept-work.txt"), "the work git could not save");
+
+      const result = cleanupWorktree(repoDir, wt, "kept");
+
+      expect(result.hasChanges).toBe(true);
+      expect(result.branch).toBeUndefined();
+      expect(result.failure).toBeTruthy();
+      expect(result.path).toBe(wt.path);
+      // The work is still there, and the note names the copy, in Pi Roam's words.
+      expect(existsSync(join(wt.path, "kept-work.txt"))).toBe(true);
+      expect(worktreeNote(result)).toContain("Its changes could not be saved to a branch (");
+      expect(worktreeNote(result)).toContain(`They are still in its worktree: \`${wt.path}\`.`);
+
+      // A later prune (another settle's shutdown) leaves a copy it can still see where it is.
+      pruneWorktrees(repoDir);
+      expect(existsSync(join(wt.path, "kept-work.txt"))).toBe(true);
+
+      execFileSync("git", ["worktree", "remove", "--force", wt.path], { cwd: repoDir, stdio: "pipe" });
     });
 
     it("handles already-deleted worktree gracefully", () => {

@@ -714,6 +714,7 @@ The agent gets a full, isolated copy of the repository. On completion:
 - **No changes:** worktree is cleaned up automatically
 - **Changes made:** changes are committed to a new branch (`pi-agent-<id>`) and returned in the result
 - **Agent committed its own work:** the branch is created at the agent's HEAD, preserving its commits (uncommitted leftovers are committed on top first)
+- **git could not save the changes:** the copy stays where it is — no work goes with a cleanup — and the report ends with the reason and the copy's path ("Its changes could not be saved to a branch (…). They are still in its worktree: `<path>`."), the same sentence Pi Roam gives. A resume of that agent runs in that copy, and a later `git worktree prune` leaves it alone: only a copy whose directory is gone is pruned
 
 Resuming a settled worktree agent (`SendMessage`, or recovery after a crash) gives it its worktree back: when the settle removed the directory, it is recreated at the same path on the branch the settle kept, or detached at the base commit when nothing changed. The resumed run settles like any other (cleanup, branch note). If the branch was deleted or the repository is gone, the resume is refused with that reason instead of running the agent outside its isolation.
 

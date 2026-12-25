@@ -18,9 +18,11 @@ const MAX_REPORT_LINE = 160;
 
 /**
  * The tail a worktree run appends to its result, which is the extension's words,
- * not the agent's: the branch it kept and how to merge it.
+ * not the agent's: the branch it kept and how to merge it, or — when git could not
+ * save its changes — where the copy stayed. Stripped, so a failed run's line is
+ * still its error, not the sentence about the copy.
  */
-const WORKTREE_TAIL = /\n\n---\n(?:Changes saved to branch|No new changes;)[\s\S]*$/;
+const WORKTREE_TAIL = /\n\n---\n(?:Changes saved to branch|No new changes;|Its changes could not be saved to a branch)[\s\S]*$/;
 
 /** The last non-empty line of `text`, single-lined; "" when it has none. */
 function lastLine(text: string | undefined): string {

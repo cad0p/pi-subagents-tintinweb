@@ -114,6 +114,13 @@ describe("lastReportLine", () => {
     expect(lastReportLine(record(A_ID, { result: noChange }))).toBe("done");
   });
 
+  it("strips the kept-copy sentence too, so a failed run's line is its error", () => {
+    // A settle that could not save the changes leaves the note as the whole result.
+    const kept = "\n\n---\nIts changes could not be saved to a branch (Author identity unknown). They are still in its worktree: `/tmp/pi-agent-1a2b3c4d`.";
+    expect(lastReportLine(record(A_ID, { status: "error", result: kept, error: "provider failed" }))).toBe("provider failed");
+    expect(lastReportLine(record(A_ID, { status: "error", result: "did what I could" + kept, error: "cut" }))).toBe("did what I could");
+  });
+
   it("falls back to the error when there is no result", () => {
     expect(lastReportLine(record(A_ID, { status: "error", error: "provider failed\nretry later" }))).toBe("retry later");
   });
