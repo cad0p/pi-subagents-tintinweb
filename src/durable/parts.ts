@@ -109,11 +109,11 @@ export function partsOf(
     const names = namesOf(part);
     return scope.keeps(names) && scope.offers(names, tool);
   };
-  // THE FILE'S OWN WORD, never the install's (reader, 2026-12-25: with steering absent from the install every file looked
-  // like one that keeps it, so rules-first stayed at the side of nothing, and with steering present they agreed). What
-  // matters is whether the file asks to keep steering: if it does, rules-first stays to fail closed when steering cannot
-  // load; if it does not, both go. Every file may take steering away, as in the CLI (Pier, 2026-12-24 15:27Z: "No it must
-  // be all off"), and Pi Roam answers such a file in plain words until the person's yes for it exists (engine.ts).
+  // THE FILE'S OWN WORD, never the install's (reader, 2026-12-25: asked of the install, a slice whose steering had not
+  // loaded made every file look like one that keeps it, and rules-first stayed beside nothing). If the file asks to keep
+  // steering, rules-first stays, so it fails closed when steering cannot load; if it does not, both go. Every file may
+  // take steering away, as in the CLI (Pier, 2026-12-24 15:27Z: "No it must be all off"), and Pi Roam refuses such a file
+  // in plain words until the person's yes for it exists (engine.ts, right after the plan).
   const keepsSteering = scope.keeps(namesOf("pc.steering.gate"));
   const extensions = (installed.installed() as readonly Extension[]).filter(
     ({ name }) => (under(name, RULES_FIRST) ? keepsSteering : PI_ITSELF.some((one) => under(name, one)) || scope.keeps(namesOf(name))),

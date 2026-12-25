@@ -1476,6 +1476,15 @@ export function createRoamEngine(
         }
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
+        // A FILE THAT TAKES THE STEERING RULES AWAY (Pier, 2026-12-25 02:06Z: an agent can write such a file itself, so in
+        // Pi Roam it runs only once the person has said yes to exactly its text; the sentinel may answer that later). Asked
+        // HERE, before a worktree is made or a job is written: a refusal must leave nothing behind.
+        if (config.name !== "fork" && dropsSteering({ extensions: config.extensions, ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }), ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }), disallowedTools: config.disallowedTools, tools: null, spawns: true }))
+          return refused(
+            'Agent type "' + type + '" asks its file to switch your steering rules off, and in Pi Roam such a file runs only after ' +
+              "you have said yes to exactly its text (" + (config.sourcePath ?? "its file") + "). That question is not built here yet, " +
+              "so no agent was started. Use a type that keeps your steering rules.",
+          );
         // A task that names a skill this machine does not hold: the words go as typed, and the answer says so — the one case
         // where a person could otherwise be sure a skill was read when nothing was (reader, 2026-12-25). Filled below.
         let skillNote = "";
@@ -1653,15 +1662,6 @@ export function createRoamEngine(
                 tools: plan.tools,
                 spawns: maySpawn,
               };
-        // A FILE THAT TAKES THE STEERING RULES AWAY (Pier, 2026-12-25 02:06Z: an agent can write such a file itself, so in
-        // Pi Roam it runs only once the person has said yes to exactly its text; the sentinel may answer that later). The
-        // card is not built yet, so the answer says what it waits for and nothing starts.
-        if (file !== undefined && config.name !== "fork" && dropsSteering(file))
-          return refused(
-            'Agent type "' + type + '" asks its file to switch your steering rules off, and in Pi Roam such a file runs only after ' +
-              "you have said yes to exactly its text (" + (config.sourcePath ?? "its file") + "). That question is not built here yet, " +
-              "so no agent was started. Use a type that keeps your steering rules.",
-          );
         const parts = file !== undefined && narrows(file) ? file : undefined;
         const has = parts === undefined ? undefined : partsOf(parts, api.registry, offeredHere(api.registry));
         if (parts !== undefined && config.name !== "fork")
@@ -1756,6 +1756,7 @@ export function createRoamEngine(
         );
         return answered(
           note +
+            skillNote +
             spawnResultText({
               id: conversation,
               name,

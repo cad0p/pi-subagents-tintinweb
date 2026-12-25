@@ -74,7 +74,7 @@ function bodyOf(content: string): string {
  * the CLI would find (a folder that is a link is not followed here; the CLI follows pi, which does).
  */
 const NOT_FOUND = (name: string) =>
-  `(Skill "${name}" not found: no ${name}.md or ${name}/SKILL.md under .pi/skills, .agents/skills (this folder or above), ` +
+  `(Skill "${name}" not found: no ${name}.md or ${name}/SKILL.md under .pi/skills or .agents/skills in this folder, ` +
   "the agent folder's skills, or the home's .agents/skills and .pi/skills — a skills folder that is a symbol link is not followed here, " +
   "which the CLI does)";
 
