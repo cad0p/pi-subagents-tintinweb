@@ -44,7 +44,7 @@ export function expandSkillTask(files: AgentFiles, agentDir: string, task: strin
   const args = space === -1 ? "" : task.slice(space + 1).trim();
   const skill = isUnsafeName(name) ? undefined : findSkill(files, agentDir, name, cwd);
   if (skill === undefined) return task;
-  const body = parseFrontmatter(skill.content).body.trim();
+  const body = bodyOf(skill.content);
   const block = `<skill name="${name}" location="${skill.path}">\nReferences are relative to ${dirname(skill.path)}.\n\n${body}\n</skill>`;
   return args ? `${block}\n\n${args}` : block;
 }
@@ -56,7 +56,27 @@ function loadSkillContent(files: AgentFiles, agentDir: string, name: string, cwd
   return findSkill(files, agentDir, name, cwd)?.content ?? NOT_FOUND(name);
 }
 
-const NOT_FOUND = (name: string) => `(Skill "${name}" not found in .pi/skills/, .agents/skills/, or global skill locations)`;
+/**
+ * A skill file's body. Read leniently on purpose: a skill's frontmatter may hold YAML this reader does not take
+ * (`description: >`, a `metadata:` block), which is no reason to refuse an agent its task — the CLI expands such a
+ * skill, so this hands its whole text on, frontmatter and all, rather than failing the start.
+ */
+function bodyOf(content: string): string {
+  try {
+    return parseFrontmatter(content).body.trim();
+  } catch {
+    return content.trim();
+  }
+}
+
+/**
+ * What a name that is no skill's says. It names the places looked in and the one reason this reader can miss a skill
+ * the CLI would find (a folder that is a link is not followed here; the CLI follows pi, which does).
+ */
+const NOT_FOUND = (name: string) =>
+  `(Skill "${name}" not found: no ${name}.md or ${name}/SKILL.md under .pi/skills, .agents/skills (this folder or above), ` +
+  "the agent folder's skills, or the home's .agents/skills and .pi/skills — a skills folder that is a symbol link is not followed here, " +
+  "which the CLI does)";
 
 type FoundSkill = { path: string; content: string };
 
