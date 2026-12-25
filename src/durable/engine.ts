@@ -104,7 +104,7 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
-import { notAllowedText, type OwnInstructions, ownInstructions, withOwnInstructions } from "./own-instructions.js";
+import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, spawnFolder, type TrustFiles } from "./spawn-folder.js";
@@ -404,12 +404,15 @@ export type RulesOptions = {
    * this call, or a refusal: a read that failed is a sentence the model reads, never "no custom agent types".
    */
   person?: (api: Api, context: Context) => Promise<PersonNow | { refusal: string }>;
-  /** How this host asks before an agent file replaces the session's instructions. Left out: such a type is refused. */
+  /**
+   * How this host asks before an agent file is the person's to allow: a path and the fingerprint of what is at it, so a
+   * whole folder can be put to them the same way later. Left out: such a type is refused.
+   */
   ownInstructions?: {
-    /** Whether the person said yes to exactly this file and text. */
-    allowed(file: OwnInstructions, context: Context): Promise<boolean>;
+    /** Whether the person said yes to exactly this path and fingerprint, for exactly these reasons. */
+    allowed(asked: OwnQuestion, context: Context): Promise<boolean>;
     /** Takes what tells, before a call runs, which file it needs a yes for. */
-    offer(look: (conversation: string, args: any, context: Context) => Promise<OwnInstructions | undefined>): void;
+    offer(look: (conversation: string, args: any, context: Context) => Promise<OwnQuestion | undefined>): void;
   };
   /**
    * The machine a conversation works on: its files and its commands, as the user the agent's own tools run as. It makes
@@ -564,7 +567,10 @@ export function createRoamEngine(
     if (person === undefined || "refusal" in person || person.env === undefined) return undefined;
     const rules = personRules(person.host, person.cwd, person.settings);
     const plan = planOf(conversation, args, rules);
-    return "refusal" in plan ? undefined : ownInstructions(plan.type, plan.config, rules.host);
+    if ("refusal" in plan) return undefined;
+    const own = ownInstructions(plan.type, plan.config, rules.host);
+    // A file that cannot be read is no question to raise: the call is refused in its own words when it reaches the check.
+    return own === undefined || "refusal" in own ? undefined : own;
   });
 
   const toolsFor = (allowed: string[] | null | undefined, context: Context) => {
@@ -1472,8 +1478,16 @@ export function createRoamEngine(
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
         const needsYes = ownInstructions(type, config, rules.host);
-        if (needsYes !== undefined && (reached !== true || !(await options.rules!.ownInstructions!.allowed(needsYes, context).catch(() => false))))
-          return refused(notAllowedText(needsYes));
+        if (needsYes !== undefined) {
+          // A file that cannot be read has no bytes to put to the person: refused, never hashed as an empty file.
+          if ("refusal" in needsYes) return refused(needsYes.refusal);
+          // THE METHOD IS ASKED WITH `outer`: this call runs inside the `enter`ed context at the top of it, and chord()
+          // breaks on that one (reader, 2026-12-25, about the line this replaces). A throw is no answer at all.
+          const heard =
+            reached === true ? await options.rules!.ownInstructions!.allowed(needsYes, outer).catch(() => undefined) : undefined;
+          if (heard === undefined) return refused(cannotAskText(needsYes));
+          if (!heard) return refused(notAllowedText(needsYes));
+        }
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {

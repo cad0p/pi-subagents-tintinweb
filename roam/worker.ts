@@ -44,6 +44,18 @@ const HELPER_MODELS = Symbol.for("pi.helper-models");
 const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
 const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
 
+/**
+ * What the engine puts to the person, and what the plugin's method is asked: which agent type, which file, the
+ * fingerprint of its bytes as they are now, and why it needs a yes at all. The file's text is not here on purpose: the
+ * card reads it through the gate, and a path with a fingerprint is a record the store can hold for one file or a folder.
+ */
+type NeedsAYes = {
+  type: string;
+  file: string;
+  sha256: string;
+  why: readonly ("prompt" | "steering")[];
+};
+
 /** This device's environments, by the id Pi Roam gives them. */
 const THIS_DEVICE = "node:local";
 /** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open. */
@@ -195,12 +207,20 @@ export default defineFacet((host, self) => {
         cwd: () => process.env.HOME ?? "/",
         machine,
         ownInstructions: {
-          // No plugin that asks: no yes.
-          allowed: async ({ file, sha256 }, context) => {
-            const allowed = (globalThis as Record<symbol, unknown>)[HAS_A_YES] as
-              | ((asked: { file: string; sha256: string }, context: unknown) => Promise<boolean>)
+          // THE METHOD IS ASKED, NEVER A FILE READ HERE: whether the person already said yes to these exact bytes.
+          allowed: async (asked: NeedsAYes, context: unknown) => {
+            // No plugin that asks: no yes.
+            const ask = (globalThis as Record<symbol, unknown>)[HAS_A_YES] as
+              | ((question: NeedsAYes, context: unknown) => Promise<boolean>)
               | undefined;
-            return (await allowed?.({ file, sha256 }, context)) === true;
+            try {
+              return (await ask?.(asked, context)) === true;
+            } catch (error) {
+              // The person is told once here, and the engine's own sentence says the question could not be asked: a
+              // throw is not a no and never a yes, so it must not read as one (ROW6-DESIGN.md 14).
+              reportWarning("pc.subagents: the question about " + asked.file + " could not be asked — " + (error instanceof Error ? error.message : String(error)));
+              throw error;
+            }
           },
           offer: (look) => {
             const open = globalThis as Record<symbol, unknown>;

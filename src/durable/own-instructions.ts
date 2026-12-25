@@ -1,34 +1,91 @@
 /**
- * own-instructions.ts — an agent whose file replaces the session's instructions (`prompt_mode: replace`), in Pi Roam.
+ * own-instructions.ts — an agent whose file is the person's to allow, in Pi Roam: one that replaces the session's
+ * instructions (`prompt_mode: replace`), and one that takes the steering rules away.
  *
- * Such a file takes the place of the person's rules and AGENTS.md, so it runs only once the person has said yes to
- * exactly its text. The question is the host's (a card that shows the whole file); the check is here, against the
- * bytes the agent would start with.
+ * Such a file takes the place of the person's rules and AGENTS.md, or runs without them, so it starts only once the
+ * person has said yes to exactly its bytes. The question is the host's (a card that shows the whole file); the check is
+ * here, against the bytes the agent would start with.
  */
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
 import type { AgentConfig, Host } from "../shared/index.js";
 
-/** What the person is asked about: the file, and its whole text as it is now. */
-export type OwnInstructions = {
+/** What a file does to the person's rules: it replaces the whole prompt, or it runs without their steering rules. */
+export type OwnReason = "prompt" | "steering";
+
+/**
+ * What the person is asked about: a path, the fingerprint of what is at it, and the reasons it is asked at all.
+ *
+ * ONE FILE TODAY, A WHOLE FOLDER LATER, the same pair either way: a recorded yes is this pair, so nothing here is
+ * shaped for "one file" alone. `{ type, file, sha256, why }` is exactly what crosses to the host, and nothing else does
+ * — the card reads the file itself.
+ */
+export type OwnQuestion = {
   readonly type: string;
   readonly file: string;
-  readonly text: string;
   readonly sha256: string;
+  /** Both when both hold, always in this order: a stored yes matches on these words too. */
+  readonly why: readonly OwnReason[];
 };
 
-/** The file whose instructions an agent would have in place of the session's; none for a type that ships with the CLI. */
-export function ownInstructions(type: string, config: AgentConfig, host: Host): OwnInstructions | undefined {
-  if (config.promptMode !== "replace" || config.sourcePath === undefined) return undefined;
-  // The host's view is one read of the machine: these are the bytes the agent's instructions were parsed from.
-  const text = host.files.read(config.sourcePath) ?? "";
-  return { type, file: config.sourcePath, text, sha256: createHash("sha256").update(text).digest("hex") };
+/** A file the person would have to be asked about and cannot be: it has no bytes to be judged by. */
+export type OwnRefusal = { readonly refusal: string };
+
+/**
+ * Why this file is the person's to allow. `extensions: false` takes every extension away, steering among them; the
+ * file's own, finer word for the same thing (`dropsSteering`, src/durable/parts.ts:137) narrows this one function when
+ * that branch lands, and nothing else moves with it.
+ */
+export function ownReasons(config: AgentConfig): OwnReason[] {
+  const why: OwnReason[] = [];
+  if (config.promptMode === "replace") why.push("prompt");
+  if (config.extensions === false) why.push("steering");
+  return why;
 }
 
-export function notAllowedText({ type, file }: OwnInstructions): string {
+/** The file whose instructions an agent would have in place of the session's; the refusal to ask about it; or none. */
+export function ownInstructions(type: string, config: AgentConfig, host: Host): OwnQuestion | OwnRefusal | undefined {
+  // A type the CLI ships has no file of its own: there is nothing to show the person, and nothing to fingerprint.
+  if (config.sourcePath === undefined) return undefined;
+  const why = ownReasons(config);
+  if (why.length === 0) return undefined;
+  const file = config.sourcePath;
+  // THE BYTES THE AGENT STARTS FROM: one read of the machine, the one the file's own instructions were parsed from.
+  const text = host.files.read(file);
+  // NEVER HASH "": a file that cannot be read has no bytes, and "" would be a fingerprint of a file no one has seen.
+  if (text === null) return { refusal: unreadableText(type, file) };
+  return { type, file, sha256: createHash("sha256").update(text).digest("hex"), why };
+}
+
+/** The card's plain words for each reason, and the refusal's: the person reads the same sentence in both places. */
+const WHY_WORDS: Readonly<Record<OwnReason, string>> = {
+  prompt: "it replaces the whole prompt",
+  steering: "it runs without your rules",
+};
+
+const whyText = (why: readonly OwnReason[]) => why.map((one) => WHY_WORDS[one]).join(" and ");
+
+export function notAllowedText({ type, file, why }: OwnQuestion): string {
   return (
-    'Agent type "' + type + '" replaces this chat\'s instructions with its own file (' + file + "), and the owner of this " +
-    "piercloud hasn't said yes to the file as it is now, so no agent was started. Use another type, or do the work yourself."
+    'Agent type "' + type + '" has a file of its own (' + file + "): " + whyText(why) + ". The owner of this piercloud " +
+    'hasn\'t said yes to that file as it is now, so no agent was started. Press "Let it run" on the question in this chat, ' +
+    "use another type, or do the work yourself."
+  );
+}
+
+/** No store, no answer, a throw: an answer that never came is not a yes, and nothing starts on it (ROW6-DESIGN.md 14). */
+export function cannotAskText({ type, file, why }: OwnQuestion): string {
+  return (
+    'Agent type "' + type + '" has a file of its own (' + file + "): " + whyText(why) + ". The owner of this piercloud " +
+    "couldn't be asked about it just now, so no agent was started. Try again, use another type, or do the work yourself."
+  );
+}
+
+/** A file that cannot be read is refused, not asked about: there are no bytes to show the person or to fingerprint. */
+export function unreadableText(type: string, file: string): string {
+  return (
+    'Agent type "' + type + '" has a file of its own (' + file + "), and that file cannot be read now, so no agent was " +
+    "started. A file like this one is asked about by its exact bytes, and there are none to ask about."
   );
 }
 
