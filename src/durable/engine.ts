@@ -108,8 +108,8 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
-import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withOwnInstructions } from "./own-instructions.js";
+import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, spawnFolder, type TrustFiles } from "./spawn-folder.js";
