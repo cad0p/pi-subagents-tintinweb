@@ -50,9 +50,54 @@ function scalar(raw: string): unknown {
 }
 
 /**
- * A frontmatter block as the fields the rules read: scalars, and a key with no value whose indented lines are a list
- * of scalars. Anything else — a block scalar (`|`, `>`), a nested map, a flow collection, a tab — is refused by
- * name, because a host that guessed would run an agent nobody described.
+ * A one-line list (`[a, "b", 3]`) as its plain values, or undefined when it holds anything else: an item that is
+ * itself a collection, a YAML anchor or a tag. `undefined` is answered rather than guessed at.
+ */
+function flowList(raw: string): unknown[] | undefined {
+  const text = raw.trim();
+  if (!text.endsWith("]")) return undefined;
+  const inner = text.slice(1, -1);
+  if (inner.trim() === "") return [];
+  const items: string[] = [];
+  let current = "";
+  let quote: string | undefined;
+  for (const character of inner) {
+    if (quote !== undefined) {
+      if (character === quote) quote = undefined;
+      current += character;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      current += character;
+      continue;
+    }
+    if (character === "[" || character === "{" || character === "]" || character === "}") return undefined;
+    if (character === ",") {
+      items.push(current);
+      current = "";
+      continue;
+    }
+    current += character;
+  }
+  if (quote !== undefined) return undefined;
+  items.push(current);
+  const values: unknown[] = [];
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (trimmed === "" || /^[|>&*!]/.test(trimmed)) return undefined;
+    values.push(scalar(trimmed));
+  }
+  return values;
+}
+
+/**
+ * A frontmatter block as the fields the rules read: scalars, a key with no value whose indented lines are a list of
+ * scalars, and a list of plain values on the key's own line (`extensions: [a, b]`) — the CLI reads its files with a
+ * full YAML parser, so an agent file written as `skills: [notes]` runs there and must run here (2026-12-25: a file this
+ * refused was skipped whole, and the type the person asked for silently became general-purpose). Anything else — a
+ * block scalar (`|`, `>`), a nested map, a list holding another collection, a tab — is refused by name, because a
+ * host that guessed would run an agent nobody described.
  */
 export function parseFrontmatter(text: string): { frontmatter: Record<string, unknown>; body: string } {
   const matched = FRONTMATTER.exec(text.replace(/^\uFEFF/, ""));
@@ -81,8 +126,20 @@ export function parseFrontmatter(text: string): { frontmatter: Record<string, un
     const value = rest ?? "";
     if (/^\s*[|>]/.test(value))
       throw new Error(`frontmatter "${key}": a block of text (| or >) is not read here; write it on one line`);
-    if (/^\s*[{[]/.test(value))
-      throw new Error(`frontmatter "${key}": a collection written on one line is not read here; use a list of lines`);
+    if (/^\s*\[/.test(value)) {
+      const flow = flowList(value);
+      if (flow === undefined)
+        throw new Error(
+          `frontmatter "${key}": a one-line list is read when it holds plain values, and this one holds something else; ` +
+            "use a list of lines",
+        );
+      openKey = key;
+      openList = undefined;
+      frontmatter[key] = flow;
+      continue;
+    }
+    if (/^\s*\{/.test(value))
+      throw new Error(`frontmatter "${key}": only a list of plain values is read, not a nested map`);
     openKey = key;
     openList = undefined;
     frontmatter[key] = value.trim() === "" ? null : scalar(value);
