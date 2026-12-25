@@ -50,6 +50,8 @@ export function helperPlan(
   { settings, registry, host }: PersonRules,
   call: { subagent_type?: unknown; max_turns?: unknown },
   models: HostModels | undefined,
+  /** Whether this host can give an agent its own instructions in place of the session's. */
+  replaces = false,
 ): HelperPlan | { refusal: string } {
   const resolved = resolveSpawnTypeIn(registry, call.subagent_type, settings.fallbackSubagent);
   if (!resolved.ok) return { refusal: resolved.message };
@@ -58,7 +60,7 @@ export function helperPlan(
   // hardcoded all-tools general-purpose. A person who wants it refused sets `fallbackSubagent: "none"`.
   const config = getAgentConfigIn(registry, type) ?? (type === IMPLICIT_FALLBACK ? DEFAULT_AGENTS.get(IMPLICIT_FALLBACK) : undefined);
   if (config === undefined) return { refusal: unknownTypeText(type) };
-  if (config.promptMode === "replace")
+  if (config.promptMode === "replace" && !replaces)
     return {
       refusal:
         'Agent type "' + type + '" asks to replace the session\'s instructions (prompt_mode: replace); this host appends ' +

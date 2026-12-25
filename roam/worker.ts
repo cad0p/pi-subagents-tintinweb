@@ -41,6 +41,24 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
+/** Between this engine and the plugin that draws the approval cards: which file a call needs a yes for, and whether it has it. */
+const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
+const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
+
+/**
+ * What the engine puts to the person, and what the plugin's method is asked: which agent type, which file, the
+ * fingerprint of its bytes as they are now, and why it needs a yes at all. A path with a fingerprint is a record the
+ * store can hold for one file or a folder.
+ */
+type NeedsAYes = {
+  type: string;
+  file: string;
+  sha256: string;
+  why: readonly ("prompt" | "steering")[];
+  /** The file's own text, from the one read that was hashed: the gate has no files of its own, and a question without
+   *  it cannot become a card at all (escalation-2, 2026-12-25). */
+  text: string;
+};
 
 /** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
 const HELPER_PARTS = Symbol.for("pi.helper-parts");
@@ -194,6 +212,32 @@ export default defineFacet((host, self) => {
         host: durableHostFor(),
         cwd: () => process.env.HOME ?? "/",
         machine,
+        ownInstructions: {
+          // THE METHOD IS ASKED, NEVER A FILE READ HERE: whether the person already said yes to these exact bytes.
+          allowed: async (asked: NeedsAYes, context: unknown) => {
+            // No plugin that asks: no yes.
+            const ask = (globalThis as Record<symbol, unknown>)[HAS_A_YES] as
+              | ((question: NeedsAYes, context: unknown) => Promise<boolean>)
+              | undefined;
+            try {
+              return (await ask?.(asked, context)) === true;
+            } catch (error) {
+              // The person is told once here, and the engine's own sentence says the question could not be asked: a
+              // throw is not a no and never a yes, so it must not read as one (ROW6-DESIGN.md 14).
+              reportWarning("pc.subagents: the question about " + asked.file + " could not be asked — " + (error instanceof Error ? error.message : String(error)));
+              throw error;
+            }
+          },
+          offer: (look) => {
+            const open = globalThis as Record<symbol, unknown>;
+            self.open(
+              async () => (open[NEEDS_A_YES] = look),
+              (mine) => {
+                if (open[NEEDS_A_YES] === mine) delete open[NEEDS_A_YES];
+              },
+            );
+          },
+        },
         // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
         // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
         // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
