@@ -62,6 +62,14 @@ const OUR_TOOLS = new Set<string>(Object.values(SUBAGENT_TOOL_NAMES));
 
 const under = (part: string, name: string) => part === name || part.startsWith(name + ".") || part.startsWith(name + ":") || part.startsWith(name + "@");
 
+/**
+ * THE ONE PART THAT IS NOT AN EXTENSION'S TO TAKE OR GIVE (pc-tenant patch 0055). It is the check that fails closed when
+ * steering cannot load: with it and no steering it refuses every call after 60 s; with steering and without it a broken
+ * steering runs unjudged — the hole 0055 closed. So it follows steering exactly: the file keeps steering, it stays; the
+ * file drops steering, it goes with it. A file that names it by itself changes nothing.
+ */
+const RULES_FIRST = "pi.harness.rules-first";
+
 /** Every name a part answers to in an agent file: its own, its plugin's and the CLI's. */
 function namesOf(part: string): string[] {
   const name = part.toLowerCase();
@@ -101,8 +109,13 @@ export function partsOf(
     const names = namesOf(part);
     return scope.keeps(names) && scope.offers(names, tool);
   };
+  // Steering's own answer for this file, by every name it answers to: what it keeps, rules-first keeps (see RULES_FIRST).
+  // Every file may take steering away, as in the CLI (Pier, 2026-12-24 15:27Z: "No it must be all off"); what may not go
+  // with it is the person's yes and the secrets' protection, which are the server's, not an agent's parts.
+  const steering = (installed.installed() as readonly Extension[]).filter(({ name }) => namesOf(name).includes("pi-steering"));
+  const keepsSteering = steering.some(({ name }) => scope.keeps(namesOf(name)));
   const extensions = (installed.installed() as readonly Extension[]).filter(
-    ({ name }) => PI_ITSELF.some((one) => under(name, one)) || scope.keeps(namesOf(name)),
+    ({ name }) => (under(name, RULES_FIRST) ? keepsSteering : PI_ITSELF.some((one) => under(name, one)) || scope.keeps(namesOf(name))),
   );
   const tools = new Map<string, Tool>();
   // The last part that has a tool of a name gives it.

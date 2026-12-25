@@ -40,11 +40,13 @@ function stripComment(line: string): string {
 function scalar(raw: string): unknown {
   const text = raw.trim();
   if (text === "") return null;
-  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
-    return text.slice(1, -1).replace(/\\"/g, '"');
-  if (text === "true") return true;
-  if (text === "false") return false;
-  if (text === "null" || text === "~") return null;
+  if (text.length > 1 && text.startsWith('"') && text.endsWith('"')) return text.slice(1, -1).replace(/\\"/g, '"');
+  // YAML's single quotes: a doubled one is the character itself ('it''s' is it's), and nothing inside is an escape.
+  if (text.length > 1 && text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1).replaceAll("''", "'");
+  // YAML reads the booleans in either case (True, FALSE), as the CLI's parser does.
+  if (text === "true" || text === "True" || text === "TRUE") return true;
+  if (text === "false" || text === "False" || text === "FALSE") return false;
+  if (text === "null" || text === "~" || text === "Null" || text === "NULL") return null;
   if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
   return text;
 }
@@ -82,10 +84,19 @@ function flowList(raw: string): unknown[] | undefined {
   }
   if (quote !== undefined) return undefined;
   items.push(current);
+  // A comma just before the closing bracket (YAML's trailing comma) leaves one empty item, at the end only.
+  if (items.length > 1 && items[items.length - 1]!.trim() === "") items.pop();
   const values: unknown[] = [];
   for (const item of items) {
     const trimmed = item.trim();
-    if (trimmed === "" || /^[|>&*!]/.test(trimmed)) return undefined;
+    if (trimmed === "") return undefined;
+    // What a plain value is not: an anchor or a tag, a block sequence item, a quoted value with something after it, a
+    // mapping's key and value. js-yaml reads each of these as something other than a plain value, so a list holding one
+    // is not this: the file's author meant something this reader cannot honestly answer.
+    if (/^[|>&*!@]/.test(trimmed)) return undefined;
+    if (/^-\s/.test(trimmed) || trimmed === "-") return undefined;
+    if (/^["'].*["'][^"']+$/.test(trimmed)) return undefined;
+    if (/^[^"']*: /.test(trimmed) || /^[^"']*:$/.test(trimmed)) return undefined;
     values.push(scalar(trimmed));
   }
   return values;
@@ -112,9 +123,12 @@ export function parseFrontmatter(text: string): { frontmatter: Record<string, un
     if (/^\t/.test(line)) throw new Error(`frontmatter line ${index + 1}: a tab cannot indent YAML`);
     const indented = /^\s+\S/.test(line);
     const keyed = /^([A-Za-z0-9_.-]+):(.*)$/.exec(line);
-    if (indented) {
+    // A list item is an item whether it sits indented under its key or at the key's own column: YAML reads both, and so
+    // does the CLI's parser, so `skills:` and then `- a` on the next line is a list of one.
+    // (the item's own text is what follows the dash; a bare dash is an empty item)
+    const item = /^\s*-\s(.*)$/.exec(line) ?? (/^\s*-$/.test(line) ? ({ 1: "" } as unknown as RegExpExecArray) : null);
+    if (indented || (item !== null && openKey !== undefined && keyed === null)) {
       if (openKey === undefined) throw new Error(`frontmatter line ${index + 1}: an indented line with no key above it`);
-      const item = /^\s*-\s?(.*)$/.exec(line);
       if (item === null) throw new Error(`frontmatter "${openKey}": only a list of values is read, not a nested block`);
       openList ??= [];
       openList.push(scalar(item[1] ?? ""));
