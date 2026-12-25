@@ -55,6 +55,9 @@ type NeedsAYes = {
   file: string;
   sha256: string;
   why: readonly ("prompt" | "steering")[];
+  /** The file's own text, from the one read that was hashed: the gate has no files of its own, and a question without
+   *  it cannot become a card at all (escalation-2, 2026-12-25). */
+  text: string;
 };
 
 /** This device's environments, by the id Pi Roam gives them. */

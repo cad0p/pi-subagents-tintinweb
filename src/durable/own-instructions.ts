@@ -18,8 +18,11 @@ export type OwnReason = "prompt" | "steering";
  * What the person is asked about: a path, the fingerprint of what is at it, and the reasons it is asked at all.
  *
  * ONE FILE TODAY, A WHOLE FOLDER LATER, the same pair either way: a recorded yes is this pair, so nothing here is
- * shaped for "one file" alone. `{ type, file, sha256, why }` is exactly what crosses to the host, and nothing else does
- * — the card reads the file itself.
+ * shaped for "one file" alone. `{ type, file, sha256, why, text }` is exactly what crosses to the host.
+ *
+ * THE TEXT GOES WITH IT, and the reader is why (escalation-2, 2026-12-25, the blocker): the card is raised by the
+ * host's gate, which has no files of its own to read, so a question without the text throws where the gate asks how long
+ * it is — and no card for any file could ever be raised. It is the SAME read that was hashed, never a second one.
  */
 export type OwnQuestion = {
   readonly type: string;
@@ -27,6 +30,8 @@ export type OwnQuestion = {
   readonly sha256: string;
   /** Both when both hold, always in this order: a stored yes matches on these words too. */
   readonly why: readonly OwnReason[];
+  /** The file as it is now, from the one read that was hashed: what the card shows whole. */
+  readonly text: string;
 };
 
 /** A file the person would have to be asked about and cannot be: it has no bytes to be judged by. */
@@ -69,7 +74,7 @@ export function ownInstructions(type: string, config: AgentConfig, host: Host): 
   const text = host.files.read(file);
   // NEVER HASH "": a file that cannot be read has no bytes, and "" would be a fingerprint of a file no one has seen.
   if (text === null) return { refusal: unreadableText(type, file) };
-  return { type, file, sha256: createHash("sha256").update(text).digest("hex"), why };
+  return { type, file, sha256: createHash("sha256").update(text).digest("hex"), why, text };
 }
 
 /** The card's plain words for each reason, and the refusal's: the person reads the same sentence in both places. */
@@ -81,10 +86,14 @@ const WHY_WORDS: Readonly<Record<OwnReason, string>> = {
 const whyText = (why: readonly OwnReason[]) => why.map((one) => WHY_WORDS[one]).join(" and ");
 
 export function notAllowedText({ type, file, why }: OwnQuestion): string {
+  // WHAT IS TRUE WHEN THIS IS READ (escalation-2, 2026-12-25): the yes is not there NOW — because nobody pressed, because
+  // he pressed "Don't", or because this run is a scheduled one with nobody in front of it. So the sentence says the yes is
+  // missing and points at the card only as a possibility, never as a fact.
   return (
-    'Agent type "' + type + '" has a file of its own (' + file + "): " + whyText(why) + ". The owner of this piercloud " +
-    'hasn\'t said yes to that file as it is now, so no agent was started. Press "Let it run" on the question in this chat, ' +
-    "use another type, or do the work yourself."
+    'Agent type "' + type + '" has a file of its own (' + file + "): " + whyText(why) + ". It starts only after the owner of " +
+    "this piercloud has said yes to that file as it is now, and that yes is not there, so no agent was started. If the " +
+    'question is on screen, "Let it run" is the answer; otherwise ask again where he can see it, use another type, or do ' +
+    "the work yourself."
   );
 }
 
