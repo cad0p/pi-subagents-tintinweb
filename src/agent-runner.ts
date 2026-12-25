@@ -33,7 +33,7 @@ import { extractText } from "./context.js";
 import { detectEnv } from "./env.js";
 import { type ForkAnchor, type ForkSettings, forkCarriesSpawnPair, forkLoaderFlags, forkProjection, forkToolMismatch } from "./fork.js";
 import { livePublications, retractConstructionPublicationsSince, routedAcquireSlot, routedExtensionError, routedManagerFor, routedRoot, routedScopeBlockReason } from "./impl-route.js";
-import { ownFiles } from "./memory.js";
+import { ownFiles } from "./own-files.js";
 import { type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { resolvePiModelPatterns } from "./model-scope.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
