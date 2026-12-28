@@ -244,7 +244,7 @@ describe("an agent that waits for a timer", () => {
   }, 25_000);
 
   it("waits in line for a place when a message wakes it after its report", async () => {
-    const b = await open([agent("voice-done", "say hello"), agent("voice-long", "work 2500")], 1);
+    const b = await open([agent("voice-done", "say hello"), agent("voice-long", "work 4000")], 1);
     await b.ask(b.root, "begin");
     await reported(b, "voice-done");
     expect(await said(b, "wake")).toContain("had finished; resumed it");
@@ -264,7 +264,7 @@ describe("an agent that waits for a timer", () => {
     const b = await open([agent("voice-done", "say hello")], 1);
     await b.ask(b.root, "begin");
     await reported(b, "voice-done");
-    const asked = b.ask(await b.conversation("voice-done"), "work 2000");
+    const asked = b.ask(await b.conversation("voice-done"), "work 4000");
     await listed(b, "voice-done", "running");
     expect(await said(b, "more")).toContain("Position: queued");
     await asked;

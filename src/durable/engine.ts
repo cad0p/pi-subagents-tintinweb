@@ -1425,7 +1425,9 @@ export function createRoamEngine(
     // Read in a commit: a snapshot can lag behind the one that gave the place away.
     let waits = false;
     await durable.commit(async (tx) => {
-      waits = (await tx.doc(RowsDoc)).rows[me]?.leftPlace === true;
+      const row = (await tx.doc(RowsDoc)).rows[me];
+      // A host's own job waits for none. Its row can be counted before `allow` is on it, so the mark alone doesn't say.
+      waits = row?.leftPlace === true && row.allow === undefined;
     }, context);
     while (waits && outer.abortSignal?.aborted !== true) {
       await readPerson(context);
@@ -1526,7 +1528,7 @@ export function createRoamEngine(
       waiting = await queuedIn(tx, [...new Set(visible.map(([, row]) => row.parent))]);
       wakes = await wakesIn(tx);
       const stored = (await tx.doc(RowsDoc)).rows;
-      for (const [conversation] of visible) if (stored[conversation]?.leftPlace === true) again.add(conversation);
+      for (const [conversation] of visible) if (stored[conversation]?.leftPlace === true && stored[conversation].allow === undefined) again.add(conversation);
     }, context);
     const records: Record_[] = [];
     for (const [conversation, row] of visible) {
