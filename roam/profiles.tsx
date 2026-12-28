@@ -92,7 +92,7 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
 
 /** What `profile` puts a chat on that is on `now`; the words of a refusal are the CLI's. */
 function target({ name, choice, thinking, refusal }: Profile, now: ModelChoice | null, rows: readonly ProviderRows[]): ModelChoice | null {
-  const no = (why: string) => new Error(`Agent profile ${name}: ${why}; nothing applied`);
+  const no = (why: string) => new Error(`${name}: ${why}; nothing applied`);
   if (refusal !== undefined) throw no(refusal);
   if (choice === undefined) return now === null || thinking === undefined ? now : { ...now, thinking };
   if (infoOf(choice, rows) === undefined) throw no(`this chat has no model ${choice.model}`);

@@ -34,7 +34,6 @@ export const AgentNotes = subagentsPlugin.remote("agent-notes", {
 /** An agent type a chat can be put on (`AgentProfile` in src/shared/agent-profiles.ts). */
 const Profile = obj({
   name: str(),
-  description: str(),
   model: opt(str()),
   choice: opt(ModelChoice),
   thinking: opt(ThinkingLevel),

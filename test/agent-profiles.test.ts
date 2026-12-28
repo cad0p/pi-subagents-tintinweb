@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { profileNamed } from "../roam/agents.ts";
 import { type AgentConfig, agentProfiles, type ModelSettings } from "../src/shared/index.js";
 
-const file = (name: string, fields: Partial<AgentConfig> = {}) => [name, { name, description: `${name} works`, ...fields } as AgentConfig] as const;
+const file = (name: string, fields: Partial<AgentConfig> = {}) => [name, { name, ...fields } as AgentConfig] as const;
 const host = (settings: ModelSettings = {}) => ({
   providerOf: (name: string) => ({ "opencode-go": "id-go", anthropic: "id-claude" })[name],
   settings: () => settings,
@@ -13,8 +13,8 @@ describe("what /agent offers a chat", () => {
   it("is the person's settings, then each enabled type but the fork", () => {
     const types = new Map([file("worker", { model: "opencode-go/flash", thinking: "max" }), file("off", { enabled: false }), file("fork")]);
     expect(agentProfiles(types, host(person), true)).toEqual([
-      { name: "default", description: "The model of your pi settings", model: "anthropic/opus", choice: { provider: "id-claude", model: "opus", thinking: "high" } },
-      { name: "worker", description: "worker works", model: "opencode-go/flash", choice: { provider: "id-go", model: "flash", thinking: "max" } },
+      { name: "default", model: "anthropic/opus", choice: { provider: "id-claude", model: "opus", thinking: "high" } },
+      { name: "worker", model: "opencode-go/flash", choice: { provider: "id-go", model: "flash", thinking: "max" } },
     ]);
     expect(agentProfiles(types, host(person), false).map(({ name }) => name)).toEqual(["worker"]);
   });
@@ -22,8 +22,8 @@ describe("what /agent offers a chat", () => {
   it("leaves the chat's model alone for a file that names none", () => {
     const types = new Map([file("plain"), file("deep", { thinking: "xhigh" })]);
     expect(agentProfiles(types, host(person), false)).toEqual([
-      { name: "plain", description: "plain works" },
-      { name: "deep", description: "deep works", thinking: "xhigh" },
+      { name: "plain" },
+      { name: "deep", thinking: "xhigh" },
     ]);
   });
 
