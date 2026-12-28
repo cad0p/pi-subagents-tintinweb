@@ -48,7 +48,7 @@ export type ChatForkResult = {
   readonly conversation: string;
   /** The chat's entry the fork continues from, on the answer to its first message. */
   readonly at?: number;
-  /** How long (ms) it took from the moment its message went. */
+  /** How long (ms) it worked from the moment its message went; not the time in which its model couldn't be reached. */
   readonly tookMs?: number;
   /**
    * On the answer to its first message: what its first request paid again of the prompt the chat's last request had
@@ -64,7 +64,7 @@ export type ChatForkState =
   | { phase: "make" }
   | { phase: "row"; fork: string; at: number; seen: number }
   | { phase: "send"; fork: string; at?: number; seen?: number }
-  | { phase: "settled"; fork: string; at?: number; seen?: number; sentAt: number; failed?: number; over?: number }
+  | { phase: "settled"; fork: string; at?: number; seen?: number; sentAt: number; over?: number }
   | { phase: "archive"; fork: string };
 
 /** Where a task starts, from its input alone. */
@@ -181,17 +181,23 @@ function answerOf(entry: EntryRecord): CacheAnswer | undefined {
   return message as unknown as CacheAnswer;
 }
 
-/** The newest request of `fork` that failed since `sentAt`, unless it is `known` already. */
-async function newFailure(tx: Tx, fork: ConversationId, sentAt: number, known = 0): Promise<number | undefined> {
+/**
+ * How long `fork` has worked on the message of `sentAt`. Not its work is the time from a request that failed to the next
+ * one: while its model can't be reached (the network is out) that is all it does. The request after the last failure says
+ * nothing until it ends, so it counts as waiting for `forMs` at most.
+ */
+async function workedMs(tx: Tx, fork: ConversationId, sentAt: number, now: number, forMs = Infinity): Promise<number> {
+  let waited = 0;
+  let next: number | undefined;
   for await (const entry of back(tx, fork)) {
-    if (Number(entry.id) <= known) return undefined;
     for (const { role, stopReason, timestamp = 0 } of messagesOf(entry)) {
       if (role !== "assistant") continue;
-      if (timestamp < sentAt) return undefined;
-      if (stopReason === "error") return Number(entry.id);
+      if (timestamp < sentAt) return now - sentAt - waited;
+      if (stopReason === "error") waited += next === undefined ? Math.min(now - timestamp, forMs) : next - timestamp;
+      next = timestamp;
     }
   }
-  return undefined;
+  return now - sentAt - waited;
 }
 
 const ended = (result: ChatForkResult) => ({ status: "terminal", outcome: { status: "completed", result } }) as const;
@@ -239,14 +245,15 @@ export function chatFork(engine: ChatForkEngine) {
         },
         settled: async (task: any, runtime: Runtime, context: Context) => {
           const { fork, at, seen, sentAt } = task.state.checkpoint;
-          const about: Omit<ChatForkResult, "state" | "text"> = { conversation: fork, tookMs: runtime.now() - Number(sentAt), ...(at === undefined ? {} : { at }) };
+          const about: Omit<ChatForkResult, "state" | "text"> = { conversation: fork, ...(at === undefined ? {} : { at }) };
+          const { forMs } = task.input as ChatForkInput;
+          const worked = (tx: Tx) => workedMs(tx, idOf(fork), Number(sentAt), runtime.now(), forMs);
+          let tookMs = 0;
           const signal = await runtime.readSignal(SubmissionSettled, KEY, context);
           let settled = signal?.kind === "value" ? signal.value : undefined;
           if (signal?.kind !== "value") {
-            // Its time is for work, not for waiting until its model can be reached: a request that failed gives it its whole
-            // time again. (An entry says when its request began, not when it failed, so this counts from now.) The signal
-            // ended with the first deadline, so from here on the message's own record is asked, every few seconds.
-            const { forMs = 0 } = task.input as ChatForkInput;
+            // Its time is for work, not for waiting until its model can be reached. The signal ended with the first deadline,
+            // so from here on the message's own record is asked, every few seconds.
             let waits = false;
             await runtime.commit(async (tx) => {
               const message = await tx.submissionByRequest(idOf(fork), requestOf(runtime.taskId));
@@ -255,30 +262,34 @@ export function chatFork(engine: ChatForkEngine) {
                 return undefined;
               }
               const now = runtime.now();
-              const failed = await newFailure(tx, idOf(fork), Number(sentAt), task.state.checkpoint.failed);
-              const over = failed === undefined ? (task.state.checkpoint.over ?? 0) : now + forMs;
+              // Its time can't be over before `over`, so its requests are read again only then.
+              let over = task.state.checkpoint.over ?? 0;
+              if (over <= now) {
+                tookMs = await worked(tx);
+                over = now + (forMs ?? 0) - tookMs;
+              }
               waits = over > now;
               if (!waits) return undefined;
-              const checkpoint = { ...task.state.checkpoint, over, ...(failed === undefined ? {} : { failed }) };
-              return { status: "sleeping", until: Math.min(over, now + ASK_MS), checkpoint };
+              return { status: "sleeping", until: Math.min(over, now + ASK_MS), checkpoint: { ...task.state.checkpoint, over } };
             }, context);
             if (waits) return;
             if (settled === undefined) {
               // The host's time is over: what it runs ends with it, and its chat stays to be read.
               await (await runtime.conversation(idOf(fork), context))?.abort(context);
-              return runtime.commit(() => ended({ ...about, state: "stopped", text: TOO_LONG }), context);
+              return runtime.commit(() => ended({ ...about, tookMs, state: "stopped", text: TOO_LONG }), context);
             }
           }
           await runtime.commit(async (tx) => {
+            tookMs = await worked(tx);
             if (settled?.type !== "input" || settled.status !== "done") {
               const reason = settled?.status === "unanswered" ? settled.reason : "no answer";
-              return ended({ ...about, state: reason === "aborted" ? "stopped" : "failed", text: reason });
+              return ended({ ...about, tookMs, state: reason === "aborted" ? "stopped" : "failed", text: reason });
             }
             const message = (await tx.entry(AssistantEntry, settled.answer))?.model?.[0];
             const parts = message?.role === "assistant" ? message.content : [];
             const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
             const miss = at === undefined ? undefined : await firstMiss(tx, runtime.conversationId, seen, idOf(fork), at, runtime.models);
-            return ended({ ...about, ...(miss === undefined ? {} : { miss }), state: "answered", text });
+            return ended({ ...about, tookMs, ...(miss === undefined ? {} : { miss }), state: "answered", text });
           }, context);
         },
         archive: async (task: any, runtime: Runtime, outer: Context) => {

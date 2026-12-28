@@ -144,7 +144,8 @@ describe("a fork of a chat that a host's own job asks for", () => {
     const made = await fork(b, { name: "cut-off", allow: [], prompt: "cut off", forMs: 1_500 });
     expect(made).toMatchObject({ state: "answered", text: "answer to: cut off" });
     expect(failed).toBe(1);
-    expect(made.tookMs).toBeGreaterThan(1_500);
+    // The host subtracts this from the time it has for a next question.
+    expect(made.tookMs).toBeLessThan(1_500);
   }, 12_000);
 
   it("takes another name when a person took an archived fork back out, and after a restart waits to know the names", async () => {
