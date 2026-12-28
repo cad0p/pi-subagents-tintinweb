@@ -160,7 +160,7 @@ export type HelperRow = {
   folder?: string;
   /** The scheduled job that started it: it starts at its time, also past the cap. Woken later it waits like any other, as in the CLI. */
   scheduled?: string;
-  /** Another agent has the place it left while it only waited for a timer: its next run asks for one again. */
+  /** Another agent may have the place it left when it ended or only waited for a timer: its next run asks for one again. */
   leftPlace?: true;
   /** Its turn limit; left out: none. */
   turnLimit?: TurnLimit;
@@ -360,6 +360,8 @@ const HELD_POLL_MS = 500;
 const WAKE_LOOKS = 4;
 /** A timer or a heartbeat as pi-heartbeat's plugin stores it. Whoever has one armed isn't done: it will be woken. */
 const WAKES = ["pc.timers.timer", "pc.timers.heartbeat"] as const;
+/** pi-durable's task of a request to the model: a conversation in a run has one, also while its tools work. */
+const REQUEST = "pi.generation";
 /** When the first of a conversation's timers wakes it, and all their tasks. */
 type Wake = { readonly at: number; readonly tasks: readonly unknown[] };
 
@@ -979,6 +981,22 @@ export function createRoamEngine(
     return wakes;
   };
 
+  const phaseOf = (task: StoredTask) => (task.state.checkpoint as { phase?: string } | undefined)?.phase;
+
+  /** The conversations that may be in a run now; their LiveDoc says whether they are. */
+  const workingIn = async (tx: Tx): Promise<Set<string>> => {
+    const working = new Set<string>();
+    for (const status of ["running", "sleeping", "waiting", "pending"] as const) {
+      let cursor: Parameters<Tx["scanTasks"]>[2];
+      do {
+        const page = await tx.scanTasks({ kind: REQUEST, status }, 100, cursor);
+        for (const { conversationId } of page.items) working.add(String(conversationId));
+        cursor = page.next;
+      } while (cursor !== undefined);
+    }
+    return working;
+  };
+
   /** Whether a message that is still on its way, or waits for its answer, is one `asked` says yes to. */
   const messageUnderWay = async (tx: Tx, asked: (task: StoredTask, to: string) => boolean): Promise<boolean> => {
     for (const status of ["running", "sleeping", "waiting", "pending"] as const) {
@@ -998,7 +1016,7 @@ export function createRoamEngine(
     messageUnderWay(
       tx,
       (task, to) =>
-        task.id !== self && to === helper && (task.state.checkpoint as { phase?: string } | undefined)?.phase !== "settled",
+        task.id !== self && to === helper && phaseOf(task) !== "settled",
     );
 
   /** One stored task kind for every scope; each phase runs in the scope of whoever started the helper. */
@@ -1041,26 +1059,36 @@ export function createRoamEngine(
   };
 
   /**
-   * How many places of owner's cap are taken before the helper of carrier `self` gets one: by those that work, and by
-   * those that asked for a place before `asked`. A new helper asks with its carrier, one woken by its timer with its
-   * run: task ids rise in the order they are made, so everybody waits in one line, as in the CLI.
+   * How many places of owner's cap are taken before `helper` gets one: by those that work, and by those that asked for a
+   * place before `asked`. A new helper asks with its carrier, one that runs again with its run: task ids rise in the
+   * order they are made, so everybody waits in one line, as in the CLI.
    *
-   * A helper that only waits for a timer gives its place free. Its row says so in the commit that counts without it, so
-   * its next run knows, also after a restart, that the place may be somebody else's by now.
+   * A helper that ended, or only waits for a timer, gives its place free. Its row says so in the commit that counts
+   * without it, so its next run knows, also after a restart, that the place may be somebody else's by now. As long as
+   * nobody counted, nobody started either, and the place is still its own.
    */
-  const placesTaken = async (tx: Tx, owner: string, self: unknown, asked = Number(self)): Promise<number> => {
+  const placesTaken = async (tx: Tx, owner: string, helper: string, asked: number): Promise<number> => {
     const wakes = await wakesIn(tx);
+    const working = await workingIn(tx);
     const stored = (await tx.doc(RowsDoc)).rows;
+    // Its first message, and its owner's later ones, until each is answered: it may wait for its own helpers meanwhile.
+    const carriers = new Map((await liveSpawns(tx, owner)).map((task) => [String((task.input as { to: ConversationId }).to), task]));
+    await messageUnderWay(tx, (task, to) => {
+      if (stored[to]?.parent === owner && !carriers.has(to) && phaseOf(task) === "settled") carriers.set(to, task);
+      return false;
+    });
     let taken = 0;
-    for (const task of await liveSpawns(tx, owner)) {
-      if (Number(task.id) === Number(self)) continue;
-      const { to } = task.input as { to: ConversationId };
-      const row = stored[String(to)];
-      const { run } = await tx.doc(LiveDoc, to);
-      const starts = (task.state.checkpoint as { phase?: string } | undefined)?.phase === "setup";
+    for (const to of new Set([...carriers.keys(), ...Object.keys(stored).filter((id) => stored[id]!.parent === owner)])) {
+      const row = stored[to];
+      // A host's own job (chat-fork.ts) takes no place and waits for none.
+      if (to === helper || row?.allow !== undefined) continue;
+      const task = carriers.get(to);
+      const run = task === undefined && !working.has(to) ? undefined : (await tx.doc(LiveDoc, idOf(to))).run;
+      const starts = task !== undefined && phaseOf(task) === "setup";
       if (starts || (run !== undefined && row?.leftPlace === true)) {
         if (Number(starts ? task.id : run!.taskId) < asked) taken++;
-      } else if (!wakes.has(String(to)) || goesOn()?.asks(String(to)) === true || (await busy(tx, to, task.id))) taken++;
+      } else if (run !== undefined) taken++;
+      else if (task !== undefined && (!wakes.has(to) || goesOn()?.asks(to) === true || (await busy(tx, idOf(to), task.id)))) taken++;
       else if (row !== undefined && row.leftPlace !== true) row.leftPlace = true;
     }
     return taken;
@@ -1071,9 +1099,8 @@ export function createRoamEngine(
     const waiting = new Set<string>();
     for (const owner of owners)
       for (const task of await liveSpawns(tx, owner)) {
-        const phase = (task.state.checkpoint as { phase?: string } | undefined)?.phase;
         const { to } = task.input as { to?: unknown };
-        if (phase === "setup" && to !== undefined) waiting.add(String(to));
+        if (phaseOf(task) === "setup" && to !== undefined) waiting.add(String(to));
       }
     return waiting;
   };
@@ -1115,7 +1142,7 @@ export function createRoamEngine(
         let dropped = false;
         await runtime.commit(async (tx: Tx) => {
           dropped = await stoppedBefore(tx, String(task.input.to));
-          if (!dropped) ahead = await placesTaken(tx, String(parent), runtime.taskId);
+          if (!dropped) ahead = await placesTaken(tx, String(parent), String(task.input.to), Number(runtime.taskId));
         }, context);
         // Stopped while it waited: its owner is told so when it was the one it stopped, not one below that.
         if (dropped) {
@@ -1173,9 +1200,9 @@ export function createRoamEngine(
           held = wake !== undefined;
           // Not only at the timer's time: it can be cancelled, or another message can wake the helper before.
           if (wake !== undefined) next = Math.max(next, Math.min(wake.at, runtime.now() + heldPollMs * WAKE_LOOKS));
-          // Its place is free from here on: its next run asks for one, also when the limit was lowered meanwhile.
-          const row = wake === undefined ? undefined : (await tx.doc(RowsDoc)).rows[String(task.input.to)];
-          if (row !== undefined && row.leftPlace !== true) row.leftPlace = true;
+          // It rests or is done, so its place is free: its next run asks for one, also when the limit was lowered meanwhile.
+          const row = (await tx.doc(RowsDoc)).rows[String(task.input.to)];
+          if (row !== undefined && row.allow === undefined && row.leftPlace !== true) row.leftPlace = true;
         }
         if (held) return { status: "sleeping", until: next, checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
@@ -1386,8 +1413,8 @@ export function createRoamEngine(
     }
   };
   /**
-   * A helper woken by its timer, while another has the place it left, waits for one here, before its request: the timer
-   * starts the run by itself, and nothing else stands between the two. Its run is stored, so it asks again after a restart.
+   * A helper that runs again, by its timer or by a message, while another has the place it left waits for one here,
+   * before its request: nothing else stands between a run's start and that. Its run is stored, so it asks again after a restart.
    */
   const placeAgain = async (api: Api, outer: Context): Promise<void> => {
     const context = await enter(api, outer);
@@ -1398,7 +1425,9 @@ export function createRoamEngine(
     // Read in a commit: a snapshot can lag behind the one that gave the place away.
     let waits = false;
     await durable.commit(async (tx) => {
-      waits = (await tx.doc(RowsDoc)).rows[me]?.leftPlace === true;
+      const row = (await tx.doc(RowsDoc)).rows[me];
+      // A host's own job waits for none. Its row can be counted before `allow` is on it, so the mark alone doesn't say.
+      waits = row?.leftPlace === true && row.allow === undefined;
     }, context);
     while (waits && outer.abortSignal?.aborted !== true) {
       await readPerson(context);
@@ -1406,9 +1435,7 @@ export function createRoamEngine(
       await durable.commit(async (tx) => {
         const row = (await tx.doc(RowsDoc)).rows[me]!;
         const { run } = await tx.doc(LiveDoc, api.conversationId);
-        const mine = (await liveSpawns(tx, owner)).find((task) => String((task.input as { to?: unknown }).to) === me);
-        // One whose report is out, woken by a message, has no place to ask for.
-        waits = run !== undefined && mine !== undefined && (await placesTaken(tx, owner, mine.id, Number(run.taskId))) >= maxConcurrent;
+        waits = run !== undefined && (await placesTaken(tx, owner, me, Number(run.taskId))) >= maxConcurrent;
         if (!waits) delete row.leftPlace;
       }, context);
       if (waits) await new Promise((resolve) => setTimeout(resolve, gatePollMs));
@@ -1495,13 +1522,13 @@ export function createRoamEngine(
     // whole roster, not one per helper.
     let waiting = new Set<string>();
     let wakes = new Map<string, Wake>();
-    // Woken by a timer, and before their first request: they wait for a place again.
+    // Running again, and before their first request: they wait for a place again.
     const again = new Set<string>();
     await api.commit(async (tx) => {
       waiting = await queuedIn(tx, [...new Set(visible.map(([, row]) => row.parent))]);
       wakes = await wakesIn(tx);
       const stored = (await tx.doc(RowsDoc)).rows;
-      for (const [conversation] of visible) if (stored[conversation]?.leftPlace === true) again.add(conversation);
+      for (const [conversation] of visible) if (stored[conversation]?.leftPlace === true && stored[conversation].allow === undefined) again.add(conversation);
     }, context);
     const records: Record_[] = [];
     for (const [conversation, row] of visible) {
@@ -1982,7 +2009,7 @@ export function createRoamEngine(
         await api.commit(async (tx) => {
           const spawns = await liveSpawns(tx, me);
           const mine = spawns.find((task) => String((task.input as { to?: unknown }).to) === conversation);
-          ahead = mine === undefined ? 0 : await placesTaken(tx, me, mine.id);
+          ahead = mine === undefined ? 0 : await placesTaken(tx, me, conversation!, Number(mine.id));
         }, context);
         const queued = ahead >= maxConcurrent && scheduled === undefined;
         await change(
