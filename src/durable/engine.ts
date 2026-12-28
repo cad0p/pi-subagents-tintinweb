@@ -1051,26 +1051,24 @@ export function createRoamEngine(
     return spawns;
   };
 
-  /** The chat that conversation belongs to: itself, or the one above every helper it is below. */
-  const chatOf = (conversation: string): string => above(rows, conversation).at(-1) ?? conversation;
-
   /**
-   * How many places of the chat's cap are taken before `helper` gets one: by those that work, and by those that asked
-   * for a place before `asked`. ONE CAP FOR THE CHAT, over its helpers at every depth, as the CLI has one for a session.
-   * A new helper asks with its carrier, one that runs again with its run: task ids rise in the order they are made, so
-   * everybody waits in one line.
+   * Whether all `limit` places are taken before `helper` gets one: by those that work, and by those that asked for a
+   * place before `asked`. ONE CAP FOR THE SESSION, as in the CLI: over the helpers of a chat and of its branches, at
+   * every depth. Another chat is another session, with a store of its own. A new helper asks with its carrier, one that
+   * runs again with its run: task ids rise in the order they are made, so everybody waits in one line.
    *
    * A helper between two runs has no place: it ended, or waits for a timer or for its own helpers. Those need the place
    * to get anywhere, so a parent that kept it could wait for ever. Its row says so in the commit that counts without
    * it, so its next run knows, also after a restart, that the place may be somebody else's by now. As long as nobody
-   * counted, nobody started either, and the place is still its own.
+   * counted to the end, nobody started either, and the place is still its own.
    */
-  const placesTaken = async (tx: Tx, chat: string, helper: string, asked: number): Promise<number> => {
+  const placesFull = async (tx: Tx, helper: string, asked: number, limit: number): Promise<boolean> => {
     const spawns = await spawnsUnderWay(tx);
     const working = await workingIn(tx);
     const stored = (await tx.doc(RowsDoc)).rows;
     let taken = 0;
-    for (const to of new Set([...spawns.keys(), ...below(stored, chat)])) {
+    for (const to of new Set([...spawns.keys(), ...Object.keys(stored)])) {
+      if (taken >= limit) return true;
       const row = stored[to];
       // A host's own job (chat-fork.ts) takes no place and waits for none.
       if (to === helper || row?.allow !== undefined) continue;
@@ -1082,7 +1080,7 @@ export function createRoamEngine(
       } else if (run !== undefined || phase === "deliver" || goesOn()?.asks(to) === true) taken++;
       else if (row !== undefined && row.leftPlace !== true) row.leftPlace = true;
     }
-    return taken;
+    return taken >= limit;
   };
 
   /** The helpers whose spawn never delivered its first message: their carrier is still at its setup phase. */
@@ -1122,11 +1120,13 @@ export function createRoamEngine(
         const end = Date.now() + rowWaitMs;
         while (firsts.has(starting) && Date.now() < end && !runtime.signal.aborted)
           await new Promise((resolve) => setTimeout(resolve, 20));
-        let ahead = 0;
+        // A scheduled one starts at its time, also past the cap.
+        const limit = rows[String(task.input.to)]?.scheduled === undefined ? rulesNow().settings.maxConcurrent : Number.POSITIVE_INFINITY;
+        let full = false;
         let dropped = false;
         await runtime.commit(async (tx: Tx) => {
           dropped = await stoppedBefore(tx, String(task.input.to));
-          if (!dropped) ahead = await placesTaken(tx, chatOf(String(parent)), String(task.input.to), Number(runtime.taskId));
+          if (!dropped) full = await placesFull(tx, String(task.input.to), Number(runtime.taskId), limit);
         }, context);
         // Stopped while it waited: its owner is told so when it was the one it stopped, not one below that.
         if (dropped) {
@@ -1134,9 +1134,7 @@ export function createRoamEngine(
           await closeCopy(to, context);
           return tellStop(task, reporting(to, runtime), parent, context, true);
         }
-        const { settings } = rulesNow();
-        if (ahead >= settings.maxConcurrent && rows[String(task.input.to)]?.scheduled === undefined)
-          return runtime.sleepUntil(runtime.now() + gatePollMs, { phase: "setup" }, context);
+        if (full) return runtime.sleepUntil(runtime.now() + gatePollMs, { phase: "setup" }, context);
         await startCopy(String(task.input.to), context);
         if (options.helperStarted !== undefined)
           await options.helperStarted(
@@ -1401,15 +1399,15 @@ export function createRoamEngine(
     }
   };
   /**
-   * A helper that runs again, by its timer, by a message or by a report of its own helper, while another has the place it left waits for one here,
-   * before its request: nothing else stands between a run's start and that. Its run is stored, so it asks again after a restart.
+   * A helper that runs again, by its timer, by a message or by a report of its own helper, while another has the place it
+   * left waits for one here, before its request: nothing else stands between a run's start and that. Its run is stored, so
+   * it asks again after a restart.
    */
   const placeAgain = async (api: Api, outer: Context): Promise<void> => {
     const context = await enter(api, outer);
     const me = String(api.conversationId);
-    const owner = rows[me]?.parent;
     const durable = durableOf();
-    if (owner === undefined || durable === undefined) return;
+    if (rows[me] === undefined || durable === undefined) return;
     // Read in a commit: a snapshot can lag behind the one that gave the place away.
     let waits = false;
     await durable.commit(async (tx) => {
@@ -1423,7 +1421,7 @@ export function createRoamEngine(
       await durable.commit(async (tx) => {
         const row = (await tx.doc(RowsDoc)).rows[me]!;
         const { run } = await tx.doc(LiveDoc, api.conversationId);
-        waits = run !== undefined && (await placesTaken(tx, chatOf(owner), me, Number(run.taskId))) >= maxConcurrent;
+        waits = run !== undefined && (await placesFull(tx, me, Number(run.taskId), maxConcurrent));
         if (!waits) delete row.leftPlace;
       }, context);
       options.waits?.(me, waits ? "place" : undefined);
@@ -1997,15 +1995,15 @@ export function createRoamEngine(
             await runOn(cleanupWorktreeSteps(copy.commonDir, copy, name), machine!, context);
         }
         // WHAT THE ANSWER SAYS, and it must be true. The spawn has just made this helper's carrier; the places that
-        // those before it in the chat have are what that carrier's own gate will count a moment from now, by
+        // those before it in the session have are what that carrier's own gate will count a moment from now, by
         // the same rule and from the same table — so the sentence and the wait cannot disagree, however many spawns a
         // model makes in one turn. Read in a commit, for the reason the gate is: a snapshot's document read lags.
-        let ahead = 0;
-        await api.commit(async (tx) => {
-          const mine = (await spawnsUnderWay(tx)).get(conversation!);
-          ahead = mine === undefined ? 0 : await placesTaken(tx, chatOf(me), conversation!, Number(mine.id));
-        }, context);
-        const queued = ahead >= maxConcurrent && scheduled === undefined;
+        let queued = false;
+        if (scheduled === undefined)
+          await api.commit(async (tx) => {
+            const mine = (await spawnsUnderWay(tx)).get(conversation!);
+            queued = mine !== undefined && (await placesFull(tx, conversation!, Number(mine.id), maxConcurrent));
+          }, context);
         await change(
           conversation,
           { parent: me, name, type, description: String(args.description).trim(), startedAt: now() },

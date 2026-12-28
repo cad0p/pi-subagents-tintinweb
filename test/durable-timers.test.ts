@@ -326,6 +326,18 @@ describe("an agent that waits for a timer", () => {
     expect(b.reports).toEqual([]);
   }, 35_000);
 
+  it("has that limit over a chat and its branches, as the CLI has one for a session", async () => {
+    const b = await open([agent("voice-long", "work 2000")], 1);
+    await b.ask(b.root, "begin");
+    const branch = await b.thread();
+    await b.ask(branch, "more");
+    expect((await b.transcript(branch)).findLast((line) => line.startsWith("toolResult"))).toContain("Position: queued");
+    expect(await b.quiet([b.root, branch], 15_000)).toBe(true);
+    const order = orderOf(b, "work 2000", "say hello");
+    expect(order[0]).toBeGreaterThanOrEqual(0);
+    expect(order[1]).toBeGreaterThan(order[0]!);
+  }, 25_000);
+
   it("still waits for that place after a restart", async () => {
     const before = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000")], 1);
     await before.ask(before.root, "begin");
