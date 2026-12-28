@@ -354,6 +354,12 @@ type StoredTask = {
 const ROW_WAIT_MS = 60_000;
 /** How often a report held for a helper's own helpers looks again. */
 const HELD_POLL_MS = 500;
+/** How many of those looks one takes while the helper only waits for a timer: at the timer's own time it looks at once. */
+const WAKE_LOOKS = 4;
+/** A timer or a heartbeat as pi-heartbeat's plugin stores it. Whoever has one armed isn't done: it will be woken. */
+const WAKES = ["pc.timers.timer", "pc.timers.heartbeat"] as const;
+/** When the first of a conversation's timers wakes it, and all their tasks. */
+type Wake = { readonly at: number; readonly tasks: readonly unknown[] };
 
 /** Kept by pi-fallback-provider's durable half: whether a helper whose run failed may still go on with the next model
  * of its list (then the failure is no end yet), and a stop for one that waits for its next try. */
@@ -947,6 +953,29 @@ export function createRoamEngine(
     (await tx.doc(LiveDoc, helper)).run !== undefined ||
     (await messageUnderWay(tx, (task, to) => task.id !== self && rows[to]?.parent === String(helper)));
 
+  /**
+   * Who has a timer or a heartbeat armed, and when the next one wakes it. Read as stored tasks: they are there after a
+   * restart before anything else is. One that fires starts its helper's run in the commit that ends it, so no look falls
+   * in between.
+   */
+  const wakesIn = async (tx: Tx): Promise<Map<string, Wake>> => {
+    const wakes = new Map<string, Wake>();
+    for (const kind of WAKES)
+      for (const status of ["running", "sleeping", "waiting", "pending"] as const) {
+        let cursor: Parameters<Tx["scanTasks"]>[2];
+        do {
+          const page = await tx.scanTasks({ kind, status }, 100, cursor);
+          for (const { id, conversationId, state } of page.items) {
+            const at = (state as { until?: number }).until ?? 0;
+            const known = wakes.get(String(conversationId));
+            wakes.set(String(conversationId), { at: Math.min(known?.at ?? at, at), tasks: [...(known?.tasks ?? []), id] });
+          }
+          cursor = page.next;
+        } while (cursor !== undefined);
+      }
+    return wakes;
+  };
+
   /** Whether a message that is still on its way, or waits for its answer, is one `asked` says yes to. */
   const messageUnderWay = async (tx: Tx, asked: (task: StoredTask, to: string) => boolean): Promise<boolean> => {
     for (const status of ["running", "sleeping", "waiting", "pending"] as const) {
@@ -1011,10 +1040,18 @@ export function createRoamEngine(
   /**
    * How many places of owner's cap were taken before this spawn: the spawns started earlier whose carrier still lives.
    * self is the carrier asking (a queued one, never counted against itself); left out, every live spawn counts, which
-   * is what a spawn about to be made asks.
+   * is what a spawn about to be made asks. A helper that only waits for a timer gives its place free, as in the CLI.
    */
-  const placesTaken = async (tx: Tx, owner: string, self?: unknown): Promise<number> =>
-    (await liveSpawns(tx, owner)).filter((task) => self === undefined || Number(task.id) < Number(self)).length;
+  const placesTaken = async (tx: Tx, owner: string, self?: unknown): Promise<number> => {
+    const earlier = (await liveSpawns(tx, owner)).filter((task) => self === undefined || Number(task.id) < Number(self));
+    const wakes = await wakesIn(tx);
+    let taken = 0;
+    for (const task of earlier) {
+      const { to } = task.input as { to: ConversationId };
+      if (!wakes.has(String(to)) || (await busy(tx, to, task.id))) taken++;
+    }
+    return taken;
+  };
 
   /** The helpers of owners whose spawn never delivered its first message: their carrier is still at its setup phase. */
   const queuedIn = async (tx: Tx, owners: readonly string[]): Promise<Set<string>> => {
@@ -1109,15 +1146,22 @@ export function createRoamEngine(
       const { from, author, first } = task.input;
       if (first !== true && author.kind === "conversation" && String(from ?? author.conversation) !== parent)
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
-      // A helper is done when its own helpers are, and when no other model takes its run over: its report waits for
-      // them, and carries its newest answer.
+      // A helper is done when its own helpers are, when no other model takes its run over, and when no timer will wake it:
+      // its report waits for them, and carries its newest answer.
       let newest: number | undefined;
       let failure: RunFailure | undefined;
       let held = false;
       let more = false;
       await runtime.commit(async (tx: Tx) => {
         held = goesOn()?.asks(String(task.input.to)) === true || (await busy(tx, task.input.to, runtime.taskId));
-        if (held) return { status: "sleeping", until: runtime.now() + heldPollMs, checkpoint: task.state.checkpoint };
+        let next = runtime.now() + heldPollMs;
+        if (!held) {
+          const wake = rows[String(task.input.to)]?.stoppedByOwner === true ? undefined : (await wakesIn(tx)).get(String(task.input.to));
+          held = wake !== undefined;
+          // Not only at the timer's time: it can be cancelled, or another message can wake the helper before.
+          if (wake !== undefined) next = Math.max(next, Math.min(wake.at, runtime.now() + heldPollMs * WAKE_LOOKS));
+        }
+        if (held) return { status: "sleeping", until: next, checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
         const last = (await tx.doc(LiveDoc, task.input.to)).runFailure;
         failure = last === undefined ? undefined : { reason: last.reason, detail: last.detail };
@@ -1132,6 +1176,7 @@ export function createRoamEngine(
       const stopped = settled?.kind === "value" && settled.value.status === "unanswered" && settled.value.reason === "aborted";
       if (stopped && rows[String(task.input.to)]?.stoppedByOwner === true) return tellStop(task, told, parent, context);
       await scopeOf(parent).phases[phase](task, told, context);
+      forgetStop(String(task.input.to));
     };
 
   /**
@@ -1151,8 +1196,13 @@ export function createRoamEngine(
       if (neverRan) (await tx.doc(LiveDoc, task.input.to)).runFailure = { taskId: told.taskId, inputs: [], reason: "aborted" };
       return { status: "terminal", outcome: { status: "aborted" } };
     }, context);
-    const { stoppedByOwner: _told, ...row } = rows[to]!;
-    rows = { ...rows, [to]: row };
+    forgetStop(to);
+  };
+  /** The owner has read of the stop: a later run of the helper is one like any other. */
+  const forgetStop = (helper: string): void => {
+    if (rows[helper]?.stoppedByOwner === undefined) return;
+    const { stoppedByOwner: _told, ...row } = rows[helper];
+    rows = { ...rows, [helper]: row };
   };
 
   /** The person's settings and agent files as they are now; what was read last stays when they can't be read. */
@@ -1211,7 +1261,15 @@ export function createRoamEngine(
           },
           settings,
         ),
-        after: () => dropUnread(tx, idOf(helper), unread),
+        after: async () => {
+          await dropUnread(tx, idOf(helper), unread);
+          const told = (await tx.doc(RowsDoc)).rows[helper];
+          if (row?.stoppedByOwner !== true || told === undefined) return;
+          delete told.stoppedByOwner;
+          // Stopped between two runs, while it waited: its chat says so until its next run, as after a stopped run.
+          const live = await tx.doc(LiveDoc, idOf(helper));
+          if (live.run === undefined) live.runFailure ??= { taskId: runtime.taskId, inputs: [], reason: "aborted" };
+        },
       };
     });
   /** A helper about to run: its copy, made at the spawn, is the repo as it is now that it has its place. */
@@ -1389,8 +1447,10 @@ export function createRoamEngine(
     // Who of them is still waiting for a place: their carrier has not delivered a first message yet. One read for the
     // whole roster, not one per helper.
     let waiting = new Set<string>();
+    let wakes = new Map<string, Wake>();
     await api.commit(async (tx) => {
       waiting = await queuedIn(tx, [...new Set(visible.map(([, row]) => row.parent))]);
+      wakes = await wakesIn(tx);
     }, context);
     const records: Record_[] = [];
     for (const [conversation, row] of visible) {
@@ -1400,12 +1460,15 @@ export function createRoamEngine(
       const run: RunState =
         row.stopped === true
           ? "stopped"
-          : live?.run !== undefined || goesOn()?.asks(conversation) === true
+          : live?.run !== undefined || goesOn()?.asks(conversation) === true || (wakes.has(conversation) && row.stoppedByOwner !== true)
             ? "running"
             : waiting.has(conversation)
               ? "queued"
               : live?.runFailure === undefined
-                ? "completed"
+                ? // Stopped while it waited for a timer or for its own agents: no run of its own ended.
+                  row.stoppedByOwner === true
+                  ? "stopped"
+                  : "completed"
                 : live.runFailure.reason === "aborted"
                   ? "stopped"
                   : "error";
@@ -1866,7 +1929,7 @@ export function createRoamEngine(
         await api.commit(async (tx) => {
           const spawns = await liveSpawns(tx, me);
           const mine = spawns.find((task) => String((task.input as { to?: unknown }).to) === conversation);
-          ahead = mine === undefined ? 0 : spawns.filter((task) => Number(task.id) < Number(mine.id)).length;
+          ahead = mine === undefined ? 0 : await placesTaken(tx, me, mine.id);
         }, context);
         const queued = ahead >= maxConcurrent && scheduled === undefined;
         await change(
@@ -2035,9 +2098,14 @@ export function createRoamEngine(
         const copies = victims.filter((victim) => rows[victim.conversation]?.worktree?.open === true);
         await change(helper, { stoppedByOwner: true }, undefined, context);
         let waiting = new Set<string>();
+        let wakes = new Map<string, Wake>();
         await api.commit(async (tx) => {
           waiting = await queuedIn(tx, [...new Set(victims.map(({ owner }) => owner))]);
+          wakes = await wakesIn(tx);
         }, context);
+        // A stopped agent's timers go with it, or the first one would start it again.
+        for (const victim of victims)
+          for (const wake of wakes.get(victim.conversation)?.tasks ?? []) await durableOf()?.abortTask(wake, context).catch(() => undefined);
         for (const victim of victims)
           if (waiting.has(victim.conversation)) await change(victim.conversation, { stopped: true }, undefined, context);
         for (const victim of victims) {
