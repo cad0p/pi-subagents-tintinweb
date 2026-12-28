@@ -64,7 +64,7 @@ export type ChatForkState =
   | { phase: "make" }
   | { phase: "row"; fork: string; at: number; seen: number }
   | { phase: "send"; fork: string; at?: number; seen?: number }
-  | { phase: "settled"; fork: string; at?: number; seen?: number; sentAt: number }
+  | { phase: "settled"; fork: string; at?: number; seen?: number; sentAt: number; failed?: number }
   | { phase: "archive"; fork: string };
 
 /** Where a task starts, from its input alone. */
@@ -107,6 +107,7 @@ type Message = {
   role: string;
   toolCallId?: string;
   stopReason?: string;
+  timestamp?: number;
   content?: string | { type: string; id?: string }[];
 };
 const messagesOf = (entry: EntryRecord) => (entry.model ?? []) as unknown as Message[];
@@ -176,6 +177,19 @@ function answerOf(entry: EntryRecord): CacheAnswer | undefined {
   return message as unknown as CacheAnswer;
 }
 
+/** The newest request of `fork` that failed since `sentAt`, unless it is `known` already. */
+async function newFailure(tx: Tx, fork: ConversationId, sentAt: number, known = 0): Promise<number | undefined> {
+  for await (const entry of back(tx, fork)) {
+    if (Number(entry.id) <= known) return undefined;
+    for (const { role, stopReason, timestamp = 0 } of messagesOf(entry)) {
+      if (role !== "assistant") continue;
+      if (timestamp < sentAt) return undefined;
+      if (stopReason === "error") return Number(entry.id);
+    }
+  }
+  return undefined;
+}
+
 const ended = (result: ChatForkResult) => ({ status: "terminal", outcome: { status: "completed", result } }) as const;
 
 /** The task over `engine`. */
@@ -225,6 +239,17 @@ export function chatFork(engine: ChatForkEngine) {
           const signal = await runtime.readSignal(SubmissionSettled, KEY, context);
           const settled = signal?.kind === "value" ? signal.value : undefined;
           if (signal?.kind !== "value") {
+            // The time is for its work, not for waiting until its model can be reached: after a request that failed it has its
+            // whole time again. (An entry says when its request began, not when it failed, so this counts from now.)
+            const { forMs = 0 } = task.input as ChatForkInput;
+            let waits = false;
+            await runtime.commit(async (tx) => {
+              const failed = await newFailure(tx, idOf(fork), Number(sentAt), task.state.checkpoint.failed);
+              waits = failed !== undefined;
+              if (failed === undefined) return undefined;
+              return { status: "sleeping", until: runtime.now() + forMs, signals: [SubmissionSettled.key(KEY)], checkpoint: { ...task.state.checkpoint, failed } };
+            }, context);
+            if (waits) return;
             // The host's time is over: what it runs ends with it, and its chat stays to be read.
             await (await runtime.conversation(idOf(fork), context))?.abort(context);
             return runtime.commit(() => ended({ ...about, state: "stopped", text: TOO_LONG }), context);

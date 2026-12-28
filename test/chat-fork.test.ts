@@ -130,6 +130,23 @@ describe("a fork of a chat that a host's own job asks for", () => {
     expect((await b.transcript(b.root)).at(-1)).toContain("answer to: still there?");
   });
 
+  it("does not count the time in which its model can't be reached", async () => {
+    let failed = 0;
+    // pi asks again after two seconds, which is behind the host's time.
+    const b = await open((text, ...rest) => {
+      if (text.includes("cut off") && failed < 1) {
+        failed += 1;
+        throw new Error("503 service unavailable");
+      }
+      return answers(text, ...rest);
+    });
+    await b.ask(b.root, "hello");
+    const made = await fork(b, { name: "cut-off", allow: [], prompt: "cut off", forMs: 1_500 });
+    expect(made).toMatchObject({ state: "answered", text: "answer to: cut off" });
+    expect(failed).toBe(1);
+    expect(made.tookMs).toBeGreaterThan(1_500);
+  });
+
   it("takes another name when a person took an archived fork back out, and after a restart waits to know the names", async () => {
     // Roam's session refuses a second helper of one name; what is archived there does not count.
     const names = new Map<string, { name: string; archived?: boolean }>([["900", { name: "notes" }]]);
