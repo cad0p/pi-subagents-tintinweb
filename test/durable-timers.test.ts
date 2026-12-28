@@ -1,6 +1,7 @@
 /**
  * An agent with a timer armed isn't done, as in the CLI: it counts as running, takes messages, and reports once, after the
- * timer. One that runs again, by its timer or by a message, waits for a place like a new one. On the built bundle a slice loads, with a stand-in for pi-heartbeat's plugin that stores its timers the same way.
+ * timer. One that runs again, by its timer or by a message, waits for a place like a new one, and
+ * the chat's agents share one limit. On the built bundle a slice loads, with a stand-in for pi-heartbeat's plugin that stores its timers the same way.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,6 +60,9 @@ const agent = (name: string, prompt: string) => ({
 
 describe("an agent that waits for a timer", () => {
   let dir: string;
+  /** How many of the model's "work" answers are under way, and the most there were at once. */
+  let works = 0;
+  let most = 0;
   let bench: Awaited<ReturnType<typeof openBench>> | undefined;
   /** What the engine last said a helper rests for, by its conversation. */
   const rests = new Map<string, string | undefined>();
@@ -75,11 +79,17 @@ describe("an agent that waits for a timer", () => {
       if (text === "again") return call("SendMessage", { to: "voice-timer", message: "one more thing" });
       if (text === "wake") return call("SendMessage", { to: "voice-done", message: "one more thing" });
       if (text === "more") return { calls: [agent("voice-late", "say hello")] };
+      const kids = /start (\w+)-kids/.exec(text)?.[1];
+      if (kids !== undefined) return { calls: [agent(kids + "-kid", "work 300"), agent(kids + "-kid-too", "work 300")] };
       if (text === "halt") return call("TaskStop", { task_id: "voice-timer" });
       if (text.includes("time is up")) return "after the timer";
       if (text.includes("one more thing")) return "heard you";
       const busy = /work (\d+)/.exec(text)?.[1];
-      if (busy !== undefined) await sleep(Number(busy));
+      if (busy !== undefined) {
+        most = Math.max(most, ++works);
+        await sleep(Number(busy));
+        works--;
+      }
       const ms = /wait (\d+)/.exec(text)?.[1];
       return ms === undefined ? "hello" : call("timer", { ms: Number(ms) });
     };
@@ -93,6 +103,7 @@ describe("an agent that waits for a timer", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "durable-timers-"));
     rests.clear();
+    works = most = 0;
   });
   afterEach(async () => {
     await bench?.close();
@@ -298,6 +309,22 @@ describe("an agent that waits for a timer", () => {
     const again = await open([], 4);
     expect(await onTimers(again.harness, BACKGROUND_CONTEXT)).toEqual([id]);
   }, 25_000);
+
+  it("has one limit for the whole chat, and an agent that waits for its own agents leaves its place to them", async () => {
+    mkdirSync(join(dir, "agent", "agents"), { recursive: true });
+    writeFileSync(join(dir, "agent", "agents", "lead.md"), "---\ndescription: starts agents\nallowed_subagents: all\n---\nYou lead.\n");
+    const lead = (name: string) => ({ call: "Agent", args: { prompt: "start " + name + "-kids", description: name, subagent_type: "lead", name } });
+    const b = await open([lead("red"), lead("blue"), agent("voice-long", "work 1500")], 2);
+    await b.ask(b.root, "begin");
+    expect(await b.quiet([b.root], 25_000)).toBe(true);
+    expect(b.requests.filter(({ text }) => text.includes("work 300"))).toHaveLength(4);
+    // A limit for each lead would let its two work beside the other's. Leads that kept their places would let theirs go first.
+    expect(most).toBe(2);
+    const before = b.requests.slice(0, orderOf(b, "work 1500")[0]).filter(({ text }) => text.includes("work 300"));
+    expect(before.length).toBeLessThan(2);
+    for (const name of ["red", "blue"]) expect(await reportsOf(b, name)).toHaveLength(1);
+    expect(b.reports).toEqual([]);
+  }, 35_000);
 
   it("still waits for that place after a restart", async () => {
     const before = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000")], 1);
