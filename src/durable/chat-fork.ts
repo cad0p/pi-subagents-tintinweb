@@ -64,7 +64,7 @@ export type ChatForkState =
   | { phase: "make" }
   | { phase: "row"; fork: string; at: number; seen: number }
   | { phase: "send"; fork: string; at?: number; seen?: number }
-  | { phase: "settled"; fork: string; at?: number; seen?: number; sentAt: number; failed?: number }
+  | { phase: "settled"; fork: string; at?: number; seen?: number; sentAt: number; failed?: number; over?: number }
   | { phase: "archive"; fork: string };
 
 /** Where a task starts, from its input alone. */
@@ -100,6 +100,10 @@ type Runtime = TaskRuntime<ChatForkInput, ChatForkState, ChatForkResult, object>
 
 const PAGE = 50;
 const KEY = "settled-1";
+/** How often a job past its first deadline looks for its answer. */
+const ASK_MS = 5_000;
+/** The request id of the message a job sends. */
+const requestOf = (taskId: unknown) => CHAT_FORK + ":" + String(taskId);
 /** Why a fork past its `forMs` has no answer. */
 export const TOO_LONG = "it took longer than it may";
 
@@ -226,7 +230,7 @@ export function chatFork(engine: ChatForkEngine) {
           await runtime.commit(async (tx) => {
             await target.admit(
               tx,
-              engine.draft(String(task.input.prompt ?? ""), author, CHAT_FORK + ":" + String(runtime.taskId), runtime.taskId) as never,
+              engine.draft(String(task.input.prompt ?? ""), author, requestOf(runtime.taskId), runtime.taskId) as never,
             );
             const { forMs } = task.input as ChatForkInput;
             const sentAt = runtime.now();
@@ -237,22 +241,33 @@ export function chatFork(engine: ChatForkEngine) {
           const { fork, at, seen, sentAt } = task.state.checkpoint;
           const about: Omit<ChatForkResult, "state" | "text"> = { conversation: fork, tookMs: runtime.now() - Number(sentAt), ...(at === undefined ? {} : { at }) };
           const signal = await runtime.readSignal(SubmissionSettled, KEY, context);
-          const settled = signal?.kind === "value" ? signal.value : undefined;
+          let settled = signal?.kind === "value" ? signal.value : undefined;
           if (signal?.kind !== "value") {
-            // The time is for its work, not for waiting until its model can be reached: after a request that failed it has its
-            // whole time again. (An entry says when its request began, not when it failed, so this counts from now.)
+            // Its time is for work, not for waiting until its model can be reached: a request that failed gives it its whole
+            // time again. (An entry says when its request began, not when it failed, so this counts from now.) The signal
+            // ended with the first deadline, so from here on the message's own record is asked, every few seconds.
             const { forMs = 0 } = task.input as ChatForkInput;
             let waits = false;
             await runtime.commit(async (tx) => {
+              const message = await tx.submissionByRequest(idOf(fork), requestOf(runtime.taskId));
+              if (message?.status === "done" || message?.status === "unanswered") {
+                settled = message;
+                return undefined;
+              }
+              const now = runtime.now();
               const failed = await newFailure(tx, idOf(fork), Number(sentAt), task.state.checkpoint.failed);
-              waits = failed !== undefined;
-              if (failed === undefined) return undefined;
-              return { status: "sleeping", until: runtime.now() + forMs, signals: [SubmissionSettled.key(KEY)], checkpoint: { ...task.state.checkpoint, failed } };
+              const over = failed === undefined ? (task.state.checkpoint.over ?? 0) : now + forMs;
+              waits = over > now;
+              if (!waits) return undefined;
+              const checkpoint = { ...task.state.checkpoint, over, ...(failed === undefined ? {} : { failed }) };
+              return { status: "sleeping", until: Math.min(over, now + ASK_MS), checkpoint };
             }, context);
             if (waits) return;
-            // The host's time is over: what it runs ends with it, and its chat stays to be read.
-            await (await runtime.conversation(idOf(fork), context))?.abort(context);
-            return runtime.commit(() => ended({ ...about, state: "stopped", text: TOO_LONG }), context);
+            if (settled === undefined) {
+              // The host's time is over: what it runs ends with it, and its chat stays to be read.
+              await (await runtime.conversation(idOf(fork), context))?.abort(context);
+              return runtime.commit(() => ended({ ...about, state: "stopped", text: TOO_LONG }), context);
+            }
           }
           await runtime.commit(async (tx) => {
             if (settled?.type !== "input" || settled.status !== "done") {

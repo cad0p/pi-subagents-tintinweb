@@ -145,7 +145,7 @@ describe("a fork of a chat that a host's own job asks for", () => {
     expect(made).toMatchObject({ state: "answered", text: "answer to: cut off" });
     expect(failed).toBe(1);
     expect(made.tookMs).toBeGreaterThan(1_500);
-  });
+  }, 12_000);
 
   it("takes another name when a person took an archived fork back out, and after a restart waits to know the names", async () => {
     // Roam's session refuses a second helper of one name; what is archived there does not count.
