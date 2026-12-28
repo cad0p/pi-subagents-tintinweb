@@ -31,6 +31,7 @@ export function targetTrustRefusal(host: TrustHost, target: string): string | un
   }
   if (trusted) return undefined;
   const trust: TrustStore = host.trust;
+  if (trust.refusal !== undefined) return trust.refusal(target);
   const howToTrust = typeof trust.howToTrust === "function" ? trust.howToTrust(target) : trust.howToTrust;
   return (
     `cwd "${target}" is not a trusted project, so no agent can run there. Either start the agent without cwd and tell it in the prompt to work in that directory, ` +

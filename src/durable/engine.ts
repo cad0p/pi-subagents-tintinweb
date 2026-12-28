@@ -113,7 +113,7 @@ import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withO
 import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
-import { folderRefusal, spawnFolder, type TrustFiles } from "./spawn-folder.js";
+import { folderRefusal, folderToAsk, spawnFolder, type TrustFiles } from "./spawn-folder.js";
 import {
   agentLabelOf,
   nameRefusal,
@@ -414,6 +414,9 @@ export type PersonNow = {
   trustFiles?: () => Promise<TrustFiles>;
 };
 
+/** The machine a chat works on, as the host names it, and the real path of the folder there. */
+export type FolderQuestion = { machine: string; folder: string };
+
 /** The rules' inputs: the person's agent files and settings, and the folder whose project files they include. */
 export type RulesOptions = {
   /** The shared Host: agent folder, frontmatter reader, trust and warnings. */
@@ -438,6 +441,14 @@ export type RulesOptions = {
     allowed(asked: OwnQuestion, context: Context): Promise<boolean>;
     /** Takes what tells, before a call runs, which file it needs a yes for. */
     offer(look: (conversation: string, args: any, context: Context) => Promise<OwnQuestion | undefined>): void;
+  };
+  /**
+   * How this host asks the person about a folder they haven't answered for, where it brings their list (`trustFiles`).
+   * It takes what tells, before a call of `Agent` or `SendMessage` runs, which folder that is. Their yes counts once it
+   * is in the list the host brings. Left out: such a call is refused.
+   */
+  folders?: {
+    offer(look: (conversation: string, tool: string, args: any, context: Context) => Promise<FolderQuestion | undefined>): void;
   };
   /**
    * The machine a conversation works on: its files and its commands, as the user the agent's own tools run as. It makes
@@ -598,6 +609,49 @@ export function createRoamEngine(
     return own === undefined || "refusal" in own ? undefined : own;
   });
 
+  /** What a call's `cwd` may not be combined with. */
+  const cwdCall = (args: any, { type, config }: HelperPlan, settings: PersonRules["settings"], baseCwd: string) => ({
+    baseCwd,
+    // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
+    isolation: resolveAgentInvocationConfig(config, args, { worktreeAllowed: settings.worktreeIsolation }).isolation,
+    fileIsolation: config.isolation,
+    type,
+    fork: config.name === "fork",
+    worktreeIsolation: settings.worktreeIsolation !== false,
+  });
+  const asksFolders = options.rules?.folders !== undefined;
+  options.rules?.folders?.offer(async (conversation, tool, args, context) => {
+    const durable = durableOf();
+    if (durable === undefined) return undefined;
+    const inside = await enter(durable as unknown as Api, context);
+    /** The question about `cwd` on the machine of `chat`, whose person is `person`. */
+    const about = async (chat: string, person: PersonNow, cwd: unknown, call?: ReturnType<typeof cwdCall>) => {
+      const env = await machineOf(chat, inside);
+      if (env === undefined || person.env === undefined || person.trustFiles === undefined) return undefined;
+      const folder = await folderToAsk({ env, agentDir: person.host.agentDir(), trustFiles: person.trustFiles }, cwd, call, inside);
+      return folder === undefined ? undefined : { machine: String((env as unknown as { id: unknown }).id), folder };
+    };
+    if (tool === SUBAGENT_TOOL_NAMES.AGENT) {
+      if (args.cwd == null || !said(args.prompt) || !said(args.description)) return undefined;
+      const person = await personOf(conversation, inside);
+      if (person === undefined || "refusal" in person) return undefined;
+      const rules = personRules(person.host, person.cwd, person.settings);
+      const plan = planOf(conversation, args, rules);
+      return "refusal" in plan ? undefined : await about(conversation, person, args.cwd, cwdCall(args, plan, rules.settings, person.cwd));
+    }
+    if (tool !== SUBAGENT_TOOL_NAMES.SEND_MESSAGE || !said(args.message)) return undefined;
+    // Only a settled agent is checked again, and only the one that started it may wake it.
+    const to = resolveAddress(String(args.to ?? ""), conversation, rows[conversation]?.parent, await recordsOf(durable as unknown as Api, conversation, inside));
+    if (to.kind !== "agent" || to.record.parent !== conversation || to.record.run === "running" || to.record.run === "queued") return undefined;
+    const helper = to.record.conversation;
+    const there = [helper, ...above(rows, helper)].find((id) => rows[id]?.folder !== undefined);
+    if (there === undefined || rows[helper]?.stopped === true) return undefined;
+    const place = (await locationOf(idOf(there), inside)) as { folder?: string } | undefined;
+    const person = await options.rules?.person?.({ conversationId: idOf(there) } as Api, inside);
+    if (place?.folder === undefined || person === undefined || "refusal" in person) return undefined;
+    return await about(there, person, place.folder);
+  });
+
   const toolsFor = (allowed: string[] | null | undefined, context: Context) => {
     const { registry } = apiOf(context);
     const codemode = registry.tools().find(({ tool }) => tool.name === "codemode")?.extension;
@@ -660,7 +714,7 @@ export function createRoamEngine(
       const person = await options.rules?.person?.({ conversationId: idOf(there) } as Api, context);
       if (place?.folder === undefined || machine === undefined || person === undefined || "refusal" in person || person.env === undefined)
         return "the machine it works on can't be reached";
-      const refusal = await folderRefusal({ env: machine, agentDir: person.host.agentDir(), trustFiles: person.trustFiles }, place.folder, context);
+      const refusal = await folderRefusal({ env: machine, agentDir: person.host.agentDir(), trustFiles: person.trustFiles, asks: asksFolders }, place.folder, context);
       if (refusal !== undefined) return refusal;
       const moved = JSON.stringify(await locationOf(idOf(there), context)) !== JSON.stringify(place);
       return moved ? "it was moved while its folder was checked" : undefined;
@@ -1564,24 +1618,16 @@ export function createRoamEngine(
           return refused('Agent name "' + named + '" is already used by an agent that is starting. Pick another name.');
         const name = named ?? autoName(type, rows, me, (one) => firsts.has(firstKey(me, one)) || nameTaken(one));
 
-        // THE CLI'S RULE: the agent file's own word wins over the call's, and the person may have switched it off.
-        const { isolation } = resolveAgentInvocationConfig(config, args, { worktreeAllowed: settings.worktreeIsolation });
         const cwd = mine?.cwd ?? cwdOf();
+        const placed = cwdCall(args, plan, settings, cwd);
+        const { isolation } = placed;
         /** The other folder the call names: checked at the call, and again at each run of a job. */
         const otherFolder = async (): Promise<string | undefined> => {
           if (args.cwd == null) return undefined;
           const env = await machineOf(me, context);
           // Without the machine's own files the list would be this process's, not the person's.
           if (env === undefined || reached === false) throw new Error("`cwd` can't be checked: the machine this chat works on can't be reached now.");
-          const call = {
-            baseCwd: cwd,
-            isolation,
-            fileIsolation: config.isolation,
-            type,
-            fork: config.name === "fork",
-            worktreeIsolation: settings.worktreeIsolation !== false,
-          };
-          return await spawnFolder({ env, agentDir: rules.host.agentDir(), trustFiles: mine?.trustFiles }, args.cwd, call, context);
+          return await spawnFolder({ env, agentDir: rules.host.agentDir(), trustFiles: mine?.trustFiles, asks: asksFolders }, args.cwd, placed, context);
         };
 
         const model = plan.model?.choice;

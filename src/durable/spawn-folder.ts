@@ -5,6 +5,7 @@
  * person's `~/.pi/agent/trust.json`, read by the CLI's own file (`pi-cli-tools`). Nothing here writes to that list.
  *
  * On a slice the agents' tools run as a user who may not open that file, so the host brings its text (`TrustFiles`).
+ * There the host can also ask the person, on a card: `folderToAsk` says which folder a call needs their yes for.
  */
 import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -22,6 +23,8 @@ export type TrustPerson = {
   readonly agentDir: string;
   /** Left out: the machine's own files are read. Throws when it can't bring them, and then no folder is opened. */
   readonly trustFiles?: () => Promise<TrustFiles>;
+  /** Whether this host asks the person when they haven't answered yet (`folderToAsk`). */
+  readonly asks?: boolean;
 };
 
 /** The machine's files with the brought ones in the place of its own. */
@@ -52,9 +55,10 @@ async function withTrust<T>(person: TrustPerson, context: Context, rule: (host: 
       isDirectory: (path) => machine.isDirectory(path),
       real: (path) => machine.real(path) ?? path,
     };
+    const decision = (dir: string) => new ProjectTrustStore(agentDir).get(dir);
     const trust = {
       override: () => undefined,
-      decision: (dir: string) => new ProjectTrustStore(agentDir).get(dir),
+      decision,
       needsDecision: (dir: string) => hasTrustRequiringProjectResources(dir),
       trustedByDefault: () => JSON.parse(machine.read(agentDir + "/settings.json") ?? "{}")?.defaultProjectTrust === "always",
       howToTrust: (dir: string) =>
@@ -62,6 +66,16 @@ async function withTrust<T>(person: TrustPerson, context: Context, rule: (host: 
           ? `/trust in a pi CLI session there, by the person whose home is ${home}. Pi Roam can't do that from a chat yet.`
           : `here only folders in ${home} can be trusted, also if the person trusted this one in the pi CLI. Agents work in a container that has ` +
             "only that home in common with the piercloud, so the same path there is another folder. Move or copy the project into that home.",
+      ...(brought === undefined || person.asks !== true
+        ? {}
+        : {
+            refusal: (dir: string) =>
+              `No agent can work in "${dir}" now: the folder brings its own instructions and skills, and ` +
+              (decision(dir) === false
+                ? `the person whose home is ${home} said no to it in the pi CLI; /trust there changes that. `
+                : `the person whose home is ${home} hasn't said yes to it. Pi Roam asks them when an agent in one of their own chats calls Agent with this cwd. `) +
+              "Without that, start the agent without cwd and tell it in the prompt to work in that directory.",
+          }),
     };
     return onMachine({ env: env as unknown as Machine, home, context, files: machine }, () => rule({ files, trust }));
   });
@@ -70,6 +84,24 @@ async function withTrust<T>(person: TrustPerson, context: Context, rule: (host: 
 /** The absolute folder `cwd` names, or the refusal, thrown. */
 export const spawnFolder = (person: TrustPerson, cwd: unknown, call: SpawnCwdContext, context: Context): Promise<string | undefined> =>
   withTrust(person, context, (host) => normalizeSpawnCwd(host, cwd, call));
+
+/**
+ * The real path of the folder a call can't use only because the person hasn't answered for it. Undefined: the call may
+ * go on, or is refused for another reason, also for a no of theirs.
+ */
+export const folderToAsk = (person: TrustPerson, cwd: unknown, call: SpawnCwdContext | undefined, context: Context): Promise<string | undefined> =>
+  withTrust(person, context, (host) => {
+    let folder: string | undefined;
+    try {
+      const { trust } = host;
+      const trusting = { ...host, trust: { ...trust, override: () => true } };
+      folder = call === undefined ? String(cwd) : normalizeSpawnCwd(trusting, cwd, call);
+      if (folder === undefined || targetTrustRefusal(host, folder) === undefined || trust.decision(folder) !== null) return undefined;
+    } catch {
+      return undefined;
+    }
+    return host.files.real(folder);
+  });
 
 /** Why an agent may not go on in `folder`, by the list as it is now; undefined: it may. Thrown when it is gone. */
 export const folderRefusal = (person: TrustPerson, folder: string, context: Context): Promise<string | undefined> =>
