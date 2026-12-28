@@ -5,7 +5,7 @@
  * stand a fake `src/memory.js` in front of the memory helpers — a value imported from that module would be theirs, and
  * absent, not this. Here it is the real filesystem in every host that runs the CLI.
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { AgentFiles } from "./shared/agent-files.js";
 
@@ -22,10 +22,15 @@ export const ownFiles: AgentFiles = {
     }
   },
   read(path) {
+    // Judged on what was opened: another program may trade the file for a link, and a pipe would wait for ever.
+    let fd: number | undefined;
     try {
-      return readFileSync(path, "utf-8");
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      return fstatSync(fd).isFile() ? readFileSync(fd, "utf-8") : undefined;
     } catch {
       return undefined;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
     }
   },
   folders(path) {
@@ -37,5 +42,27 @@ export const ownFiles: AgentFiles = {
       return [];
     }
   },
+  files(path) {
+    try {
+      return readdirSync(path, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => entry.name);
+    } catch (error) {
+      // A folder that can't be listed is not an empty one.
+      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
+      throw error;
+    }
+  },
+  links(path) {
+    try {
+      return readdirSync(path, { withFileTypes: true })
+        .filter((entry) => entry.isSymbolicLink())
+        .map((entry) => entry.name);
+    } catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
+      throw error;
+    }
+  },
+  readAll: (paths) => paths.map((path) => ownFiles.read(path)),
   makeFolder: (path) => void mkdirSync(path, { recursive: true }),
 };

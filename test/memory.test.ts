@@ -1,8 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock, ensureMemoryDir, isSymlink, isUnsafeName, readMemoryIndex, resolveMemoryDir, safeReadFile } from "../src/memory.js";
+import { ownFiles } from "../src/own-files.js";
+import { agentMemory, readOn } from "../src/shared/index.js";
+import type { PersonEnv } from "../src/shared/person-files.js";
 
 describe("memory", () => {
   let tmpDir: string;
@@ -235,6 +239,13 @@ describe("memory", () => {
       expect(block).toContain("Read, Write, and Edit tools");
     });
 
+    it("refuses a MEMORY.md that is a link: the agent would write where it leads", () => {
+      const memDir = join(tmpDir, ".pi", "agent-memory", "test-agent");
+      mkdirSync(memDir, { recursive: true });
+      symlinkSync(join(tmpDir, "settings.json"), join(memDir, "MEMORY.md"));
+      expect(() => buildMemoryBlock("test-agent", "project", tmpDir)).toThrow("symlink");
+    });
+
     it("uses correct directory for local scope", () => {
       const block = buildMemoryBlock("test-agent", "local", tmpDir);
       expect(block).toContain("agent-memory-local/test-agent");
@@ -250,6 +261,102 @@ describe("memory", () => {
       expect(buildMemoryBlock("a", "project", tmpDir)).toContain("Memory scope: project");
       expect(buildMemoryBlock("a", "local", tmpDir)).toContain("Memory scope: local");
       expect(buildMemoryBlock("a", "user", tmpDir)).toContain("Memory scope: user");
+    });
+  });
+
+  describe("the user's notes folder, which agents of another user write in too", () => {
+    const start = (names = ["read", "write"]) => agentMemory({ ...ownFiles, home: tmpDir }, { name: "auditor", memory: "user" }, names, tmpDir).memoryBlock ?? "";
+    const dir = () => join(tmpDir, ".pi", "agent-memory", "auditor");
+    beforeEach(() => mkdirSync(join(dir(), "more"), { recursive: true }));
+
+    it("refuses a link among the notes, at any depth and for a reader too", () => {
+      expect(start()).toContain("No MEMORY.md exists yet");
+      symlinkSync("/etc/hostname", join(dir(), "more", "build.md"));
+      expect(() => start()).toThrow("symlink");
+      expect(() => start(["read"])).toThrow("symlink");
+    });
+
+    it.skipIf(process.platform === "win32")("refuses a MEMORY.md that is a pipe and doesn't wait for it", () => {
+      execFileSync("mkfifo", [join(dir(), "MEMORY.md")]);
+      expect(() => start()).toThrow("Cannot read");
+    });
+  });
+
+  describe("userMemoryDir: a folder several machines keep the same", () => {
+    const auditor = { name: "auditor", memory: "user" as const };
+    const tools = ["read", "write"];
+    const block = (userMemoryDir: string, config: Parameters<typeof agentMemory>[1] = auditor, names = tools) =>
+      agentMemory({ ...ownFiles, home: tmpDir }, config, names, tmpDir, userMemoryDir).memoryBlock ?? "";
+    const note = (file: string, head: string) => writeFileSync(join(tmpDir, "vault", "agent-memory", "auditor", file), "---\n" + head + "\n---\ntext\n");
+
+    beforeEach(() => mkdirSync(join(tmpDir, "vault")));
+
+    it("lists the notes newest first, without a replaced one or a link", () => {
+      block("~/vault/agent-memory");
+      const dir = join(tmpDir, "vault", "agent-memory", "auditor");
+      note("20261228T100000Z-aaaa-node.md", "name: Node\ndescription: builds need node 20\ntype: project");
+      note("20261228T110000Z-bbbb-node.md", "name: Node\ndescription: builds need node 22\ntype: project\nreplaces: 20261228T100000Z-aaaa-node.md");
+      note("20261228T120000Z-cccc-words.md", "name: Words\ndescription: plain words");
+      symlinkSync("/etc/hostname", join(dir, "20261228T130000Z-dddd-link.md"));
+      const text = block("~/vault/agent-memory");
+      expect(text).toContain("- 20261228T120000Z-cccc-words.md: Words — plain words\n- 20261228T110000Z-bbbb-node.md: Node — builds need node 22 (project)");
+      expect(text).not.toContain("node 20");
+      expect(text).not.toContain("dddd");
+      expect(text).toContain("Never change, rename or delete a file");
+      expect(block("~/vault/agent-memory", auditor, ["read"])).toContain("builds need node 22");
+    });
+
+    it("takes every note a newer one replaces off the list, however many", () => {
+      block("~/vault/agent-memory");
+      const old = Array.from({ length: 12 }, (_, at) => `202612${10 + at}T100000Z-aaaa-some-old-note.md`);
+      for (const file of old) note(file, "name: Old\ndescription: gone");
+      note("20261228T100000Z-bbbb-all.md", "name: All\ndescription: here\nreplaces: " + old.join(", "));
+      expect(block("~/vault/agent-memory")).toContain("All — here");
+      expect(block("~/vault/agent-memory")).not.toContain("gone");
+    });
+
+    it("gives two agents that start together different file names", () => {
+      const name = (text: string) => /named (\S+?)-</.exec(text)?.[1];
+      expect(name(block("~/vault/agent-memory"))).toMatch(/^\d{8}T\d{6}Z-[0-9a-f]{4}$/);
+      expect(name(block("~/vault/agent-memory"))).not.toBe(name(block("~/vault/agent-memory")));
+    });
+
+    it("keeps project and local where they were", () => {
+      expect(block("~/vault/agent-memory", { ...auditor, memory: "project" })).toContain(join(tmpDir, ".pi", "agent-memory", "auditor"));
+      expect(block("~/vault/agent-memory", { ...auditor, memory: "local" })).toContain(join(tmpDir, ".pi", "agent-memory-local", "auditor"));
+    });
+
+    it("refuses a folder it can't keep notes in, and makes none", () => {
+      expect(() => block("vault")).toThrow("userMemoryDir");
+      expect(() => block("~/not-here/agent-memory")).toThrow("not-here");
+      expect(readdirSync(tmpDir)).toEqual(["vault"]);
+      symlinkSync(tmpDir, join(tmpDir, "vault", "agent-memory"));
+      expect(() => block("~/vault/agent-memory")).toThrow("symlinked");
+    });
+
+    it("answers the same on a machine that is asked for each file", async () => {
+      block("~/vault/agent-memory");
+      note("20261228T100000Z-aaaa-node.md", "name: Node\ndescription: builds need node 22");
+      const kindOf = (path: string) => (lstatSync(path).isSymbolicLink() ? "symlink" : lstatSync(path).isDirectory() ? "directory" : "file");
+      const on = async <T>(get: () => T) => {
+        try {
+          return { ok: true as const, value: get() };
+        } catch {
+          return { ok: false as const, error: { code: "not_found" } };
+        }
+      };
+      const env = {
+        cwd: tmpDir,
+        fileInfo: (path: string) => on(() => ({ kind: kindOf(path) })),
+        listDir: (path: string) => on(() => readdirSync(path).map((name) => ({ name, kind: kindOf(join(path, name)) }))),
+        readTextFile: (path: string) => on(() => readFileSync(path, "utf-8")),
+        createDir: (path: string) => on(() => void mkdirSync(path, { recursive: true })),
+      } as unknown as PersonEnv;
+      const run = (name: string) => readOn(env, tmpDir, undefined, (files) => agentMemory(files, { ...auditor, name }, tools, tmpDir, "~/vault/agent-memory"));
+      const plain = (text = "") => text.replace(/named \S+?-</, "named -<");
+      expect(plain((await run("auditor")).memoryBlock)).toBe(plain(block("~/vault/agent-memory")));
+      await run("other");
+      expect(existsSync(join(tmpDir, "vault", "agent-memory", "other"))).toBe(true);
     });
   });
 

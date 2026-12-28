@@ -11,10 +11,16 @@ export interface AgentFiles {
   /** Whether there is anything at `path`, a link included. */
   exists(path: string): boolean;
   isSymlink(path: string): boolean;
-  /** The text of the file at `path`; undefined when it can't be read. */
+  /** The text of the file at `path`; undefined when it can't be read, is a link or isn't a plain file. */
   read(path: string): string | undefined;
   /** The names of the folders in `path`, without links. */
   folders(path: string): string[];
+  /** The names of the plain files in `path`, without links; none when there is no such folder. */
+  files(path: string): string[];
+  /** The names of the links in `path`; none when there is no such folder. */
+  links(path: string): string[];
+  /** `read` for many at once: one wait on a machine that is asked for each. */
+  readAll(paths: readonly string[]): (string | undefined)[];
   makeFolder(path: string): void;
 }
 
@@ -97,6 +103,28 @@ export async function readOn<T>(
         const entries = listed.ok ? (listed.value as { name: string; kind?: string }[]) : [];
         return entries.filter((entry) => entry.kind === "directory").map(({ name }) => name);
       }),
+    files: (path) =>
+      ask("files", path, async () => {
+        const listed = await env.listDir(path, context);
+        // A folder that can't be listed is not an empty one.
+        if (!listed.ok) return absent(path, listed.error, closedIsAbsent) ?? [];
+        return (listed.value as { name: string; kind?: string }[]).filter((entry) => entry.kind === "file").map(({ name }) => name);
+      }),
+    links: (path) =>
+      ask("links", path, async () => {
+        const listed = await env.listDir(path, context);
+        if (!listed.ok) return absent(path, listed.error, closedIsAbsent) ?? [];
+        return (listed.value as { name: string; kind?: string }[]).filter((entry) => entry.kind === "symlink").map(({ name }) => name);
+      }),
+    readAll: (paths) =>
+      ask("texts", paths.join("\0"), () =>
+        Promise.all(
+          paths.map(async (path) => {
+            const text = await env.readTextFile(path, context);
+            return text.ok ? text.value : undefined;
+          }),
+        ),
+      ),
     makeFolder: (path) => void toMake.add(path),
   };
   for (;;) {
