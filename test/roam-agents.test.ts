@@ -18,7 +18,8 @@ const note = (id: string, startedAt: number, parent = "main"): AgentNote => ({
   description: `does ${id}`,
   startedAt,
 });
-const lines = (rows: readonly ReturnType<typeof row>[], notes: readonly AgentNote[]) => linesOf(rows as unknown as Rows, notes);
+const lines = (rows: readonly ReturnType<typeof row>[], notes: readonly AgentNote[], asking: readonly string[] = []) =>
+  linesOf(rows as unknown as Rows, notes, new Set(asking));
 const ids = (from: ReturnType<typeof linesOf>) => from.map(({ row, depth }) => `${"-".repeat(depth)}${row.conversation}`);
 
 describe("the agents above Pi Roam's message box", () => {
@@ -58,6 +59,15 @@ describe("the agents above Pi Roam's message box", () => {
   it("brings nothing old back for an agent that has no time yet", () => {
     const all = lines([row("new", "idle", 0), row("live", "busy", 90), row("long-done", "idle", 5)], [note("long-done", 2)]);
     expect(ids(roundOf(all))).toEqual(["live", "new"]);
+  });
+
+  it("puts an agent with a question for the person on top, and counts it apart", () => {
+    const all = lines([row("busy", "busy", 9), row("asks", "busy", 1)], [], ["asks"]);
+    expect(all.map(({ state }) => state)).toEqual(["asking", "running"]);
+    expect(countsOf(all)).toEqual([
+      { state: "asking", count: 1 },
+      { state: "running", count: 1 },
+    ]);
   });
 
   it("counts each state for the folded line, a stopped one among the done", () => {

@@ -89,6 +89,15 @@
 	white-space: nowrap;
 }
 
+.asks {
+	color: var(--semantic-color-icon-information);
+}
+
+.line[data-state="asking"] .doing,
+.counts [data-state="asking"] {
+	color: var(--semantic-color-text-primary);
+}
+
 .line[data-state="failed"] .doing,
 .counts [data-state="failed"] {
 	color: var(--semantic-color-text-negative);
