@@ -1059,8 +1059,8 @@ export function createRoamEngine(
    *
    * A helper between two runs has no place: it ended, or waits for a timer or for its own helpers. Those need the place
    * to get anywhere, so a parent that kept it could wait for ever. Its row says so in the commit that counts without
-   * it, so its next run knows, also after a restart, that the place may be somebody else's by now. As long as nobody
-   * counted to the end, nobody started either, and the place is still its own.
+   * it, so its next run knows, also after a restart, that the place may be somebody else's by now. The end of its run
+   * says so too, for a limit that is lowered while nobody counts.
    */
   const placesFull = async (tx: Tx, helper: string, asked: number, limit: number): Promise<boolean> => {
     const spawns = await spawnsUnderWay(tx);
@@ -1068,7 +1068,8 @@ export function createRoamEngine(
     const stored = (await tx.doc(RowsDoc)).rows;
     let taken = 0;
     for (const to of new Set([...spawns.keys(), ...Object.keys(stored)])) {
-      if (taken >= limit) return true;
+      // The answer is known: only those at rest are still looked at, which reads nothing.
+      if (taken >= limit && (working.has(to) || spawns.has(to))) continue;
       const row = stored[to];
       // A host's own job (chat-fork.ts) takes no place and waits for none.
       if (to === helper || row?.allow !== undefined) continue;
@@ -1433,6 +1434,16 @@ export function createRoamEngine(
     const durable = durableOf();
     if (options.waits === undefined || durable === undefined || rows[helper] === undefined) return;
     options.waits(helper, (await onTimers(durable, context)).includes(helper) ? "timer" : undefined);
+  };
+  /** A run a person started in a helper's own tab leaves its place like any other. Where a message to it is still under way, that one's own end says so. */
+  const leavePlace = async (helper: string, context: Context): Promise<void> => {
+    const durable = durableOf();
+    if (durable === undefined || rows[helper] === undefined) return;
+    await durable.commit(async (tx) => {
+      const row = (await tx.doc(RowsDoc)).rows[helper];
+      if (row === undefined || row.allow !== undefined || row.leftPlace === true || goesOn()?.asks(helper) === true) return;
+      if (!(await messageUnderWay(tx, (_task, to) => to === helper))) row.leftPlace = true;
+    }, context);
   };
   /** The first request of a refused run holds nothing of the folder (its `AGENTS.md`, its skills), only the refusal. */
   const beforeRequest = async ({ messages }: { messages: readonly Message[] }, api: Api, context: Context) => {
@@ -2243,10 +2254,12 @@ export function createRoamEngine(
           afterRun: ownRunEnded,
           afterTools: wrapUp.afterTools,
           // However it ended, also stopped or failed.
-          onRunEnd: (_end: unknown, api: Api, context: Context) => {
+          onRunEnd: async (_end: unknown, api: Api, context: Context) => {
+            const me = String(api.conversationId);
             // The next run checks its folder again.
-            checkedFolders.delete(String(api.conversationId));
-            return tellRest(String(api.conversationId), context).catch(() => undefined);
+            checkedFolders.delete(me);
+            await leavePlace(me, context).catch(() => undefined);
+            await tellRest(me, context).catch(() => undefined);
           },
         } },
       { task: "pi.compaction", handlers: { beforeCompact } },

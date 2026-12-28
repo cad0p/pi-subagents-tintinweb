@@ -287,6 +287,20 @@ describe("an agent that waits for a timer", () => {
     expect(await reportsOf(b, "voice-late")).toHaveLength(1);
   }, 25_000);
 
+  it("leaves its place at the end of a run a person started: under a lowered limit its next run waits", async () => {
+    // Nobody waits for a place in between, so nobody counts. It is the last one, so a count would be over before it.
+    const b = await open([agent("voice-long", "work 5000"), agent("voice-long-too", "work 5000"), agent("voice-done", "say hello")], 3);
+    await b.ask(b.root, "begin");
+    await reported(b, "voice-done");
+    await b.ask(await b.conversation("voice-done"), "say hello again");
+    limitTo(1);
+    expect(await said(b, "wake")).toContain("had finished; resumed it");
+    await listed(b, "voice-done", "queued");
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    expect((await reportsOf(b, "voice-done")).at(-1)).toContain("heard you");
+    expect(b.reports).toEqual([]);
+  }, 25_000);
+
   it("says it waits for its timer, also when a person's message armed it, and after a restart", async () => {
     const b = await open([agent("voice-done", "say hello")], 4);
     await b.ask(b.root, "begin");
