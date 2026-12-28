@@ -61,8 +61,12 @@ const asleep = (until: number) => ({ status: "sleeping", until, checkpoint: { ph
 
 /** What the engine gives it. */
 export type ScheduleEngine = {
-  /** Starts the job's agent in this chat, past the cap. Answers why it couldn't. */
-  start(job: Pick<Job, "id" | "call">, runtime: object, context: Context): Promise<string | undefined>;
+  /**
+   * Starts the job's agent in this chat, past the cap. Answers why it couldn't. `missedNote` is the one line a run
+   * that stands for missed ones is started with: its own, never part of the call's prompt — the engine puts it at the
+   * head of the task AFTER it has expanded a task that names a skill, so a scheduled `/skill:x` job keeps its skill.
+   */
+  start(job: Pick<Job, "id" | "call"> & { missedNote?: string }, runtime: object, context: Context): Promise<string | undefined>;
   /** A message to this chat, from no person: it reaches a busy chat at its next step and wakes an idle one. */
   draft(text: string, requestId: string): object;
 };
@@ -113,11 +117,12 @@ export function scheduleTask(engine: ScheduleEngine) {
           if ((await runtime.memo(begun, context)) !== undefined) error = "a restart cut it off; ListAgents says whether its agent is there";
           else {
             await runtime.memo(begun, true, context);
-            // A run that stands for missed ones says so at the head of its prompt, in one line: how many, since when,
-            // and that this is the latest. The job's own call is never rewritten.
+            // A run that stands for missed ones says so at the head of its task, in one line: how many, since when, and
+            // that this is the latest. The job's own call is never rewritten — the line is its own field — so a prompt
+            // that names a skill still starts with "/skill:" and is expanded before the line joins it.
             const started =
               job.missed !== undefined && job.missedSince !== undefined
-                ? { ...job, call: { ...job.call, prompt: `${missedRunsText(job, job.missed, job.missedSince)}\n\n${job.call.prompt}` } }
+                ? { ...job, missedNote: missedRunsText(job, job.missed, job.missedSince) }
                 : job;
             error = await engine.start(started, runtime, context).catch((thrown) => {
               if (runtime.signal.aborted) throw thrown;

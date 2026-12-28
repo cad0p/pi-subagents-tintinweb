@@ -1426,10 +1426,16 @@ export function createRoamEngine(
   const answered = (text: string): any => ({ output: [{ type: "text", text }] });
 
   const Schedule = scheduleTask({
-    start: async ({ id, call }, runtime, outer) => {
+    start: async ({ id, call, missedNote }, runtime, outer) => {
       await putAwayRuns(id, runtime as Api, await enter(runtime as Api, outer));
       const agent = tools.find(({ name }) => name === SUBAGENT_TOOL_NAMES.AGENT)!;
-      const said = (await agent.execute(call, scheduledCall(runtime as Api, id) as never, outer as never)) as any;
+      // The line a run that stood for missed ones carries goes in beside the call, not in its prompt: the Agent tool
+      // puts it at the head of the task once a "/skill:x" prompt has been expanded (see there).
+      const said = (await agent.execute(
+        missedNote === undefined ? call : { ...call, missedNote },
+        scheduledCall(runtime as Api, id) as never,
+        outer as never,
+      )) as any;
       return said.isError === true ? said.output[0].text : undefined;
     },
     draft: (text, requestId) => messageDraft(text, { kind: "plugin", plugin: "pc.subagents", name: "Schedule" }, requestId),
@@ -1658,6 +1664,11 @@ export function createRoamEngine(
             return refused(error instanceof Error ? error.message : String(error));
           }
         }
+        // A RUN THAT STOOD FOR MISSED ONES says so at the head of its task — and says it only here, after the
+        // expansion above: a scheduled task that names a skill is expanded while it still starts with "/skill:", so a
+        // line put in front of it any earlier would silently cost the job its skill. The job's own prompt is untouched.
+        const missedNote = (args as { missedNote?: unknown }).missedNote;
+        if (typeof missedNote === "string") task = `${missedNote}\n\n${task}`;
         const machine = isolation === undefined && folder === undefined ? undefined : await machineOf(me, context);
         if (isolation !== undefined && machine === undefined)
           return refused(

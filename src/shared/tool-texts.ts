@@ -84,9 +84,21 @@ export function scheduledText(job: { name: string; id: string; scheduleType: str
  * every 5 minutes we only want to launch the latest one, aware of the fact that previous didn't run"). `missed` are
  * the runs after this one that never happened, `since` when the first of them was due: the agent works from the
  * present, and says so rather than redoing each skip.
+ *
+ * It says only what is known — that the run stands for N missed ones and which due times they were — and nothing of
+ * why: a slow start can overrun a short interval with nothing having been away, so "nothing was running" would be a
+ * claim this line cannot make.
  */
 export function missedRunsText(job: { name: string }, missed: number, since: number): string {
-  return `"${job.name}" was missed ${missed} ${missed === 1 ? "time" : "times"} since ${new Date(since).toISOString()} (nothing was running); this is the latest run, so start from how things are now.`;
+  return `This run of ${quotedName(job.name)} stands for ${missed} missed ${missed === 1 ? "run" : "runs"}, the ones due since ${new Date(since).toISOString()}. It is the latest, so start from how things are now.`;
+}
+
+/**
+ * A job's name, as one line between its own quotes: a newline in it can't split the sentence and a quote in it can't
+ * end the name early, because JSON does the quoting (a model reads `\n` and `\"` as what they are).
+ */
+function quotedName(name: string): string {
+  return JSON.stringify(String(name).replace(/\s+/g, " ").trim());
 }
 
 /** What the main session hears when a job's agent couldn't start; `after` says what becomes of the job. */
