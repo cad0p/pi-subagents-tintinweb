@@ -187,6 +187,15 @@
 	}
 }
 
+/* A type's name stays whole on a phone and its model is cut: Pi Roam's own row takes a little from both. */
+.profiles {
+	display: contents;
+}
+
+.profiles [data-command-row] > [data-command-label]:has(+ [data-command-hint]) {
+	flex-shrink: 0;
+}
+
 /* Which profile was applied, for a moment (as pc-slash's "Copied"). */
 .said {
 	position: fixed;

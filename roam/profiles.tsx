@@ -26,6 +26,7 @@ export const ChooseAgent: Command = { id: subagentsPlugin.id("agent"), title: me
 export const ChooseAgentAs: Command<string> = { id: subagentsPlugin.id("agent-as"), title: messages.message("agent"), args: str() };
 
 const NOTHING = [] as const;
+const AGENTS = ["subagents"] as const;
 const MODEL = ["model"] as const;
 /** How long the notice stands. */
 const SAID_MS = 3000;
@@ -40,8 +41,11 @@ export function ProfilePart({ where: { session, conversation } }: ComposerButton
 function ProfileCommands({ session, conversation }: { readonly session: SessionId; readonly conversation: ConversationKey }) {
   const profiles = useHeld(AgentProfiles, { session }, NOTHING);
   const reader = profiles.kind === "ready" ? profiles.held.can.configure : undefined;
-  const agent = useSessionAgent(session, NOTHING);
+  const agent = useSessionAgent(session, AGENTS);
   const configure = agent.kind === "ready" ? agent.held.can.configure : undefined;
+  const subagents = agent.kind === "ready" ? agent.held.data.subagents.rows : NOTHING;
+  // The notice lies across the main chat too, so it says when it is a subagent's.
+  const subagent = subagents.find((row) => row.conversation === conversation)?.name;
   const choice = useHeld(ConversationChoice, { session, conversation }, MODEL);
   const now = choice.kind === "ready" ? choice.held.data.model : null;
   const offered = useSessionModels(session, "own");
@@ -68,7 +72,7 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
       if (configure === undefined || rows === undefined) return;
       const model = target(profile, now, rows);
       if (model !== null && !same(model, now)) await configure.setModel({ conversation, model }, ctx);
-      setSaid(`Profile: ${profile.name} (${summary(model, rows)})`);
+      setSaid(`${subagent === undefined ? "" : `${subagent} · `}Profile: ${profile.name} (${summary(model, rows)})`);
     });
   const applyNamed = async (words: string) => {
     const answer = await list();
@@ -133,14 +137,16 @@ function ProfilesPage({ list, onPick }: PageProps) {
   const found = answer.value.filter(({ name }) => rankLabel(query, name) > 0);
   return (
     <CommandGroup title={messages.message(found.length === 0 ? "noAgent" : "agent")}>
-      {found.map((profile) => (
-        <CommandItem
-          hint={profile.model ?? (profile.thinking === undefined ? "(unchanged)" : `(unchanged), ${profile.thinking}`)}
-          key={profile.name}
-          onPick={() => onPick(profile)}
-          title={profile.name}
-        />
-      ))}
+      <div className={styles.profiles}>
+        {found.map((profile) => (
+          <CommandItem
+            hint={profile.model ?? (profile.thinking === undefined ? "(unchanged)" : `(unchanged), ${profile.thinking}`)}
+            key={profile.name}
+            onPick={() => onPick(profile)}
+            title={profile.name}
+          />
+        ))}
+      </div>
     </CommandGroup>
   );
 }
