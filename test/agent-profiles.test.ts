@@ -27,6 +27,14 @@ describe("what /agent offers a chat", () => {
     ]);
   });
 
+  it("keeps the chat's level when neither the file nor the settings name one", () => {
+    const types = new Map([file("quick", { model: "opencode-go/flash" })]);
+    expect(agentProfiles(types, host(), false)).toEqual([
+      { name: "quick", model: "opencode-go/flash", choice: { provider: "id-go", model: "flash", thinking: "medium" }, keepsLevel: true },
+    ]);
+    expect(agentProfiles(types, host(person), false)[0]).not.toHaveProperty("keepsLevel");
+  });
+
   it("says why one can't be applied", () => {
     const types = new Map([file("gone", { model: "mistral/large" }), file("odd", { thinking: "a lot" as never }), file("both", { model: "anthropic/opus", thinking: "a lot" as never })]);
     expect(agentProfiles(types, host(), true).map(({ refusal }) => refusal)).toEqual([

@@ -1,6 +1,6 @@
 // What the page draws of a chat's agents that Pi Roam's own list doesn't say: what each was asked (the Agent call's
 // description), its type and who started it. Pi Roam keeps the rest (name, run, step, times) on the session's agent thing.
-import { arr, int, method, obj, opt, Session, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, int, method, obj, opt, Session, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
 import { ConversationKey, ModelChoice, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import { subagentsPlugin } from "./plugin.ts";
 
@@ -36,6 +36,7 @@ const Profile = obj({
   name: str(),
   model: opt(str()),
   choice: opt(ModelChoice),
+  keepsLevel: opt(bool()),
   thinking: opt(ThinkingLevel),
   refusal: opt(str()),
 });

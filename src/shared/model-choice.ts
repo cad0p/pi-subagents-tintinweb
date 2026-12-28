@@ -75,6 +75,11 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
   return first ?? saved;
 }
 
+/** The level `named` runs at: the file's, the entry's own, else the settings'. Undefined: nobody names one. */
+export function levelOf(config: AgentConfig, named: ModelChoice, settings: ModelSettings): string | undefined {
+  return config.thinking ?? named.thinking ?? settings.modelThinkingLevels?.[`${named.provider}/${named.model}`] ?? settings.defaultThinkingLevel;
+}
+
 /**
  * What `config` starts on: `undefined` leaves the helper on its chat's model (a fork without a model, or a person
  * without a default). `missing` is a model the agent file names and this host has no provider for, in the file's words.
@@ -91,10 +96,7 @@ export function modelChoice(
   const provider = host === undefined ? named.provider : host.providerOf(named.provider);
   if (provider === undefined) return pin === undefined ? undefined : { missing: named };
   const thinking =
-    config.thinking ??
-    named.thinking ??
-    settings.modelThinkingLevels?.[`${named.provider}/${named.model}`] ??
-    settings.defaultThinkingLevel ??
+    levelOf(config, named, settings) ??
     // Pi Roam takes no choice without a level; "medium" is pi's own last word.
     (host === undefined ? undefined : "medium");
   return { choice: { provider, model: named.model, ...(thinking === undefined ? {} : { thinking }) }, named };

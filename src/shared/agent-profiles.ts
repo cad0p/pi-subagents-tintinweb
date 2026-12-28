@@ -5,7 +5,7 @@
  */
 import { getAvailableTypesIn } from "./agent-types.js";
 import { FORK_TYPE } from "./default-agents.js";
-import { type HostModels, isLevel, type ModelChoice, modelChoice } from "./model-choice.js";
+import { type HostModels, isLevel, levelOf, type ModelChoice, modelChoice } from "./model-choice.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig } from "./types.js";
 
@@ -18,6 +18,8 @@ export type AgentProfile = {
   /** The model in the person's words. Left out: the chat keeps its own. */
   readonly model?: string;
   readonly choice?: ModelChoice;
+  /** Nobody names a level for `choice`: a chat keeps its own, as pi does when it switches models. */
+  readonly keepsLevel?: true;
   /** The level of a file that names no model. */
   readonly thinking?: string;
   /** Why it can't be applied. */
@@ -30,7 +32,8 @@ function pinned(name: string, config: AgentConfig, host: HostModels): AgentProfi
   // Never undefined: the config names a model.
   if (made === undefined || "missing" in made) return { ...row, refusal: `no provider here for ${row.model}` };
   const { thinking } = made.choice;
-  return thinking === undefined || isLevel(thinking) ? { ...row, choice: made.choice } : { ...row, refusal: noLevel(thinking) };
+  if (thinking !== undefined && !isLevel(thinking)) return { ...row, refusal: noLevel(thinking) };
+  return { ...row, choice: made.choice, ...(levelOf(config, made.named, host.settings()) === undefined ? { keepsLevel: true } : {}) };
 }
 
 const noLevel = (thinking: string) => `no thinking level "${toSingleLine(thinking)}"`;

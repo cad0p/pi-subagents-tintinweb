@@ -194,6 +194,8 @@
 
 .profiles [data-command-row] > [data-command-label]:has(+ [data-command-hint]) {
 	flex-shrink: 0;
+	/* A name wider than the row is cut where the row ends: what is left beside the icon and the two gaps. */
+	max-inline-size: calc(100% - var(--semantic-dimension-size-icon) - 2 * var(--semantic-dimension-space-control-gap-large));
 }
 
 /* Which profile was applied, for a moment (as pc-slash's "Copied"). */

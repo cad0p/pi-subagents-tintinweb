@@ -12,7 +12,7 @@ import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { profileNamed } from "./agents.ts";
 import { AgentProfiles, type Profile } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
@@ -26,8 +26,7 @@ export const ChooseAgent: Command = { id: subagentsPlugin.id("agent"), title: me
 export const ChooseAgentAs: Command<string> = { id: subagentsPlugin.id("agent-as"), title: messages.message("agent"), args: str() };
 
 const NOTHING = [] as const;
-const AGENTS = ["subagents"] as const;
-const MODEL = ["model"] as const;
+const CHOICE = ["model", "name"] as const;
 /** How long the notice stands. */
 const SAID_MS = 3000;
 
@@ -41,13 +40,15 @@ export function ProfilePart({ where: { session, conversation } }: ComposerButton
 function ProfileCommands({ session, conversation }: { readonly session: SessionId; readonly conversation: ConversationKey }) {
   const profiles = useHeld(AgentProfiles, { session }, NOTHING);
   const reader = profiles.kind === "ready" ? profiles.held.can.configure : undefined;
-  const agent = useSessionAgent(session, AGENTS);
+  const agent = useSessionAgent(session, NOTHING);
   const configure = agent.kind === "ready" ? agent.held.can.configure : undefined;
-  const subagents = agent.kind === "ready" ? agent.held.data.subagents.rows : NOTHING;
-  // The notice lies across the main chat too, so it says when it is a subagent's.
-  const subagent = subagents.find((row) => row.conversation === conversation)?.name;
-  const choice = useHeld(ConversationChoice, { session, conversation }, MODEL);
-  const now = choice.kind === "ready" ? choice.held.data.model : null;
+  const choice = useHeld(ConversationChoice, { session, conversation }, CHOICE);
+  const here = choice.kind === "ready" ? choice.held.data : undefined;
+  // The list may stay open while the model is changed elsewhere: a pick starts from the one in use then.
+  const latest = useRef(here);
+  useEffect(() => {
+    latest.current = here;
+  }, [here]);
   const offered = useSessionModels(session, "own");
   const rows = offered.kind === "ready" ? offered.rows : undefined;
   const reading = useAction(reader);
@@ -59,7 +60,7 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
     return () => clearTimeout(timer);
   }, [said]);
 
-  const ready = reader !== undefined && configure !== undefined && rows !== undefined;
+  const ready = reader !== undefined && configure !== undefined && rows !== undefined && here !== undefined;
   const list = () =>
     reading.overlap(async (ctx) => {
       if (reader === undefined) return [];
@@ -69,10 +70,13 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
     });
   const apply = (profile: Profile) =>
     changing.run(async (ctx) => {
-      if (configure === undefined || rows === undefined) return;
+      const here = latest.current;
+      if (configure === undefined || rows === undefined || here === undefined) return;
+      const now = here.model;
       const model = target(profile, now, rows);
       if (model !== null && !same(model, now)) await configure.setModel({ conversation, model }, ctx);
-      setSaid(`${subagent === undefined ? "" : `${subagent} · `}Profile: ${profile.name} (${summary(model, rows)})`);
+      // The notice lies across the main chat too, so it says when it is a subagent's.
+      setSaid(`${here.name === null ? "" : `${here.name} · `}Profile: ${profile.name} (${summary(model, rows)})`);
     });
   const applyNamed = async (words: string) => {
     const answer = await list();
@@ -80,7 +84,9 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
     const profile = profileNamed(answer.value, words.trim());
     if (profile !== undefined) return apply(profile);
     const names = answer.value.map(({ name }) => name).join(", ");
-    throw new Error(`Unknown or disabled agent type "${words.trim()}". Available: ${names}`);
+    const unknown = `Unknown or disabled agent type "${words.trim()}"`;
+    if (typeof here?.name !== "string") throw new Error(`${unknown}. Available: ${names}`);
+    throw new Error(`${unknown}: ${words.trim().toLowerCase() === "default" ? "a subagent has no default profile; " : ""}available: ${names}`);
   };
   useCommand(ChooseAgent, ready ? () => ({ page: <ProfilesPage list={list} onPick={apply} /> }) : undefined);
   useCommand(ChooseAgentAs, ready ? applyNamed : undefined);
@@ -95,12 +101,12 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
 }
 
 /** What `profile` puts a chat on that is on `now`; the words of a refusal are the CLI's. */
-function target({ name, choice, thinking, refusal }: Profile, now: ModelChoice | null, rows: readonly ProviderRows[]): ModelChoice | null {
+function target({ name, choice, keepsLevel, thinking, refusal }: Profile, now: ModelChoice | null, rows: readonly ProviderRows[]): ModelChoice | null {
   const no = (why: string) => new Error(`${name}: ${why}; nothing applied`);
   if (refusal !== undefined) throw no(refusal);
   if (choice === undefined) return now === null || thinking === undefined ? now : { ...now, thinking };
   if (infoOf(choice, rows) === undefined) throw no(`this chat has no model ${choice.model}`);
-  return choice;
+  return keepsLevel && now !== null ? { ...choice, thinking: now.thinking } : choice;
 }
 
 function infoOf({ provider, model }: ModelChoice, rows: readonly ProviderRows[]) {
@@ -123,15 +129,14 @@ type PageProps = { readonly list: () => Promise<Result<readonly Profile[]>>; rea
 /** The menu's page: the types that match the words typed, each with its model; read once, as the page opens. */
 function ProfilesPage({ list, onPick }: PageProps) {
   const query = useCommandMenuQuery();
-  const [read] = useState(list);
   const [answer, setAnswer] = useState<Result<readonly Profile[]>>();
   useEffect(() => {
     let here = true;
-    void read.then((now) => here && setAnswer(now));
+    void list().then((now) => here && setAnswer(now));
     return () => {
       here = false;
     };
-  }, [read]);
+  }, [list]);
   if (answer === undefined || answer.kind === "busy") return <CommandGroup title={messages.message("loading")}>{null}</CommandGroup>;
   if (answer.kind === "failed") return <CommandGroup title={messages.message("words", answer.error)}>{null}</CommandGroup>;
   const found = answer.value.filter(({ name }) => rankLabel(query, name) > 0);
