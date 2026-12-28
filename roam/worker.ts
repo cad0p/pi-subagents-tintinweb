@@ -162,6 +162,8 @@ export default defineFacet((host, self) => {
     // What the page draws of each agent (contract.ts), read from the store: when the harness opens, and after a start.
     // Archived ones too: a person can bring one back.
     const noted = self.get(AgentNotesHere, {});
+    /** What the engine last said of the agents that wait; it says it again after a restart. */
+    const waiting = new Map<string, "timer" | "place">();
     const note = async (): Promise<readonly AgentNote[]> => {
       const durable = harness.value?.durable;
       if (durable === undefined) return [];
@@ -172,6 +174,7 @@ export default defineFacet((host, self) => {
         ...(type === undefined ? {} : { type }),
         ...(description === undefined ? {} : { description }),
         ...(startedAt === undefined ? {} : { startedAt }),
+        ...(waiting.has(conversation) ? { waits: waiting.get(conversation) } : {}),
       }));
       await noted.tell(now, BACKGROUND_CONTEXT);
       return now;
@@ -267,6 +270,12 @@ export default defineFacet((host, self) => {
     };
 
     const engine = createRoamEngine({
+      waits: (helper, on) => {
+        if (waiting.get(helper) === on) return;
+        if (on === undefined) waiting.delete(helper);
+        else waiting.set(helper, on);
+        noteNow();
+      },
       session: {
         settings,
         harness,

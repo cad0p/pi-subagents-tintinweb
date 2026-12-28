@@ -512,6 +512,9 @@ export function createRoamEngine(
     rules?: RulesOptions;
     /** Called when a helper's first message is about to be delivered. A second call after a crash must be harmless. */
     helperStarted?: (helper: HelperStarted, runtime: any, context: Context) => Promise<void> | void;
+    /** Called when a helper's own chat doesn't say why it rests: only a timer will wake it, or its run waits for a place.
+     *  Undefined: neither any more. Told again after a restart. */
+    waits?: (helper: string, on: "timer" | "place" | undefined) => void;
   } = {},
 ): Extension {
   const rowWaitMs = options.rowWaitMs ?? ROW_WAIT_MS;
@@ -1190,6 +1193,7 @@ export function createRoamEngine(
       // its report waits for them, and carries its newest answer.
       let newest: number | undefined;
       let failure: RunFailure | undefined;
+      let onTimer = false;
       let held = false;
       let more = false;
       await runtime.commit(async (tx: Tx) => {
@@ -1197,7 +1201,7 @@ export function createRoamEngine(
         let next = runtime.now() + heldPollMs;
         if (!held) {
           const wake = rows[String(task.input.to)]?.stoppedByOwner === true ? undefined : (await wakesIn(tx)).get(String(task.input.to));
-          held = wake !== undefined;
+          held = onTimer = wake !== undefined;
           // Not only at the timer's time: it can be cancelled, or another message can wake the helper before.
           if (wake !== undefined) next = Math.max(next, Math.min(wake.at, runtime.now() + heldPollMs * WAKE_LOOKS));
           // It rests or is done, so its place is free: its next run asks for one, also when the limit was lowered meanwhile.
@@ -1211,6 +1215,7 @@ export function createRoamEngine(
         more = rows[String(task.input.to)]?.worktree !== undefined && (await arriving(tx, String(task.input.to), runtime.taskId));
         return undefined;
       }, context);
+      if (onTimer || !held) options.waits?.(String(task.input.to), onTimer ? "timer" : undefined);
       if (held) return;
       const note = more ? "" : await closeCopy(String(task.input.to), context);
       await readPerson(context);
@@ -1438,6 +1443,7 @@ export function createRoamEngine(
         waits = run !== undefined && (await placesTaken(tx, owner, me, Number(run.taskId))) >= maxConcurrent;
         if (!waits) delete row.leftPlace;
       }, context);
+      options.waits?.(me, waits ? "place" : undefined);
       if (waits) await new Promise((resolve) => setTimeout(resolve, gatePollMs));
     }
   };

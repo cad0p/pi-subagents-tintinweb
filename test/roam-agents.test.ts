@@ -36,6 +36,23 @@ describe("the agents above Pi Roam's message box", () => {
     expect(all[0]?.state).toBe("waiting");
   });
 
+  it("calls one that a timer will wake waiting, and one that waits for a place queued", () => {
+    const rows = [row("timer", "idle", 20), row("place", "busy", 30), row("ran", "busy", 40), row("ended", "idle", 50)];
+    // The last two notes are older than their rows.
+    const notes: AgentNote[] = [
+      { ...note("timer", 4), waits: "timer" },
+      { ...note("place", 3), waits: "place" },
+      { ...note("ran", 2), waits: "timer" },
+      { ...note("ended", 1), waits: "place" },
+    ];
+    expect(lines(rows, notes).map(({ row, state }) => [row.conversation, state])).toEqual([
+      ["ran", "running"],
+      ["timer", "waiting"],
+      ["place", "queued"],
+      ["ended", "done"],
+    ]);
+  });
+
   it("says what an agent was asked, or its name when nothing was kept", () => {
     const [told, untold] = lines([row("a", "busy", 2), row("b", "busy", 1)], [note("a", 2)]);
     expect([told?.title, told?.type]).toEqual(["does a", "general-purpose"]);
