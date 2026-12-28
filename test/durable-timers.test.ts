@@ -208,7 +208,8 @@ describe("an agent that waits for a timer", () => {
   }, 25_000);
 
   it("waits for a place too when the limit was lowered while its timer ran, and nobody new started", async () => {
-    const b = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000")], 2);
+    // The timer's agent is the last to start, so nobody is let in, and counted, after its turn.
+    const b = await open([agent("voice-long", "work 4000"), agent("voice-timer", "wait 1500")], 2);
     await b.ask(b.root, "begin");
     await waits(b, "voice-timer");
     limitTo(1);
