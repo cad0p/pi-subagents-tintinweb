@@ -72,7 +72,7 @@ async function withTrust<T>(person: TrustPerson, context: Context, rule: (host: 
             refusal: (dir: string) =>
               `No agent can work in "${dir}" now: the folder brings its own instructions and skills, and ` +
               (decision(dir) === false
-                ? `the person whose home is ${home} said no to it in the pi CLI; /trust there changes that. `
+                ? `the person whose home is ${home} said no to it or to a folder above it. Don't ask again; only they change that, with "Ask me again" in Pi Roam's Settings (Folders, their rules and pictures) if it was a card, or with /trust in a pi CLI session. `
                 : `the person whose home is ${home} hasn't said yes to it. Pi Roam asks them when an agent in one of their own chats calls Agent with this cwd. `) +
               "Without that, start the agent without cwd and tell it in the prompt to work in that directory.",
           }),
