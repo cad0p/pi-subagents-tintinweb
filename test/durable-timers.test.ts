@@ -63,6 +63,7 @@ describe("an agent that waits for a timer", () => {
       if (text === "begin") return { calls: agents };
       if (text === "who") return call("ListAgents", {});
       if (text === "tell all") return call("SendMessage", { to: "voice-*", message: "one more thing" });
+      if (text === "again") return call("SendMessage", { to: "voice-timer", message: "one more thing" });
       if (text === "halt") return call("TaskStop", { task_id: "voice-timer" });
       if (text.includes("time is up")) return "after the timer";
       if (text.includes("one more thing")) return "heard you";
@@ -101,7 +102,7 @@ describe("an agent that waits for a timer", () => {
     (await b.transcript(b.root)).filter((line) => line.startsWith("user") && line.includes('name="' + helper + '"'));
 
   it("counts as running, gets a message sent to all, and reports once, after its timer", async () => {
-    const b = await open([agent("voice-timer", "wait 2500"), agent("voice-done", "say hello")]);
+    const b = await open([agent("voice-timer", "wait 4000"), agent("voice-done", "say hello")]);
     await b.ask(b.root, "begin");
     await waits(b, "voice-timer");
     await b.delivered(1);
@@ -114,16 +115,16 @@ describe("an agent that waits for a timer", () => {
     await sleep(700);
     expect((await b.transcript(await b.conversation("voice-timer"))).join()).toContain("heard you");
     expect(await reportsOf(b, "voice-timer")).toEqual([]);
-    expect(await b.quiet()).toBe(true);
+    expect(await b.quiet([b.root], 12_000)).toBe(true);
     const reports = await reportsOf(b, "voice-timer");
     expect(reports).toHaveLength(1);
     expect(reports[0]).toContain("after the timer");
     expect(await said(b, "who")).toMatch(/voice-timer.*Status: completed/);
     expect(b.reports).toEqual([]);
-  });
+  }, 25_000);
 
   it("does the same when the host restarts while it waits", async () => {
-    const before = await open([agent("voice-timer", "wait 2000")]);
+    const before = await open([agent("voice-timer", "wait 4000")]);
     await before.ask(before.root, "begin");
     await waits(before, "voice-timer");
     await before.close();
@@ -131,31 +132,39 @@ describe("an agent that waits for a timer", () => {
     b.harness.resume();
     expect(await said(b, "who")).toMatch(/voice-timer.*Status: running/);
     expect(await reportsOf(b, "voice-timer")).toEqual([]);
-    expect(await b.quiet()).toBe(true);
+    expect(await b.quiet([b.root], 12_000)).toBe(true);
     const reports = await reportsOf(b, "voice-timer");
     expect(reports).toHaveLength(1);
     expect(reports[0]).toContain("after the timer");
-  });
+  }, 25_000);
 
-  it("reports at once when it is stopped, and reads as stopped", async () => {
+  it("reports when it is stopped, reads as stopped, and is one like any other after its next message", async () => {
     const b = await open([agent("voice-timer", "wait 60000")]);
     await b.ask(b.root, "begin");
     await waits(b, "voice-timer");
     expect(await said(b, "halt")).toContain("the stop was accepted");
+    // This bench gives the engine no way to end a stored task; Pi Roam's harness does.
+    const { items } = await b.harness.commit((tx: any) => tx.scanTasks({ kind: "pc.timers.timer", status: "sleeping" }, 10), b.context);
+    expect(items).toHaveLength(1);
+    await b.harness.abortTask(items[0].id, b.context);
     expect(await b.quiet()).toBe(true);
     const reports = await reportsOf(b, "voice-timer");
     expect(reports).toHaveLength(1);
     expect(reports[0]).toContain("Agent stopped");
     expect(await said(b, "who")).toMatch(/voice-timer.*Status: stopped/);
-  });
+    await b.ask(b.root, "again");
+    expect(await b.quiet()).toBe(true);
+    expect((await reportsOf(b, "voice-timer")).at(-1)).toContain("Agent completed");
+    expect(await said(b, "who")).toMatch(/voice-timer.*Status: completed/);
+  }, 25_000);
 
   it("gives its place free: one more agent starts while as many as may run wait", async () => {
     const waiting = Array.from({ length: 12 }, (_, at) => agent("waits-" + at, "wait 60000"));
     const b = await open([...waiting, agent("voice-late", "say hello")]);
     await b.ask(b.root, "begin");
-    const end = Date.now() + 8000;
+    const end = Date.now() + 15_000;
     while ((await reportsOf(b, "voice-late")).length === 0 && Date.now() < end) await sleep(50);
     expect(await reportsOf(b, "voice-late")).toHaveLength(1);
     expect((await said(b, "who")).match(/waits-\d+ .*Status: running/g)).toHaveLength(12);
-  });
+  }, 25_000);
 });

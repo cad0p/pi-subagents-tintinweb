@@ -355,7 +355,7 @@ const ROW_WAIT_MS = 60_000;
 /** How often a report held for a helper's own helpers looks again. */
 const HELD_POLL_MS = 500;
 /** How many of those looks one takes while the helper only waits for a timer: at the timer's own time it looks at once. */
-const WAKE_LOOKS = 10;
+const WAKE_LOOKS = 4;
 /** A timer or a heartbeat as pi-heartbeat's plugin stores it. Whoever has one armed isn't done: it will be woken. */
 const WAKES = ["pc.timers.timer", "pc.timers.heartbeat"] as const;
 /** When the first of a conversation's timers wakes it, and all their tasks. */
@@ -1176,6 +1176,7 @@ export function createRoamEngine(
       const stopped = settled?.kind === "value" && settled.value.status === "unanswered" && settled.value.reason === "aborted";
       if (stopped && rows[String(task.input.to)]?.stoppedByOwner === true) return tellStop(task, told, parent, context);
       await scopeOf(parent).phases[phase](task, told, context);
+      forgetStop(String(task.input.to));
     };
 
   /**
@@ -1195,8 +1196,13 @@ export function createRoamEngine(
       if (neverRan) (await tx.doc(LiveDoc, task.input.to)).runFailure = { taskId: told.taskId, inputs: [], reason: "aborted" };
       return { status: "terminal", outcome: { status: "aborted" } };
     }, context);
-    const { stoppedByOwner: _told, ...row } = rows[to]!;
-    rows = { ...rows, [to]: row };
+    forgetStop(to);
+  };
+  /** The owner has read of the stop: a later run of the helper is one like any other. */
+  const forgetStop = (helper: string): void => {
+    if (rows[helper]?.stoppedByOwner === undefined) return;
+    const { stoppedByOwner: _told, ...row } = rows[helper];
+    rows = { ...rows, [helper]: row };
   };
 
   /** The person's settings and agent files as they are now; what was read last stays when they can't be read. */
@@ -1255,7 +1261,15 @@ export function createRoamEngine(
           },
           settings,
         ),
-        after: () => dropUnread(tx, idOf(helper), unread),
+        after: async () => {
+          await dropUnread(tx, idOf(helper), unread);
+          const told = (await tx.doc(RowsDoc)).rows[helper];
+          if (row?.stoppedByOwner !== true || told === undefined) return;
+          delete told.stoppedByOwner;
+          // Stopped between two runs, while it waited: its chat says so until its next run, as after a stopped run.
+          const live = await tx.doc(LiveDoc, idOf(helper));
+          if (live.run === undefined) live.runFailure ??= { taskId: runtime.taskId, inputs: [], reason: "aborted" };
+        },
       };
     });
   /** A helper about to run: its copy, made at the spawn, is the repo as it is now that it has its place. */
@@ -1915,7 +1929,7 @@ export function createRoamEngine(
         await api.commit(async (tx) => {
           const spawns = await liveSpawns(tx, me);
           const mine = spawns.find((task) => String((task.input as { to?: unknown }).to) === conversation);
-          ahead = mine === undefined ? 0 : spawns.filter((task) => Number(task.id) < Number(mine.id)).length;
+          ahead = mine === undefined ? 0 : await placesTaken(tx, me, mine.id);
         }, context);
         const queued = ahead >= maxConcurrent && scheduled === undefined;
         await change(
