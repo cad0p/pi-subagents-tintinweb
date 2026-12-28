@@ -7,8 +7,8 @@
  */
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { type DetectedSchedule, detectSchedule, nextRunAfter } from "../shared/schedule.js";
-import { SCHEDULING_OFF, scheduleFailedText } from "../shared/tool-texts.js";
+import { type DetectedSchedule, detectSchedule, missedRuns, nextRunAfter } from "../shared/schedule.js";
+import { missedRunsText, SCHEDULING_OFF, scheduleFailedText } from "../shared/tool-texts.js";
 
 /** Where a person or the model finds a job on this host, which has no /agents menu. */
 export const MANAGE_JOBS = "ListAgents shows it, and TaskStop with its id cancels it.";
@@ -28,6 +28,14 @@ export type Job = {
   due: number;
   lastRun?: number;
   runCount: number;
+  /**
+   * How many of its own due times the run that started last stood for, and when the first of those was due (Pier,
+   * 2026-12-25: "if the automation is the same every 5 minutes we only want to launch the latest one, aware of the
+   * fact that previous didn't run"). Absent on a run that came on time; kept so the run's agent is told once, in its
+   * own prompt, how much it is standing in for.
+   */
+  missed?: number;
+  missedSince?: number;
   /** The stored task that sleeps for it. */
   task: string;
 };
@@ -53,8 +61,12 @@ const asleep = (until: number) => ({ status: "sleeping", until, checkpoint: { ph
 
 /** What the engine gives it. */
 export type ScheduleEngine = {
-  /** Starts the job's agent in this chat, past the cap. Answers why it couldn't. */
-  start(job: Pick<Job, "id" | "call">, runtime: object, context: Context): Promise<string | undefined>;
+  /**
+   * Starts the job's agent in this chat, past the cap. Answers why it couldn't. `missedNote` is the one line a run
+   * that stands for missed ones is started with: its own, never part of the call's prompt — the engine puts it at the
+   * head of the task AFTER it has expanded a task that names a skill, so a scheduled `/skill:x` job keeps its skill.
+   */
+  start(job: Pick<Job, "id" | "call"> & { missedNote?: string }, runtime: object, context: Context): Promise<string | undefined>;
   /** A message to this chat, from no person: it reaches a busy chat at its next step and wakes an idle one. */
   draft(text: string, requestId: string): object;
 };
@@ -79,9 +91,18 @@ export function scheduleTask(engine: ScheduleEngine) {
             if (job === undefined) return DONE;
             const now = runtime.now();
             if (now < job.due) return asleep(job.due);
+            // Read before it moves: every beat that came and went while nothing ran is a run this one stands for.
+            const missed = missedRuns({ type: job.scheduleType, intervalMs: job.intervalMs, schedule: job.schedule }, job.due, now);
             job.runCount += 1;
             job.lastRun = now;
             const next = nextRunAfter({ type: job.scheduleType, intervalMs: job.intervalMs, schedule: job.schedule }, job.due, now);
+            if (missed > 0) {
+              job.missed = missed;
+              job.missedSince = job.due;
+            } else {
+              delete job.missed;
+              delete job.missedSince;
+            }
             if (next !== undefined) job.due = next;
             return { status: "running", checkpoint: { phase: "start", run: job.runCount } };
           }, context),
@@ -96,7 +117,14 @@ export function scheduleTask(engine: ScheduleEngine) {
           if ((await runtime.memo(begun, context)) !== undefined) error = "a restart cut it off; ListAgents says whether its agent is there";
           else {
             await runtime.memo(begun, true, context);
-            error = await engine.start(job, runtime, context).catch((thrown) => {
+            // A run that stands for missed ones says so at the head of its task, in one line: how many, since when, and
+            // that this is the latest. The job's own call is never rewritten — the line is its own field — so a prompt
+            // that names a skill still starts with "/skill:" and is expanded before the line joins it.
+            const started =
+              job.missed !== undefined && job.missedSince !== undefined
+                ? { ...job, missedNote: missedRunsText(job, job.missed, job.missedSince) }
+                : job;
+            error = await engine.start(started, runtime, context).catch((thrown) => {
               if (runtime.signal.aborted) throw thrown;
               return thrown instanceof Error ? thrown.message : String(thrown);
             });
