@@ -2,11 +2,12 @@
  * An agent with a timer armed isn't done, as in the CLI: it counts as running, takes messages, and reports once, after the
  * timer. On the built bundle a slice loads, with a stand-in for pi-heartbeat's plugin that stores its timers the same way.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineTask } from "@earendil-works/pi-roam/v1/worker";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { durableHost } from "../dist/durable/engine.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 const Timer: any = defineTask<any, any, any>({
@@ -58,8 +59,13 @@ const agent = (name: string, prompt: string) => ({
 describe("an agent that waits for a timer", () => {
   let dir: string;
   let bench: Awaited<ReturnType<typeof openBench>> | undefined;
-  const open = async (agents: ReturnType<typeof agent>[]) => {
-    const respond: Respond = (text) => {
+  const limitTo = (maxConcurrent: number) => {
+    mkdirSync(join(dir, "agent"), { recursive: true });
+    writeFileSync(join(dir, "agent", "subagents.json"), JSON.stringify({ maxConcurrent }));
+  };
+  /** `limit`: how many may work at once. */
+  const open = async (agents: ReturnType<typeof agent>[], limit?: number) => {
+    const respond: Respond = async (text) => {
       if (text === "begin") return { calls: agents };
       if (text === "who") return call("ListAgents", {});
       if (text === "tell all") return call("SendMessage", { to: "voice-*", message: "one more thing" });
@@ -67,10 +73,15 @@ describe("an agent that waits for a timer", () => {
       if (text === "halt") return call("TaskStop", { task_id: "voice-timer" });
       if (text.includes("time is up")) return "after the timer";
       if (text.includes("one more thing")) return "heard you";
+      const busy = /work (\d+)/.exec(text)?.[1];
+      if (busy !== undefined) await sleep(Number(busy));
       const ms = /wait (\d+)/.exec(text)?.[1];
       return ms === undefined ? "hello" : call("timer", { ms: Number(ms) });
     };
-    bench = await openBench(dir, respond, { extension });
+    if (limit !== undefined) limitTo(limit);
+    const host = durableHost({ agentDir: join(dir, "agent"), builtinToolNames: ["read"] });
+    const more = limit === undefined ? {} : { durable: () => bench?.harness, gatePollMs: 50, rules: { host, person: async () => ({ host, cwd: dir, env: {} }) } };
+    bench = await openBench(dir, respond, { extension, ...more } as never);
     return bench;
   };
   type Bench = Awaited<ReturnType<typeof open>>;
@@ -144,9 +155,10 @@ describe("an agent that waits for a timer", () => {
     await waits(b, "voice-timer");
     expect(await said(b, "halt")).toContain("the stop was accepted");
     // This bench gives the engine no way to end a stored task; Pi Roam's harness does.
-    const { items } = await b.harness.commit((tx: any) => tx.scanTasks({ kind: "pc.timers.timer", status: "sleeping" }, 10), b.context);
-    expect(items).toHaveLength(1);
-    await b.harness.abortTask(items[0].id, b.context);
+    const { items } = await b.harness.commit((tx: any) => tx.scanTasks({ kind: "pc.timers.timer" }, 10), b.context);
+    const armed = items.filter(({ state }: any) => state.status !== "terminal");
+    expect(armed).toHaveLength(1);
+    await b.harness.abortTask(armed[0].id, b.context);
     expect(await b.quiet()).toBe(true);
     const reports = await reportsOf(b, "voice-timer");
     expect(reports).toHaveLength(1);
@@ -167,4 +179,73 @@ describe("an agent that waits for a timer", () => {
     expect(await reportsOf(b, "voice-late")).toHaveLength(1);
     expect((await said(b, "who")).match(/waits-\d+ .*Status: running/g)).toHaveLength(12);
   }, 25_000);
+
+  /** Until `helper` is listed as `status`. */
+  const listed = async (b: Bench, helper: string, status: string) => {
+    const end = Date.now() + 8000;
+    const wanted = new RegExp(helper + ".*Status: " + status);
+    while (!wanted.test(await said(b, "who"))) {
+      if (Date.now() > end) throw new Error(helper + " never read " + status);
+      await sleep(50);
+    }
+  };
+  /** The place of each text among the helpers' requests. */
+  const orderOf = (b: Bench, ...texts: string[]) => texts.map((text) => b.requests.findIndex((request) => request.text.includes(text)));
+
+  it("waits in line for a place when its timer fires while as many as may run work", async () => {
+    const b = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000"), agent("voice-next", "say hello")], 1);
+    await b.ask(b.root, "begin");
+    await waits(b, "voice-timer");
+    await listed(b, "voice-timer", "queued");
+    expect(orderOf(b, "time is up")).toEqual([-1]);
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    const order = orderOf(b, "work 4000", "say hello", "time is up");
+    expect(order).toEqual(order.toSorted((one, other) => one - other));
+    const reports = await reportsOf(b, "voice-timer");
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain("after the timer");
+    expect(b.reports).toEqual([]);
+  }, 25_000);
+
+  it("waits for a place too when the limit was lowered while its timer ran, and nobody new started", async () => {
+    // The timer's agent is the last to start, so nobody is let in, and counted, after its turn.
+    const b = await open([agent("voice-long", "work 4000"), agent("voice-timer", "wait 1500")], 2);
+    await b.ask(b.root, "begin");
+    await waits(b, "voice-timer");
+    limitTo(1);
+    await listed(b, "voice-timer", "queued");
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    const lines = (await b.transcript(b.root)).filter((line) => line.startsWith("user") && line.includes('name="voice-'));
+    expect(lines.map((line) => /name="(voice-\w+)"/.exec(line)![1])).toEqual(["voice-long", "voice-timer"]);
+  }, 25_000);
+
+  it("is stopped while it waits for that place: its owner is told, and the model isn't asked", async () => {
+    const b = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000")], 1);
+    await b.ask(b.root, "begin");
+    await waits(b, "voice-timer");
+    await listed(b, "voice-timer", "queued");
+    expect(await said(b, "halt")).toContain("the stop was accepted");
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    const reports = await reportsOf(b, "voice-timer");
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain("Agent stopped");
+    expect(orderOf(b, "time is up")).toEqual([-1]);
+    expect(await said(b, "who")).toMatch(/voice-timer.*Status: stopped/);
+  }, 25_000);
+
+  it("still waits for that place after a restart", async () => {
+    const before = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000")], 1);
+    await before.ask(before.root, "begin");
+    await waits(before, "voice-timer");
+    await listed(before, "voice-timer", "queued");
+    await before.close();
+    const b = await open([], 1);
+    b.harness.resume();
+    expect(await said(b, "who")).toMatch(/voice-timer.*Status: queued/);
+    expect(await b.quiet([b.root], 20_000)).toBe(true);
+    const order = orderOf(b, "work 4000", "time is up");
+    expect(order[0]).toBeGreaterThanOrEqual(0);
+    expect(order[1]).toBeGreaterThan(order[0]!);
+    expect(await reportsOf(b, "voice-timer")).toHaveLength(1);
+  }, 35_000);
 });
