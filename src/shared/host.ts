@@ -72,4 +72,6 @@ export interface TrustStore {
    * per-folder (a slice's home rule, which says why THIS folder is not one) answers a function of the folder.
    */
   readonly howToTrust: string | ((dir: string) => string);
+  /** The whole refusal, on a host where the folder brings other things than the CLI's sentence names. */
+  readonly refusal?: (dir: string) => string;
 }

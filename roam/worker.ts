@@ -44,6 +44,8 @@ const HELPER_MODELS = Symbol.for("pi.helper-models");
 /** Between this engine and the plugin that draws the approval cards: which file a call needs a yes for, and whether it has it. */
 const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
 const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
+/** To the same plugin: which folder a call needs the owner's yes for, on a slice. */
+const FOLDER_TO_ASK = Symbol.for("pc.subagents.folder-to-ask");
 
 /**
  * What the engine puts to the person, and what the plugin's method is asked: which agent type, which file, the
@@ -64,22 +66,25 @@ type NeedsAYes = {
 const HELPER_PARTS = Symbol.for("pi.helper-parts");
 /** This device's environments, by the id Pi Roam gives them. */
 const THIS_DEVICE = "node:local";
-/** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open. */
+/** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open, and the folders
+ *  of the agents' own machine they said yes to on a card. */
 const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
 
 /**
  * The list as the slice's own service read it, for the home these files are read in. A yes counts only in that home: the
- * agents work in a container that shares it, and another path there (`/tmp/x`) is another folder than the one trusted.
+ * agents work in a container that shares it, and another path there (`/tmp/x`) is another folder than the one trusted. A yes on a
+ * card is about that container, so it counts wherever the folder is; a no in their list wins over it.
  */
 async function trustFilesOf(home: string): Promise<{ list: string | null; settings: string | null }> {
   const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as (() => Promise<Record<string, unknown>>) | undefined;
-  const { ok, home: theirs, list, settings } = (await read?.()) ?? {};
+  const { ok, home: theirs, list, settings, here } = (await read?.()) ?? {};
   const isText = (value: unknown): value is string | null => value === null || typeof value === "string";
   if (ok !== true || theirs !== home || !isText(list) || !isText(settings))
     throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
-  if (list === null || list === "") return { list, settings };
-  const shared = Object.entries(JSON.parse(list)).filter(([folder, yes]) => yes !== true || (folder + "/").startsWith(home + "/"));
-  return { list: JSON.stringify(Object.fromEntries(shared)), settings };
+  const onCards = (Array.isArray(here) ? here : []).map((folder) => [String(folder), true] as const);
+  if ((list === null || list === "") && onCards.length === 0) return { list, settings };
+  const own = Object.entries(JSON.parse(list || "{}")).filter(([folder, yes]) => yes !== true || (folder + "/").startsWith(home + "/"));
+  return { list: JSON.stringify(Object.fromEntries([...onCards, ...own.filter(([, yes]) => yes !== null)])), settings };
 }
 
 /** One tick of the session's agent thing, as Roam's own tools take it. */
@@ -234,6 +239,17 @@ export default defineFacet((host, self) => {
               async () => (open[NEEDS_A_YES] = look),
               (mine) => {
                 if (open[NEEDS_A_YES] === mine) delete open[NEEDS_A_YES];
+              },
+            );
+          },
+        },
+        folders: {
+          offer: (look) => {
+            const open = globalThis as Record<symbol, unknown>;
+            self.open(
+              async () => (open[FOLDER_TO_ASK] = look),
+              (mine) => {
+                if (open[FOLDER_TO_ASK] === mine) delete open[FOLDER_TO_ASK];
               },
             );
           },
