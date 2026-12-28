@@ -1442,6 +1442,8 @@ export function createRoamEngine(
     await durable.commit(async (tx) => {
       const row = (await tx.doc(RowsDoc)).rows[helper];
       if (row === undefined || row.allow !== undefined || row.leftPlace === true || goesOn()?.asks(helper) === true) return;
+      // One message behind another starts the next run in the commit that ends this one: that run keeps the place.
+      if ((await tx.doc(LiveDoc, idOf(helper))).run !== undefined) return;
       if (!(await messageUnderWay(tx, (_task, to) => to === helper))) row.leftPlace = true;
     }, context);
   };

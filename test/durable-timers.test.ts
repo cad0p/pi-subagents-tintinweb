@@ -63,6 +63,8 @@ describe("an agent that waits for a timer", () => {
   /** How many of the model's "work" answers are under way, and the most there were at once. */
   let works = 0;
   let most = 0;
+  /** The most "work" answers that were under way when a "say hello" came. */
+  let beside = 0;
   let bench: Awaited<ReturnType<typeof openBench>> | undefined;
   /** What the engine last said a helper rests for, by its conversation. */
   const rests = new Map<string, string | undefined>();
@@ -82,6 +84,7 @@ describe("an agent that waits for a timer", () => {
       const kids = /start (\w+)-kids/.exec(text)?.[1];
       if (kids !== undefined) return { calls: [agent(kids + "-kid", "work 300"), agent(kids + "-kid-too", "work 300")] };
       if (text === "halt") return call("TaskStop", { task_id: "voice-timer" });
+      if (text.includes("say hello")) beside = Math.max(beside, works);
       if (text.includes("time is up")) return "after the timer";
       if (text.includes("one more thing")) return "heard you";
       const busy = /work (\d+)/.exec(text)?.[1];
@@ -103,7 +106,7 @@ describe("an agent that waits for a timer", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "durable-timers-"));
     rests.clear();
-    works = most = 0;
+    works = most = beside = 0;
   });
   afterEach(async () => {
     await bench?.close();
@@ -299,6 +302,22 @@ describe("an agent that waits for a timer", () => {
     expect(await b.quiet([b.root], 15_000)).toBe(true);
     expect((await reportsOf(b, "voice-done")).at(-1)).toContain("heard you");
     expect(b.reports).toEqual([]);
+  }, 25_000);
+
+  it("keeps its place from one message of a person to the next", async () => {
+    const b = await open([agent("voice-done", "say hello")], 1);
+    await b.ask(b.root, "begin");
+    await reported(b, "voice-done");
+    const helper = await b.conversation("voice-done");
+    const both = [b.ask(helper, "work 1500"), sleep(300).then(() => helper.submit({ type: "input", content: "work 1500", whenBusy: "followUp" }, BACKGROUND_CONTEXT)).then((sent: any) => sent.wait(BACKGROUND_CONTEXT))];
+    await sleep(600);
+    expect(await said(b, "more")).toContain("Position: queued");
+    await Promise.all(both);
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    const order = b.requests.map(({ text }) => (text === "work 1500" ? "work" : text.includes("say hello") ? "hello" : "")).filter(Boolean);
+    expect(order).toEqual(["hello", "work", "work", "hello"]);
+    expect(await reportsOf(b, "voice-late")).toHaveLength(1);
+    expect(beside).toBe(0);
   }, 25_000);
 
   it("says it waits for its timer, also when a person's message armed it, and after a restart", async () => {
