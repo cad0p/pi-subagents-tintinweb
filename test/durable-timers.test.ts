@@ -59,6 +59,10 @@ const agent = (name: string, prompt: string) => ({
 describe("an agent that waits for a timer", () => {
   let dir: string;
   let bench: Awaited<ReturnType<typeof openBench>> | undefined;
+  const limitTo = (maxConcurrent: number) => {
+    mkdirSync(join(dir, "agent"), { recursive: true });
+    writeFileSync(join(dir, "agent", "subagents.json"), JSON.stringify({ maxConcurrent }));
+  };
   /** `limit`: how many may work at once. */
   const open = async (agents: ReturnType<typeof agent>[], limit?: number) => {
     const respond: Respond = async (text) => {
@@ -74,10 +78,7 @@ describe("an agent that waits for a timer", () => {
       const ms = /wait (\d+)/.exec(text)?.[1];
       return ms === undefined ? "hello" : call("timer", { ms: Number(ms) });
     };
-    if (limit !== undefined) {
-      mkdirSync(join(dir, "agent"), { recursive: true });
-      writeFileSync(join(dir, "agent", "subagents.json"), JSON.stringify({ maxConcurrent: limit }));
-    }
+    if (limit !== undefined) limitTo(limit);
     const host = durableHost({ agentDir: join(dir, "agent"), builtinToolNames: ["read"] });
     const more = limit === undefined ? {} : { durable: () => bench?.harness, gatePollMs: 50, rules: { host, person: async () => ({ host, cwd: dir, env: {} }) } };
     bench = await openBench(dir, respond, { extension, ...more } as never);
@@ -192,13 +193,13 @@ describe("an agent that waits for a timer", () => {
   const orderOf = (b: Bench, ...texts: string[]) => texts.map((text) => b.requests.findIndex((request) => request.text.includes(text)));
 
   it("waits in line for a place when its timer fires while as many as may run work", async () => {
-    const b = await open([agent("voice-timer", "wait 700"), agent("voice-long", "work 2500"), agent("voice-next", "say hello")], 1);
+    const b = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000"), agent("voice-next", "say hello")], 1);
     await b.ask(b.root, "begin");
     await waits(b, "voice-timer");
     await listed(b, "voice-timer", "queued");
     expect(orderOf(b, "time is up")).toEqual([-1]);
     expect(await b.quiet([b.root], 15_000)).toBe(true);
-    const order = orderOf(b, "work 2500", "say hello", "time is up");
+    const order = orderOf(b, "work 4000", "say hello", "time is up");
     expect(order).toEqual(order.toSorted((one, other) => one - other));
     const reports = await reportsOf(b, "voice-timer");
     expect(reports).toHaveLength(1);
@@ -206,8 +207,19 @@ describe("an agent that waits for a timer", () => {
     expect(b.reports).toEqual([]);
   }, 25_000);
 
+  it("waits for a place too when the limit was lowered while its timer ran, and nobody new started", async () => {
+    const b = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000")], 2);
+    await b.ask(b.root, "begin");
+    await waits(b, "voice-timer");
+    limitTo(1);
+    await listed(b, "voice-timer", "queued");
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    const lines = (await b.transcript(b.root)).filter((line) => line.startsWith("user") && line.includes('name="voice-'));
+    expect(lines.map((line) => /name="(voice-\w+)"/.exec(line)![1])).toEqual(["voice-long", "voice-timer"]);
+  }, 25_000);
+
   it("is stopped while it waits for that place: its owner is told, and the model isn't asked", async () => {
-    const b = await open([agent("voice-timer", "wait 700"), agent("voice-long", "work 2500")], 1);
+    const b = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000")], 1);
     await b.ask(b.root, "begin");
     await waits(b, "voice-timer");
     await listed(b, "voice-timer", "queued");
@@ -221,7 +233,7 @@ describe("an agent that waits for a timer", () => {
   }, 25_000);
 
   it("still waits for that place after a restart", async () => {
-    const before = await open([agent("voice-timer", "wait 700"), agent("voice-long", "work 2500")], 1);
+    const before = await open([agent("voice-timer", "wait 1500"), agent("voice-long", "work 4000")], 1);
     await before.ask(before.root, "begin");
     await waits(before, "voice-timer");
     await listed(before, "voice-timer", "queued");
@@ -230,7 +242,7 @@ describe("an agent that waits for a timer", () => {
     b.harness.resume();
     expect(await said(b, "who")).toMatch(/voice-timer.*Status: queued/);
     expect(await b.quiet([b.root], 20_000)).toBe(true);
-    const order = orderOf(b, "work 2500", "time is up");
+    const order = orderOf(b, "work 4000", "time is up");
     expect(order[0]).toBeGreaterThanOrEqual(0);
     expect(order[1]).toBeGreaterThan(order[0]!);
     expect(await reportsOf(b, "voice-timer")).toHaveLength(1);

@@ -158,7 +158,7 @@ export type HelperRow = {
   worktree?: HelperWorktree;
   /** The other folder its call named (`cwd`); left out: it works in its parent's folder. */
   folder?: string;
-  /** The scheduled job that started it: it runs at its time, also past the cap. */
+  /** The scheduled job that started it: it starts at its time, also past the cap. Woken later it waits like any other, as in the CLI. */
   scheduled?: string;
   /** Another agent has the place it left while it only waited for a timer: its next run asks for one again. */
   leftPlace?: true;
@@ -1173,6 +1173,9 @@ export function createRoamEngine(
           held = wake !== undefined;
           // Not only at the timer's time: it can be cancelled, or another message can wake the helper before.
           if (wake !== undefined) next = Math.max(next, Math.min(wake.at, runtime.now() + heldPollMs * WAKE_LOOKS));
+          // Its place is free from here on: its next run asks for one, also when the limit was lowered meanwhile.
+          const row = wake === undefined ? undefined : (await tx.doc(RowsDoc)).rows[String(task.input.to)];
+          if (row !== undefined && row.leftPlace !== true) row.leftPlace = true;
         }
         if (held) return { status: "sleeping", until: next, checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
