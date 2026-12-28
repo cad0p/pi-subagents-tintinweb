@@ -97,3 +97,11 @@ export function roundOf(lines: readonly AgentLine[]): readonly AgentLine[] {
   const keep = new Set(live.map(({ row }) => row.conversation));
   return lines.filter(({ row }) => keep.has(row.conversation) || row.lastActivityAt >= since);
 }
+
+/** The one `typed` names: exactly, else the only one that differs in case alone, as the CLI's `/agent <type>`. */
+export function profileNamed<T extends { readonly name: string }>(profiles: readonly T[], typed: string): T | undefined {
+  const exact = profiles.find(({ name }) => name === typed);
+  if (exact !== undefined) return exact;
+  const folded = profiles.filter(({ name }) => name.toLowerCase() === typed.toLowerCase());
+  return folded.length === 1 ? folded[0] : undefined;
+}

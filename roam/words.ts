@@ -1,5 +1,16 @@
 // The page half's words.
 import type { AgentCount, AgentState } from "./agents.ts";
+import { subagentsPlugin } from "./plugin.ts";
+
+/** Those the command menu shows, which takes Pi Roam's own messages. */
+export const messages = subagentsPlugin.messages({
+  en: {
+    agent: "Agent profile",
+    loading: "Loading…",
+    noAgent: "No agent type matches",
+    words: (text: string) => text,
+  },
+});
 
 /** How many rows stand above the message box before "more" (Pier: "3-4 subagents visible by default"). */
 export const SHOWN = 4;

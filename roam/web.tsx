@@ -2,15 +2,16 @@
 // places are component names that pc-tenant's Pi Roam patch 0046 renders: the rows above the message box, and, folded,
 // one line where Pi Roam's own chip stands.
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
-import { bool, defineFacet, RequestInbox, type RequestId, type SessionId } from "@earendil-works/pi-roam/v1";
-import { Components, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
+import { Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { SessionMark, TimeAgo, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
-import { useOpenConversation, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
+import { composerPart, useOpenConversation, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import { type AgentLine, countsOf, isLive, linesOf, roundOf } from "./agents.ts";
 import { AgentNotes } from "./contract.ts";
+import { ChooseAgent, ChooseAgentAs, ProfilePart } from "./profiles.tsx";
 import styles from "./web.module.css";
-import { countWords, SHOWN, stepWords, WORDS } from "./words.ts";
+import { countWords, messages, SHOWN, stepWords, WORDS } from "./words.ts";
 
 const web = plugin("pc.subagents");
 /** Rendered by patch 0046 between the chip's line and the message box. */
@@ -201,4 +202,8 @@ const indent = (depth: number) => ({ "--agent-depth": depth }) as CSSProperties;
 
 export default defineFacet((_host, self) => {
   self.contribute(Components, [componentOf(Strip, StripView), componentOf(Folded, FoldedView)]);
+  self.contribute(Translations, messages.translations);
+  command(self, ChooseAgent);
+  command(self, ChooseAgentAs);
+  composerPart(self, { slot: "below", part: web.id("profile"), component: ProfilePart });
 });
