@@ -20,12 +20,14 @@ import type { AgentConfig, IsolationMode, MemoryScope, ThinkingLevel } from "./t
  * Any name but the reserved "fork" is allowed — names matching defaults (e.g. "Explore") override them.
  *
  * Every load reports every problem it finds through `host.warn`; a host that loads often drops the repeats.
+ *
+ * `ownFields` reads the fields only the calling host acts on (`CLI_FRONTMATTER_KEYS`) into the agent's config.
  */
 export function loadCustomAgents(
   host: Host,
   cwd: string,
   strict = false,
-  opts: { refuseRemovedKeys?: boolean } = {},
+  opts: { refuseRemovedKeys?: boolean; ownFields?: OwnFields } = {},
 ): Map<string, AgentConfig> {
   // Two axes on purpose: `strict` decides whether a refusal throws, so the
   // startup init-failure channel can name the file; `refuseRemovedKeys` decides
@@ -39,11 +41,15 @@ export function loadCustomAgents(
   const projectDir = join(cwd, ".pi", "agents");
 
   const agents = new Map<string, AgentConfig>();
-  loadFromDir(host, globalDir, agents, "global", strict, refuseRemovedKeys);            // lowest priority
-  loadFromDir(host, workspaceProjectDir, agents, "project", strict, refuseRemovedKeys); // shared workspace
-  loadFromDir(host, projectDir, agents, "project", strict, refuseRemovedKeys);          // highest priority (overwrites)
+  const { ownFields } = opts;
+  loadFromDir(host, globalDir, agents, "global", strict, refuseRemovedKeys, ownFields);            // lowest priority
+  loadFromDir(host, workspaceProjectDir, agents, "project", strict, refuseRemovedKeys, ownFields); // shared workspace
+  loadFromDir(host, projectDir, agents, "project", strict, refuseRemovedKeys, ownFields);          // highest priority (overwrites)
   return agents;
 }
+
+/** What a host adds to an agent's config from the file's frontmatter. */
+type OwnFields = (frontmatter: Record<string, unknown>) => object;
 
 /** Load agent configs from a directory into the map. */
 function loadFromDir(
@@ -53,6 +59,7 @@ function loadFromDir(
   source: "project" | "global",
   strict: boolean,
   refuseRemovedKeys: boolean,
+  ownFields?: OwnFields,
 ): void {
   // Through the host's view, never this process's filesystem: on a Pi whose server runs as another user the
   // person's `agents/` is not a path `node:fs` can open (HostFiles says why).
@@ -110,7 +117,6 @@ function loadFromDir(
       model: str(fm.model),
       thinking: str(fm.thinking) as ThinkingLevel | undefined,
       maxTurns: nonNegativeInt(fm.max_turns),
-      persistSession: fm.persist_session != null ? fm.persist_session === true : undefined,
       sessionDir: str(fm.session_dir),
       allowedSubagents: parseAllowedSubagents(fm.allowed_subagents),
       maxSubagentDepth: nonNegativeInt(fm.max_subagent_depth),
@@ -121,6 +127,7 @@ function loadFromDir(
       enabled: fm.enabled !== false,  // default true; explicitly false disables
       source,
       sourcePath: path,
+      ...ownFields?.(fm),
     });
   }
 }
@@ -189,7 +196,6 @@ const KNOWN_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
   "model",
   "thinking",
   "max_turns",
-  "persist_session",
   "session_dir",
   "allowed_subagents",
   "max_subagent_depth",
@@ -198,6 +204,12 @@ const KNOWN_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
   "isolation",
   "enabled",
 ]);
+
+/**
+ * Fields only the pi CLI has (`src/custom-agents.ts` reads them). Another host keeps every agent's chat, and it reads
+ * the same files as the CLI, so it ignores these without a warning.
+ */
+const CLI_FRONTMATTER_KEYS: ReadonlySet<string> = new Set(["persist_session"]);
 
 /**
  * Keys this loader used to read, with the recipe that replaces each one. A file
@@ -238,7 +250,7 @@ function refusedKeyMessage(path: string, key: string, migration: string): string
 
 function warnUnknownKeys(host: Host, path: string, frontmatter: Record<string, unknown>): void {
   for (const key of Object.keys(frontmatter)) {
-    if (KNOWN_FRONTMATTER_KEYS.has(key) || REMOVED_FRONTMATTER_KEYS.has(key)) continue;
+    if (KNOWN_FRONTMATTER_KEYS.has(key) || CLI_FRONTMATTER_KEYS.has(key) || REMOVED_FRONTMATTER_KEYS.has(key)) continue;
     host.warn(`Ignoring unknown frontmatter key "${key}" in ${path}`);
   }
 }

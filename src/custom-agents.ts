@@ -6,9 +6,14 @@
 import { piHost } from "./pi-host.js";
 import { loadCustomAgents as loadSharedCustomAgents } from "./shared/custom-agents.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
-import type { AgentConfig } from "./shared/types.js";
+import type { AgentConfig } from "./types.js";
 
 export { removedKeyEntries, removedKeyMessage } from "./shared/custom-agents.js";
+
+/** The fields of an agent file only the CLI has. */
+const ownFields = ({ persist_session: persist }: Record<string, unknown>): Pick<AgentConfig, "persistSession"> => ({
+  persistSession: persist != null ? persist === true : undefined,
+});
 
 /** The shared loader on pi's agent folder. A problem the previous load already reported is not repeated. */
 export function loadCustomAgents(
@@ -16,7 +21,7 @@ export function loadCustomAgents(
   strict = false,
   opts: { refuseRemovedKeys?: boolean } = {},
 ): Map<string, AgentConfig> {
-  const agents = loadSharedCustomAgents({ ...piHost, warn: warnIfNew }, cwd, strict, opts);
+  const agents = loadSharedCustomAgents({ ...piHost, warn: warnIfNew }, cwd, strict, { ...opts, ownFields });
   warnedLastLoad = warnedThisLoad;
   warnedThisLoad = new Set();
   return agents;

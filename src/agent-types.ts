@@ -8,7 +8,7 @@ import { piHost } from "./pi-host.js";
 import * as rules from "./shared/agent-types.js";
 import { FORK_TYPE } from "./shared/default-agents.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
-import type { AgentConfig } from "./shared/types.js";
+import type { AgentConfig } from "./types.js";
 
 export {
   getAgentConfigIn,
