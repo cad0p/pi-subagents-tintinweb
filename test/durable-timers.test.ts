@@ -1,6 +1,6 @@
 /**
  * An agent with a timer armed isn't done, as in the CLI: it counts as running, takes messages, and reports once, after the
- * timer. On the built bundle a slice loads, with a stand-in for pi-heartbeat's plugin that stores its timers the same way.
+ * timer. One that runs again, by its timer or by a message, waits for a place like a new one. On the built bundle a slice loads, with a stand-in for pi-heartbeat's plugin that stores its timers the same way.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,6 +70,8 @@ describe("an agent that waits for a timer", () => {
       if (text === "who") return call("ListAgents", {});
       if (text === "tell all") return call("SendMessage", { to: "voice-*", message: "one more thing" });
       if (text === "again") return call("SendMessage", { to: "voice-timer", message: "one more thing" });
+      if (text === "wake") return call("SendMessage", { to: "voice-done", message: "one more thing" });
+      if (text === "more") return { calls: [agent("voice-late", "say hello")] };
       if (text === "halt") return call("TaskStop", { task_id: "voice-timer" });
       if (text.includes("time is up")) return "after the timer";
       if (text.includes("one more thing")) return "heard you";
@@ -189,6 +191,14 @@ describe("an agent that waits for a timer", () => {
       await sleep(50);
     }
   };
+  /** Until the chat has a report of `helper`. */
+  const reported = async (b: Bench, helper: string) => {
+    const end = Date.now() + 8000;
+    while ((await reportsOf(b, helper)).length === 0) {
+      if (Date.now() > end) throw new Error(helper + " never reported");
+      await sleep(20);
+    }
+  };
   /** The place of each text among the helpers' requests. */
   const orderOf = (b: Bench, ...texts: string[]) => texts.map((text) => b.requests.findIndex((request) => request.text.includes(text)));
 
@@ -231,6 +241,35 @@ describe("an agent that waits for a timer", () => {
     expect(reports[0]).toContain("Agent stopped");
     expect(orderOf(b, "time is up")).toEqual([-1]);
     expect(await said(b, "who")).toMatch(/voice-timer.*Status: stopped/);
+  }, 25_000);
+
+  it("waits in line for a place when a message wakes it after its report", async () => {
+    const b = await open([agent("voice-done", "say hello"), agent("voice-long", "work 2500")], 1);
+    await b.ask(b.root, "begin");
+    await reported(b, "voice-done");
+    expect(await said(b, "wake")).toContain("had finished; resumed it");
+    await listed(b, "voice-done", "queued");
+    expect(orderOf(b, "one more thing")).toEqual([-1]);
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    expect(await reportsOf(b, "voice-long")).toHaveLength(1);
+    const reports = await reportsOf(b, "voice-done");
+    expect(reports).toHaveLength(2);
+    expect(reports[1]).toContain("heard you");
+    const lines = await b.transcript(b.root);
+    expect(lines.indexOf(reports[1]!)).toBeGreaterThan(lines.findIndex((line) => line.startsWith("user") && line.includes('name="voice-long"')));
+    expect(b.reports).toEqual([]);
+  }, 25_000);
+
+  it("takes a place again when a person writes to it: a new one waits", async () => {
+    const b = await open([agent("voice-done", "say hello")], 1);
+    await b.ask(b.root, "begin");
+    await reported(b, "voice-done");
+    const asked = b.ask(await b.conversation("voice-done"), "work 2000");
+    await listed(b, "voice-done", "running");
+    expect(await said(b, "more")).toContain("Position: queued");
+    await asked;
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    expect(await reportsOf(b, "voice-late")).toHaveLength(1);
   }, 25_000);
 
   it("still waits for that place after a restart", async () => {
