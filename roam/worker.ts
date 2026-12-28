@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, withTicks } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withTicks } from "@earendil-works/pi-roam/v1";
 import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   HarnessPlugins,
@@ -20,20 +20,24 @@ import {
   type SessionObjects,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
+  agentProfiles,
   Cell,
   createRoamEngine,
   durableHost,
   envOf,
   helperPartsNow,
   homeOf,
+  type HostModels,
   PI_TOOL_NAMES,
   type PersonEnv,
+  type PersonNow,
+  personRules,
   piTools,
   readPersonFiles,
   readProviderNaming,
   readRows,
 } from "./engine.js";
-import { type AgentNote, AgentNotes, AgentNotesHere } from "./contract.ts";
+import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Profile } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
@@ -118,6 +122,22 @@ export default defineFacet((host, self) => {
     },
     { admit: admitBySessionAccess(AgentNotes) },
   );
+  /** Made with the engine below, which reads the person's files. */
+  let profilesOf: ((conversation: string, context: unknown) => Promise<{ profiles: Profile[]; refusal?: string }>) | undefined;
+  host.serve(
+    AgentProfiles,
+    (_params, _principal, _admitted, self) => {
+      const harness = self.registry(SessionHarness);
+      return {
+        list: async ({ conversation }, context) => {
+          // The session's files and rows are there once its harness is.
+          await until(harness, (now) => now !== undefined, context);
+          return (await profilesOf?.(conversation, context)) ?? { profiles: [], refusal: "this chat has no agents" };
+        },
+      };
+    },
+    { admit: admitBySessionAccess(AgentProfiles) },
+  );
   contribute(host, subagentsPlugin.id("engine"), (self) => {
     const settings = self.registry(SessionSettings);
     const harness = self.registry(SessionHarness);
@@ -189,6 +209,63 @@ export default defineFacet((host, self) => {
       return at === undefined ? undefined : ((await open.env(at as never, context as never)) as PersonEnv);
     };
 
+    // An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives.
+    const models: HostModels = { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings };
+
+    // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
+    // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
+    // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
+    // the project's `.pi` and `subagents.json` through it, and a read that FAILED is the Agent tool's sentence.
+    const person = async (api: { readonly conversationId: unknown }, context: unknown): Promise<PersonNow | { refusal: string }> => {
+      if (harness.value === undefined) return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+      const env = await machine(String(api.conversationId), context).catch(() => undefined);
+      if (env === undefined) {
+        // No environment for this conversation (the machine is not held with Work right now): the files this
+        // process can open are the ones we have, and the answer says so rather than pretending.
+        reportWarning("pc.subagents: the machine's files are not reachable from this chat; reading this Pi's own files instead");
+        return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+      }
+      // WHERE THE PERSON'S HOME IS. On a slice the agents' user isn't the person: it works in a home of its own, the one
+      // this server is given too, and the release names the person's. That machine isn't asked: the answer would come
+      // from the agents' user, and it decides whose files are read. Any other is asked, once per conversation (a chat
+      // in a project still has the person's global agent files; its folder would give the project's instead).
+      const { id } = env as unknown as { id: string };
+      const theirs = process.env.PC_PERSON_HOME;
+      const onSlice = id === THIS_DEVICE && theirs !== undefined && theirs !== process.env.HOME;
+      const at = String(api.conversationId) + " " + id;
+      let home = onSlice ? theirs : homes.get(at);
+      if (home === undefined) {
+        const answer = await homeOf(env as PersonEnv, context);
+        if (typeof answer !== "string") return answer;
+        home = answer;
+        homes.set(at, home);
+      }
+      const person = await readPersonFiles(env as PersonEnv, context, { home });
+      if ("refusal" in person) return person;
+      return {
+        host: durableHost({
+          agentDir: person.agentDir,
+          builtinToolNames: BUILTIN_TOOL_NAMES,
+          files: person.files,
+          warn: (message: string) => reportWarning(message),
+        }),
+        cwd: person.cwd,
+        env: await envOf(env as PersonEnv, context),
+        ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
+      };
+    };
+
+    profilesOf = async (conversation, context) => {
+      const durable = harness.value?.durable;
+      const rows = durable === undefined ? {} : await readRows(durable as never, context as never);
+      // As in the CLI, a subagent is offered the types of the chat it all began in.
+      let first = conversation;
+      for (let row = rows[first]; row !== undefined; row = rows[first]) first = row.parent;
+      const files = await person({ conversationId: first }, context);
+      if ("refusal" in files) return { profiles: [], refusal: files.refusal };
+      return { profiles: agentProfiles(personRules(files.host, files.cwd, files.settings).registry, models, first === conversation) as Profile[] };
+    };
+
     const engine = createRoamEngine({
       session: {
         settings,
@@ -216,8 +293,7 @@ export default defineFacet((host, self) => {
         },
       },
       rules: {
-        // An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives.
-        models: { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings },
+        models,
         host: durableHostFor(),
         cwd: () => process.env.HOME ?? "/",
         machine,
@@ -258,48 +334,7 @@ export default defineFacet((host, self) => {
             );
           },
         },
-        // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
-        // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
-        // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
-        // the project's `.pi` and `subagents.json` through it, and a read that FAILED is the Agent tool's sentence.
-        person: async (api, context) => {
-          if (harness.value === undefined) return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
-          const env = await machine(String(api.conversationId), context).catch(() => undefined);
-          if (env === undefined) {
-            // No environment for this conversation (the machine is not held with Work right now): the files this
-            // process can open are the ones we have, and the answer says so rather than pretending.
-            reportWarning("pc.subagents: the machine's files are not reachable from this chat; reading this Pi's own files instead");
-            return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
-          }
-          // WHERE THE PERSON'S HOME IS. On a slice the agents' user isn't the person: it works in a home of its own, the one
-          // this server is given too, and the release names the person's. That machine isn't asked: the answer would come
-          // from the agents' user, and it decides whose files are read. Any other is asked, once per conversation (a chat
-          // in a project still has the person's global agent files; its folder would give the project's instead).
-          const { id } = env as unknown as { id: string };
-          const theirs = process.env.PC_PERSON_HOME;
-          const onSlice = id === THIS_DEVICE && theirs !== undefined && theirs !== process.env.HOME;
-          const at = String(api.conversationId) + " " + id;
-          let home = onSlice ? theirs : homes.get(at);
-          if (home === undefined) {
-            const answer = await homeOf(env as PersonEnv, context);
-            if (typeof answer !== "string") return answer;
-            home = answer;
-            homes.set(at, home);
-          }
-          const person = await readPersonFiles(env as PersonEnv, context, { home });
-          if ("refusal" in person) return person;
-          return {
-            host: durableHost({
-              agentDir: person.agentDir,
-              builtinToolNames: BUILTIN_TOOL_NAMES,
-              files: person.files,
-              warn: (message: string) => reportWarning(message),
-            }),
-            cwd: person.cwd,
-            env: await envOf(env as PersonEnv, context),
-            ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
-          };
-        },
+        person,
       },
     });
 

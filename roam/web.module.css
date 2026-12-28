@@ -186,3 +186,28 @@
 		block-size: var(--semantic-dimension-size-medium);
 	}
 }
+
+/* A type's name stays whole on a phone and its model is cut: Pi Roam's own row takes a little from both. */
+.profiles {
+	display: contents;
+}
+
+.profiles [data-command-row] > [data-command-label]:has(+ [data-command-hint]) {
+	flex-shrink: 0;
+	/* A name wider than the row is cut where the row ends: what is left beside the icon and the two gaps. */
+	max-inline-size: calc(100% - var(--semantic-dimension-size-icon) - 2 * var(--semantic-dimension-space-control-gap-large));
+}
+
+/* Which profile was applied, for a moment (as pc-slash's "Copied"). */
+.said {
+	position: fixed;
+	inset-inline: 0;
+	inset-block-end: max(
+		var(--semantic-dimension-space-padding-large),
+		var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+	);
+	z-index: var(--semantic-number-layer-overlay);
+	inline-size: fit-content;
+	margin-inline: auto;
+	box-shadow: var(--semantic-shadow-popup);
+}

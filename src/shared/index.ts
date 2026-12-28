@@ -4,6 +4,7 @@
  */
 
 export * from "./agent-files.js";
+export * from "./agent-profiles.js";
 export * from "./agent-tool.js";
 export * from "./agent-types.js";
 export * from "./cache-miss.js";
