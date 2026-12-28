@@ -12,7 +12,7 @@ import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { profileNamed } from "./agents.ts";
 import { AgentProfiles, type Profile } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
@@ -46,7 +46,7 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
   const here = choice.kind === "ready" ? choice.held.data : undefined;
   // The list may stay open while the model is changed elsewhere: a pick starts from the one in use then.
   const latest = useRef(here);
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = here;
   }, [here]);
   const offered = useSessionModels(session, "own");
