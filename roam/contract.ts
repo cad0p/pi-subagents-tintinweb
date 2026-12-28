@@ -1,6 +1,7 @@
 // What the page draws of a chat's agents that Pi Roam's own list doesn't say: what each was asked (the Agent call's
 // description), its type and who started it. Pi Roam keeps the rest (name, run, step, times) on the session's agent thing.
 import { arr, int, method, obj, opt, Session, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
+import { ConversationKey, ModelChoice, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import { subagentsPlugin } from "./plugin.ts";
 
 const AgentNote = obj({
@@ -28,4 +29,28 @@ export const AgentNotes = subagentsPlugin.remote("agent-notes", {
   admission: obj({}),
   state: { notes: arr(AgentNote) },
   ticks: { read: { gives: ["notes"] } },
+});
+
+/** An agent type a chat can be put on (`AgentProfile` in src/shared/agent-profiles.ts). */
+const Profile = obj({
+  name: str(),
+  description: str(),
+  model: opt(str()),
+  choice: opt(ModelChoice),
+  thinking: opt(ThinkingLevel),
+  refusal: opt(str()),
+});
+export type Profile = Static<typeof Profile>;
+
+/** What /agent offers a chat, read from the person's files at each call, for whoever may change the chat's model. */
+export const AgentProfiles = subagentsPlugin.remote("agent-profiles", {
+  version: 1,
+  params: { session: SessionId },
+  hostAddress: ({ session }) => Session({ session }),
+  admission: obj({}),
+  methods: {
+    /** `refusal`: why the files can't be read. */
+    list: method(obj({ conversation: ConversationKey }), obj({ profiles: arr(Profile), refusal: opt(str()) })),
+  },
+  ticks: { configure: { gives: ["list"] } },
 });

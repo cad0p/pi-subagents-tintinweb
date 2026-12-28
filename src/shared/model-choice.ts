@@ -30,6 +30,10 @@ export type HostModels = {
 
 const LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
+export function isLevel(word: string): boolean {
+  return LEVELS.has(word);
+}
+
 /** `provider/model`, with pi's optional `:level` at the end. */
 function pinned(spec: string): ModelChoice {
   const colon = spec.lastIndexOf(":");

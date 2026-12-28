@@ -35,7 +35,7 @@ writeFileSync(join(root, "roam/plugin.json"), JSON.stringify({ ...pluginJson, ve
 
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
-const page = ["web.tsx", "web.module.css", "agents.ts", "words.ts", "contract.ts"];
+const page = ["web.tsx", "profiles.tsx", "web.module.css", "agents.ts", "words.ts", "contract.ts"];
 for (const file of ["plugin.json", "plugin.ts", "worker.ts", ...page]) copyFileSync(join(root, "roam", file), join(stage, file));
 copyFileSync(join(root, "dist/durable/engine.js"), join(stage, "engine.js"));
 // The host package the plugin imports its API from, as a peer (^ the version it was built against).
