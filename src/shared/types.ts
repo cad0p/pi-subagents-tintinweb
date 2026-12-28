@@ -60,11 +60,6 @@ export interface AgentConfig {
   model?: string;
   thinking?: ThinkingLevel;
   maxTurns?: number;
-  /** Keep this subagent's pi session file after the run settles. Every run
-   *  writes a session file while it runs (crash recovery); without this the file
-   *  is deleted when the agent record is removed — the eviction (`evictAfterMinutes`) or a
-   *  session switch. */
-  persistSession?: boolean;
   /** Optional directory for the run's pi session file. Omitted = pi's normal session location. */
   sessionDir?: string;
   /**
