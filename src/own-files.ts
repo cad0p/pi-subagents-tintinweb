@@ -37,5 +37,17 @@ export const ownFiles: AgentFiles = {
       return [];
     }
   },
+  files(path) {
+    try {
+      return readdirSync(path, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => entry.name);
+    } catch (error) {
+      // A folder that can't be listed is not an empty one.
+      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
+      throw error;
+    }
+  },
+  readAll: (paths) => paths.map((path) => ownFiles.read(path)),
   makeFolder: (path) => void mkdirSync(path, { recursive: true }),
 };

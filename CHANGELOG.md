@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An agent's `memory:` works in Pi Roam, on the CLI's own files, and `userMemoryDir` keeps the `user` scope in a folder of your choice.** In a folder that several machines sync, every memory is a file of its own that is never changed, and the list comes from the files' frontmatter.
+
 ### Changed
+
+- **A `MEMORY.md` that is a symlink is refused.** It was left out of the prompt as if there were none, and the agent, told to create it, would have written through the link.
 
 - **A completion report separates its metadata from the body with a `---` rule instead of a `Result:` label.** The report is a markdown document, not a labelled field: the horizontal rule marks where the metadata (`Agent:`, `Transcript:`, `Error:`) ends and the child's own output begins, renders as a rule in pi's custom-message box rather than as prose, and holds its meaning even when the body itself opens with `---`, a heading or an unbalanced fence. Nothing else about the report changed — same header, same metadata lines, body still last.
 

@@ -38,6 +38,7 @@ import { resolvePiModelPatterns } from "./model-scope.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
 import { ownFiles } from "./own-files.js";
 import { parentExtensionFlags } from "./parent-cli.js";
+import { piHost } from "./pi-host.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { DEFAULT_AGENTS } from "./shared/default-agents.js";
 import { extensionCanonicalName, extensionScope, toolNameMatcher } from "./shared/extension-scope.js";
@@ -46,7 +47,7 @@ import { agentMemory } from "./shared/memory.js";
 import { resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
-import { DEFAULT_SETTINGS } from "./shared/settings.js";
+import { DEFAULT_SETTINGS, loadSettings } from "./shared/settings.js";
 import { afterTurn, normalizeMaxTurns, WRAP_UP_TEXT } from "./shared/turn-limit.js";
 import { preloadSkills } from "./skill-loader.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
@@ -1311,7 +1312,8 @@ export async function resolveChildSettings(
   let toolNames = resolvedConfig ? [...config.builtinToolNames] : getToolNamesForType(type);
 
   if (agentConfig) {
-    const memory = agentMemory(ownFiles, agentConfig, toolNames, configCwd);
+    const userMemoryDir = agentConfig.memory === "user" ? loadSettings(piHost, configCwd).userMemoryDir : undefined;
+    const memory = agentMemory(ownFiles, agentConfig, toolNames, configCwd, userMemoryDir);
     toolNames = memory.toolNames;
     if (memory.memoryBlock !== undefined) extras.memoryBlock = memory.memoryBlock;
   }

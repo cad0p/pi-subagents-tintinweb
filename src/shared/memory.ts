@@ -5,9 +5,13 @@
  *   - "user"    → ~/.pi/agent-memory/{agent-name}/
  *   - "project" → .pi/agent-memory/{agent-name}/
  *   - "local"   → .pi/agent-memory-local/{agent-name}/
+ *
+ * `userMemoryDir` in the global `subagents.json` moves the "user" scope to a folder that several machines keep the same.
+ * There two agents of one name may write at the same moment and only meet later, in a sync that can't join two versions
+ * of one file. So a note there is a file of its own, never changed, and the list MEMORY.md would hold is made from them.
  */
 
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentFiles } from "./agent-files.js";
 import { getMemoryToolNames, getReadOnlyMemoryToolNames } from "./agent-types.js";
 import type { AgentConfig, MemoryScope } from "./types.js";
@@ -34,17 +38,24 @@ export function safeReadFile(files: AgentFiles, filePath: string): string | unde
   return files.read(filePath);
 }
 
+/** The folder `userMemoryDir` names. Throws on text that names none: notes never go somewhere else without a word. */
+function sharedMemoryDir(files: Pick<AgentFiles, "home">, userMemoryDir: string): string {
+  if (userMemoryDir.startsWith("~/") && userMemoryDir.length > 2) return join(files.home, userMemoryDir.slice(2));
+  if (userMemoryDir.startsWith("/")) return join(userMemoryDir);
+  throw new Error(`userMemoryDir in subagents.json must start with "~/" or "/", and it is "${userMemoryDir}"`);
+}
+
 /**
  * Resolve the memory directory path for a given agent + scope + cwd.
  * Throws if agentName contains path traversal characters.
  */
-export function resolveMemoryDir(files: Pick<AgentFiles, "home">, agentName: string, scope: MemoryScope, cwd: string): string {
+export function resolveMemoryDir(files: Pick<AgentFiles, "home">, agentName: string, scope: MemoryScope, cwd: string, userMemoryDir?: string): string {
   if (isUnsafeName(agentName)) {
     throw new Error(`Unsafe agent name for memory directory: "${agentName}"`);
   }
   switch (scope) {
     case "user":
-      return join(files.home, ".pi", "agent-memory", agentName);
+      return join(userMemoryDir === undefined ? join(files.home, ".pi", "agent-memory") : sharedMemoryDir(files, userMemoryDir), agentName);
     case "project":
       return join(cwd, ".pi", "agent-memory", agentName);
     case "local":
@@ -87,14 +98,82 @@ export function readMemoryIndex(files: AgentFiles, memoryDir: string): string | 
   return content;
 }
 
+/** A field of a note's frontmatter, on one line; undefined without one. */
+function noteField(text: string, field: string): string | undefined {
+  const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+  const value = new RegExp("^" + field + ":[ \\t]*(.*)$", "m").exec(head)?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2");
+  return value === undefined || value === "" ? undefined : value.slice(0, 300);
+}
+
+/** The list of the notes in a shared folder, newest first, without those a newer one replaces; undefined when there are none. */
+export function listNotes(files: AgentFiles, memoryDir: string): string | undefined {
+  if (files.isSymlink(memoryDir)) return undefined;
+  const names = files.files(memoryDir).filter((name) => name.endsWith(".md") && !name.startsWith(".") && name !== "MEMORY.md");
+  // Their names start with the time they were written.
+  const listed = names.sort().reverse().slice(0, MAX_MEMORY_LINES);
+  const texts = files.readAll(listed.map((name) => join(memoryDir, name)));
+  const replaced = new Set(texts.flatMap((text) => (noteField(text ?? "", "replaces") ?? "").split(",").map((name) => name.trim())));
+  const lines = listed.flatMap((name, at) => {
+    const text = texts[at];
+    if (text === undefined || replaced.has(name)) return [];
+    const [title, description, type] = ["name", "description", "type"].map((field) => noteField(text, field));
+    return ["- " + name + ": " + [title, description].filter(Boolean).join(" — ") + (type === undefined ? "" : " (" + type + ")")];
+  });
+  if (names.length > listed.length) lines.push("... (" + (names.length - listed.length) + " older notes are in the folder)");
+  return lines.length === 0 ? undefined : lines.join("\n");
+}
+
+/** The block for a folder several machines keep the same: a file for each note, and no index to write. */
+function buildSharedMemoryBlock(files: AgentFiles, memoryDir: string): string {
+  const folder = dirname(memoryDir);
+  // Made here, it would look like the shared folder on a machine that doesn't have it.
+  if (!files.exists(dirname(folder)))
+    throw new Error(`userMemoryDir in subagents.json is ${folder}, and there is no ${dirname(folder)} on this machine`);
+  if (files.isSymlink(folder)) throw new Error(`Refusing to use symlinked memory directory: ${folder}`);
+  ensureMemoryDir(files, memoryDir);
+
+  const notes = listNotes(files, memoryDir);
+  const index = readMemoryIndex(files, memoryDir);
+  // This run's own: agents of one name on two machines never pick the same file.
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "") + "-" + crypto.randomUUID().slice(0, 4);
+
+  return `# Agent Memory
+
+You have a persistent memory directory at: ${memoryDir}/
+Memory scope: user
+
+This memory persists across sessions, and agents of your name on the person's other machines share it. Use it to build up knowledge over time.
+
+## Your notes
+${notes ?? "There are none yet."}${index === undefined ? "" : `\n\n## Current MEMORY.md\n${index}`}
+
+## Memory Instructions
+- The list above is made from the notes' own name and description. Read a note's file when it matters to your task.
+- Every memory is a new file in ${memoryDir}/ named ${stamp}-<a few words>.md, in this format:
+  \`\`\`markdown
+  ---
+  name: <memory name>
+  description: <one-line description>
+  type: <user|feedback|project|reference>
+  ---
+  <memory content>
+  \`\`\`
+- Never change, rename or delete a file that is there, and don't write MEMORY.md: the same file changed on two machines stops their sync.
+- When a memory is outdated, write a new one with the line "replaces: <file name of the old one>" in its frontmatter. The old one then leaves the list. Check for existing memories before creating duplicates.
+- You have Read and Write tools available for managing memory files.`;
+}
+
 /**
  * Build the memory block to inject into the agent's system prompt.
  * Also ensures the memory directory exists (creates it if needed).
  */
-export function buildMemoryBlock(files: AgentFiles, agentName: string, scope: MemoryScope, cwd: string): string {
-  const memoryDir = resolveMemoryDir(files, agentName, scope, cwd);
+export function buildMemoryBlock(files: AgentFiles, agentName: string, scope: MemoryScope, cwd: string, userMemoryDir?: string): string {
+  const memoryDir = resolveMemoryDir(files, agentName, scope, cwd, userMemoryDir);
+  if (scope === "user" && userMemoryDir !== undefined) return buildSharedMemoryBlock(files, memoryDir);
   // Create the memory directory so the agent can immediately write to it
   ensureMemoryDir(files, memoryDir);
+  // Told that there is none yet, the agent would write one, through the link and wherever it leads.
+  if (files.isSymlink(join(memoryDir, "MEMORY.md"))) throw new Error(`Refusing to use a MEMORY.md that is a symlink: ${memoryDir}`);
 
   const existingMemory = readMemoryIndex(files, memoryDir);
 
@@ -133,17 +212,20 @@ This memory persists across sessions. Use it to build up knowledge over time.`;
  * Build a read-only memory block for agents that lack write/edit tools.
  * Does NOT create the memory directory — agents can only consume existing memory.
  */
-export function buildReadOnlyMemoryBlock(files: AgentFiles, agentName: string, scope: MemoryScope, cwd: string): string {
-  const memoryDir = resolveMemoryDir(files, agentName, scope, cwd);
+export function buildReadOnlyMemoryBlock(files: AgentFiles, agentName: string, scope: MemoryScope, cwd: string, userMemoryDir?: string): string {
+  const memoryDir = resolveMemoryDir(files, agentName, scope, cwd, userMemoryDir);
+  const notes = scope === "user" && userMemoryDir !== undefined ? listNotes(files, memoryDir) : undefined;
   const existingMemory = readMemoryIndex(files, memoryDir);
 
   const header = `# Agent Memory (read-only)
 
 Memory scope: ${scope}
-You have read-only access to memory. You can reference existing memories but cannot create or modify them.`;
+You have read-only access to memory. You can reference existing memories but cannot create or modify them.${notes === undefined ? "" : `\n\n## Notes in ${memoryDir}/\n${notes}`}`;
 
   const memoryContent = existingMemory
     ? `\n\n## Current MEMORY.md\n${existingMemory}`
+    : notes !== undefined
+    ? ""
     : `\n\nNo memory is available yet. Other agents or sessions with write access can create memories for you to consume.`;
 
   return header + memoryContent;
@@ -158,6 +240,8 @@ export function agentMemory(
   config: Pick<AgentConfig, "name" | "memory" | "disallowedTools">,
   toolNames: readonly string[],
   cwd: string,
+  /** The person's setting of that name (`settings.ts`). */
+  userMemoryDir?: string,
 ): { toolNames: string[]; memoryBlock?: string } {
   if (!config.memory) return { toolNames: [...toolNames] };
   const existingNames = new Set(toolNames);
@@ -166,10 +250,10 @@ export function agentMemory(
   return effectivelyHas("write") || effectivelyHas("edit")
     ? {
         toolNames: [...toolNames, ...getMemoryToolNames(existingNames)],
-        memoryBlock: buildMemoryBlock(files, config.name, config.memory, cwd),
+        memoryBlock: buildMemoryBlock(files, config.name, config.memory, cwd, userMemoryDir),
       }
     : {
         toolNames: [...toolNames, ...getReadOnlyMemoryToolNames(existingNames)],
-        memoryBlock: buildReadOnlyMemoryBlock(files, config.name, config.memory, cwd),
+        memoryBlock: buildReadOnlyMemoryBlock(files, config.name, config.memory, cwd, userMemoryDir),
       };
 }
