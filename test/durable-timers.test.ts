@@ -5,9 +5,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTask } from "@earendil-works/pi-roam/v1/worker";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { durableHost } from "../dist/durable/engine.js";
+import { durableHost, onTimers } from "../dist/durable/engine.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 const Timer: any = defineTask<any, any, any>({
@@ -59,6 +60,8 @@ const agent = (name: string, prompt: string) => ({
 describe("an agent that waits for a timer", () => {
   let dir: string;
   let bench: Awaited<ReturnType<typeof openBench>> | undefined;
+  /** What the engine last said a helper rests for, by its conversation. */
+  const rests = new Map<string, string | undefined>();
   const limitTo = (maxConcurrent: number) => {
     mkdirSync(join(dir, "agent"), { recursive: true });
     writeFileSync(join(dir, "agent", "subagents.json"), JSON.stringify({ maxConcurrent }));
@@ -82,13 +85,14 @@ describe("an agent that waits for a timer", () => {
     };
     if (limit !== undefined) limitTo(limit);
     const host = durableHost({ agentDir: join(dir, "agent"), builtinToolNames: ["read"] });
-    const more = limit === undefined ? {} : { durable: () => bench?.harness, gatePollMs: 50, rules: { host, person: async () => ({ host, cwd: dir, env: {} }) } };
+    const more = limit === undefined ? {} : { durable: () => bench?.harness, gatePollMs: 50, waits: (helper: string, on?: string) => void rests.set(helper, on), rules: { host, person: async () => ({ host, cwd: dir, env: {} }) } };
     bench = await openBench(dir, respond, { extension, ...more } as never);
     return bench;
   };
   type Bench = Awaited<ReturnType<typeof open>>;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "durable-timers-"));
+    rests.clear();
   });
   afterEach(async () => {
     await bench?.close();
@@ -270,6 +274,29 @@ describe("an agent that waits for a timer", () => {
     await asked;
     expect(await b.quiet([b.root], 15_000)).toBe(true);
     expect(await reportsOf(b, "voice-late")).toHaveLength(1);
+  }, 25_000);
+
+  it("says it waits for its timer, also when a person's message armed it, and after a restart", async () => {
+    const b = await open([agent("voice-done", "say hello")], 4);
+    await b.ask(b.root, "begin");
+    await reported(b, "voice-done");
+    const helper = await b.conversation("voice-done");
+    const id = String(helper.id);
+    const until = async (on: string | undefined) => {
+      const end = Date.now() + 5000;
+      while (rests.get(id) !== on) {
+        if (Date.now() > end) throw new Error("rests for " + rests.get(id) + ", not " + on);
+        await sleep(20);
+      }
+    };
+    await b.ask(helper, "wait 1500");
+    await until("timer");
+    await until(undefined);
+    await b.ask(helper, "wait 60000");
+    await until("timer");
+    await b.close();
+    const again = await open([], 4);
+    expect(await onTimers(again.harness, BACKGROUND_CONTEXT)).toEqual([id]);
   }, 25_000);
 
   it("still waits for that place after a restart", async () => {

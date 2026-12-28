@@ -3,7 +3,7 @@ import { NO_TIME } from "@earendil-works/pi-roam/v1";
 import type { SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import type { AgentNote } from "./contract.ts";
 
-/** `asking`: it goes on once this person has answered its question. `waiting`: its own turn is over and an agent it started still works. `queued`: it has no place yet. */
+/** `asking`: it goes on once this person has answered its question. `waiting`: its own turn is over, and an agent it started or a timer will wake it. `queued`: it has no place yet, or none again. */
 export type AgentState = "asking" | "running" | "waiting" | "queued" | "failed" | "stopped" | "done";
 
 export type AgentLine = {
@@ -58,11 +58,13 @@ export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[
     const blocks = (under.get(at) ?? []).map((row): readonly AgentLine[] => {
       const id = String(row.conversation);
       const below = linesUnder(id, depth + 1);
-      const run = ownState(row);
+      const { description, type, waits } = noteOf.get(id) ?? {};
+      const kind = ownState(row);
+      // A note can be older than the row: it only says more of the state it belongs to.
+      const run = kind === "done" && waits === "timer" ? "waiting" : kind === "running" && waits === "place" ? "queued" : kind;
       // The question keeps its turn open, so it reads as running.
       const own = asking.has(id) && (run === "running" || run === "done") ? "asking" : run;
       const state = own === "done" && below.some(isLive) ? "waiting" : own;
-      const { description, type } = noteOf.get(id) ?? {};
       return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), since: sinceOf(row) }, ...below];
     });
     const rankOf = (block: readonly AgentLine[]) => Math.min(...block.map(({ state }) => RANK[state]));

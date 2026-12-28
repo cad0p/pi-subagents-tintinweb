@@ -28,6 +28,7 @@ import {
   helperPartsNow,
   homeOf,
   type HostModels,
+  onTimers,
   PI_TOOL_NAMES,
   type PersonEnv,
   type PersonNow,
@@ -162,9 +163,21 @@ export default defineFacet((host, self) => {
     // What the page draws of each agent (contract.ts), read from the store: when the harness opens, and after a start.
     // Archived ones too: a person can bring one back.
     const noted = self.get(AgentNotesHere, {});
+    /** What the engine last said of the agents that wait. */
+    const waiting = new Map<string, "timer" | "place">();
+    /** The harness whose armed timers were read: after a restart the engine says nothing of an agent that only rests. */
+    let timersOf: unknown;
     const note = async (): Promise<readonly AgentNote[]> => {
       const durable = harness.value?.durable;
       if (durable === undefined) return [];
+      if (timersOf !== durable) {
+        // Can't be read now: the next note asks again, and this one goes out without.
+        const armed = await onTimers(durable as never, BACKGROUND_CONTEXT).catch(() => undefined);
+        if (armed !== undefined && timersOf !== durable) {
+          timersOf = durable;
+          for (const conversation of armed) if (!waiting.has(conversation)) waiting.set(conversation, "timer");
+        }
+      }
       const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
       const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt }]) => ({
         conversation,
@@ -172,6 +185,7 @@ export default defineFacet((host, self) => {
         ...(type === undefined ? {} : { type }),
         ...(description === undefined ? {} : { description }),
         ...(startedAt === undefined ? {} : { startedAt }),
+        ...(waiting.has(conversation) ? { waits: waiting.get(conversation) } : {}),
       }));
       await noted.tell(now, BACKGROUND_CONTEXT);
       return now;
@@ -267,6 +281,12 @@ export default defineFacet((host, self) => {
     };
 
     const engine = createRoamEngine({
+      waits: (helper, on) => {
+        if (waiting.get(helper) === on) return;
+        if (on === undefined) waiting.delete(helper);
+        else waiting.set(helper, on);
+        noteNow();
+      },
       session: {
         settings,
         harness,

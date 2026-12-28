@@ -365,6 +365,38 @@ const REQUEST = "pi.generation";
 /** When the first of a conversation's timers wakes it, and all their tasks. */
 type Wake = { readonly at: number; readonly tasks: readonly unknown[] };
 
+/**
+ * Who has a timer or a heartbeat armed, and when the next one wakes it. Read as stored tasks: they are there after a
+ * restart before anything else is. One that fires starts its helper's run in the commit that ends it, so no look falls
+ * in between.
+ */
+async function wakesIn(tx: Tx): Promise<Map<string, Wake>> {
+  const wakes = new Map<string, Wake>();
+  for (const kind of WAKES)
+    for (const status of ["running", "sleeping", "waiting", "pending"] as const) {
+      let cursor: Parameters<Tx["scanTasks"]>[2];
+      do {
+        const page = await tx.scanTasks({ kind, status }, 100, cursor);
+        for (const { id, conversationId, state } of page.items) {
+          const at = (state as { until?: number }).until ?? 0;
+          const known = wakes.get(String(conversationId));
+          wakes.set(String(conversationId), { at: Math.min(known?.at ?? at, at), tasks: [...(known?.tasks ?? []), id] });
+        }
+        cursor = page.next;
+      } while (cursor !== undefined);
+    }
+  return wakes;
+}
+
+/** The conversations only a timer or a heartbeat will wake: what a host says of them before the engine calls `waits`. */
+export async function onTimers(durable: Pick<Durable, "commit">, context: Context): Promise<string[]> {
+  let wakes = new Map<string, Wake>();
+  await durable.commit(async (tx) => {
+    wakes = await wakesIn(tx);
+  }, context);
+  return [...wakes.keys()];
+}
+
 /** Kept by pi-fallback-provider's durable half: whether a helper whose run failed may still go on with the next model
  * of its list (then the failure is no end yet), and a stop for one that waits for its next try. */
 type GoesOn = { asks(conversation: string): boolean; stop(conversation: string): void };
@@ -512,6 +544,9 @@ export function createRoamEngine(
     rules?: RulesOptions;
     /** Called when a helper's first message is about to be delivered. A second call after a crash must be harmless. */
     helperStarted?: (helper: HelperStarted, runtime: any, context: Context) => Promise<void> | void;
+    /** Called when a helper's own chat doesn't say why it rests: only a timer will wake it, or its run waits for a place.
+     *  Undefined: neither any more. After a restart a host asks `onTimers` first. */
+    waits?: (helper: string, on: "timer" | "place" | undefined) => void;
   } = {},
 ): Extension {
   const rowWaitMs = options.rowWaitMs ?? ROW_WAIT_MS;
@@ -958,29 +993,6 @@ export function createRoamEngine(
     (await tx.doc(LiveDoc, helper)).run !== undefined ||
     (await messageUnderWay(tx, (task, to) => task.id !== self && rows[to]?.parent === String(helper)));
 
-  /**
-   * Who has a timer or a heartbeat armed, and when the next one wakes it. Read as stored tasks: they are there after a
-   * restart before anything else is. One that fires starts its helper's run in the commit that ends it, so no look falls
-   * in between.
-   */
-  const wakesIn = async (tx: Tx): Promise<Map<string, Wake>> => {
-    const wakes = new Map<string, Wake>();
-    for (const kind of WAKES)
-      for (const status of ["running", "sleeping", "waiting", "pending"] as const) {
-        let cursor: Parameters<Tx["scanTasks"]>[2];
-        do {
-          const page = await tx.scanTasks({ kind, status }, 100, cursor);
-          for (const { id, conversationId, state } of page.items) {
-            const at = (state as { until?: number }).until ?? 0;
-            const known = wakes.get(String(conversationId));
-            wakes.set(String(conversationId), { at: Math.min(known?.at ?? at, at), tasks: [...(known?.tasks ?? []), id] });
-          }
-          cursor = page.next;
-        } while (cursor !== undefined);
-      }
-    return wakes;
-  };
-
   const phaseOf = (task: StoredTask) => (task.state.checkpoint as { phase?: string } | undefined)?.phase;
 
   /** The conversations that may be in a run now; their LiveDoc says whether they are. */
@@ -1190,6 +1202,7 @@ export function createRoamEngine(
       // its report waits for them, and carries its newest answer.
       let newest: number | undefined;
       let failure: RunFailure | undefined;
+      let onTimer = false;
       let held = false;
       let more = false;
       await runtime.commit(async (tx: Tx) => {
@@ -1197,7 +1210,7 @@ export function createRoamEngine(
         let next = runtime.now() + heldPollMs;
         if (!held) {
           const wake = rows[String(task.input.to)]?.stoppedByOwner === true ? undefined : (await wakesIn(tx)).get(String(task.input.to));
-          held = wake !== undefined;
+          held = onTimer = wake !== undefined;
           // Not only at the timer's time: it can be cancelled, or another message can wake the helper before.
           if (wake !== undefined) next = Math.max(next, Math.min(wake.at, runtime.now() + heldPollMs * WAKE_LOOKS));
           // It rests or is done, so its place is free: its next run asks for one, also when the limit was lowered meanwhile.
@@ -1211,6 +1224,7 @@ export function createRoamEngine(
         more = rows[String(task.input.to)]?.worktree !== undefined && (await arriving(tx, String(task.input.to), runtime.taskId));
         return undefined;
       }, context);
+      if (onTimer || !held) options.waits?.(String(task.input.to), onTimer ? "timer" : undefined);
       if (held) return;
       const note = more ? "" : await closeCopy(String(task.input.to), context);
       await readPerson(context);
@@ -1438,8 +1452,15 @@ export function createRoamEngine(
         waits = run !== undefined && (await placesTaken(tx, owner, me, Number(run.taskId))) >= maxConcurrent;
         if (!waits) delete row.leftPlace;
       }, context);
+      options.waits?.(me, waits ? "place" : undefined);
       if (waits) await new Promise((resolve) => setTimeout(resolve, gatePollMs));
     }
+  };
+  /** Says what a helper whose run is over rests for. Its message's own look says it too, but a person who writes to it leaves none. */
+  const tellRest = async (helper: string, context: Context): Promise<void> => {
+    const durable = durableOf();
+    if (options.waits === undefined || durable === undefined || rows[helper] === undefined) return;
+    options.waits(helper, (await onTimers(durable, context)).includes(helper) ? "timer" : undefined);
   };
   /** The first request of a refused run holds nothing of the folder (its `AGENTS.md`, its skills), only the refusal. */
   const beforeRequest = async ({ messages }: { messages: readonly Message[] }, api: Api, context: Context) => {
@@ -2184,8 +2205,10 @@ export function createRoamEngine(
           wakes = await wakesIn(tx);
         }, context);
         // A stopped agent's timers go with it, or the first one would start it again.
-        for (const victim of victims)
-          for (const wake of wakes.get(victim.conversation)?.tasks ?? []) await durableOf()?.abortTask(wake, context).catch(() => undefined);
+        for (const { conversation } of victims) {
+          for (const wake of wakes.get(conversation)?.tasks ?? []) await durableOf()?.abortTask(wake, context).catch(() => undefined);
+          if (wakes.has(conversation)) options.waits?.(conversation, undefined);
+        }
         for (const victim of victims)
           if (waiting.has(victim.conversation)) await change(victim.conversation, { stopped: true }, undefined, context);
         for (const victim of victims) {
@@ -2248,8 +2271,12 @@ export function createRoamEngine(
           beforeRequest,
           afterRun: ownRunEnded,
           afterTools: wrapUp.afterTools,
-          // However it ended, also stopped or failed: the next run checks its folder again.
-          onRunEnd: (_end: unknown, api: Api) => void checkedFolders.delete(String(api.conversationId)),
+          // However it ended, also stopped or failed.
+          onRunEnd: (_end: unknown, api: Api, context: Context) => {
+            // The next run checks its folder again.
+            checkedFolders.delete(String(api.conversationId));
+            return tellRest(String(api.conversationId), context).catch(() => undefined);
+          },
         } },
       { task: "pi.compaction", handlers: { beforeCompact } },
     ] as never,
