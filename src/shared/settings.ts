@@ -286,7 +286,8 @@ function sanitize(host: Host, raw: unknown): SubagentsSettings {
     out.programStatus = r.programStatus;
   }
   // Any text is kept: one that names no folder is refused where it is used, not taken for "left out".
-  if (typeof r.userMemoryDir === "string") out.userMemoryDir = r.userMemoryDir.trim();
+  // Kept also when it is no folder: the notes are then refused with the reason, never kept in the default folder.
+  if (r.userMemoryDir !== undefined) out.userMemoryDir = String(r.userMemoryDir).trim();
   const fleetKeys = sanitizeFleetKeys(host, r.fleetKeys);
   if (fleetKeys) out.fleetKeys = fleetKeys;
   if (r.fallbackSubagent === false) {
@@ -325,7 +326,8 @@ function readSettingsFile(host: Host, path: string): SubagentsSettings {
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     host.warn(`Ignoring malformed settings at ${path}: ${reason}`);
-    return {};
+    // The notes' folder was named and can't be read: no folder at all, so that no second set of notes starts elsewhere.
+    return text.includes('"userMemoryDir"') ? { userMemoryDir: "unknown, because the file is malformed" } : {};
   }
 }
 

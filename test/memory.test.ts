@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -263,6 +264,24 @@ describe("memory", () => {
     });
   });
 
+  describe("the user's notes folder, which agents of another user write in too", () => {
+    const start = (names = ["read", "write"]) => agentMemory({ ...ownFiles, home: tmpDir }, { name: "auditor", memory: "user" }, names, tmpDir).memoryBlock ?? "";
+    const dir = () => join(tmpDir, ".pi", "agent-memory", "auditor");
+    beforeEach(() => mkdirSync(join(dir(), "more"), { recursive: true }));
+
+    it("refuses a link among the notes, at any depth and for a reader too", () => {
+      expect(start()).toContain("No MEMORY.md exists yet");
+      symlinkSync("/etc/hostname", join(dir(), "more", "build.md"));
+      expect(() => start()).toThrow("symlink");
+      expect(() => start(["read"])).toThrow("symlink");
+    });
+
+    it.skipIf(process.platform === "win32")("refuses a MEMORY.md that is a pipe and doesn't wait for it", () => {
+      execFileSync("mkfifo", [join(dir(), "MEMORY.md")]);
+      expect(() => start()).toThrow("Cannot read");
+    });
+  });
+
   describe("userMemoryDir: a folder several machines keep the same", () => {
     const auditor = { name: "auditor", memory: "user" as const };
     const tools = ["read", "write"];
@@ -285,6 +304,15 @@ describe("memory", () => {
       expect(text).not.toContain("dddd");
       expect(text).toContain("Never change, rename or delete a file");
       expect(block("~/vault/agent-memory", auditor, ["read"])).toContain("builds need node 22");
+    });
+
+    it("takes every note a newer one replaces off the list, however many", () => {
+      block("~/vault/agent-memory");
+      const old = Array.from({ length: 12 }, (_, at) => `202612${10 + at}T100000Z-aaaa-some-old-note.md`);
+      for (const file of old) note(file, "name: Old\ndescription: gone");
+      note("20261228T100000Z-bbbb-all.md", "name: All\ndescription: here\nreplaces: " + old.join(", "));
+      expect(block("~/vault/agent-memory")).toContain("All — here");
+      expect(block("~/vault/agent-memory")).not.toContain("gone");
     });
 
     it("gives two agents that start together different file names", () => {

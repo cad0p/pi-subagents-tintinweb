@@ -702,6 +702,8 @@ The three scopes work the same in the pi CLI and in Pi Roam, on the same files.
 
 **The `user` scope on several machines.** `"userMemoryDir": "~/notes/agent-memory"` in the global `~/.pi/agent/subagents.json` keeps that scope in a folder of your choice, for example one that a sync keeps the same on all your machines. The folder above it has to exist. A project's own `subagents.json` can't set it. There is no `MEMORY.md` to write there: each memory is a new file, and the list an agent starts with is made from the files' frontmatter. A file is never changed (a newer one says `replaces: <file>`), so two agents that write at the same time never touch the same file.
 
+Without that setting an agent with the `user` scope doesn't start while there is a symlink among its notes, or a `MEMORY.md` that can't be read. It looks when the agent starts.
+
 Otherwise memory uses a `MEMORY.md` index file and individual memory files with frontmatter. Agents with write tools get full read-write access. **Read-only agents** (no `write`/`edit` tools) automatically get read-only memory — they can consume memories written by other agents but cannot modify them. This prevents unintended tool escalation.
 
 The `disallowed_tools` field is respected when determining write capability — an agent with `tools: write` + `disallowed_tools: write` correctly gets read-only memory.

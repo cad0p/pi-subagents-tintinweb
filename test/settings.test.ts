@@ -76,6 +76,13 @@ describe("settings persistence", () => {
     expect(loadSettings(projectDir)).toEqual({ userMemoryDir: "~/notes/agent-memory", maxConcurrent: 8 });
   });
 
+  it("never loses a userMemoryDir it can't use: the notes are refused, not kept elsewhere", () => {
+    writeGlobal({ userMemoryDir: 5 });
+    expect(loadSettings(projectDir)).toEqual({ userMemoryDir: "5" });
+    writeFileSync(globalFile(), '{"userMemoryDir": "~/notes",}');
+    expect(loadSettings(projectDir).userMemoryDir).toContain("malformed");
+  });
+
   it("loads from project when no global file", () => {
     writeProject({ maxConcurrent: 8, graceTurns: 3 });
     expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 8, graceTurns: 3 });

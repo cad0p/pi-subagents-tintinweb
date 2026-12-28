@@ -98,11 +98,21 @@ export function readMemoryIndex(files: AgentFiles, memoryDir: string): string | 
   return content;
 }
 
+/**
+ * The CLI's own notes folder is one that agents in Pi Roam write in too, as another user. A link among the notes would
+ * lead the CLI's agent, which runs as the person, to a file those agents can't open. Looked at when an agent starts.
+ */
+function refuseLinks(files: AgentFiles, dir: string): void {
+  const [link] = files.links(dir);
+  if (link !== undefined) throw new Error(`Refusing to use notes with a symlink among them: ${join(dir, link)}`);
+  for (const name of files.folders(dir)) refuseLinks(files, join(dir, name));
+}
+
 /** A field of a note's frontmatter, on one line; undefined without one. */
-function noteField(text: string, field: string): string | undefined {
+function noteField(text: string, field: string, most = 300): string | undefined {
   const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
   const value = new RegExp("^" + field + ":[ \\t]*(.*)$", "m").exec(head)?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2");
-  return value === undefined || value === "" ? undefined : value.slice(0, 300);
+  return value === undefined || value === "" ? undefined : value.slice(0, most);
 }
 
 /** The list of the notes in a shared folder, newest first, without those a newer one replaces; undefined when there are none. */
@@ -112,7 +122,7 @@ export function listNotes(files: AgentFiles, memoryDir: string): string | undefi
   // Their names start with the time they were written.
   const listed = names.sort().reverse().slice(0, MAX_MEMORY_LINES);
   const texts = files.readAll(listed.map((name) => join(memoryDir, name)));
-  const replaced = new Set(texts.flatMap((text) => (noteField(text ?? "", "replaces") ?? "").split(",").map((name) => name.trim())));
+  const replaced = new Set(texts.flatMap((text) => (noteField(text ?? "", "replaces", Infinity) ?? "").split(",").map((name) => name.trim())));
   const lines = listed.flatMap((name, at) => {
     const text = texts[at];
     if (text === undefined || replaced.has(name)) return [];
@@ -175,7 +185,12 @@ export function buildMemoryBlock(files: AgentFiles, agentName: string, scope: Me
   // Told that there is none yet, the agent would write one, through the link and wherever it leads.
   if (files.isSymlink(join(memoryDir, "MEMORY.md"))) throw new Error(`Refusing to use a MEMORY.md that is a symlink: ${memoryDir}`);
 
+  if (scope === "user") refuseLinks(files, memoryDir);
+
   const existingMemory = readMemoryIndex(files, memoryDir);
+  // There is one, and "create it" would be wrong: a pipe, a folder, or a file this user may not read.
+  if (scope === "user" && existingMemory === undefined && files.exists(join(memoryDir, "MEMORY.md")))
+    throw new Error(`Cannot read ${join(memoryDir, "MEMORY.md")}`);
 
   const header = `# Agent Memory
 
@@ -214,6 +229,7 @@ This memory persists across sessions. Use it to build up knowledge over time.`;
  */
 export function buildReadOnlyMemoryBlock(files: AgentFiles, agentName: string, scope: MemoryScope, cwd: string, userMemoryDir?: string): string {
   const memoryDir = resolveMemoryDir(files, agentName, scope, cwd, userMemoryDir);
+  if (scope === "user" && userMemoryDir === undefined && !files.isSymlink(memoryDir)) refuseLinks(files, memoryDir);
   const notes = scope === "user" && userMemoryDir !== undefined ? listNotes(files, memoryDir) : undefined;
   const existingMemory = readMemoryIndex(files, memoryDir);
 
