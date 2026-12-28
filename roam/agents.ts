@@ -3,8 +3,8 @@ import { NO_TIME } from "@earendil-works/pi-roam/v1";
 import type { SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import type { AgentNote } from "./contract.ts";
 
-/** `waiting`: its own turn is over and an agent it started still works. `queued`: it has no place yet. */
-export type AgentState = "running" | "waiting" | "queued" | "failed" | "stopped" | "done";
+/** `asking`: it goes on once this person has answered its question. `waiting`: its own turn is over and an agent it started still works. `queued`: it has no place yet. */
+export type AgentState = "asking" | "running" | "waiting" | "queued" | "failed" | "stopped" | "done";
 
 export type AgentLine = {
   readonly row: SubagentRow;
@@ -18,12 +18,12 @@ export type AgentLine = {
   readonly since: number;
 };
 
-export type AgentCount = { readonly state: "running" | "failed" | "waiting" | "done"; readonly count: number };
+export type AgentCount = { readonly state: "asking" | "running" | "failed" | "waiting" | "done"; readonly count: number };
 
 /** Which stands first. */
-const RANK: Readonly<Record<AgentState, number>> = { running: 0, waiting: 1, queued: 1, failed: 2, stopped: 3, done: 3 };
+const RANK: Readonly<Record<AgentState, number>> = { asking: 0, running: 1, waiting: 2, queued: 2, failed: 3, stopped: 4, done: 4 };
 
-const LIVE: ReadonlySet<AgentState> = new Set(["running", "waiting", "queued"]);
+const LIVE: ReadonlySet<AgentState> = new Set(["asking", "running", "waiting", "queued"]);
 export const isLive = ({ state }: AgentLine): boolean => LIVE.has(state);
 
 function ownState({ run, lastActivityAt }: SubagentRow): AgentState {
@@ -39,8 +39,8 @@ function ownState({ run, lastActivityAt }: SubagentRow): AgentState {
   }
 }
 
-/** Every agent not archived, each under the one that started it. */
-export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[]): readonly AgentLine[] {
+/** Every agent not archived, each under the one that started it. `asking`: the conversations with a question for this person. */
+export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[], asking: ReadonlySet<string>): readonly AgentLine[] {
   const noteOf = new Map(notes.map((note) => [note.conversation, note]));
   const known = new Set(rows.map((row) => String(row.conversation)));
   const startOf = (row: SubagentRow) => noteOf.get(String(row.conversation))?.startedAt ?? row.lastActivityAt;
@@ -58,7 +58,9 @@ export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[
     const blocks = (under.get(at) ?? []).map((row): readonly AgentLine[] => {
       const id = String(row.conversation);
       const below = linesUnder(id, depth + 1);
-      const own = ownState(row);
+      const run = ownState(row);
+      // The question keeps its turn open, so it reads as running.
+      const own = asking.has(id) && (run === "running" || run === "done") ? "asking" : run;
       const state = own === "done" && below.some(isLive) ? "waiting" : own;
       const { description, type } = noteOf.get(id) ?? {};
       return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), since: sinceOf(row) }, ...below];
@@ -74,6 +76,7 @@ export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[
 export function countsOf(lines: readonly AgentLine[]): readonly AgentCount[] {
   const count = (...states: readonly AgentState[]) => lines.filter(({ state }) => states.includes(state)).length;
   const counts: readonly AgentCount[] = [
+    { state: "asking", count: count("asking") },
     { state: "running", count: count("running") },
     { state: "failed", count: count("failed") },
     { state: "waiting", count: count("waiting", "queued") },

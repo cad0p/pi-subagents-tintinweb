@@ -2,8 +2,8 @@
 // places are component names that pc-tenant's Pi Roam patch 0046 renders: the rows above the message box, and, folded,
 // one line where Pi Roam's own chip stands.
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
-import { bool, defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
-import { Components, command, componentOf, KeyboardArrowDownIcon, plugin, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
+import { Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { SessionMark, TimeAgo, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { composerPart, useOpenConversation, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type CSSProperties, useEffect, useMemo, useState } from "react";
@@ -24,6 +24,39 @@ const Hidden = web.pageSlot<boolean>("hidden", { initial: false, stored: { versi
 
 const AGENTS = ["subagents"] as const;
 const NOTES = ["notes"] as const;
+const REVISION = ["revision"] as const;
+const NOBODY: ReadonlySet<string> = new Set();
+
+/** The conversations of this chat with a question in this person's Inbox, read again whenever the Inbox changes. */
+function useAsking(session: SessionId, some: boolean): ReadonlySet<string> {
+  const inbox = useHeld(RequestInbox, some ? {} : undefined, REVISION);
+  const held = inbox.kind === "ready" ? inbox.held : undefined;
+  const revision = held?.data.revision;
+  const { overlap } = useAction(held);
+  const [asking, setAsking] = useState(NOBODY);
+  useEffect(() => {
+    if (held === undefined) return;
+    let active = true;
+    // Not in the effect itself: a call may answer at once.
+    queueMicrotask(async () => {
+      const found = new Set<string>();
+      let after: RequestId | undefined;
+      do {
+        if (!active) return;
+        const cursor = { limit: 100, ...(after === undefined ? {} : { after }) };
+        const reply = await overlap((ctx) => held.plain.actionablePage(cursor, ctx));
+        if (reply.kind !== "done") return;
+        for (const { conversation } of reply.value.rows) if (conversation?.session === session) found.add(conversation.key);
+        after = reply.value.next;
+      } while (after !== undefined);
+      if (active) setAsking(found);
+    });
+    return () => {
+      active = false;
+    };
+  }, [held, revision, overlap, session]);
+  return some ? asking : NOBODY;
+}
 
 /** The agents of this round, none once all are done. */
 function useRound(session: SessionId): readonly AgentLine[] {
@@ -32,7 +65,8 @@ function useRound(session: SessionId): readonly AgentLine[] {
   const some = rows !== undefined && rows.length > 0;
   const notes = useHeld(AgentNotes, some ? { session } : undefined, NOTES);
   const told = notes.kind === "ready" ? notes.held.data.notes : undefined;
-  return useMemo(() => (rows === undefined ? [] : roundOf(linesOf(rows, told ?? []))), [rows, told]);
+  const asking = useAsking(session, some);
+  return useMemo(() => (rows === undefined ? [] : roundOf(linesOf(rows, told ?? [], asking))), [rows, told, asking]);
 }
 
 /** Time since `from`, each second. */
@@ -48,6 +82,7 @@ function Elapsed({ from }: { readonly from: number }) {
 function Mark({ line }: { readonly line: AgentLine }) {
   const { state, row } = line;
   if (state === "failed") return <SessionMark status="failed" reason={row.run.kind === "failed" ? row.run.reason : undefined} />;
+  if (state === "asking") return <InboxIcon aria-hidden className={styles.asks} />;
   return <WorkingMark working={state === "running"} />;
 }
 

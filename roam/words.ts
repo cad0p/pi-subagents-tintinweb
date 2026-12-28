@@ -21,12 +21,12 @@ export const WORDS = {
   show: "Show agents",
   more: (count: number) => `${count} more`,
   fewer: "Show fewer",
-  state: { running: "Working", waiting: "Waiting", queued: "Queued", failed: "Failed", stopped: "Stopped", done: "Done" } satisfies Record<AgentState, string>,
+  state: { asking: "Waiting for you", running: "Working", waiting: "Waiting", queued: "Queued", failed: "Failed", stopped: "Stopped", done: "Done" } satisfies Record<AgentState, string>,
   elapsed: (seconds: number) =>
     seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s` : `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`,
 };
 
-export const countWords = ({ state, count }: AgentCount): string => `${count} ${state}`;
+export const countWords = ({ state, count }: AgentCount): string => `${count} ${state === "asking" ? "waiting for you" : state}`;
 
 type Step = { readonly kind: "thinking" | "compacting" | "working" } | { readonly kind: "tools"; readonly names: readonly string[] };
 
