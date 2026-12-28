@@ -102,6 +102,8 @@ const PAGE = 50;
 const KEY = "settled-1";
 /** How often a job past its first deadline looks for its answer. */
 const ASK_MS = 5_000;
+/** The least time between two looks: offline, a job with little time left keeps that little. */
+const LOOK_MS = 1_000;
 /** The request id of the message a job sends. */
 const requestOf = (taskId: unknown) => CHAT_FORK + ":" + String(taskId);
 /** Why a fork past its `forMs` has no answer. */
@@ -270,7 +272,7 @@ export function chatFork(engine: ChatForkEngine) {
               }
               waits = over > now;
               if (!waits) return undefined;
-              return { status: "sleeping", until: Math.min(over, now + ASK_MS), checkpoint: { ...task.state.checkpoint, over } };
+              return { status: "sleeping", until: now + Math.max(LOOK_MS, Math.min(over - now, ASK_MS)), checkpoint: { ...task.state.checkpoint, over } };
             }, context);
             if (waits) return;
             if (settled === undefined) {
