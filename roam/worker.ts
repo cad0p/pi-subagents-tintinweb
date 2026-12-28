@@ -171,9 +171,12 @@ export default defineFacet((host, self) => {
       const durable = harness.value?.durable;
       if (durable === undefined) return [];
       if (timersOf !== durable) {
-        const armed = await onTimers(durable as never, BACKGROUND_CONTEXT);
-        for (const conversation of timersOf === durable ? [] : armed) if (!waiting.has(conversation)) waiting.set(conversation, "timer");
-        timersOf = durable;
+        // Can't be read now: the next note asks again, and this one goes out without.
+        const armed = await onTimers(durable as never, BACKGROUND_CONTEXT).catch(() => undefined);
+        if (armed !== undefined && timersOf !== durable) {
+          timersOf = durable;
+          for (const conversation of armed) if (!waiting.has(conversation)) waiting.set(conversation, "timer");
+        }
       }
       const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
       const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt }]) => ({
