@@ -200,12 +200,17 @@
 	max-inline-size: calc(100% - var(--semantic-dimension-size-icon) - 2 * var(--semantic-dimension-space-control-gap-large));
 }
 
+/* Over the row that stands on the box's upper edge (the coding app's dockLine, 3), whose fade reaches down to it. On a
+ * touch screen the box has a layer of its own (`scale`), so the box is lifted too, not the name alone. */
+[data-composer-field]:has(.profile) {
+	z-index: 4;
+}
+
 /* The chat's agent profile on the message box's top line, at its right end, as on the CLI's. A finger gets more than the word. */
 .profile {
 	position: absolute;
 	inset-block-start: 0;
 	inset-inline-end: var(--semantic-dimension-space-padding-large);
-	/* Over the row that stands on the box's upper edge (the coding app's dockLine, 3), whose fade reaches down to it. */
 	z-index: 4;
 	display: flex;
 	align-items: center;
