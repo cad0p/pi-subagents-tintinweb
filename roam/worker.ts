@@ -621,7 +621,8 @@ export default defineFacet((host, self) => {
           if (!own?.length) return undefined;
           // Whoever asks reads "provider/id" and a "*" in the provider. Any wider pattern is worked out here, as for ctrl+p.
           if (own.every((pattern) => /^[^/]+\/[^*?[\]]+$/.test(pattern))) return own;
-          const { scope } = await modelsOf(own, BACKGROUND_CONTEXT);
+          // Not told in time which models there are: the exact ones of the list still count.
+          const { scope } = await modelsOf(own, BACKGROUND_CONTEXT).catch(() => ({ scope: [] }));
           return scope.length === 0 ? own : scope.map(({ model, thinkingLevel }) => `${model.provider}/${model.id}${thinkingLevel === undefined ? "" : `:${thinkingLevel}`}`);
         }),
       (mine) => {
