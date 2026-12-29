@@ -1,7 +1,7 @@
 {
   "name": "@cad0p/pi-subagents-tintinweb",
   "version": "0.22.0",
-  "description": "A pi extension extension that brings smart Claude Code-style autonomous sub-agents to pi.",
+  "description": "Subagents for pi and Pi Roam, called as in Claude Code: Agent, SendMessage, ListAgents and TaskStop, with your own agent files, several agents at once, and a report when each one finishes.",
   "author": "tintinweb",
   "publishConfig": {
     "access": "public",
@@ -20,6 +20,7 @@
     "pi-package",
     "pi",
     "pi-extension",
+    "pi-roam-plugin",
     "subagent",
     "agent",
     "autonomous"
@@ -34,8 +35,14 @@
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.8.0",
     "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "@earendil-works/pi-roam": "~1.12.0",
     "@earendil-works/pi-tui": ">=1.8.0",
     "@sinclair/typebox": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-roam": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@cad0p/pi-background-work": ">=0.0.2 <0.1.0",
@@ -46,7 +53,7 @@
     "build": "tsc",
     "build:shared": "tsc -p tsconfig.shared.json",
     "build:durable": "node scripts/build-durable.mjs",
-    "prepack": "npm run build:shared && npm run build:durable",
+    "prepack": "npm run build:shared && npm run build:durable && node scripts/pack-pc.mjs --folder dist/pc/subagents",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "vitest run e2e --reporter=verbose",
@@ -67,8 +74,14 @@
     "@earendil-works/pi-tui": "1.10.0",
     "@types/node": "^25.5.0",
     "esbuild": "0.28.2",
+    "pi-roam-npm": "npm:@earendil-works/pi-roam@1.12.0",
     "typescript": "^6.0.0",
     "vitest": "^4.0.18"
+  },
+  "chord": {
+    "plugins": [
+      "dist/pc/subagents"
+    ]
   },
   "pi": {
     "extensions": [

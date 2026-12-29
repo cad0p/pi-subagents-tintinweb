@@ -12,7 +12,7 @@ export const messages = subagentsPlugin.messages({
   },
 });
 
-/** How many rows stand above the message box before "more" (Pier: "3-4 subagents visible by default"). */
+/** How many rows stand above the message box before "more". */
 export const SHOWN = 4;
 
 export const WORDS = {

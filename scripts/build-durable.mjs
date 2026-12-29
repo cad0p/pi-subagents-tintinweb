@@ -16,7 +16,7 @@
 // PC_HOST_PACKAGE default to this repository's dev dependency.
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -100,6 +100,10 @@ const HOST_OF = [
   [/^@earendil-works\/pi-schema(\/.*)?$/, () => host + "/v1"],
 ];
 
+/** The npm package's Pi Roam plugin has an entry and a file of its own (scripts/pack-pc.mjs --folder). */
+const entryFile = process.env.PC_ENGINE_ENTRY ?? "src/durable/engine.ts";
+const outfile = join(root, process.env.PC_ENGINE_OUT ?? "dist/durable/engine.js");
+
 /** The bundle's own names: the app's maker is `pi.subagents` — `pi.` is the app's own and a plugin may not take it. */
 const maker = [
   `import { plugin } from "${host}/v1";`,
@@ -110,8 +114,8 @@ const maker = [
 const kept = new Set();
 const result = await build({
   absWorkingDir: root,
-  entryPoints: ["src/durable/engine.ts"],
-  outfile: "dist/durable/engine.js",
+  entryPoints: [entryFile],
+  outfile,
   bundle: true,
   format: "esm",
   platform: "node",
@@ -197,11 +201,10 @@ if (kept.size !== 2) throw new Error("the build did not meet the stored tasks (d
 // The same bundle on every machine: a source is named by its package, not by where this machine keeps it. The
 // second form is what a package reached through a pnpm store writes — its path runs through .pnpm/<pkg>@<version>/
 // and would otherwise carry this machine's home directory into a public bundle.
-const outfile = join(root, "dist/durable/engine.js");
 const built = await readFile(outfile, "utf8");
 const named = built
   .replace(/^\/\/ .*node_modules\/(@[^/\s]+\/[^/\s]+\/\S+)$/gm, "// $1")
   .replace(/^\/\/ .*node_modules\/(.pnpm\/\S+)$/gm, "// node_modules/$1");
 await writeFile(outfile, named);
 const { bytes } = Object.values(result.metafile.outputs)[0];
-console.log(`dist/durable/engine.js ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
+console.log(`${relative(root, outfile)} ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
