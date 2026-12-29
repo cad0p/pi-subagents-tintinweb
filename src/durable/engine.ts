@@ -67,7 +67,6 @@ import {
   isForkType,
   loadSettings,
   type ModelChoice,
-  maxBackgroundWait,
   modelMissingText,
   type Nesting,
   nestedMaxDepth,
@@ -114,7 +113,7 @@ import { chatFork } from "./chat-fork.js";
 import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
-import { runReportTask } from "./run-report.js";
+import { maxBackgroundWait, runReportTask } from "./run-report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, folderToAsk, spawnFolder, type TrustFiles } from "./spawn-folder.js";
 import {

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { defineTask } from "@earendil-works/pi-roam/v1/worker";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { durableHost } from "../dist/durable/engine.js";
-import { maxBackgroundWait } from "../src/shared/run-cap.js";
+import { maxBackgroundWait } from "../src/durable/run-report.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 const ASK = "Time cap: send your report";

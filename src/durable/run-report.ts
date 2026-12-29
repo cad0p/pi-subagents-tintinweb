@@ -6,8 +6,10 @@
  * reported. The sleep is stored, so the count goes on over a restart. An agent that only waits, for a timer or for its own
  * helpers, is asked too, as in the CLI: a forgotten timer would keep it for ever otherwise.
  */
+import { readBackgroundWorkPolicy } from "@cad0p/pi-background-work/policy";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, TaskRuntime, Tx } from "@earendil-works/pi-durable";
+import type { Host } from "../shared/host.js";
 import { CAP_REPORT_NOTICE, CAP_REPORT_STEER } from "../shared/tool-texts.js";
 import { dropUnread, unreadSaying } from "./report.js";
 
@@ -34,6 +36,13 @@ export type RunReportEngine = {
   abortTool(task: number, context: Context): void;
   now(): number;
 };
+
+/** `maxBackgroundWait` in minutes for an agent in `cwd`, as the CLI reads it, through the host's view of the person's files. */
+export function maxBackgroundWait(host: Host, cwd: string): number {
+  const { policy, warnings } = readBackgroundWorkPolicy({ cwd, agentDir: host.agentDir(), readFile: (path) => host.files.read(path) });
+  for (const warning of warnings) host.warn(warning);
+  return policy.maxBackgroundWait;
+}
 
 const MINUTE = 60_000;
 /** How soon it looks again at a helper that is about to end, and at one whose tool waits for a person (as in the CLI). */

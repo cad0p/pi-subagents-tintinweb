@@ -14,7 +14,6 @@
  */
 import { join } from "node:path";
 import type { HostFiles } from "./host.js";
-import { POLICY_FILE } from "./run-cap.js";
 import type { EnvInfo } from "./types.js";
 
 /** The few members of pi-env's `ExecutionEnv` this module needs (pi-durable's, as a plugin worker sees it). */
@@ -188,8 +187,8 @@ export async function readPersonFiles(
   await readText(join(cwd, ".pi", "subagents.json"));
   // How often an agent reports: a file that can't be read leaves the default, as in the CLI, and stops no agent.
   const before = failure;
-  await readText(join(agentDir, POLICY_FILE));
-  await readText(join(cwd, ".pi", POLICY_FILE));
+  await readText(join(agentDir, "background-work.json"));
+  await readText(join(cwd, ".pi", "background-work.json"));
   failure = before;
   await isDir(cwd);
   await real(cwd);
