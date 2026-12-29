@@ -22,12 +22,12 @@
  * the nudge arms at t=0 and fires at t=200 (the hold window) unless parked.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AgentSession, initTheme } from "@earendil-works/pi-coding-agent";
-import { Markdown } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 vi.mock("../src/agent-runner.js", async () => {
   const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
@@ -57,7 +57,7 @@ import { loadCustomAgents } from "../src/custom-agents.js";
 import subagentsExtension, { WIZARD_MAX_TURNS } from "../src/index.js";
 import type { SettingsAppliers, SettingsEmit } from "../src/settings.js";
 import type { AgentDetails } from "../src/ui/agent-display.js";
-import { MANAGER_KEY, makePi, textOf } from "./helpers/subagents-harness.js";
+import { MANAGER_KEY, makePi, pendingRun, textOf } from "./helpers/subagents-harness.js";
 
 setQuietMs(20);
 
@@ -68,9 +68,23 @@ function ctx() {
     cwd: "/tmp",
     model: undefined,
     modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
-    sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
+    sessionManager: {
+      getSessionId: vi.fn(() => "s1"),
+      getSessionFile: vi.fn(() => undefined),
+      getSessionDir: vi.fn(() => "/sessions"),
+      getBranch: vi.fn(() => []),
+    },
     getSystemPrompt: vi.fn(() => "parent"),
+    isProjectTrusted: vi.fn(() => true),
   } as any;
+}
+
+/** Register the RPC channels on the first bound session_start, as a real session does.
+ *  The absent session id keeps the scheduler out of the hermetic cwd. */
+async function bindRpc(lifecycle: Map<string, any>): Promise<void> {
+  const c = ctx();
+  c.sessionManager.getSessionId = vi.fn(() => undefined);
+  await lifecycle.get("session_start")({}, c);
 }
 
 const mockTheme = {
@@ -183,17 +197,18 @@ describe("turn-gated completion notifications", () => {
     expect(payload.content).toContain("**✓ Agent completed: research thing**");
     // A completed run still reports its turn count.
     expect(payload.content).toContain("↻1");
-    expect(payload.content).toContain("Result:\n\n");
-    // Body last: the report text follows the Result: label.
-    expect(payload.content.indexOf("Result:")).toBeLessThan(payload.content.indexOf("THE-RESULT-PAYLOAD"));
+    expect(payload.content).toContain("---\n\n");
+    // Body last: the report text follows the separator.
+    expect(payload.content.indexOf("---")).toBeLessThan(payload.content.indexOf("THE-RESULT-PAYLOAD"));
     // Delivered via the steering queue so the loop injects it before the
     // parent's next LLM call (mid-turn, not as a post-turn followUp).
     expect(options).toEqual({ deliverAs: "steer", triggerTurn: true });
   });
 
-  it("get_subagent_result during the turn cancels the parked notification", async () => {
-    const { pi, tools, lifecycle } = makePi();
+  it("an RPC consume during the turn cancels the parked notification", async () => {
+    const { pi, tools, lifecycle, busHandlers } = makePi();
     subagentsExtension(pi);
+    await bindRpc(lifecycle);
     vi.useFakeTimers();
 
     lifecycle.get("turn_start")({}, ctx());
@@ -201,8 +216,8 @@ describe("turn-gated completion notifications", () => {
     await vi.advanceTimersByTimeAsync(1000); // hold expires mid-turn → nudge parked
     expect(pi.sendMessage).not.toHaveBeenCalled();
 
-    const result = await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
-    expect(textOf(result)).toContain("THE-RESULT-PAYLOAD");
+    // A caller that already showed the model the result marks it read over the bus.
+    await busHandlers.get("subagents:rpc:consume")!({ requestId: "req-consume", agentId: id });
 
     // Boundary fires after consumption — the parked nudge was cancelled, so
     // nothing is released.
@@ -374,7 +389,7 @@ describe("turn-gated completion notifications", () => {
       expect(pi.sendMessage).toHaveBeenCalledTimes(1);
       const [payload] = pi.sendMessage.mock.calls[0];
       expect(payload.content).toContain("**✗ Agent error: failing task** — boom");
-      expect(payload.content).toContain("Result:\n\nboom");
+      expect(payload.content).toContain("---\n\nboom");
     } finally {
       capOverride = undefined;
     }
@@ -417,16 +432,16 @@ describe("turn-gated completion notifications", () => {
     expect(payload.content).toContain("**✓ Agent completed: second task**");
   });
 
-  it("a pull during the window drops that child from the batch; the rest still sends (#83)", async () => {
-    const { pi, tools } = makePi();
+  it("a consume inside the window drops that child from the batch; the rest still sends (#83)", async () => {
+    const { pi, tools, lifecycle, busHandlers } = makePi();
     subagentsExtension(pi);
+    await bindRpc(lifecycle);
     vi.useFakeTimers();
 
     const firstId = await spawnCompleting(tools, "first task");
     await spawnCompleting(tools, "second task");
     await vi.advanceTimersByTimeAsync(100); // both runs settle (decide runs on setImmediate), inside the window
-    const pulled = await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: firstId }, undefined, undefined, ctx());
-    expect(textOf(pulled)).toContain("THE-RESULT-PAYLOAD");
+    await busHandlers.get("subagents:rpc:consume")!({ requestId: "req-consume", agentId: firstId });
     await vi.advanceTimersByTimeAsync(300);
 
     expect(pi.sendMessage).toHaveBeenCalledTimes(1);
@@ -435,14 +450,15 @@ describe("turn-gated completion notifications", () => {
     expect(payload.content).toContain("**✓ Agent completed: second task**");
   });
 
-  it("a pull during the window of a lone completion sends nothing (#83)", async () => {
-    const { pi, tools } = makePi();
+  it("a consume inside the window of a lone completion sends nothing (#83)", async () => {
+    const { pi, tools, lifecycle, busHandlers } = makePi();
     subagentsExtension(pi);
+    await bindRpc(lifecycle);
     vi.useFakeTimers();
 
     const id = await spawnCompleting(tools);
     await vi.advanceTimersByTimeAsync(100); // settles (decide runs on setImmediate), inside the window
-    await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
+    await busHandlers.get("subagents:rpc:consume")!({ requestId: "req-consume", agentId: id });
     await vi.advanceTimersByTimeAsync(1000);
 
     expect(pi.sendMessage).not.toHaveBeenCalled();
@@ -529,7 +545,7 @@ describe("Agent result rendering", () => {
     const text = "x\u001b[2Jy";
     const res = { content: [{ type: "text" as const, text }], details: undefined };
 
-    const rendered = tools.get("Agent").renderResult(res, { expanded: false, isPartial: false }, mockTheme);
+    const rendered = tools.get("Agent").renderResult(res, { expanded: false, isPartial: false }, mockTheme, renderCallContext);
     expect(rendered.text).not.toContain("\u001b");
     expect(rendered.text).not.toContain("[2J");
     expect(rendered.text).toBe("xy");
@@ -560,6 +576,7 @@ describe("Agent result rendering", () => {
       { content: [{ type: "text" as const, text: 42 as any }], details: undefined },
       { expanded: false, isPartial: false },
       mockTheme,
+      renderCallContext,
     );
     expect(rendered.text).toBe("");
   });
@@ -660,8 +677,8 @@ describe("Agent result rendering", () => {
       writeFileSync(
         join(dir, ".pi", "agents", "evil.md"),
         // The model is a quoted YAML scalar whose escapes decode to an OSC and
-        // a newline. It is unresolvable, so the parent model is checked and the
-        // warning label uses this raw frontmatter value.
+        // a newline. It resolves (so the pinned model is what the scope check
+        // validates), and the warning label uses this raw frontmatter value.
         `---\ndisplay_name: ${JSON.stringify(`evil${control}\nforged`)}\nmodel: "scope/evil-model\\x1b]52;c;cGF3bmVk\\x07\\nforged"\n---\n\nbody\n`,
         "utf-8",
       );
@@ -679,10 +696,10 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: hermeticHome,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn(() => undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          { provider: "scope", id: `evil-model${control}\nforged`, name: "Evil Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
 
       await tools.get("Agent").execute(
@@ -711,8 +728,8 @@ describe("Agent result rendering", () => {
     const previousCwd = process.cwd();
     try {
       // The custom type's model is in scope, so the spawn warns about nothing.
-      // The resume call uses general-purpose (parent model, out of scope): the
-      // resume must neither warn nor mirror the call's model fields.
+      // The resume is not a fresh spawn: it re-resolves no model, so it must
+      // neither warn nor mirror the call's model fields.
       writeFileSync(join(hermeticHome, "subagents.json"), JSON.stringify({ scopeModels: true }), "utf-8");
       writeFileSync(join(hermeticHome, "settings.json"), JSON.stringify({ enabledModels: ["scope/tagged-model"] }), "utf-8");
       mkdirSync(join(dir, ".pi", "agents"), { recursive: true });
@@ -733,13 +750,10 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "tagged-model"
-              ? { provider: "scope", id: "tagged-model", name: "Tagged Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [{ provider: "scope", id: "tagged-model", name: "Tagged Model" }]),
-        },
+        modelRegistry: fakeModelRegistry(
+          [{ provider: "scope", id: "tagged-model", name: "Tagged Model" }],
+          { authed: ["scope"] },
+        ),
       };
 
       const spawn = await tools.get("Agent").execute(
@@ -762,8 +776,8 @@ describe("Agent result rendering", () => {
         undefined, undefined, c,
       );
 
-      // The resume re-resolves nothing: no out-of-scope warning for the
-      // parent-inherited model the call's type would have used.
+      // The resume re-resolves nothing: no fresh-spawn scope warning and no
+      // spawn-time model fields.
       const warnings = c.ui.notify.mock.calls
         .map(([msg]: [string]) => msg)
         .filter((msg: string) => msg.includes("out-of-scope"));
@@ -796,13 +810,13 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "pinned-model"
-              ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          // Available to pi's registry, but absent from enabledModels: that is
+          // the out-of-scope pinned case the warning exists for. Without this
+          // entry the pin is unavailable instead.
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
       // The schedule branch only registers while the scheduler is active.
       await lifecycle.get("session_start")({}, c);
@@ -847,23 +861,26 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "pinned-model"
-              ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          // Available to pi's registry, but absent from enabledModels: that is
+          // the out-of-scope pinned case the warning exists for. Without this
+          // entry the pin is unavailable instead.
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
 
+      // #366: a fork cannot be scheduled — there is no conversation to fork at fire time. The
+      // refusal lands before registration, so no job exists to warn about.
       const rejected = await tools.get("Agent").execute(
         "tc-schedule-rejected",
-        { prompt: "go", description: "later", subagent_type: "pinned", schedule: "1h", inherit_context: true },
+        { prompt: "go", description: "later", subagent_type: "fork", schedule: "1h" },
         undefined, undefined, c,
       );
 
-      // The call registers nothing, so the out-of-scope job never warns.
-      expect(textOf(rejected)).toContain("Cannot combine `schedule` with `inherit_context`");
+      expect(textOf(rejected)).toContain("Cannot schedule a fork: there is no conversation to fork at fire time.");
+      expect(textOf(rejected)).toContain('omit "schedule"');
+      expect(rejected.isError).toBe(true);
       const warnings = c.ui.notify.mock.calls
         .map(([msg]: [string]) => msg)
         .filter((msg: string) => msg.includes("out-of-scope"));
@@ -895,13 +912,13 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "pinned-model"
-              ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          // Available to pi's registry, but absent from enabledModels: that is
+          // the out-of-scope pinned case the warning exists for. Without this
+          // entry the pin is unavailable instead.
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
       await lifecycle.get("session_start")({}, c);
       // The warning is advisory: the registered job must survive a UI that
@@ -960,13 +977,13 @@ describe("Agent result rendering", () => {
         ...ctx(),
         cwd: dir,
         model: { provider: "parent", id: "parent-model", name: "Parent" },
-        modelRegistry: {
-          find: vi.fn((provider: string, modelId: string) =>
-            provider === "scope" && modelId === "pinned-model"
-              ? { provider: "scope", id: "pinned-model", name: "Pinned Model" }
-              : undefined),
-          getAvailable: vi.fn(() => [{ provider: "allowed", id: "only-model", name: "Only Model" }]),
-        },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          // Available to pi's registry, but absent from enabledModels: that is
+          // the out-of-scope pinned case the warning exists for. Without this
+          // entry the pin is unavailable instead.
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
       };
       // The warning is advisory: the admitted run must survive a UI that
       // cannot accept the notification.
@@ -980,6 +997,64 @@ describe("Agent result rendering", () => {
       expect(textOf(spawn)).toContain("Agent ID:");
       expect(textOf(spawn)).toContain("started in background.");
       expect(c.ui.notify).toHaveBeenCalledWith(expect.stringContaining("out-of-scope model"), "warning");
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("warns before it emits subagents:created, so the scope check cannot go floating", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-scope-order-"));
+    const previousCwd = process.cwd();
+    try {
+      writeFileSync(join(hermeticHome, "subagents.json"), JSON.stringify({ scopeModels: true }), "utf-8");
+      writeFileSync(join(hermeticHome, "settings.json"), JSON.stringify({ enabledModels: ["allowed/only-model"] }), "utf-8");
+      mkdirSync(join(dir, ".pi", "agents"), { recursive: true });
+      writeFileSync(
+        join(dir, ".pi", "agents", "pinned.md"),
+        '---\ndescription: pinned agent\nmodel: "scope/pinned-model"\n---\n\nbody\n',
+        "utf-8",
+      );
+      process.chdir(dir);
+
+      vi.mocked(runAgent).mockResolvedValue({
+        responseText: "ok",
+        session: { dispose: vi.fn(), agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as any,
+        aborted: false,
+        steered: false,
+      });
+      const { pi, tools } = makePi();
+      delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
+      subagentsExtension(pi);
+      const c = {
+        ...ctx(),
+        cwd: dir,
+        model: { provider: "parent", id: "parent-model", name: "Parent" },
+        modelRegistry: fakeModelRegistry([
+          { provider: "allowed", id: "only-model", name: "Only Model" },
+          { provider: "scope", id: "pinned-model", name: "Pinned Model" },
+        ], { authed: ["allowed", "scope"] }),
+      };
+
+      // Order is the assertion: the scope check is async, and the spawn path
+      // waits for it before emitting `subagents:created`. A floating warning
+      // would queue behind the emit and land after it.
+      const order: string[] = [];
+      c.ui.notify.mockImplementation((message: string, level?: string) => {
+        if (level === "warning" && message.includes("out-of-scope model")) order.push("warning");
+      });
+      pi.events.emit.mockImplementation((event: string) => {
+        if (event === "subagents:created") order.push("created");
+      });
+
+      const spawn = await tools.get("Agent").execute(
+        "tc-spawn",
+        { prompt: "go", description: "d", subagent_type: "pinned" },
+        undefined, undefined, c,
+      );
+
+      expect(textOf(spawn)).toContain("Agent ID:");
+      expect(order).toEqual(["warning", "created"]);
     } finally {
       process.chdir(previousCwd);
       rmSync(dir, { recursive: true, force: true });
@@ -1016,75 +1091,6 @@ describe("Agent result rendering", () => {
   });
 });
 
-describe("get_subagent_result terminal rendering", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-
-  it("terminal results render as markdown and carry no details", async () => {
-    const { pi, tools } = makePi();
-    subagentsExtension(pi);
-    vi.useFakeTimers();
-
-    const id = await spawnCompleting(tools);
-    await vi.advanceTimersByTimeAsync(100); // the finish check settles the record on its quiet ticks
-
-    const tool = tools.get("get_subagent_result");
-    const result = await tool.execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
-
-    expect(result.details).toBeUndefined();
-
-    const rendered = tool.renderResult(result, { expanded: true, isPartial: false }, mockTheme);
-    expect(rendered).toBeInstanceOf(Markdown);
-    expect(rendered.text).toContain("THE-RESULT-PAYLOAD");
-  });
-
-  it("collapses a newline in a terminal record status", async () => {
-    const { pi, tools } = makePi();
-    delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
-    subagentsExtension(pi);
-    vi.useFakeTimers();
-
-    const id = await spawnCompleting(tools);
-    await vi.advanceTimersByTimeAsync(100); // the finish check settles the record on its quiet ticks
-
-    // Unexpected terminal status value, as a corrupted or resumed record can
-    // carry. It still renders through the completed-header path.
-    const record = (globalThis as Record<symbol, any>)[MANAGER_KEY].getRecord(id);
-    expect(record.status).toBe("completed");
-    record.status = "completed\nforged: yes";
-
-    const result = await tools.get("get_subagent_result").execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
-    const text = textOf(result);
-    expect(text).toContain("Status: completed forged: yes");
-    expect(text).not.toContain("completed\n");
-  });
-
-  it("running results render as markdown too", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
-    const { pi, tools } = makePi();
-    subagentsExtension(pi);
-
-    const spawn = await tools.get("Agent").execute(
-      "tc-spawn",
-      { prompt: "go", description: "research thing", subagent_type: "general-purpose" },
-      undefined,
-      undefined,
-      ctx(),
-    );
-    const id = textOf(spawn).match(/Agent ID: (\S+)/)?.[1] as string;
-
-    const tool = tools.get("get_subagent_result");
-    const result = await tool.execute("tc-gsr", { agent_id: id }, undefined, undefined, ctx());
-
-    expect(result.details).toBeUndefined();
-    const rendered = tool.renderResult(result, { expanded: false, isPartial: false }, mockTheme);
-    expect(rendered).toBeInstanceOf(Markdown);
-    expect(rendered.text).toContain("still running");
-  });
-});
-
 describe("agents command terminal surfaces", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -1118,8 +1124,9 @@ describe("agents command terminal surfaces", () => {
       cwd: "/tmp",
       model: undefined,
       modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
-      sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
+      sessionManager: { getSessionId: vi.fn(() => "s1"), getSessionFile: vi.fn(() => undefined), getSessionDir: vi.fn(() => "/sessions"), getBranch: vi.fn(() => []) },
       getSystemPrompt: vi.fn(() => "parent"),
+      isProjectTrusted: vi.fn(() => true),
     } as any;
     return { c, notifications, selects };
   }
@@ -1135,7 +1142,7 @@ describe("agents command terminal surfaces", () => {
   it("sanitizes record fields in the running-agents menu and the stop notification", async () => {
     const control = "\u001b]52;c;cGF3bmVk\u0007";
     const description = `desc${control}tail\nforged`;
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
     const { pi, tools, commands } = makePi();
     // Claim the cross-extension manager registry for this extension instance so
     // the spawned record is the one this test can look up.
@@ -1189,8 +1196,63 @@ describe("agents command terminal surfaces", () => {
     expect(notifications.map(n => n.message)).toContain('Stopped "desctail forged".');
   });
 
+  it("T9: a refused steer from the /agents viewer notifies the manager's refusal reason", async () => {
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
+    const { pi, tools, commands } = makePi();
+    delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
+    subagentsExtension(pi);
+
+    const { c, notifications } = commandCtx((title, options) => {
+      if (title === "Agents") return options.find(o => o.startsWith("Running agents ("));
+      if (title === "Running agents") return options[0];
+      return undefined;
+    });
+    const spawn = await tools.get("Agent").execute(
+      "tc-spawn",
+      { prompt: "go", description: "d", subagent_type: "general-purpose" },
+      undefined, undefined, c,
+    );
+    const id = textOf(spawn).match(/Agent ID: (\S+)/)?.[1] as string;
+    // A settled record whose session file is gone: the viewer opens its transcript, and the steer's reopen is refused.
+    const record = (globalThis as Record<symbol, any>)[MANAGER_KEY].getRecord(id);
+    record.status = "completed";
+    record.settled = true;
+    record.session = undefined;
+    record.childSettings = { effectiveCwd: "/tmp" };
+    const gone = join(tmpdir(), `pi-subagents-gone-${id}.jsonl`);
+    record.sessionFile = gone;
+
+    let opened = false;
+    c.ui.custom.mockImplementation((factory: any) =>
+      new Promise<undefined>(resolve => {
+        const viewer = factory({ terminal: { rows: 40, columns: 80 }, requestRender: vi.fn() }, mockTheme, undefined, resolve);
+        viewer.handleInput("\r");
+        for (const ch of "go left") viewer.handleInput(ch);
+        viewer.handleInput("\r");
+        opened = true;
+        resolve(undefined);
+      }),
+    );
+    // Back-navigation re-shows the menu once; stop after the first viewer.
+    let runningSelects = 0;
+    c.ui.select.mockImplementation(async (title: string, options: string[]) => {
+      if (title === "Agents") return runningSelects === 0 ? options.find(o => o.startsWith("Running agents (")) : undefined;
+      if (title === "Running agents") return runningSelects++ === 0 ? options[0] : undefined;
+      return undefined;
+    });
+
+    await commands.get("agents").handler("", c);
+
+    expect(opened).toBe(true);
+    await vi.waitFor(() =>
+      expect(notifications.map(n => n.message)).toContain(
+        `Nothing was delivered to agent ${id}: its session file ${gone} is missing or unreadable.`,
+      ),
+    );
+  });
+
   it("collapses a newline in a record status in the running-agents menu", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
     const { pi, tools, commands } = makePi();
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
     subagentsExtension(pi);
@@ -1227,7 +1289,7 @@ describe("agents command terminal surfaces", () => {
   });
 
   it("lists nested agents under their parent in the running-agents menu (#146)", async () => {
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
     const { pi, tools, commands } = makePi();
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
     subagentsExtension(pi);
@@ -1283,7 +1345,7 @@ describe("agents command terminal surfaces", () => {
         "utf-8",
       );
       process.chdir(dir);
-      vi.mocked(runAgent).mockImplementation(() => new Promise(() => {})); // never completes
+      vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts)); // never completes
       const { pi, tools, commands } = makePi();
       delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
       subagentsExtension(pi);
@@ -1397,6 +1459,46 @@ describe("agents command terminal surfaces", () => {
 
       expect(settingsScreen).toContain("Max concurrency");
       expect(settingsScreen).not.toMatch(/Widget|Fleet ?View/);
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a menu save keeps a hand-edited fleetKeys in the project file; no Fleet keys row exists", async () => {
+    initTheme("dark");
+    const dir = mkdtempSync(join(tmpdir(), "pi-fleetkeys-menu-"));
+    const previousCwd = process.cwd();
+    try {
+      process.chdir(dir);
+      mkdirSync(join(dir, ".pi"), { recursive: true });
+      writeFileSync(join(dir, ".pi", "subagents.json"), JSON.stringify({ fleetKeys: { down: "ctrl+alt+down" } }), "utf-8");
+      const { pi, commands } = makePi();
+      delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
+      subagentsExtension(pi);
+
+      const { c, selects } = commandCtx((title) => {
+        if (title !== "Agents") return undefined;
+        return selects.filter(s => s.title === "Agents").length <= 1 ? "Settings" : undefined;
+      });
+      c.ui.input.mockResolvedValueOnce("8"); // the Max concurrency prompt after Enter
+
+      let settingsScreen = "";
+      c.ui.custom.mockImplementation((factory: any) =>
+        new Promise<undefined>(resolve => {
+          const view = factory({ terminal: { rows: 40, columns: 100 } }, mockTheme, undefined, resolve);
+          settingsScreen = view.render(100).join("\n");
+          view.handleInput("\r"); // Enter on the first row (Max concurrency, a numeric field)
+        }),
+      );
+
+      await commands.get("agents").handler("", c);
+
+      expect(settingsScreen).toContain("Max concurrency");
+      expect(settingsScreen).not.toMatch(/[Ff]leet/); // hand-edit only: no menu row for it
+      const saved = JSON.parse(readFileSync(join(dir, ".pi", "subagents.json"), "utf-8"));
+      expect(saved.maxConcurrent).toBe(8);
+      expect(saved.fleetKeys).toEqual({ down: "ctrl+alt+down" });
     } finally {
       process.chdir(previousCwd);
       rmSync(dir, { recursive: true, force: true });
@@ -1532,6 +1634,37 @@ describe("agents command terminal surfaces", () => {
     }
   });
 
+  it("refuses to generate an agent while general-purpose is disabled, instead of spawning the hybrid", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "pi-gen-disabled-"));
+    const previousCwd = process.cwd();
+    try {
+      process.chdir(cwd);
+      mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
+      writeFileSync(join(cwd, ".pi", "agents", "general-purpose.md"), "---\ndescription: disabled\nenabled: false\n---\n\nbody\n", "utf-8");
+      // The generator spawns general-purpose directly, so nothing else refuses it:
+      // a spawn here would take the disabled file's prompt on the all-tools tier.
+      vi.mocked(runAgent).mockClear();
+      vi.mocked(runAgent).mockImplementation(() => Promise.reject(new Error("unexpected generator start")));
+      const { pi, commands } = makePi();
+      subagentsExtension(pi);
+
+      const { c, notifications } = commandCtx(generateAnswers);
+      c.ui.input.mockResolvedValueOnce("a test agent").mockResolvedValueOnce("gen-disabled");
+
+      await commands.get("agents").handler("", c);
+
+      const refused = notifications.find(n => n.message.startsWith("Cannot generate agents:"));
+      expect(refused?.message).toContain("general-purpose is disabled");
+      expect(refused?.level).toBe("warning");
+      expect(notifications.some(n => n.message.startsWith("Created "))).toBe(false);
+      // No generator run: the refusal happens before the spawn, not after it fails.
+      expect(vi.mocked(runAgent).mock.calls.some(([, , , opts]) => isGeneratorRun(opts))).toBe(false);
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("treats the generation run as a normal pooled spawn whose notification is not suppressed", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "pi-gen-ok-"));
     const previousCwd = process.cwd();
@@ -1575,6 +1708,7 @@ describe("agents command terminal surfaces", () => {
 
       let releaseFiller!: (v: any) => void;
       vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) => {
+        opts.onSessionFile?.("/sessions/child-run.jsonl");
         if (isGeneratorRun(opts)) {
           mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
           writeFileSync(targetPath, "---\ndescription: ok\n---\n\nbody\n", "utf-8");
@@ -1626,7 +1760,7 @@ describe("agents command terminal surfaces", () => {
       writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 1, schedulingEnabled: false }), "utf-8");
 
       let releaseFiller!: (v: any) => void;
-      vi.mocked(runAgent).mockImplementation(() => new Promise((r) => { releaseFiller = r; }));
+      vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => { opts.onSessionFile?.("/sessions/child-run.jsonl"); return new Promise((r) => { releaseFiller = r; }); });
 
       const { pi, tools, lifecycle, commands, busHandlers } = makePi();
       delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
@@ -1675,7 +1809,7 @@ describe("agents command terminal surfaces", () => {
       writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 1, schedulingEnabled: false }), "utf-8");
 
       let releaseFiller!: (v: any) => void;
-      vi.mocked(runAgent).mockImplementation(() => new Promise((r) => { releaseFiller = r; }));
+      vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => { opts.onSessionFile?.("/sessions/child-run.jsonl"); return new Promise((r) => { releaseFiller = r; }); });
 
       const { pi, tools, lifecycle, commands } = makePi();
       delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
@@ -1729,12 +1863,13 @@ describe("agents command terminal surfaces", () => {
       writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 1, schedulingEnabled: false }), "utf-8");
 
       // The generation run stays in flight until the abort signal settles it.
-      vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts: any) =>
-        new Promise((resolve) => {
+      vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts: any) => {
+        opts.onSessionFile?.("/sessions/child-run.jsonl");
+        return new Promise((resolve) => {
           opts.signal.addEventListener("abort", () =>
             resolve({ responseText: "", aborted: true, steered: false, session: undefined }), { once: true });
-        }),
-      );
+        });
+      });
 
       const { pi, lifecycle, commands, busHandlers } = makePi();
       delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
@@ -1775,6 +1910,7 @@ describe("agents command terminal surfaces", () => {
 
       let releaseFiller!: (v: any) => void;
       vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) => {
+        opts.onSessionFile?.("/sessions/child-run.jsonl");
         if (isGeneratorRun(opts)) {
           return Promise.reject(new Error("drain start failed"));
         }
@@ -1811,7 +1947,7 @@ describe("agents command terminal surfaces", () => {
       expect(failed?.message).toContain("drain start failed");
 
       // The failed start released its slot — a fresh spawn still runs.
-      vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+      vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
       await tools.get("Agent").execute(
         "tc-after-failure",
         { prompt: "after failure", description: "after failure", subagent_type: "general-purpose" },
@@ -1835,6 +1971,7 @@ describe("agents command terminal surfaces", () => {
 
       let releaseFiller!: (v: any) => void;
       vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, opts) => {
+        opts.onSessionFile?.("/sessions/child-run.jsonl");
         if (isGeneratorRun(opts)) return Promise.reject(new Error("unexpected generator start"));
         return new Promise((r) => { releaseFiller = r; });
       });

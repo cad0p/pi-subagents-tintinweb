@@ -1,0 +1,11 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "pc.subagents",
+  "title": "Subagents, as in the pi CLI",
+  "description": "Agent, SendMessage, ListAgents and TaskStop, as the pi CLI's pi-subagents has them: your own agent files, several agents at once, reports when they finish. Used while Pi Roam's own subagents are off.",
+  "icon": "smart_toy",
+  "requires": [
+    "pi.sessions",
+    "pi.harness"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "pc.subagents",
+  "title": "Subagents",
+  "description": "The CLI's Agent, SendMessage, ListAgents and TaskStop, on Pi Roam's own engine, in every chat.",
+  "icon": "smart_toy",
+  "requires": [
+    "pi.sessions",
+    "pi.harness"
+  ]
+}

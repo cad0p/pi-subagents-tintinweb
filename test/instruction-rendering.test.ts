@@ -36,8 +36,9 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 });
 
 import { runAgent } from "../src/agent-runner.js";
+import { SEND_MESSAGE_TOOL } from "../src/agent-tools-text.js";
 import subagentsExtension, { formatInstructionHint } from "../src/index.js";
-import { agentIdOf, MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
+import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx } from "./helpers/subagents-harness.js";
 
 type StubTheme = {
   fg: (color: string, text: string) => string;
@@ -118,7 +119,7 @@ describe("instruction rendering", () => {
     process.env.HOME = agentDir;
     process.chdir(cwd);
     // A never-resolving runAgent keeps spawned background records "running".
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(runAgent).mockImplementation((_c, _t, _p, opts: any) => pendingRun(opts));
     delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
   });
 
@@ -158,6 +159,14 @@ describe("instruction rendering", () => {
   // -------------------------------------------------------------------------
 
   describe("SendMessage renderCall", () => {
+    it("the model-facing message contract no longer calls the message a user turn", () => {
+      const { tools } = registerTools();
+      const message = tools.get("SendMessage").parameters.properties.message.description;
+      expect(message).not.toContain("appears as a user message");
+      expect(message).toBe(SEND_MESSAGE_TOOL.message);
+      expect(message).toContain("framed as a message from you, not as the user's");
+    });
+
     it("renders header, target, and a short single-line preview without ellipsis or hint", () => {
       const { tools } = registerTools();
       const theme = makeTheme();
@@ -181,6 +190,14 @@ describe("instruction rendering", () => {
       const text = renderCallText(tools.get("SendMessage"), { to: "abc", message: "x".repeat(200) }, theme);
       expect(stripAnsi(text)).toBe(`▸ SendMessage  abc  ${"x".repeat(79)}…` + currentHint(theme));
       expect(stripAnsi(text)).toContain("(ctrl+o to expand)");
+    });
+
+    it("keeps the row's background through a clipped preview: no full SGR reset before the ellipsis and hint", () => {
+      const { tools } = registerTools();
+      const theme = makeTheme();
+      const text = renderCallText(tools.get("SendMessage"), { to: "abc", message: "x".repeat(200) }, theme);
+      expect(text).not.toContain("\u001b[0m");
+      expect(text).toContain("…");
     });
 
     it("flattens a multi-line preview and keeps the content visible", () => {
@@ -591,7 +608,8 @@ describe("instruction rendering", () => {
 
       const missing = await steer.execute("tc", { to: "nope", message: "x" }, undefined, undefined, spawnCtx(cwd));
       expect(missing.details.sendOutcome).toBe("not-found");
-      // The answer states what happened: the id is unknown here, nothing was delivered, and the work needs a new Agent.
+      // No peer is live, so this is the local miss it was before peers existed: nothing was delivered, and the work
+      // needs a new Agent. The peer sentence appears only while another session is there to name.
       expect(missing.content[0].text).toBe(
         'No agent "nope" exists in this process: it was evicted, or the process that owned it exited. Nothing was delivered. Start a new Agent if that work is still needed.',
       );
@@ -600,17 +618,16 @@ describe("instruction rendering", () => {
       expect((missing as { isError?: boolean }).isError).toBe(true);
     });
 
-    it("does not claim a nested child is gone: only its parent reaches it", async () => {
+    it("reaches a nested child from the main session: any agent may steer any agent (#302)", async () => {
       const { tools } = registerTools();
       const { id, record } = await spawnBackground(tools);
       record.parentAgentId = "parent-1";
 
-      const denied = await tools.get("SendMessage").execute("tc", { to: id, message: "x" }, undefined, undefined, spawnCtx(cwd));
-      expect(denied.details.sendOutcome).toBe("not-found");
-      expect(denied.content[0].text).toContain("is a nested child");
-      expect(denied.content[0].text).toContain("Nothing was delivered");
-      expect(denied.content[0].text).not.toContain("exists in this process");
-      expect((denied as { isError?: boolean }).isError).toBe(true);
+      const sent = await tools.get("SendMessage").execute("tc", { to: id, message: "x" }, undefined, undefined, spawnCtx(cwd));
+      expect(sent.details.sendOutcome).toBe("queued");
+      expect(sent.content[0].text).toContain(`Message queued for agent ${id}.`);
+      expect(sent.content[0].text).not.toContain("nested child");
+      expect((sent as { isError?: boolean }).isError).toBeFalsy();
     });
 
     it("attaches queued when the session is not ready yet", async () => {
@@ -622,20 +639,27 @@ describe("instruction rendering", () => {
       const queued = await steer.execute("tc", { to: id, message: "queue me" }, undefined, undefined, spawnCtx(cwd));
       expect(queued.details.sendOutcome).toBe("queued");
       expect((queued as { isError?: boolean }).isError).toBe(false);
-      expect(record.pendingSteers).toEqual(["queue me"]);
+      expect(record.pendingSteers).toEqual([{ text: "queue me", from: "main" }]);
     });
 
-    it("attaches delivered when a running session takes the prompt as a steer", async () => {
+    it("attaches delivered when a running session takes the message as a custom steer", async () => {
       const { tools } = registerTools();
       const steer = tools.get("SendMessage");
       const { id, record } = await spawnBackground(tools);
 
-      const prompt = vi.fn(async () => {});
-      record.session = { prompt, agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as any;
+      const sendCustomMessage = vi.fn(async () => {});
+      record.session = { isStreaming: false, sendCustomMessage, subscribe: () => () => {}, agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }), sessionManager: { getSessionId: () => "child-session", getSessionFile: () => undefined, getHeader: () => ({ type: "session" }), getEntries: () => [] } } as any;
       const sent = await steer.execute("tc", { to: id, message: "go left" }, undefined, undefined, spawnCtx(cwd));
       expect(sent.details.sendOutcome).toBe("delivered");
       expect((sent as { isError?: boolean }).isError).toBe(false);
-      expect(prompt).toHaveBeenCalledWith("go left", expect.objectContaining({ streamingBehavior: "steer" }));
+      expect(sendCustomMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customType: "pi-subagents-message",
+          content: '<cross-session-message from="main">\ngo left\n</cross-session-message>',
+          display: true,
+        }),
+        { triggerTurn: true, deliverAs: "steer" },
+      );
     });
 
     it("attaches failed and colors it as an error when the record refuses input", async () => {
@@ -780,6 +804,22 @@ describe("instruction rendering", () => {
       const theme = makeTheme();
       const text = renderResultText(tools.get("Agent"), { content: [{ type: "text", text: "raw child text" }], details: undefined }, theme);
       expect(text).toBe("raw child text");
+      // Not an error result, so the refusal colour stays off it.
+      expect(theme.calls.some(([color]) => color === "error")).toBe(false);
+    });
+
+    it("paints a refusal with the error colour from context.isError", () => {
+      const { tools } = registerTools();
+      const refusalText = 'Unknown or disabled agent type: "retired".';
+      const theme = makeTheme();
+      const text = renderResultText(
+        tools.get("Agent"),
+        { content: [{ type: "text", text: refusalText }], details: undefined, isError: true },
+        theme,
+        { isError: true },
+      );
+      expect(text).toBe(refusalText);
+      expect(theme.calls).toContainEqual(["error", refusalText]);
     });
   });
 

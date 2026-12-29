@@ -1,7 +1,7 @@
 /**
  * subagents-harness.ts — shared test helpers for the subagents suites:
- * checkpoint-tool, get-subagent-result, checkpoint-e2e, background-lifecycle,
- * turn-gated-notification, status-note-wiring, and instruction-rendering.
+ * background-lifecycle, turn-gated-notification, status-note-wiring, and
+ * instruction-rendering.
  *
  * `makePi` builds the mock `ExtensionAPI` each suite registers the extension
  * against and captures what registration produced: `tools` (registerTool),
@@ -20,6 +20,7 @@
 import { vi } from "vitest";
 import { runInChildSessionContext } from "../../src/child-context.js";
 import subagentsExtension from "../../src/index.js";
+import { fakeModelRegistry } from "./model-registry.js";
 
 /** Symbol under which `src/index.ts` publishes the manager handle on
  *  `globalThis` for cross-package RPC. The test suites read/write it directly
@@ -34,11 +35,14 @@ export function makePi() {
   const tools = new Map<string, any>();
   const lifecycle = new Map<string, any>();
   const commands = new Map<string, any>();
+  const shortcuts = new Map<string, any>();
   const busHandlers = new Map<string, (raw: any) => unknown>();
   const pi = {
     registerTool: vi.fn((t: any) => tools.set(t.name, t)),
     registerCommand: vi.fn((name: string, opts: any) => commands.set(name, opts)),
+    registerShortcut: vi.fn((key: string, opts: any) => shortcuts.set(key, opts)),
     registerEntryRenderer: vi.fn(),
+    registerMessageRenderer: vi.fn(),
     on: vi.fn((event: string, handler: any) => lifecycle.set(event, handler)),
     events: {
       emit: vi.fn(),
@@ -48,18 +52,22 @@ export function makePi() {
       }),
     },
     appendEntry: vi.fn(),
+    appendUsage: vi.fn(),
     sendMessage: vi.fn(),
+    getThinkingLevel: vi.fn(() => "medium"),
+    setThinkingLevel: vi.fn(),
+    setModel: vi.fn(async () => true),
   } as any;
-  return { pi, tools, lifecycle, commands, busHandlers };
+  return { pi, tools, lifecycle, commands, shortcuts, busHandlers };
 }
 
 /** Simulate the production two-activation topology: the root session's
  *  activation runs first and claims the manager registry (its manager owns
  *  the agent records and the parent-facing tools), then a subagent session's
  *  activation runs with the registry already claimed — the child branch that
- *  registers the subagent-facing `checkpoint` tool. `checkpoint` resolves its
- *  record against the root manager via the global registry, exactly as in
- *  production — a single-activation harness would mask a regression there. */
+ *  registers no tool of its own and reaches the root's records through the
+ *  global registry, exactly as in production. A single-activation harness
+ *  would mask a regression there. */
 export function makeRootAndChild() {
   const root = makePi();
   subagentsExtension(root.pi);
@@ -77,6 +85,17 @@ export function settledRecord(id: string): Promise<string> | undefined {
   return manager?.getRecord(id)?.promise;
 }
 
+/**
+ * A run that is still in flight, as the real runner's is: it reports its planned session file before it can
+ * await anything else, then never settles. A mocked `runAgent` that models a running agent must make that
+ * report — the Agent tool's spawn result waits for it (`AgentManager.sessionFileOf`), so a run that neither
+ * reports nor settles parks the tool call.
+ */
+export function pendingRun(opts: { onSessionFile?: (file: string | undefined) => void }, sessionFile = "/sessions/child-run.jsonl"): Promise<never> {
+  opts.onSessionFile?.(sessionFile);
+  return new Promise(() => {});
+}
+
 /** Extract the Agent ID from a background-spawn tool result, asserting it's present. */
 export function agentIdOf(spawn: any): string {
   const id = textOf(spawn).match(/Agent ID: (\S+)/)?.[1];
@@ -84,12 +103,12 @@ export function agentIdOf(spawn: any): string {
   return id;
 }
 
-/** Build the `ExtensionContext` a child subagent passes to the `checkpoint`
- *  tool — only `sessionManager.getSessionId()` is read, and the suites pin
- *  the child's session ID on the record directly. */
+/** Build the `ExtensionContext` a child subagent passes to a tool that reads
+ *  its own session — only `sessionManager.getSessionId()` is read, and the
+ *  suites pin the child's session ID on the record directly. */
 export function childCtx(sessionId: string) {
   return {
-    sessionManager: { getSessionId: vi.fn(() => sessionId) },
+    sessionManager: { getSessionId: vi.fn(() => sessionId), getSessionName: vi.fn(() => undefined) },
   } as any;
 }
 
@@ -99,10 +118,20 @@ export function childCtx(sessionId: string) {
 export function spawnCtx(cwd: string) {
   return {
     cwd,
-    sessionManager: { getSessionId: vi.fn(() => "parent-session"), getHeader: vi.fn(() => null), getEntries: vi.fn(() => []) },
+    // The values a QUEUED spawn snapshots at spawn (#287); an immediate one reads them from this live ctx.
+    sessionManager: {
+      getSessionId: vi.fn(() => "parent-session"),
+      getSessionFile: vi.fn(() => undefined as string | undefined),
+      getSessionDir: vi.fn(() => cwd),
+      getBranch: vi.fn(() => []),
+      getHeader: vi.fn(() => null),
+      getEntries: vi.fn(() => []),
+    },
     isProjectTrusted: vi.fn(() => true),
     getSystemPrompt: vi.fn(() => "parent"),
     model: undefined,
-    modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
+    // A registry with a real `runtime`, so a pinned agent a suite spawns through this ctx reaches
+    // pi's resolver. Empty catalog: the built-ins this harness spawns pin nothing.
+    modelRegistry: fakeModelRegistry([]),
   } as any;
 }

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type EventBus, PROTOCOL_VERSION, type RpcDeps, registerRpcHandlers, type SpawnCapable } from "../src/cross-extension-rpc.js";
 import { ISOLATED_REMOVED } from "../src/invocation-config.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 /** Simple in-process event bus for testing. */
 function createEventBus(): EventBus {
@@ -26,7 +27,7 @@ describe("cross-extension RPC", () => {
   beforeEach(() => {
     events = createEventBus();
     manager = {
-      spawn: vi.fn().mockReturnValue("agent-42"),
+      spawn: vi.fn().mockReturnValue({ id: "agent-42" }),
       abort: vi.fn().mockReturnValue(true),
       // A top-level record by default: the ownership guard lets it through.
       resolveRecord: vi.fn((idOrPrefix: string) => ({
@@ -34,6 +35,7 @@ describe("cross-extension RPC", () => {
       })),
       consumeResult: vi.fn().mockReturnValue(true),
       steer: vi.fn().mockReturnValue(true),
+      refusalOf: vi.fn(),
     };
     ctx = { session: true };
     deps = { events, pi: { events }, getCtx: () => ctx, manager };
@@ -88,6 +90,22 @@ describe("cross-extension RPC", () => {
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
       expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
+      expect(manager.spawn).toHaveBeenCalledWith(
+        deps.pi, ctx, "general-purpose", "do stuff", {},
+      );
+    });
+
+    it("does not seed the session model when the caller omits one", async () => {
+      ctx = { session: true, model: { provider: "live", id: "parent-model" } };
+      deps = { events, pi: { events }, getCtx: () => ctx, manager };
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-s1b", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-s1b", type: "general-purpose", prompt: "do stuff",
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
       expect(manager.spawn).toHaveBeenCalledWith(
         deps.pi, ctx, "general-purpose", "do stuff", {},
       );
@@ -217,7 +235,34 @@ describe("cross-extension RPC", () => {
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
       expect(reply).toHaveBeenCalledWith({ success: true });
-      expect(manager.abort).toHaveBeenCalledWith("agent-42");
+      expect(manager.abort).toHaveBeenCalledWith("agent-42", "stop", "rpc");
+    });
+
+    it("stops a nested child too — stop acts as main (#303)", async () => {
+      (manager.resolveRecord as ReturnType<typeof vi.fn>).mockReturnValue({
+        record: { id: "nested-7", type: "scout", description: "d", parentAgentId: "parent-9" },
+      });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:stop:reply:req-st5", reply);
+      events.emit("subagents:rpc:stop", { requestId: "req-st5", agentId: "nested-7" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: true });
+      expect(manager.abort).toHaveBeenCalledWith("nested-7", "stop", "rpc");
+    });
+
+    it("stops by name or prefix, acting on the resolved id", async () => {
+      (manager.resolveRecord as ReturnType<typeof vi.fn>).mockReturnValue({
+        record: { id: "agent-42-full", name: "audit", type: "general-purpose", description: "d", parentAgentId: undefined },
+      });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:stop:reply:req-st6", reply);
+      events.emit("subagents:rpc:stop", { requestId: "req-st6", agentId: "audit" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(manager.abort).toHaveBeenCalledWith("agent-42-full", "stop", "rpc");
     });
 
     it("returns error when agent not found", async () => {
@@ -270,7 +315,7 @@ describe("cross-extension RPC", () => {
       events.emit("subagents:rpc:steer", { requestId: "req-sg1", agentId: "agent-42", message: "go on" });
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
-      expect(manager.steer).toHaveBeenCalledWith("agent-42", "go on");
+      expect(manager.steer).toHaveBeenCalledWith("agent-42", "go on", { from: "main", sender: "main" });
       expect(reply).toHaveBeenCalledWith({ success: true });
     });
 
@@ -285,7 +330,7 @@ describe("cross-extension RPC", () => {
       events.emit("subagents:rpc:steer", { requestId: "req-sg3", agentId: "agent-4", message: "go on" });
 
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
-      expect(manager.steer).toHaveBeenCalledWith("agent-42-full", "go on");
+      expect(manager.steer).toHaveBeenCalledWith("agent-42-full", "go on", { from: "main", sender: "main" });
       expect(reply).toHaveBeenCalledWith({ success: true });
     });
 
@@ -304,7 +349,39 @@ describe("cross-extension RPC", () => {
     });
   });
 
+  describe("steer RPC refusal reason", () => {
+    it("T9: replies the manager's refusal reason, not the cause list", async () => {
+      (manager.steer as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+      (manager.refusalOf as ReturnType<typeof vi.fn>).mockReturnValue("branch pi-agent-x is gone");
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:steer:reply:req-sg9", reply);
+      events.emit("subagents:rpc:steer", { requestId: "req-sg9", agentId: "agent-42", message: "go on" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({
+        success: false,
+        error: "Nothing was delivered to agent agent-42: branch pi-agent-x is gone",
+      });
+    });
+  });
+
   describe("consume RPC", () => {
+    it("still refuses a nested child: its object is a notification addressed to main (#303)", async () => {
+      (manager.resolveRecord as ReturnType<typeof vi.fn>).mockReturnValue({
+        record: { id: "nested-7", type: "scout", description: "d", parentAgentId: "parent-9" },
+      });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:consume:reply:req-cs4", reply);
+      events.emit("subagents:rpc:consume", { requestId: "req-cs4", agentId: "nested-7" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: false, error: "Agent is owned by another agent" });
+      expect(manager.consumeResult).not.toHaveBeenCalled();
+    });
+
+
     it("marks the agent's result read and replies success", async () => {
       registerRpcHandlers(deps);
       const reply = vi.fn();
@@ -343,7 +420,7 @@ describe("cross-extension RPC", () => {
   describe("concurrent requests", () => {
     it("handles multiple simultaneous spawn requests independently", async () => {
       let callCount = 0;
-      (manager.spawn as ReturnType<typeof vi.fn>).mockImplementation(() => `agent-${++callCount}`);
+      (manager.spawn as ReturnType<typeof vi.fn>).mockImplementation(() => ({ id: `agent-${++callCount}` }));
       registerRpcHandlers(deps);
 
       const reply1 = vi.fn();
@@ -369,15 +446,10 @@ describe("cross-extension RPC", () => {
 
   describe("spawn RPC model override", () => {
     const fakeModel = { id: "gpt-5.5", provider: "openai-codex", name: "GPT 5.5" };
-    const registry = {
-      find: (provider: string, id: string) =>
-        provider === fakeModel.provider && id === fakeModel.id ? fakeModel : null,
-      getAll: () => [fakeModel],
-      getAvailable: () => [fakeModel],
-    };
+    const registry = () => fakeModelRegistry([fakeModel], { authed: ["openai-codex"] });
 
     beforeEach(() => {
-      ctx = { session: true, modelRegistry: registry };
+      ctx = { session: true, modelRegistry: registry() };
       deps = { events, pi: { events }, getCtx: () => ctx, manager };
     });
 
@@ -394,8 +466,58 @@ describe("cross-extension RPC", () => {
       expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
       expect(manager.spawn).toHaveBeenCalledWith(
         deps.pi, ctx, "general-purpose", "x",
-        { model: fakeModel },
+        { model: fakeModel, thinkingLevel: undefined },
       );
+    });
+
+    it("takes the string's :suffix as the level", async () => {
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-m1s", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-m1s", type: "general-purpose", prompt: "x",
+        options: { model: "openai-codex/gpt-5.5:high" },
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(manager.spawn).toHaveBeenCalledWith(
+        deps.pi, ctx, "general-purpose", "x",
+        { model: fakeModel, thinkingLevel: "high" },
+      );
+    });
+
+    it("refuses a string whose provider has no API key", async () => {
+      const unauthed = fakeModelRegistry([fakeModel], { authed: [] });
+      ctx = { session: true, modelRegistry: unauthed };
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-m1n", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-m1n", type: "general-purpose", prompt: "x",
+        options: { model: "openai-codex/gpt-5.5" },
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      const call = (reply as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.success).toBe(false);
+      expect(call.error).toBe('No API key found for openai-codex (model "openai-codex/gpt-5.5"). Use /login to log into a provider via OAuth or API key.');
+      expect(manager.spawn).not.toHaveBeenCalled();
+    });
+
+    it("negative control: a checkAuth credential lets the same string through", async () => {
+      const unauthed = fakeModelRegistry([fakeModel], { authed: [], checkAuth: async () => ({ type: "api_key" }) });
+      ctx = { session: true, modelRegistry: unauthed };
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-m1p", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-m1p", type: "general-purpose", prompt: "x",
+        options: { model: "openai-codex/gpt-5.5" },
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
+      expect((manager.spawn as ReturnType<typeof vi.fn>).mock.calls[0][4].model).toBe(fakeModel);
     });
 
     it("passes a Model object through unchanged", async () => {
@@ -426,8 +548,45 @@ describe("cross-extension RPC", () => {
       await vi.waitFor(() => expect(reply).toHaveBeenCalled());
       const call = (reply as ReturnType<typeof vi.fn>).mock.calls[0][0];
       expect(call.success).toBe(false);
-      expect(call.error).toMatch(/Model not found/);
+      expect(call.error).toBe('Model "nope/does-not-exist" not found. Use --list-models to see available models.');
       expect(manager.spawn).not.toHaveBeenCalled();
+    });
+
+    // Issue #294: pi resolves an unknown id as a custom model id with a warning. A
+    // caller that typoed the id has no UI to read it on, so the reply carries it.
+    it("carries pi's custom-id warning for a string it resolved as a custom id", async () => {
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-m5", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-m5", type: "general-purpose", prompt: "x",
+        options: { model: "openai-codex/gpt-9-exotic" },
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({
+        success: true,
+        data: {
+          id: "agent-42",
+          warnings: ['Model "gpt-9-exotic" not found for provider "openai-codex". Using custom model id.'],
+        },
+      });
+      // The warning is about the model the spawn actually uses.
+      expect((manager.spawn as ReturnType<typeof vi.fn>).mock.calls[0][4].model.id).toBe("gpt-9-exotic");
+    });
+
+    it("omits warnings for a string pi resolved from its catalog", async () => {
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-m6", reply);
+      events.emit("subagents:rpc:spawn", {
+        requestId: "req-m6", type: "general-purpose", prompt: "x",
+        options: { model: "openai-codex/gpt-5.5" },
+      });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      // Exact equality: no `warnings` key at all, not `warnings: []`.
+      expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
     });
 
     it("errors when ctx has no modelRegistry but a string model is given", async () => {
@@ -445,6 +604,78 @@ describe("cross-extension RPC", () => {
       expect(call.success).toBe(false);
       expect(call.error).toMatch(/modelRegistry is unavailable/);
       expect(manager.spawn).not.toHaveBeenCalled();
+    });
+  });
+
+  // The spawner resolves an agent's own `model:` pin (prepareTopLevel), where the
+  // Agent tool notifies the warning. An RPC caller has no UI: the warning it hands
+  // back is the reply's, sanitized the same way.
+  describe("spawn RPC warnings from the spawner", () => {
+    it("carries the warnings the spawner hands back", async () => {
+      manager.spawn = vi.fn().mockReturnValue({
+        id: "agent-42",
+        warnings: ['Model "gpt-9-exotic" not found for provider "openai-codex". Using custom model id.'],
+      });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-w1", reply);
+      events.emit("subagents:rpc:spawn", { requestId: "req-w1", type: "general-purpose", prompt: "x" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({
+        success: true,
+        data: {
+          id: "agent-42",
+          warnings: ['Model "gpt-9-exotic" not found for provider "openai-codex". Using custom model id.'],
+        },
+      });
+    });
+
+    it("sanitizes a spawner's warning into a single control-free line", async () => {
+      manager.spawn = vi.fn().mockReturnValue({ id: "agent-42", warnings: ["\u001b[31mred\u001b[0m\ncustom\tid"] });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-w2", reply);
+      events.emit("subagents:rpc:spawn", { requestId: "req-w2", type: "general-purpose", prompt: "x" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42", warnings: ["red custom id"] } });
+    });
+
+    it("omits the field when the spawner hands back no warnings", async () => {
+      manager.spawn = vi.fn().mockReturnValue({ id: "agent-42", warnings: [] });
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-w3", reply);
+      events.emit("subagents:rpc:spawn", { requestId: "req-w3", type: "general-purpose", prompt: "x" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
+    });
+  });
+
+  describe("spawn RPC awaits an async SpawnCapable.spawn", () => {
+    it("replies with the id an adopting facade resolves", async () => {
+      manager.spawn = vi.fn().mockReturnValue(Promise.resolve({ id: "agent-42" }));
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-a1", reply);
+      events.emit("subagents:rpc:spawn", { requestId: "req-a1", type: "general-purpose", prompt: "x" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
+    });
+
+    it("turns a rejected spawn into an error reply", async () => {
+      // `spawnTopLevelChecked`'s liveness refusal and no-auth throw arrive as a rejection.
+      manager.spawn = vi.fn().mockReturnValue(Promise.reject(new Error("session ended")));
+      registerRpcHandlers(deps);
+      const reply = vi.fn();
+      events.on("subagents:rpc:spawn:reply:req-a2", reply);
+      events.emit("subagents:rpc:spawn", { requestId: "req-a2", type: "general-purpose", prompt: "x" });
+
+      await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+      expect(reply).toHaveBeenCalledWith({ success: false, error: "session ended" });
     });
   });
 });

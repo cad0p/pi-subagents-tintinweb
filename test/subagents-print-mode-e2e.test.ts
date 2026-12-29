@@ -74,6 +74,28 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(run.modelCalls).toBeGreaterThanOrEqual(3);
   });
 
+  it("an unpinned child resolves the settings default rather than the parent model", async () => {
+    run = await runPrintMode({
+      prompt: "Delegate the settings-default probe.",
+      fauxParentModel: "faux-parent",
+      respond: routeBySession({
+        parentInitial: agentCall({
+          subagent_type: "general-purpose",
+          description: "settings default probe",
+          prompt: "Reply with SETTINGS_DEFAULT_OK.",
+        }),
+        parentFinal: "Parent relays.",
+        subagent: "SETTINGS_DEFAULT_OK",
+      }),
+    });
+
+    expect(run.parentSession.model?.id).toBe("faux-parent");
+    const record = run.subagents.find((agent) => agent.description === "settings default probe");
+    expect(record).toBeDefined();
+    const invocation = record?.invocation as { modelId?: string } | undefined;
+    expect(invocation?.modelId).toBe("faux/faux-1");
+  });
+
   it("accepts a stale run_in_background argument through real tool-call validation", async () => {
     run = await runPrintMode({
       prompt: "Delegate despite the stale execution flag.",
@@ -124,11 +146,11 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
         : agentCall({ description: "bg work", prompt: "Do background work." });
     };
 
-    // Control: no hold → the child hasn't run by the time the parent turn ends.
-    // `modelCalls` is snapshotted at that moment (it's a plain number on the
-    // result), so draining afterwards to tear down cleanly doesn't change it.
+    // Control: no hold → the parent's turn ends before the child's answer, and no report reaches the
+    // conversation. The call count, not the delivery, is what moves here: the spawn result waits for the
+    // child's prelude (`AgentManager.sessionFileOf`), so the child's provider call lands while the parent's
+    // turn is still open — 3 calls, not 2. The #35 case below pins the delivery side.
     const noHold = await runPrintMode({ prompt: "go", hold: false, respond });
-    const abandonedCalls = noHold.modelCalls;
     await noHold.manager?.waitForAll(); // let the orphan finish before dispose (avoids stale-ctx)
     await noHold.dispose();
 
@@ -137,9 +159,8 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 
     // Background spawn returns its envelope synchronously either way.
     expect(agentToolResults(run.parentSession)[0]).toMatch(/background/i);
-    // The hold is load-bearing: only with it does the child's turn actually run.
-    expect(abandonedCalls).toBe(2); // parent tool-call + summary; child never streamed
-    expect(run.modelCalls).toBeGreaterThan(abandonedCalls);
+    // The hold is load-bearing: only with it does the child's answer reach the parent.
+    expect(noHold.modelCalls).toBe(3); // parent's two turns + the child's call
     expect(run.modelCalls).toBeGreaterThanOrEqual(3);
   });
 
@@ -262,7 +283,7 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(transcript).toContain("**✓ Agent completed: first bg**");
     expect(transcript).toContain("**✓ Agent completed: second bg**");
     expect(transcript.match(/\*\*[✓✗] Agent completed: /g)?.length).toBe(2);
-    expect(transcript).toContain("Result:");
+    expect(transcript).toContain("\n---\n");
     // Completion order: first bg's report precedes second bg's.
     expect(transcript.indexOf("Agent completed: first bg")).toBeLessThan(
       transcript.indexOf("Agent completed: second bg"),
@@ -307,6 +328,38 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(transcript).not.toContain("MISSING");
     // The custom type resolved — it did NOT silently fall back to general-purpose.
     expect(transcript).not.toMatch(/Unknown agent type/i);
+  });
+
+  it("refuses a frontmatter pin whose provider has no API key, before any child exists", async () => {
+    // #277: an unkeyed pin is an immediate isError result of the Agent tool, not a silent
+    // settings-default child. cerebras is keyless in the hermetic home; the runner passes
+    // the environment through, so the variable is cleared for this run and restored after.
+    const cwd = mkdtempSync(join(tmpdir(), "subagents-noauth-pin-"));
+    tmpDirs.push(cwd);
+    mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".pi", "agents", "keyless-pin.md"),
+      "---\ndescription: \"Pins a provider this machine has no key for.\"\nmodel: cerebras/gpt-oss-120b\n---\nbody\n",
+    );
+    const previous = process.env.CEREBRAS_API_KEY;
+    delete process.env.CEREBRAS_API_KEY;
+    try {
+      run = await runPrintMode({
+        prompt: "Delegate to the keyless-pin agent.",
+        cwd,
+        respond: routeBySession({
+          parentInitial: agentCall({ subagent_type: "keyless-pin", description: "keyless", prompt: "go" }),
+          parentFinal: "Refused.",
+        }),
+      });
+    } finally {
+      if (previous === undefined) delete process.env.CEREBRAS_API_KEY;
+      else process.env.CEREBRAS_API_KEY = previous;
+    }
+
+    expect(agentToolResults(run.parentSession)[0]).toContain("No API key found for cerebras");
+    expect(conversationText(run.parentSession)).toContain("refused");
+    expect(run.responseText).toContain("Refused.");
   });
 
   it("spawns a FRONTMATTER-defined (.agents/agents/*.md) agent and its prompt reaches the child", async () => {
@@ -365,7 +418,7 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 //
 // These are SMOKE tests, not strict assertions: a live model decides whether and
 // how to call the tool, so we cover the subset it can be reliably steered into
-// (a spawn + get_subagent_result, an Explore spawn) and assert robust invariants
+// (a spawn + ListAgents, an Explore spawn) and assert robust invariants
 // (a real spawn happened and produced output). Per-feature determinism lives in
 // the faux suite above, which scripts exact calls.
 const LIVE_TIMEOUT = 150_000;
@@ -430,13 +483,13 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
   );
 
   it(
-    "spawn + get_subagent_result — model dispatches work then retrieves it",
+    "spawn + ListAgents — model dispatches work then finds it in the roster",
     async () => {
       run = await runPrintMode({
         prompt:
           "Spawn a general-purpose subagent whose only task is to reply with the exact " +
-          "word BGPONG. After it finishes, use the get_subagent_result tool to fetch its " +
-          "result, then tell me exactly what it said.",
+          "word BGPONG. After it finishes, use the ListAgents tool to see it and its last " +
+          "report, then tell me exactly what it said.",
         timeoutMs: LIVE_TIMEOUT,
       });
       const calls = agentToolCalls(run.parentSession);
@@ -444,8 +497,8 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
       expect(calls.length).toBeGreaterThanOrEqual(1);
       // …the spawn returned the "started in background" envelope…
       expect(agentToolResults(run.parentSession).join("\n")).toMatch(/background/i);
-      // …and the child's result surfaced somewhere (get_subagent_result and/or
-      // the held final answer).
+      // …and the child's result surfaced somewhere (the roster and/or the
+      // held final answer).
       expect(run.responseText).toMatch(/BGPONG/i);
     },
     LIVE_VITEST_TIMEOUT,
@@ -483,8 +536,8 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
         prompt: [
           "You are smoke-testing your own Agent toolset. Do these steps IN ORDER, then print a",
           "final report with one PASS/FAIL line per step:",
-          "1) RETRIEVE: spawn a general-purpose subagent whose only task is to reply with the exact",
-          "   token FIRST_OK. After it finishes, call get_subagent_result to retrieve its output.",
+          "1) ROSTER: spawn a general-purpose subagent whose only task is to reply with the exact",
+          "   token FIRST_OK. After it finishes, call ListAgents and read its last report line.",
           "   Confirm you got FIRST_OK.",
           "2) SPAWN: spawn a general-purpose subagent whose only task is to reply with the exact",
           "   token SECOND_OK. Confirm you got SECOND_OK.",
@@ -502,8 +555,9 @@ describe.runIf(LIVE)("subagents print-mode e2e (live LLM, opt-in)", () => {
       // Each capability was actually exercised at the tool layer (not just narrated):
       // — three spawns happened
       expect(calls.length).toBeGreaterThanOrEqual(3);
-      // — the result-retrieval tool was called
-      expect(tools).toContain("get_subagent_result");
+      // — the roster was listed, and the removed pull tool is not registered
+      expect(tools).toContain("ListAgents");
+      expect(tools).not.toContain("get_subagent_result");
       // — the Explore type was dispatched and actually ran to completion
       expect(calls.some((c) => String(c.subagent_type ?? "").toLowerCase() === "explore")).toBe(true);
       expect(exploreCompleted(run)).toBe(true);

@@ -1,0 +1,60 @@
+/**
+ * helper-plan.ts — what one `Agent` call starts, read from real agent files and settings in a folder.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { durableHost, helperPlan, type PersonRules, personRules } from "../src/shared/index.js";
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "helper-plan-"));
+  mkdirSync(join(dir, "agents"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const file = (name: string, head: string) => writeFileSync(join(dir, "agents", name + ".md"), "---\n" + head + "\n---\nDo it well.\n");
+const rules = (settings: object = {}): PersonRules => {
+  writeFileSync(join(dir, "subagents.json"), JSON.stringify(settings));
+  return personRules(durableHost({ agentDir: dir, builtinToolNames: ["read", "bash", "edit"] }), dir);
+};
+const models = { providerOf: (name: string) => (name === "go" ? "id-go" : undefined), settings: () => ({}) };
+
+describe("what a call starts", () => {
+  it("is its file's model, tools and turns", () => {
+    file("worker", "description: Works\nmodel: go/flash\nthinking: max\ntools: read, bash\nmax_turns: 7");
+    expect(helperPlan(rules(), { subagent_type: "worker", max_turns: 30 }, models)).toMatchObject({
+      type: "worker",
+      note: "",
+      model: { choice: { provider: "id-go", model: "flash", thinking: "max" } },
+      tools: ["read", "bash"],
+      maxTurns: 7,
+    });
+  });
+
+  it("takes the call's turns, and every tool of its parent, when the file names none", () => {
+    file("worker", "description: Works");
+    expect(helperPlan(rules(), { subagent_type: "worker", max_turns: 30 }, models)).toMatchObject({ tools: null, maxTurns: 30 });
+  });
+
+  it("is nothing when the file's model isn't here, or the file replaces the instructions", () => {
+    file("gone", "description: Gone\nmodel: nowhere/big");
+    file("own", "description: Own\nprompt_mode: replace");
+    const now = rules();
+    expect(helperPlan(now, { subagent_type: "gone" }, models)).toEqual({ refusal: expect.stringContaining("nowhere/big") });
+    expect(helperPlan(now, { subagent_type: "own" }, models)).toEqual({ refusal: expect.stringContaining("prompt_mode: replace") });
+  });
+
+  it("is the general one with a note for an unknown type, unless the person wants that refused", () => {
+    expect(helperPlan(rules(), { subagent_type: "typo" }, models)).toMatchObject({
+      type: "general-purpose",
+      note: 'Note: Unknown agent type "typo" — using general-purpose.\n',
+    });
+    expect(helperPlan(rules({ fallbackSubagent: "none" }), { subagent_type: "typo" }, models)).toEqual({ refusal: expect.stringContaining("typo") });
+  });
+
+  it("keeps the person's number at once", () => {
+    expect(rules({ maxConcurrent: 24 }).settings.maxConcurrent).toBe(24);
+  });
+});

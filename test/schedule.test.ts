@@ -10,14 +10,18 @@
  *   - Concurrency-bypass option flows through to manager.spawn
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeSpawnCwd } from "../src/agent-manager.js";
 import { NO_FALLBACK, registerAgents, setDefaultsDisabled, setFallbackSubagent } from "../src/agent-types.js";
+import subagentsExtension from "../src/index.js";
 import { SubagentScheduler } from "../src/schedule.js";
 import { ScheduleStore } from "../src/schedule-store.js";
 import type { ScheduledSubagent } from "../src/types.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
+import { makePi, spawnCtx, textOf } from "./helpers/subagents-harness.js";
 
 function makeMockManager() {
   const spawnFn = vi.fn(() => "agent-" + Math.random().toString(36).slice(2, 10));
@@ -36,7 +40,9 @@ function makeMockPi() {
 function makeMockCtx() {
   return {
     cwd: "/tmp",
-    modelRegistry: { find: vi.fn(), getAll: () => [], getAvailable: () => [] },
+    // A real runtime behind the facade: an unpinned job never reaches pi's resolver,
+    // a pinned one does.
+    modelRegistry: fakeModelRegistry([]),
     sessionManager: { getSessionId: () => "sess-1" },
   } as any;
 }
@@ -453,6 +459,30 @@ describe("SubagentScheduler — fire path", () => {
     );
   });
 
+  it("refuses at fire time when general-purpose has been disabled since the job was armed (#142)", () => {
+    scheduler.addJob({
+      name: "gp-job", description: "gp", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "run",
+    });
+    registerAgents(new Map([
+      ["general-purpose", {
+        name: "general-purpose", description: "gp", builtinToolNames: [], extensions: false, skills: false,
+        systemPrompt: "DISABLED GP PROMPT", promptMode: "replace", enabled: false,
+      }],
+    ]));
+
+    vi.advanceTimersByTime(2_000);
+
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(pi.events.emit).toHaveBeenCalledWith(
+      "subagents:scheduled",
+      expect.objectContaining({
+        type: "error",
+        error: expect.stringContaining("general-purpose is disabled"),
+      }),
+    );
+  });
+
   it("one-shot fires once and auto-disables", async () => {
     const job = scheduler.addJob({
       name: "soon", description: "once", schedule: "+1s",
@@ -506,6 +536,220 @@ describe("SubagentScheduler — fire path", () => {
     expect(manager.spawn).toHaveBeenCalledTimes(1);
     const optsArg = manager.spawn.mock.calls[0][4];
     expect(optsArg.bypassQueue).toBe(true);
+  });
+
+  it("fires an unpinned job without the session model", () => {
+    // The scheduler used to be able to ride the live session model by omission.
+    // `undefined` is the meaningful value here: resolveChildSettings reads it as
+    // "unpinned" and applies pi's settings-default chain instead.
+    ctx.model = { provider: "live", id: "parent-model" };
+    scheduler.addJob({
+      name: "unpinned-model", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(manager.spawn.mock.calls[0][4].model).toBeUndefined();
+  });
+
+  it("resolves a pinned job model at fire time", () => {
+    const pinned = { provider: "acme", id: "pinned", name: "Pinned" };
+    ctx.modelRegistry = fakeModelRegistry([pinned], { authed: ["acme"] });
+    scheduler.addJob({
+      name: "pinned-model", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "acme/pinned",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn.mock.calls[0][4].model).toBe(pinned);
+  });
+
+  it("an authed pin spawns synchronously and writes running", () => {
+    // The normal case stays synchronous: the fire's spawn happens inside the timer tick.
+    const job = scheduler.addJob({
+      name: "sync-pin", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "acme/pinned",
+    });
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "acme", id: "pinned" }], { authed: ["acme"] });
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(store.get(job.id)?.lastStatus).toBe("running");
+  });
+
+  it("refuses a pin pi cannot resolve: a job error, no spawn", () => {
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "acme", id: "pinned" }], { authed: ["acme"] });
+    scheduler.addJob({
+      name: "bad-pin", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "nope/x",
+    });
+
+    expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(pi.events.emit).toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({
+      type: "error",
+      error: 'Model "nope/x" not found. Use --list-models to see available models.',
+    }));
+  });
+
+  it("refuses an unauthed pin at fire time: a job error, no spawn", async () => {
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], { authed: [] });
+    scheduler.addJob({
+      name: "no-key-pin", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(pi.events.emit).toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({
+      type: "error",
+      error: 'No API key found for cerebras (model "cerebras/gpt-oss-120b"). Use /login to log into a provider via OAuth or API key.',
+    }));
+  });
+
+  it("fires through a pending checkAuth: one-shot ends success, not running", async () => {
+    // The async pass path (snapshot unauthed, a /login found by checkAuth) spawns, emits,
+    // and finalizes. A .then that re-checked the enabled flag would drop the fire: the
+    // one-shot callback disables the job the moment executeJob returns.
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: async () => ({ type: "api_key" }),
+    });
+    const job = scheduler.addJob({
+      name: "async-pass", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b:high",
+    });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(manager.spawn.mock.calls[0][4].model.id).toBe("gpt-oss-120b");
+    expect(manager.spawn.mock.calls[0][4].thinkingLevel).toBe("high");
+    expect(pi.events.emit).toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({ type: "fired", jobId: job.id }));
+    expect(store.get(job.id)?.lastStatus).toBe("success");
+    expect(store.get(job.id)?.enabled).toBe(false);
+  });
+
+  it("drops a fire whose scheduler stopped during checkAuth, touching no state", async () => {
+    // D8: stop() during the await (a session switch, a shutdown/reload, scheduling off) must
+    // not spawn into the torn-down activation, and must not leave the old store at running.
+    let release: (value: unknown) => void = () => {};
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: () => new Promise((resolve) => { release = resolve; }),
+    });
+    const job = scheduler.addJob({
+      name: "dropped", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    scheduler.stop();
+    release({ type: "api_key" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(pi.events.emit).not.toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({ type: "fired" }));
+    expect(store.get(job.id)?.lastStatus).not.toBe("running");
+    // The one-shot callback disabled it; the dropped fire changed nothing else.
+    expect(store.get(job.id)?.enabled).toBe(false);
+  });
+
+  it("drops a late refusal after a restart, leaving the new activation's store untouched", async () => {
+    // The refusal is the old activation's, but reportJobError writes through `this.store` and
+    // emits on `this.pi`: with scheduling toggled off then on (the same per-session file, a new
+    // store) an unguarded branch would mark the new activation's job errored and announce it there.
+    let release: (value: unknown) => void = () => {};
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: () => new Promise((resolve) => { release = resolve; }),
+    });
+    const job = scheduler.addJob({
+      name: "late-refusal", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    scheduler.stop();
+    const restarted = new ScheduleStore(join(tmp, "s.json"));
+    const restartedPi = makeMockPi();
+    scheduler.start(restartedPi, ctx, manager, restarted);
+
+    release(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(manager.spawn).not.toHaveBeenCalled();
+    expect(restarted.get(job.id)?.lastStatus).not.toBe("error");
+    expect(restartedPi.events.emit).not.toHaveBeenCalledWith(
+      "subagents:scheduled",
+      expect.objectContaining({ type: "error" }),
+    );
+  });
+
+  it("drops a late checkAuth rejection the same way", async () => {
+    let reject: (reason: unknown) => void = () => {};
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "cerebras", id: "gpt-oss-120b" }], {
+      authed: [],
+      checkAuth: () => new Promise((_resolve, rejectPromise) => { reject = rejectPromise; }),
+    });
+    const job = scheduler.addJob({
+      name: "late-rejection", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "cerebras/gpt-oss-120b",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    scheduler.stop();
+    const restarted = new ScheduleStore(join(tmp, "s.json"));
+    const restartedPi = makeMockPi();
+    scheduler.start(restartedPi, ctx, manager, restarted);
+
+    reject(new Error("auth probe failed"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(restarted.get(job.id)?.lastStatus).not.toBe("error");
+    expect(restartedPi.events.emit).not.toHaveBeenCalledWith(
+      "subagents:scheduled",
+      expect.objectContaining({ type: "error" }),
+    );
+  });
+
+  it("resolves an agent-config pin at fire time", () => {
+    registerAgents(new Map([["pinned-agent", {
+      name: "pinned-agent", description: "pinned", builtinToolNames: [], extensions: false, skills: false,
+      systemPrompt: "pinned", promptMode: "replace", model: "acme/pinned",
+    }]]));
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "acme", id: "pinned" }], { authed: ["acme"] });
+    scheduler.addJob({
+      name: "agent-pin", description: "x", schedule: "1s",
+      subagent_type: "pinned-agent", prompt: "x",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn.mock.calls[0][4].model.id).toBe("pinned");
+  });
+
+  it("keeps a suffix level out of the stored job but derives it on every fire", () => {
+    // D6: registration stores frontmatter thinking: only; a later edit of the suffix applies.
+    ctx.modelRegistry = fakeModelRegistry([{ provider: "acme", id: "pinned" }], { authed: ["acme"] });
+    const suffixed = scheduler.addJob({
+      name: "suffix-only", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", model: "acme/pinned:max",
+    });
+    expect(suffixed.thinking).toBeUndefined();
+
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn.mock.calls[0][4].thinkingLevel).toBe("max");
+
+    // Negative control: frontmatter thinking: is stored, and is what the fire passes.
+    const explicit = scheduler.addJob({
+      name: "thinking-set", description: "x", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "x", model: "acme/pinned:max", thinking: "low",
+    });
+    expect(explicit.thinking).toBe("low");
+    vi.advanceTimersByTime(1_000);
+    expect(manager.spawn.mock.calls[1][4].thinkingLevel).toBe("low");
   });
 
   it("disabled jobs do not fire", () => {
@@ -1182,3 +1426,209 @@ describe("SubagentScheduler — stopped state", () => {
     expect(scheduler.list()).toEqual([]);
   });
 });
+
+// #360 D6/D6b: a job carries the spawn's `cwd`, checked once at registration and again at every fire.
+describe("SubagentScheduler — a job's cwd (#360)", () => {
+  let tmp: string;
+  let store: ScheduleStore;
+  let scheduler: SubagentScheduler;
+  let manager: any;
+  let pi: any;
+  let ctx: any;
+  let onFireError: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "scheduler-cwd-"));
+    store = new ScheduleStore(join(tmp, "s.json"));
+    scheduler = new SubagentScheduler();
+    manager = makeMockManager();
+    pi = makeMockPi();
+    ctx = makeMockCtx();
+    ctx.cwd = tmp;
+    onFireError = vi.fn();
+    scheduler.start(pi, ctx, manager, store, onFireError);
+    // The real spawn() runs this same check first, so a mock that means "the spawn refused" has to
+    // raise the same curated text.
+    manager.spawn.mockImplementation((_pi: unknown, spawnContext: any, type: any, _prompt: unknown, options: any) => {
+      normalizeSpawnCwd(options.cwd, {
+        baseCwd: spawnContext.cwd,
+        isolation: options.isolation,
+        fileIsolation: undefined,
+        type,
+        fork: false,
+      });
+      return "agent-" + Math.random().toString(36).slice(2, 10);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    scheduler.stop();
+    vi.useRealTimers();
+    registerAgents(new Map());
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  /** The Agent tool's registration path (#360 D6): check the cwd, then store what it resolved. */
+  function register(name: string, cwd: unknown) {
+    const resolved = normalizeSpawnCwd(cwd, {
+      baseCwd: ctx.cwd,
+      isolation: undefined,
+      fileIsolation: undefined,
+      type: "general-purpose",
+      fork: false,
+    });
+    return scheduler.addJob({
+      name,
+      description: name,
+      schedule: "1s",
+      subagent_type: "general-purpose",
+      prompt: "p",
+      ...(resolved !== undefined ? { cwd: resolved } : {}),
+    });
+  }
+
+  /** Why a registration refused, or "" when it did not. */
+  function refusalOf(cwd: unknown): string {
+    try {
+      register("refused", cwd);
+      return "";
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  it("refuses a cwd that is missing, a file, or the session's own directory, creating no job", () => {
+    writeFileSync(join(tmp, "a-file"), "x");
+    mkdirSync(join(tmp, "target"));
+
+    expect(refusalOf(join(tmp, "nope"))).toBe("`cwd` does not exist: \"" + join(tmp, "nope") + "\"");
+    // A relative entry resolves against the session's directory before it is checked.
+    expect(refusalOf("a-file")).toBe("`cwd` is not a directory: \"" + join(tmp, "a-file") + "\"");
+    expect(refusalOf(".")).toBe("`cwd` is this session's own directory; omit it.");
+    // A no-op cwd is the one that registers, and it must not be a silent pass for the others.
+    expect(refusalOf("target")).toBe("");
+    // Refused before the job exists: nothing is left to arm or to fix.
+    expect(scheduler.list()).toHaveLength(1);
+    expect(scheduler.list()[0].cwd).toBe(join(tmp, "target"));
+  });
+
+  it("stores the absolute path a relative cwd resolves to", () => {
+    mkdirSync(join(tmp, "target"));
+    const job = register("relative", "target");
+
+    expect(job.cwd).toBe(join(tmp, "target"));
+    expect(new ScheduleStore(join(tmp, "s.json")).get(job.id)?.cwd).toBe(join(tmp, "target"));
+  });
+
+  it("checks the stored cwd again at every fire", async () => {
+    vi.useFakeTimers();
+    mkdirSync(join(tmp, "target"));
+    const job = register("vanished", join(tmp, "target"));
+    rmSync(join(tmp, "target"), { recursive: true, force: true });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(manager.spawn.mock.calls[0][4].cwd).toBe(join(tmp, "target"));
+    expect(onFireError).toHaveBeenCalledWith(
+      expect.objectContaining({ id: job.id, cwd: join(tmp, "target") }),
+      "`cwd` does not exist: \"" + join(tmp, "target") + "\"",
+    );
+    // The job stays, and says why: the user is told and can fix or cancel it.
+    expect(scheduler.list().find(j => j.id === job.id)?.enabled).toBe(true);
+    expect(scheduler.list().find(j => j.id === job.id)?.lastStatus).toBe("error");
+  });
+
+  it("keeps a stored non-string cwd armed, and its fire reports it", async () => {
+    vi.useFakeTimers();
+    scheduler.stop();
+    // A hand-edited or corrupted store entry: the record loads live and armed, and the refusal
+    // happens at the fire, where the main session hears about it (#360 D6b).
+    const file = join(tmp, "s.json");
+    writeFileSync(file, JSON.stringify({
+      version: 1,
+      jobs: [rawJob({ id: "job-bad", name: "bad-cwd", cwd: 42 })],
+    }));
+    scheduler.start(pi, ctx, manager, new ScheduleStore(file), onFireError);
+    expect(scheduler.list().map(j => j.id)).toEqual(["job-bad"]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(onFireError).toHaveBeenCalledWith(expect.objectContaining({ id: "job-bad" }), "`cwd` must be a path: \"42\"");
+    expect(scheduler.list().map(j => j.id)).toEqual(["job-bad"]);
+  });
+});
+
+// #360 D6b: the notice the main session's model receives is composed at the wiring (src/index.ts),
+// so this drives the real extension: register through the Agent tool, then let the fire fail.
+describe("a failed fire reaches the main session (#360 D6b)", () => {
+  let cwd: string;
+  let prevCwd: string;
+  let prevAgentDir: string | undefined;
+  let prevHome: string | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    cwd = mkdtempSync(join(tmpdir(), "scheduler-notice-"));
+    mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
+    writeFileSync(join(cwd, ".pi", "agents", "scout.md"), "---\ndescription: Scout\ntools: read\n---\nScout.\n");
+    prevCwd = process.cwd();
+    prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+    prevHome = process.env.HOME;
+    process.chdir(cwd);
+    process.env.PI_CODING_AGENT_DIR = join(cwd, "agent-dir");
+    process.env.HOME = cwd;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    registerAgents(new Map());
+    process.chdir(prevCwd);
+    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it("names the job and the error, and keeps the job", async () => {
+    const { pi, tools, lifecycle } = makePi();
+    subagentsExtension(pi);
+    const ctx = spawnCtx(cwd);
+    await lifecycle.get("session_start")({ reason: "startup" }, ctx);
+
+    const target = join(cwd, "target");
+    mkdirSync(target, { recursive: true });
+    const registered = await tools.get("Agent").execute(
+      "tc-cwd-job",
+      { prompt: "go", description: "cwd job", subagent_type: "scout", schedule: "1s", cwd: target },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(textOf(registered)).toContain("Scheduled");
+
+    const storePath = join(cwd, ".pi", "subagent-schedules", "parent-session.json");
+    const jobId = JSON.parse(readFileSync(storePath, "utf8")).jobs[0].id;
+    expect(JSON.parse(readFileSync(storePath, "utf8")).jobs[0].cwd).toBe(target);
+
+    // The directory vanishes between the registration and the fire.
+    rmSync(target, { recursive: true, force: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(pi.sendMessage).toHaveBeenCalledWith(
+      {
+        customType: "subagent-schedule-error",
+        content: 'Scheduled agent "cwd job" (job ' + jobId +
+          ") failed to spawn: `cwd` does not exist: \"" + target +
+          '". The job is kept; fix or cancel it via /agents → Scheduled jobs.',
+        display: true,
+      },
+      { deliverAs: "steer", triggerTurn: true },
+    );
+    // "The job is kept" is literal.
+    expect(JSON.parse(readFileSync(storePath, "utf8")).jobs.map((j: { id: string }) => j.id)).toEqual([jobId]);
+  });
+});
+

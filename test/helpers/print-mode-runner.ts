@@ -44,7 +44,7 @@
  * what you register in `beforeRun` and which `subagent_type` the `Agent` call
  * names. See `test/subagents-print-mode-e2e.test.ts` for usage.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -130,6 +130,19 @@ export interface RunPrintModeOptions {
    */
   awaitPayload?: boolean;
   /**
+   * Faux mode: run the parent on this model id instead of the seeded settings
+   * default (`faux-1`). Any id other than `faux-1` is registered as a second
+   * faux model, so there is no typo detection: the parent runs on whatever id
+   * is given.
+   */
+  fauxParentModel?: string;
+  /**
+   * Faux mode: further model ids to register beside the parent's. A child fixture that switches its own
+   * session (`pi.setModel`) needs its target in the runtime catalog, or the switch and the resume that
+   * restores it cannot resolve it. Default: none.
+   */
+  fauxModels?: string[];
+  /**
    * Honor the subagent hold condition — block the parent agent loop until
    * background subagents finish (the pi-chonky-step monkey-patch). Default true.
    */
@@ -208,6 +221,11 @@ export function agentCall(
   return fauxToolCall("Agent", { subagent_type: "general-purpose", ...args }, opts);
 }
 
+/** A TaskStop call for an agent by name, id or prefix (#303). */
+export function taskStopCall(args: { task_id: string }, opts?: { id?: string }): ToolCall {
+  return fauxToolCall("TaskStop", args, opts);
+}
+
 /** A SendMessage call that continues a subagent by its id. */
 export function sendMessageCall(args: { to: string; message: string }, opts?: { id?: string }): ToolCall {
   return fauxToolCall("SendMessage", args, opts);
@@ -275,10 +293,13 @@ function replaySystemPrompt(messages: readonly Message[]): string | undefined {
 /**
  * The common single-spawn flow as a responder. Routes by inspecting the calling
  * session's own context:
- *   - PARENT  (its tool set includes `Agent`):
+ *   - PARENT  (no `<active_agent>` marker in its prompt):
  *       · `parentInitial` until an `Agent` tool result is in history (the spawn),
  *       · then `parentFinal` (the answer after the child reports back).
- *   - SUBAGENT (no `Agent` tool): `subagent`.
+ *   - SUBAGENT (`<active_agent>` marker present, in both prompt modes): `subagent`.
+ *
+ * The marker, not the tool set: after #304 a spawn-capable child declares `Agent`
+ * too, so "has Agent" no longer identifies the parent.
  * Each route may be a value or a `(ctx) => value` function.
  */
 export function routeBySession(routes: {
@@ -287,7 +308,7 @@ export function routeBySession(routes: {
   subagent: FauxReply | ((ctx: Context) => FauxReply);
 }): FauxResponder {
   return (context) => {
-    const isParent = (context.tools ?? []).some((t) => t.name === "Agent");
+    const isParent = !(context.systemPrompt ?? "").includes("<active_agent");
     if (!isParent) return resolveReply(routes.subagent, context);
     const spawned = context.messages.some(
       (m) => m.role === "toolResult" && (m as { toolName?: string }).toolName === "Agent",
@@ -398,6 +419,16 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     process.env.PI_CODING_AGENT_DIR = agentDir;
   }
 
+  // Faux runs are hermetic, but unpinned children now resolve pi's settings
+  // defaults. Give this run's isolated agent dir a faux default so no real
+  // provider with ambient credentials can win pi's fallback chain. Seeded per
+  // run rather than in the shared hermetic fixture: unit tests reading settings
+  // defaults must still see an empty pi configuration. A caller that explicitly
+  // disables isolation owns its settings instead.
+  if (!live && isolateGlobals) {
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }));
+  }
+
   // --- build the parent host session with the extension loaded ---
   // The loader runs first: extension factories queue provider registrations
   // during reload(), and the live branch below flushes them into the model
@@ -456,11 +487,19 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
     if (!options.steps && !options.respond) {
       throw new Error("runPrintMode (faux mode): provide `respond` or `steps`");
     }
-    faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+    const parentModelId = options.fauxParentModel ?? "faux-1";
+    const fauxModels = [{ id: "faux-1", contextWindow: 200_000 }];
+    if (parentModelId !== "faux-1") fauxModels.push({ id: parentModelId, contextWindow: 200_000 });
+    for (const id of options.fauxModels ?? []) {
+      if (!fauxModels.some((model) => model.id === id)) fauxModels.push({ id, contextWindow: 200_000 });
+    }
+    faux = registerFauxProvider({ provider: "faux", models: fauxModels });
     if (options.awaitPayload) {
       releasePayloadWrap = awaitPayloadOnFaux(faux.api);
     }
-    model = faux.getModel();
+    model = faux.getModel(parentModelId);
+    // Unreachable (the id was just registered); narrows `model` for the type checker.
+    if (!model) throw new Error(`runPrintMode (faux mode): parent model "${parentModelId}" was not registered`);
     // Pi >=0.80.8 resolves auth through the session's ModelRuntime, so a
     // structural faux registry is ignored. Build a real runtime with the faux
     // provider registered and keyed; the faux api impl is registered globally.
@@ -676,7 +715,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
  * Extract the text of every `Agent` tool result in a session's history. The row
  * is always the background envelope (`started`/`resumed` in background); child
  * output arrives later through the held completion notification or
- * `get_subagent_result`.
+ * `ListAgents`.
  */
 export function agentToolResults(session: AgentSession): string[] {
   const out: string[] = [];
@@ -694,7 +733,7 @@ export function agentToolResults(session: AgentSession): string[] {
 /**
  * All text across the whole conversation — assistant turns, user/nudge messages,
  * and every tool result. Use this to assert a child's output *materialized
- * somewhere* (a `get_subagent_result` result, a held completion notification),
+ * somewhere* (a `ListAgents` roster line, a held completion notification),
  * rather than only in the parent's final message which may summarize it.
  */
 export function conversationText(session: AgentSession): string {

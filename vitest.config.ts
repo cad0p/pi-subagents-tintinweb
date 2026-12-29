@@ -19,6 +19,7 @@ export default defineConfig({
   // collapse them — intentionally dropped with the pnpm migration.
   test: {
     setupFiles: ["test/setup-hermetic.ts"],
+    globalSetup: ["test/build-durable.ts"],
   },
   resolve: { dedupe: ["@earendil-works/pi-ai"] },
 });

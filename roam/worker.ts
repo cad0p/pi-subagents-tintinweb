@@ -1,0 +1,394 @@
+/**
+ * The Pi Roam half of @cad0p/pi-subagents-tintinweb: the CLI's four subagent tools (Agent, SendMessage, ListAgents,
+ * TaskStop) on Pi Roam's own engine, in every chat of the session.
+ *
+ * WHAT IT DOES NOT DRAW: Pi Roam's subagents plugin keeps the bar, the list and each helper's tab, and they read the
+ * session's agent thing — so a helper this engine starts IS a chat that page shows, with its own composer and its own
+ * Stop. What changes here is who writes the rows and who answers the model: the tool names, fields and sentences are
+ * the CLI's, from the shared half, and the engine's tools are there only where the built-in ones are off (host.ts), so
+ * a model never sees two sets.
+ */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withTicks } from "@earendil-works/pi-roam/v1";
+import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import {
+  SessionHarness,
+  SessionSettings,
+  type SessionObjects,
+} from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+  agentProfiles,
+  Cell,
+  createRoamEngine,
+  durableHost,
+  envOf,
+  helperPartsNow,
+  homeOf,
+  type HostModels,
+  onTimers,
+  PI_TOOL_NAMES,
+  type PersonEnv,
+  type PersonNow,
+  personRules,
+  piTools,
+  readPersonFiles,
+  readProviderNaming,
+  readRows,
+} from "./engine.js";
+import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Profile } from "./contract.ts";
+import { offer, ownFiles, runsHere } from "./host.ts";
+import type { NeedsAYes } from "./own-files.ts";
+import { subagentsPlugin } from "./plugin.ts";
+
+/** The built-in tools a helper may inherit, as pi names them on this host. */
+const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
+
+/** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
+const HELPER_MODELS = Symbol.for("pi.helper-models");
+/** Between this engine and the plugin that draws the approval cards: which file a call needs a yes for, and whether it has it. */
+const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
+const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
+/** To the same plugin: which folder a call needs the owner's yes for, on a slice. */
+const FOLDER_TO_ASK = Symbol.for("pc.subagents.folder-to-ask");
+
+/** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
+const HELPER_PARTS = Symbol.for("pi.helper-parts");
+/** This device's environments, by the id Pi Roam gives them. */
+const THIS_DEVICE = "node:local";
+/** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open, and the folders
+ *  of the agents' own machine they said yes to on a card. */
+const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
+
+/**
+ * The list as the slice's own service read it, for the home these files are read in, merged with the cards' answers by
+ * pc-approvals/folders.ts's one rule (mergeTrustFiles): a second copy here would be a second rule. A yes counts only in
+ * that home; a yes on a card is about the agents' container and counts wherever the folder is; his own no wins over it;
+ * a store that can't be read is no list at all.
+ */
+async function trustFilesOf(home: string): Promise<{ list: string | null; settings: string | null }> {
+  const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as
+    | ((home: string) => Promise<{ list: string | null; settings: string | null }>)
+    | undefined;
+  const files = await read?.(home);
+  // A pc-approvals from before that rule answers with the raw list and an `ok`: his yes to a folder outside the home would count, and a card's no wouldn't.
+  if (files === undefined || "ok" in files)
+    throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
+  return files;
+}
+
+/** One tick of the session's agent thing, as Roam's own tools take it. */
+type Ticked = {
+  addAgent(row: object, context: unknown): Promise<unknown>;
+  archiveAgent(change: object, context: unknown): Promise<unknown>;
+  setModel(change: object, context: unknown): Promise<unknown>;
+  setTools(change: object, context: unknown): Promise<unknown>;
+};
+
+export default defineFacet((host, self) => {
+  host.serve(AgentNotesHere, (_params, self) => {
+    const notes = self.writable<readonly AgentNote[]>([]);
+    return {
+      notes: self.derive([notes], ([value]) => [...value]),
+      tell: async (now) => {
+        if (JSON.stringify(now) !== JSON.stringify(notes.value)) notes.set(now);
+        return null;
+      },
+    };
+  });
+  host.serve(
+    AgentNotes,
+    (_params, _principal, _admitted, self) => {
+      const { notes } = self.get(AgentNotesHere, {});
+      return { notes: () => self.derive([notes], ([value]) => [...value]) };
+    },
+    { admit: admitBySessionAccess(AgentNotes) },
+  );
+  /** Made with the engine below, which reads the person's files. */
+  let profilesOf: ((conversation: string, context: unknown) => Promise<{ profiles: Profile[]; refusal?: string }>) | undefined;
+  host.serve(
+    AgentProfiles,
+    (_params, _principal, _admitted, self) => {
+      const harness = self.registry(SessionHarness);
+      return {
+        list: async ({ conversation }, context) => {
+          // The session's files and rows are there once its harness is.
+          await until(harness, (now) => now !== undefined, context);
+          return (await profilesOf?.(conversation, context)) ?? { profiles: [], refusal: "this chat has no agents" };
+        },
+      };
+    },
+    { admit: admitBySessionAccess(AgentProfiles) },
+  );
+  contribute(host, subagentsPlugin.id("engine"), (self) => {
+    if (!runsHere()) return;
+    const settings = self.registry(SessionSettings);
+    const harness = self.registry(SessionHarness);
+    const runtime = self.registry(WorkerRuntime);
+    /** The session's objects as the last call had them; the engine reads the agent thing through this. */
+    const given = new Cell<SessionObjects | undefined>(undefined);
+
+    const objects = (): SessionObjects | undefined => {
+      const now = harness.value?.objects;
+      if (now !== undefined) given.set(now);
+      return now;
+    };
+
+    // THE CARRIER WAITS FOR THESE, so they are given as soon as the harness has them, not when a tool call happens to
+    // ask: Roam's carrier setup waits on `given` for the session's objects before it starts its helper's first
+    // conversation (`until(sources.given, () => open.objects !== undefined)`). MEASURED with only the lazy setting
+    // above: a spawn answered the CLI's sentence and the helper's row appeared in the bar — and its conversation never
+    // ran (ListAgents said "idle" for ever, no request left the worker).
+    objects();
+    self.on(harness, () => void objects());
+
+    // What the page draws of each agent (contract.ts), read from the store: when the harness opens, and after a start.
+    // Archived ones too: a person can bring one back.
+    const noted = self.get(AgentNotesHere, {});
+    /** What the engine last said of the agents that wait. */
+    const waiting = new Map<string, "timer" | "place">();
+    /** The harness whose armed timers were read: after a restart the engine says nothing of an agent that only rests. */
+    let timersOf: unknown;
+    const note = async (): Promise<readonly AgentNote[]> => {
+      const durable = harness.value?.durable;
+      if (durable === undefined) return [];
+      if (timersOf !== durable) {
+        // Can't be read now: the next note asks again, and this one goes out without.
+        const armed = await onTimers(durable as never, BACKGROUND_CONTEXT).catch(() => undefined);
+        if (armed !== undefined && timersOf !== durable) {
+          timersOf = durable;
+          for (const conversation of armed) if (!waiting.has(conversation)) waiting.set(conversation, "timer");
+        }
+      }
+      const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
+      const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt }]) => ({
+        conversation,
+        parent,
+        ...(type === undefined ? {} : { type }),
+        ...(description === undefined ? {} : { description }),
+        ...(startedAt === undefined ? {} : { startedAt }),
+        ...(waiting.has(conversation) ? { waits: waiting.get(conversation) } : {}),
+      }));
+      await noted.tell(now, BACKGROUND_CONTEXT);
+      return now;
+    };
+    const noteNow = () => void note().catch(() => {});
+    noteNow();
+    self.on(harness, noteNow);
+    // The engine writes a new agent's description only once Pi Roam's own start is through, which can take a while.
+    const noteUntilTold = async (conversation: string): Promise<void> => {
+      for (const ms of [0, 300, 700, 1000, 2000, 4000, 8000, 16_000, 30_000]) {
+        await new Promise((done) => setTimeout(done, ms));
+        const notes = await note().catch(() => []);
+        if (notes.some((one) => one.conversation === conversation && one.description !== undefined)) return;
+      }
+    };
+
+    /** The agent thing as this call may use it, narrowed to one tick (Roam's own rule, withTicks). */
+    const agentFor = (tick: "spawn" | "archive" | "configure"): Ticked => {
+      const agent = objects()?.agent as unknown;
+      if (agent === undefined) throw new Error("pc.subagents: this chat has no agent thing");
+      const narrowed = withTicks(agent as never, tick as never);
+      if (narrowed === undefined)
+        throw new Error("pc.subagents: this chat's agents may no longer " + tick + " its helpers (ask a person)");
+      return narrowed as unknown as Ticked;
+    };
+
+    /** The home each conversation was told by each machine it worked on (asked once, kept: the answer is the person's, not ours). */
+    const homes = new Map<string, string>();
+    const ownRule = ownFiles?.();
+
+    /** The machine a conversation works on: its files and its commands, as the user the agent's tools run as. */
+    const machine = async (conversation: string, context: unknown): Promise<PersonEnv | undefined> => {
+      const open = harness.value;
+      if (open === undefined) return undefined;
+      const at = await open.location(conversation as never, context as never);
+      return at === undefined ? undefined : ((await open.env(at as never, context as never)) as PersonEnv);
+    };
+
+    // An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives.
+    const models: HostModels = { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings };
+
+    // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
+    // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
+    // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
+    // the project's `.pi` and `subagents.json` through it, and a read that FAILED is the Agent tool's sentence.
+    const person = async (api: { readonly conversationId: unknown }, context: unknown): Promise<PersonNow | { refusal: string }> => {
+      if (harness.value === undefined) return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+      const env = await machine(String(api.conversationId), context).catch(() => undefined);
+      if (env === undefined) {
+        // No environment for this conversation (the machine is not held with Work right now): the files this
+        // process can open are the ones we have, and the answer says so rather than pretending.
+        reportWarning("pc.subagents: the machine's files are not reachable from this chat; reading this Pi's own files instead");
+        return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+      }
+      // WHERE THE PERSON'S HOME IS. On a slice the agents' user isn't the person: it works in a home of its own, the one
+      // this server is given too, and the release names the person's. That machine isn't asked: the answer would come
+      // from the agents' user, and it decides whose files are read. Any other is asked, once per conversation (a chat
+      // in a project still has the person's global agent files; its folder would give the project's instead).
+      const { id } = env as unknown as { id: string };
+      const theirs = process.env.PC_PERSON_HOME;
+      const onSlice = id === THIS_DEVICE && theirs !== undefined && theirs !== process.env.HOME;
+      const at = String(api.conversationId) + " " + id;
+      let home = onSlice ? theirs : homes.get(at);
+      if (home === undefined) {
+        const answer = await homeOf(env as PersonEnv, context);
+        if (typeof answer !== "string") return answer;
+        home = answer;
+        homes.set(at, home);
+      }
+      const person = await readPersonFiles(env as PersonEnv, context, { home });
+      if ("refusal" in person) return person;
+      ownRule?.seen(person.cwd, { env, agentDir: person.agentDir });
+      return {
+        host: durableHost({
+          agentDir: person.agentDir,
+          builtinToolNames: BUILTIN_TOOL_NAMES,
+          files: person.files,
+          warn: (message: string) => reportWarning(message),
+        }),
+        cwd: person.cwd,
+        env: await envOf(env as PersonEnv, context),
+        ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
+      };
+    };
+
+    profilesOf = async (conversation, context) => {
+      const durable = harness.value?.durable;
+      const rows = durable === undefined ? {} : await readRows(durable as never, context as never);
+      // As in the CLI, a subagent is offered the types of the chat it all began in.
+      let first = conversation;
+      for (let row = rows[first]; row !== undefined; row = rows[first]) first = row.parent;
+      const files = await person({ conversationId: first }, context);
+      if ("refusal" in files) return { profiles: [], refusal: files.refusal };
+      return { profiles: agentProfiles(personRules(files.host, files.cwd, files.settings).registry, models, first === conversation) as Profile[] };
+    };
+
+    const engine = createRoamEngine({
+      waits: (helper, on) => {
+        if (waiting.get(helper) === on) return;
+        if (on === undefined) waiting.delete(helper);
+        else waiting.set(helper, on);
+        noteNow();
+      },
+      session: {
+        settings,
+        harness,
+        given,
+        agent: {
+          get granted() {
+            const agent = objects()?.agent as unknown as { granted?: ReadonlySet<string> } | undefined;
+            return agent?.granted;
+          },
+          addAgent: async (row, context) => {
+            const made = await agentFor("spawn").addAgent(row, context);
+            void noteUntilTold(String((row as { conversation: unknown }).conversation));
+            return made;
+          },
+          archiveAgent: (change, context) => agentFor("archive").archiveAgent(change, context),
+          setModel: (change, context) => agentFor("configure").setModel(change, context),
+          setTools: (change, context) => agentFor("configure").setTools(change, context),
+          get subagents() {
+            return objects()?.agent?.subagents;
+          },
+          get archivedSubagents() {
+            return objects()?.agent?.archivedSubagents;
+          },
+        },
+      },
+      rules: {
+        models,
+        host: durableHostFor(),
+        cwd: () => process.env.HOME ?? "/",
+        machine,
+        ownInstructions: {
+          // THE METHOD IS ASKED, NEVER A FILE READ HERE: whether the person already said yes to these exact bytes.
+          allowed: async (asked: NeedsAYes, context: unknown) => {
+            if (ownRule !== undefined) return await ownRule.allowed(asked, context);
+            // No plugin that asks: no yes.
+            const ask = (globalThis as Record<symbol, unknown>)[HAS_A_YES] as
+              | ((question: NeedsAYes, context: unknown) => Promise<boolean>)
+              | undefined;
+            try {
+              return (await ask?.(asked, context)) === true;
+            } catch (error) {
+              // The person is told once here, and the engine's own sentence says the question could not be asked: a
+              // throw is not a no and never a yes, so it must not read as one (ROW6-DESIGN.md 14).
+              reportWarning("pc.subagents: the question about " + asked.file + " could not be asked — " + (error instanceof Error ? error.message : String(error)));
+              throw error;
+            }
+          },
+          offer: (look) => {
+            const open = globalThis as Record<symbol, unknown>;
+            self.open(
+              async () => (open[NEEDS_A_YES] = look),
+              (mine) => {
+                if (open[NEEDS_A_YES] === mine) delete open[NEEDS_A_YES];
+              },
+            );
+          },
+        },
+        folders: {
+          offer: (look) => {
+            const open = globalThis as Record<symbol, unknown>;
+            self.open(
+              async () => (open[FOLDER_TO_ASK] = look),
+              (mine) => {
+                if (open[FOLDER_TO_ASK] === mine) delete open[FOLDER_TO_ASK];
+              },
+            );
+          },
+        },
+        person,
+      },
+    });
+
+    // Read from the store, not the engine's memory: after a restart a helper can fail before anyone calls a tool.
+    const asked = globalThis as Record<symbol, unknown>;
+    self.open(
+      async () =>
+        (asked[HELPER_MODELS] = async (conversation: string) => {
+          const durable = harness.value?.durable;
+          return durable === undefined ? undefined : (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation]?.models;
+        }),
+      (mine) => {
+        if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
+
+    self.open(
+      async () => (asked[HELPER_PARTS] = helperPartsNow.bind(undefined)),
+      (mine) => {
+        if (asked[HELPER_PARTS] === mine) delete asked[HELPER_PARTS];
+      },
+    );
+
+    // The engine's own tasks (the anchor and the carrier that resumes after a restart) and its four tools, and Pi's
+    // grep, find and ls, in every conversation of the session.
+    offer(self, engine, [piTools()]);
+  });
+});
+
+/** The person's pi settings: they say what a helper starts on when its file doesn't. A slice keeps a copy for Pi Roam
+ * in ~/.config/pi; on a person's own computer they are pi's own file. */
+function personSettings() {
+  const own = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+  for (const dir of [join(homedir(), ".config", "pi"), own]) {
+    try {
+      return JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) ?? {};
+    } catch {
+      // none kept here, or one being written
+    }
+  }
+  return {};
+}
+
+/** The person's own agent files, on the machine their Pi runs on. */
+function durableHostFor() {
+  return durableHost({
+    agentDir: (process.env.HOME ?? "") + "/.pi/agent",
+    builtinToolNames: BUILTIN_TOOL_NAMES,
+    warn: (message: string) => reportWarning(message),
+  });
+}

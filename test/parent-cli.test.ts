@@ -19,7 +19,30 @@ const CWD = "/work/project";
 
 describe("resolveParentFlags", () => {
   it("reports no flags for an argv without them", () => {
-    expect(resolveParentFlags([], CWD)).toEqual({ noExtensions: false, noMcp: false, extensionPaths: [] });
+    expect(resolveParentFlags([], CWD)).toEqual({
+      noExtensions: false,
+      noMcp: false,
+      extensionPaths: [],
+      noSkills: false,
+      skillPaths: [],
+      noContextFiles: false,
+      systemPrompt: undefined,
+      appendSystemPrompt: undefined,
+    });
+  });
+
+  it("reads the prompt flags pi's loader takes, resolving --skill like -e", () => {
+    const flags = resolveParentFlags(
+      ["--no-skills", "--skill", "./s", "--no-context-files", "--system-prompt", "SYS", "--append-system-prompt", "A1", "--append-system-prompt", "A2"],
+      CWD,
+    );
+    expect(flags).toMatchObject({
+      noSkills: true,
+      skillPaths: [resolve(CWD, "s")],
+      noContextFiles: true,
+      systemPrompt: "SYS",
+      appendSystemPrompt: ["A1", "A2"],
+    });
   });
 
   it("reads --no-extensions and -ne", () => {
@@ -36,6 +59,11 @@ describe("resolveParentFlags", () => {
       noExtensions: false,
       noMcp: false,
       extensionPaths: [],
+      noSkills: false,
+      skillPaths: [],
+      noContextFiles: false,
+      systemPrompt: undefined,
+      appendSystemPrompt: undefined,
     });
   });
 
@@ -78,13 +106,18 @@ describe("resolveParentFlags", () => {
       noExtensions: false,
       noMcp: false,
       extensionPaths: [],
+      noSkills: false,
+      skillPaths: [],
+      noContextFiles: false,
+      systemPrompt: undefined,
+      appendSystemPrompt: undefined,
     });
   });
 });
 
 describe("parentExtensionFlags", () => {
   it("is computed from process.argv at module load, relative to the process cwd", () => {
-    expect(parentExtensionFlags).toEqual({
+    expect(parentExtensionFlags).toMatchObject({
       noExtensions: true,
       noMcp: true,
       extensionPaths: [resolve(process.cwd(), "rel-ext.ts"), "npm:some-pkg"],

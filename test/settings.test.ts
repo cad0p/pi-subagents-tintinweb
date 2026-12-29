@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isFallbackResolvableIn } from "../src/agent-types.js";
+import { resolveFleetKeys } from "../src/fleet-keys.js";
 import {
   applyAndEmitLoaded,
   applySettings,
@@ -12,6 +14,7 @@ import {
   saveAndEmitChanged,
   saveSettings,
 } from "../src/settings.js";
+import type { AgentConfig } from "../src/types.js";
 
 /**
  * Tests for persistent settings. Uses two tmp directories:
@@ -67,6 +70,19 @@ describe("settings persistence", () => {
     expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 16, graceTurns: 10 });
   });
 
+  it("takes userMemoryDir from the global file only", () => {
+    writeGlobal({ userMemoryDir: "~/notes/agent-memory" });
+    writeProject({ userMemoryDir: "~/elsewhere", maxConcurrent: 8 });
+    expect(loadSettings(projectDir)).toEqual({ userMemoryDir: "~/notes/agent-memory", maxConcurrent: 8 });
+  });
+
+  it("never loses a userMemoryDir it can't use: the notes are refused, not kept elsewhere", () => {
+    writeGlobal({ userMemoryDir: 5 });
+    expect(loadSettings(projectDir)).toEqual({ userMemoryDir: "5" });
+    writeFileSync(globalFile(), '{"userMemoryDir": "~/notes",}');
+    expect(loadSettings(projectDir).userMemoryDir).toContain("malformed");
+  });
+
   it("loads from project when no global file", () => {
     writeProject({ maxConcurrent: 8, graceTurns: 3 });
     expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 8, graceTurns: 3 });
@@ -88,7 +104,6 @@ describe("settings persistence", () => {
       defaultMaxTurns: 30,
       graceTurns: 3,
       schedulingEnabled: false,
-      toolDescriptionMode: "compact" as const,
     };
     saveSettings(settings, projectDir);
     expect(loadSettings(projectDir)).toEqual(settings);
@@ -112,15 +127,6 @@ describe("settings persistence", () => {
     expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 5 });
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
-  });
-
-  it("round-trips outputTranscript; drops non-boolean", () => {
-    saveSettings({ outputTranscript: false }, projectDir);
-    expect(loadSettings(projectDir)).toEqual({ outputTranscript: false });
-    saveSettings({ outputTranscript: true }, projectDir);
-    expect(loadSettings(projectDir)).toEqual({ outputTranscript: true });
-    writeProject({ outputTranscript: "no" } as any);
-    expect(loadSettings(projectDir)).toEqual({}); // non-boolean dropped
   });
 
   it("round-trips worktreeIsolation; drops non-boolean", () => {
@@ -167,6 +173,38 @@ describe("settings persistence", () => {
     expect(loadSettings(projectDir)).toEqual({ fallbackSubagent: "my-router" });
     writeProject({ fallbackSubagent: "   " });
     expect(loadSettings(projectDir)).toEqual({});
+  });
+
+  it("round-trips fleetKeys, keeping the string-or-list shape the author wrote", () => {
+    saveSettings({ fleetKeys: { down: "ctrl+alt+down", up: ["shift+up", "ctrl+alt+up"] } }, projectDir);
+    expect(loadSettings(projectDir)).toEqual({ fleetKeys: { down: "ctrl+alt+down", up: ["shift+up", "ctrl+alt+up"] } });
+  });
+
+  it("drops invalid fleetKeys entries with one warning each; the surviving directions stay", () => {
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeProject({ fleetKeys: { up: "shift+up", down: "q", left: [], right: "ctrl+alt+right" } });
+      expect(loadSettings(projectDir)).toEqual({ fleetKeys: { up: "shift+up", right: "ctrl+alt+right" } });
+      expect(spy).toHaveBeenCalledTimes(2); // "q" and [] — one warning each
+      writeProject({ fleetKeys: { up: "plain" } });
+      expect(loadSettings(projectDir)).toEqual({}); // no direction survives: the field is absent
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a project fleetKeys replaces the global one wholesale; omitted directions take shipped defaults", () => {
+    writeGlobal({ fleetKeys: { up: "ctrl+alt+up", left: "ctrl+alt+left" } });
+    writeProject({ fleetKeys: { down: "ctrl+alt+down" } });
+    const loaded = loadSettings(projectDir);
+    // Shallow merge like every other field: the project's object is the whole value — the
+    // global's up/left do NOT carry over; resolve fills them with shipped defaults.
+    expect(loaded.fleetKeys).toEqual({ down: "ctrl+alt+down" });
+    expect(resolveFleetKeys(loaded.fleetKeys)).toEqual({
+      up: ["shift+up"], down: ["ctrl+alt+down"], left: ["shift+left"], right: ["shift+right"],
+    });
+    writeProject({ maxConcurrent: 2 }); // no project fleetKeys: the global one applies
+    expect(loadSettings(projectDir).fleetKeys).toEqual({ up: "ctrl+alt+up", left: "ctrl+alt+left" });
   });
 
   it("sanitize drops non-boolean schedulingEnabled silently", async () => {
@@ -278,20 +316,15 @@ describe("settings persistence", () => {
       expect(loadSettings(projectDir).disableDefaultAgents).toBeUndefined();
     });
 
-    it("accepts all valid toolDescriptionMode values", () => {
-      for (const mode of ["full", "compact", "custom"] as const) {
-        writeProject({ toolDescriptionMode: mode });
-        expect(loadSettings(projectDir)).toEqual({ toolDescriptionMode: mode });
+    // #365 removed the setting. A file that still carries it must load like any
+    // other unknown key: silently, and without the key in the result.
+    it("ignores a file that still carries toolDescriptionMode, keeping its valid siblings", () => {
+      for (const mode of ["full", "compact", "custom", "tiny", true]) {
+        writeProject({ toolDescriptionMode: mode, maxConcurrent: 5 });
+        const loaded = loadSettings(projectDir);
+        expect(loaded).not.toHaveProperty("toolDescriptionMode");
+        expect(loaded.maxConcurrent).toBe(5);
       }
-    });
-
-    it("drops invalid toolDescriptionMode", () => {
-      writeProject({ toolDescriptionMode: "tiny" });
-      expect(loadSettings(projectDir).toolDescriptionMode).toBeUndefined();
-      writeProject({ toolDescriptionMode: true });
-      expect(loadSettings(projectDir).toolDescriptionMode).toBeUndefined();
-      writeProject({ toolDescriptionMode: null });
-      expect(loadSettings(projectDir).toolDescriptionMode).toBeUndefined();
     });
 
     it("returns {} when the JSON root is not an object (array, string, null)", () => {
@@ -449,10 +482,9 @@ describe("settings persistence", () => {
         setStrictAgentFiles: vi.fn(),
         setFailurePreviewMaxChars: vi.fn(),
         setDisableDefaultAgents: vi.fn(),
-        setToolDescriptionMode: vi.fn(),
-        setOutputTranscript: vi.fn(),
         setWorktreeIsolation: vi.fn(),
         setFallbackSubagent: vi.fn(),
+        setFleetKeys: vi.fn(),
       };
     });
 
@@ -464,8 +496,8 @@ describe("settings persistence", () => {
       expect(appliers.setSchedulingEnabled).not.toHaveBeenCalled();
       expect(appliers.setScopeModels).not.toHaveBeenCalled();
       expect(appliers.setDisableDefaultAgents).not.toHaveBeenCalled();
-      expect(appliers.setToolDescriptionMode).not.toHaveBeenCalled();
       expect(appliers.setFailurePreviewMaxChars).not.toHaveBeenCalled();
+      expect(appliers.setFleetKeys).not.toHaveBeenCalled();
     });
 
     it("applies only the fields that are present", () => {
@@ -487,7 +519,6 @@ describe("settings persistence", () => {
           schedulingEnabled: false,
           scopeModels: true,
           disableDefaultAgents: true,
-          toolDescriptionMode: "compact",
         },
         appliers,
       );
@@ -497,7 +528,6 @@ describe("settings persistence", () => {
       expect(appliers.setSchedulingEnabled).toHaveBeenCalledWith(false);
       expect(appliers.setScopeModels).toHaveBeenCalledWith(true);
       expect(appliers.setDisableDefaultAgents).toHaveBeenCalledWith(true);
-      expect(appliers.setToolDescriptionMode).toHaveBeenCalledWith("compact");
     });
 
     it("applies scopeModels: false", () => {
@@ -510,16 +540,9 @@ describe("settings persistence", () => {
       expect(appliers.setDisableDefaultAgents).toHaveBeenCalledWith(false);
     });
 
-    it("applies toolDescriptionMode", () => {
-      applySettings({ toolDescriptionMode: "full" }, appliers);
-      expect(appliers.setToolDescriptionMode).toHaveBeenCalledWith("full");
-    });
-
-    it("applies outputTranscript (both true and false)", () => {
-      applySettings({ outputTranscript: false }, appliers);
-      expect(appliers.setOutputTranscript).toHaveBeenCalledWith(false);
-      applySettings({ outputTranscript: true }, appliers);
-      expect(appliers.setOutputTranscript).toHaveBeenCalledWith(true);
+    it("applies fleetKeys with the sanitized object, and only when present", () => {
+      applySettings({ fleetKeys: { down: "ctrl+alt+down" } }, appliers);
+      expect(appliers.setFleetKeys).toHaveBeenCalledWith({ down: "ctrl+alt+down" });
     });
 
     it("applies worktreeIsolation (both true and false)", () => {
@@ -613,10 +636,9 @@ describe("settings persistence", () => {
         setStrictAgentFiles: vi.fn(),
         setFailurePreviewMaxChars: vi.fn(),
         setDisableDefaultAgents: vi.fn(),
-        setToolDescriptionMode: vi.fn(),
-        setOutputTranscript: vi.fn(),
         setWorktreeIsolation: vi.fn(),
         setFallbackSubagent: vi.fn(),
+        setFleetKeys: vi.fn(),
       };
     });
 
@@ -730,13 +752,24 @@ describe("fallbackRow", () => {
     expect(row.unresolvable).toBe(false);
   });
 
-  it("does not call an unset fallback unresolvable even when the resolver rejects it", () => {
-    // The implicit target is a hardcoded permissive tier, not a configured agent:
-    // reporting it as broken made the Disable-defaults toast say 'Fallback agent
-    // "undefined" no longer resolves' and claim refusals that never happen.
-    const row = fallbackRow(undefined, ["custom"], NONE, never);
+  it("reports an unset fallback unresolvable when the resolver rejects general-purpose", () => {
+    // The implicit target is general-purpose: with nothing claiming the name it is
+    // the hardcoded permissive tier, but a registered-but-disabled one is refused,
+    // so the row must show the state every dispatch runs into.
+    const row = fallbackRow(undefined, ["custom"], NONE, (n) => n !== "general-purpose");
     expect(row.value).toBe("general-purpose");
-    expect(row.unresolvable).toBe(false);
+    expect(row.unresolvable).toBe(true);
+  });
+
+  it("flags an unset fallback while a registered general-purpose is disabled, and not while it is unregistered", () => {
+    // Unset means general-purpose: the row's verdict is the resolver's own, so it
+    // must show the refusal instead of a target every Agent call errors on — while
+    // a name nothing claims still resolves to the permissive hardcoded tier.
+    const disabled = new Map<string, AgentConfig>([
+      ["general-purpose", { name: "general-purpose", description: "", systemPrompt: "", builtinToolNames: [], extensions: true, skills: true, promptMode: "replace", enabled: false }],
+    ]);
+    expect(fallbackRow(undefined, [], NONE, (n) => isFallbackResolvableIn(disabled, n)).unresolvable).toBe(true);
+    expect(fallbackRow(undefined, [], NONE, (n) => isFallbackResolvableIn(new Map(), n)).unresolvable).toBe(false);
   });
 
   it("reports a configured fallback the resolver rejects", () => {

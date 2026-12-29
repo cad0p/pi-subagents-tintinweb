@@ -26,6 +26,7 @@ import { listSubagentWork } from "../src/background-work.js";
 import { type EventBus, type RpcReply } from "../src/cross-extension-rpc.js";
 import { IMPL_KEY, type ImplV1, type RootRoute } from "../src/impl-route.js";
 import { type AgentDto, type DrainingPool, fromDto, HANDOVER_KEY, type HandoverEvent, publishHandovers, ReloadHandover, takeHandovers } from "../src/reload-handover.js";
+import { awaitPayloadOnFaux } from "./helpers/await-payload.js";
 import { createFauxModelRuntime } from "./helpers/faux-runtime.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 import { MANAGER_KEY } from "./helpers/subagents-harness.js";
@@ -61,9 +62,8 @@ function liveRegistry(): Registry {
 
 /**
  * Makes every hand-over published from now on look like one from a release before the slot gate (#107): no
- * slotHolders field, nudges as plain ids, no takeUnreported accessor (added after both), so only `take` hands the
- * spend out. With `beforeDelivery`, also like one from before the background-work provider: its settled records
- * carry no spawnerSessionId or resultDelivered. Returns the undo.
+ * slotHolders field and nudges as plain ids. With `beforeDelivery`, also like one from before the background-work
+ * provider: its settled records carry no spawnerSessionId or resultDelivered. Returns the undo.
  */
 function publishAsOlderRelease(beforeDelivery = false): () => void {
   const globals = globalThis as unknown as Record<symbol, Map<string, ReloadHandover[]> | undefined>;
@@ -72,8 +72,6 @@ function publishAsOlderRelease(beforeDelivery = false): () => void {
     override set(key: string, list: ReloadHandover[]): this {
       for (const handover of list) {
         Reflect.deleteProperty(handover, "slotHolders");
-        // On the prototype in this release: shadowed with undefined, which is what a release without it looks like.
-        Object.defineProperty(handover, "takeUnreported", { value: undefined, configurable: true });
         const take = handover.takeNudged.bind(handover);
         Object.assign(handover, { takeNudged: () => take().map((nudge) => nudge.id) });
         if (!beforeDelivery) continue;
@@ -139,15 +137,11 @@ function emptyPool(): DrainingPool {
   return { runningCount: () => 0, abortAll: vi.fn(() => 0), dispose: vi.fn(), ownAgents: () => [] };
 }
 
-/** The `usage` pi recorded on the last tool result of `toolName` in a session's transcript. */
-function toolResultUsage(target: AgentSession, toolName: string) {
-  const results = target.messages.filter((message) => message.role === "toolResult" && message.toolName === toolName);
-  return results[results.length - 1]?.usage;
-}
-
-/** Whether a user turn carrying `text` reached the child's transcript. */
-function hasUserText(session: { messages: readonly { role: string; content: unknown }[] }, text: string): boolean {
-  return session.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(text));
+/** Whether the text reached the child's transcript: the owner's user turn, or an agent's framed custom message. */
+function hasMessageText(session: { messages: readonly { role: string; content: unknown }[] }, text: string): boolean {
+  return session.messages.some(
+    (m) => (m.role === "user" || m.role === "custom") && JSON.stringify(m.content).includes(text),
+  );
 }
 
 /** Whether the session recorded a tool result for `toolName`. */
@@ -177,18 +171,26 @@ function steerOverBus(events: EventBus, agentId: string, message: string): Promi
 }
 
 /** Spawn over the same bus a cross-extension caller uses (subagents:rpc:spawn). */
-function spawnOverBus(events: EventBus, requestId: string, prompt: string, options: Record<string, unknown>): Promise<RpcReply<{ id: string }>> {
+function spawnOverBus(
+  events: EventBus,
+  requestId: string,
+  prompt: string,
+  options: Record<string, unknown>,
+  type = "general-purpose",
+): Promise<RpcReply<{ id: string }>> {
   return new Promise((resolve) => {
     const off = events.on(`subagents:rpc:spawn:reply:${requestId}`, (reply) => {
       off();
       resolve(reply as RpcReply<{ id: string }>);
     });
-    events.emit("subagents:rpc:spawn", { requestId, type: "general-purpose", prompt, options });
+    events.emit("subagents:rpc:spawn", { requestId, type, prompt, options });
   });
 }
 
 let release: () => void = () => {};
 let gate: Promise<void> = Promise.resolve();
+/** Gates of the children `fillPool` spawns, by task tag: a test ends one group while the others still run. */
+const groupGates = new Map<string, { opened: Promise<void>; open: () => void }>();
 let childSignal: AbortSignal | undefined;
 /** Resolves once the nested child's provider call is in flight, so an abort reaches a streaming child. */
 let childStarted: Promise<void> = Promise.resolve();
@@ -208,7 +210,7 @@ let releaseParentHold: () => void = () => {};
 /** Holds the parent's steer call until the test has the nested child running. */
 let steerGate: Promise<void> = Promise.resolve();
 let releaseSteer: () => void = () => {};
-/** Set when the parent's last get_subagent_result output carries the nested child's answer. */
+/** Set when the parent's last ListAgents output carries the nested child's answer. */
 let parentSawChild = false;
 /** Set once the parent has settled: its next run spawns the nested child. */
 let parentNests = false;
@@ -239,6 +241,8 @@ function respond(context: { messages: Array<{ role: string; content: unknown }> 
   const text = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
   const child = context.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(CHILD_TASK));
   if (child) {
+    const group = [...groupGates].find(([tag]) => text.includes(`${CHILD_TASK} ${tag} `))?.[1];
+    if (group) return group.opened.then(() => fauxAssistantMessage([fauxText("CHILD-DONE")]));
     childSignal = options?.signal;
     markChildStarted();
     if (childToolStep && last?.role === "user") {
@@ -278,7 +282,7 @@ function respond(context: { messages: Array<{ role: string; content: unknown }> 
       return fauxAssistantMessage([fauxText("PARENT-WAITING")]);
     }
     if (results.length === 2) {
-      return fauxAssistantMessage([fauxToolCall("get_subagent_result", { agent_id: nestedId })]);
+      return fauxAssistantMessage([fauxToolCall("ListAgents", {})]);
     }
     parentSawChild = JSON.stringify(results[2]?.content ?? "").includes("CHILD-DONE");
     return fauxAssistantMessage([fauxText("PARENT-FINISHED")]);
@@ -365,6 +369,7 @@ describe("subagents across a real /reload (faux provider)", () => {
   let session: AgentSession | undefined;
   let other: AgentSession | undefined;
   let faux: FauxRegistration;
+  let prevCerebrasKey: string | undefined;
 
   function scripted() {
     return Array.from({ length: 32 }, () => respond);
@@ -414,6 +419,9 @@ describe("subagents across a real /reload (faux provider)", () => {
 
   beforeEach(async () => {
     initTheme("dark");
+    // The unkeyed provider of the #277 cases: neither the hermetic auth file nor the env carries a key.
+    prevCerebrasKey = process.env.CEREBRAS_API_KEY;
+    delete process.env.CEREBRAS_API_KEY;
     childSignal = undefined;
     childToolStep = undefined;
     childHeldCommand = undefined;
@@ -449,6 +457,10 @@ describe("subagents across a real /reload (faux provider)", () => {
 
   afterEach(async () => {
     release();
+    for (const group of groupGates.values()) group.open();
+    groupGates.clear();
+    if (prevCerebrasKey === undefined) delete process.env.CEREBRAS_API_KEY;
+    else process.env.CEREBRAS_API_KEY = prevCerebrasKey;
     vi.restoreAllMocks();
     await other?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     other?.dispose();
@@ -463,7 +475,196 @@ describe("subagents across a real /reload (faux provider)", () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  it("drains a real parallel tool batch onto only its first persisted result", async () => {
+  describe("model pins resolve like pi --model (#277)", () => {
+    /** A custom agent file in the hermetic agent dir this suite points PI_CODING_AGENT_DIR at. */
+    function writeAgent(name: string, frontmatter: string): void {
+      mkdirSync(join(tmp, "agents"), { recursive: true });
+      writeFileSync(join(tmp, "agents", `${name}.md`), `---\ndescription: ${name}\n${frontmatter}---\nbody\n`, "utf-8");
+    }
+
+    const recordOf = (id: string): AgentRow | undefined => liveRegistry().listAgents().find((row) => row.id === id);
+
+    it("settles a registry spawn on an unkeyed provider as an error with no session", async () => {
+      writeAgent("keyless", "model: cerebras/gpt-oss-120b\n");
+      const root = session;
+      if (!root) throw new Error("no session");
+      const ctx = root.extensionRunner.createContext();
+
+      const id = liveRegistry().spawn(publishedRoot().pi, ctx, "keyless", "quick", { description: "keyless" });
+      const record = recordOf(id);
+      await record?.promise;
+
+      expect(record?.status).toBe("error");
+      expect(record?.error).toContain('No API key found for cerebras (model "cerebras/gpt-oss-120b")');
+      // Run start: the refusal precedes createAgentSession, so the record never got a session.
+      expect(record?.session).toBeUndefined();
+    });
+
+    it("negative control: the same shape pinned to the faux provider completes", async () => {
+      writeAgent("faux-pinned", "model: faux/faux-1\n");
+      const root = session;
+      if (!root) throw new Error("no session");
+      const ctx = root.extensionRunner.createContext();
+
+      const id = liveRegistry().spawn(publishedRoot().pi, ctx, "faux-pinned", "quick", { description: "faux-pinned" });
+      const record = recordOf(id);
+      await record?.promise;
+
+      expect(record?.status).toBe("completed");
+      expect(record?.invocation?.modelId).toBe("faux/faux-1");
+    });
+
+    it("refuses an RPC agent pin on an unkeyed provider and creates no record", async () => {
+      writeAgent("keyless", "model: cerebras/gpt-oss-120b\n");
+      const events = publishedRoot().pi.events;
+      const before = liveRegistry().listAgents().length;
+
+      const reply = await spawnOverBus(events, "keyless-rpc", "quick", { description: "keyless" }, "keyless");
+
+      expect(reply).toEqual({
+        success: false,
+        error: 'No API key found for cerebras (model "cerebras/gpt-oss-120b"). Use /login to log into a provider via OAuth or API key.',
+      });
+      expect(liveRegistry().listAgents().length).toBe(before);
+    });
+
+    it("negative control: the same RPC call pinned to the faux provider succeeds", async () => {
+      writeAgent("faux-pinned", "model: faux/faux-1\n");
+      const events = publishedRoot().pi.events;
+
+      const reply = await spawnOverBus(events, "faux-rpc", "quick", { description: "faux" }, "faux-pinned");
+
+      expect(reply.success).toBe(true);
+      expect(recordOf((reply as { success: true; data: { id: string } }).data.id)).toBeDefined();
+    });
+
+    /** Fill the pool, queue one spec of `type`, rewrite that agent's pin, reload, and return the queued id. */
+    async function queueThenRepin(type: string, pin: string): Promise<string> {
+      const root = session;
+      if (!root) throw new Error("no session");
+      const events = publishedRoot().pi.events;
+      // Four running children fill the default pool, so the next spawn queues.
+      for (let i = 0; i < 4; i++) {
+        const filled = await spawnOverBus(events, `fill-${i}`, `${CHILD_TASK} fill ${i}`, { description: `fill ${i}` });
+        if (!filled.success) throw new Error(filled.error);
+      }
+      writeAgent(type, "");
+      const queued = await spawnOverBus(events, type, `${CHILD_TASK} queued`, { description: type }, type);
+      if (!queued.success) throw new Error(queued.error);
+      const queuedId = queued.data?.id ?? "";
+      expect(recordOf(queuedId)?.status).toBe("queued");
+      // The queued spec carries no model of its own, so the re-spawn reads the rewritten agent file.
+      writeAgent(type, `model: ${pin}\n`);
+      await reloadRoot(root);
+      // Free the pool so the re-spawn can start: a run-start refusal (no auth) needs the record
+      // to leave `queued`, and the faux control needs its session.
+      release();
+      return queuedId;
+    }
+
+    it("adopts a queued respawn whose pin cannot resolve as a failed record, and notifies", async () => {
+      await queueThenRepin("queued-bad-pin", "nope/x");
+      const queuedId = liveRegistry().listAgents().find((row) => row.type === "queued-bad-pin")?.id ?? "";
+      const sent = vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+
+      await vi.waitFor(() => expect(recordOf(queuedId)?.status).toBe("error"), { timeout: 10_000 });
+      expect(recordOf(queuedId)?.error).toContain('Model "nope/x" not found');
+      await vi.waitFor(
+        () => expect(sent).toHaveBeenCalledWith(
+          expect.objectContaining({ customType: "subagent-notification", content: expect.stringContaining(queuedId) }),
+          expect.anything(),
+        ),
+        { timeout: 10_000 },
+      );
+    }, 20_000);
+
+    it("negative control: the same queued respawn pinned to the faux provider runs on it", async () => {
+      const queuedId = await queueThenRepin("queued-faux", "faux/faux-1");
+      await vi.waitFor(() => expect(recordOf(queuedId)?.invocation?.modelId).toBe("faux/faux-1"), { timeout: 10_000 });
+    }, 20_000);
+
+    it("settles a hand-over re-spawn on an unkeyed pin as an error at run start", async () => {
+      const queuedId = await queueThenRepin("queued-keyless", "cerebras/gpt-oss-120b");
+      await vi.waitFor(() => expect(recordOf(queuedId)?.status).toBe("error"), { timeout: 10_000 });
+      expect(recordOf(queuedId)?.error).toContain('No API key found for cerebras (model "cerebras/gpt-oss-120b")');
+      expect(recordOf(queuedId)?.session).toBeUndefined();
+    }, 20_000);
+
+    it("refuses an RPC agent pin whose activation ended during checkAuth, creating no record", async () => {
+      writeAgent("keyless", "model: cerebras/gpt-oss-120b\n");
+      const root = session;
+      if (!root) throw new Error("no session");
+      let releaseAuth: (value: unknown) => void = () => {};
+      vi.spyOn(root.modelRuntime, "checkAuth").mockImplementation(() => new Promise((resolve) => { releaseAuth = resolve; }));
+      const events = publishedRoot().pi.events;
+      const before = liveRegistry().listAgents().length;
+
+      const pending = spawnOverBus(events, "liveness-agent", "quick", { description: "liveness" }, "keyless");
+      await vi.waitFor(() => expect(vi.mocked(root.modelRuntime.checkAuth)).toHaveBeenCalledWith("cerebras"), { timeout: 10_000 });
+      // A shutdown, not a full reload: the in-flight handler keeps its bus, so its reply still lands.
+      await root.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+      releaseAuth({ type: "api_key" });
+
+      expect(await pending).toEqual({ success: false, error: "session ended" });
+      expect(liveRegistry().listAgents().filter((row) => row.type === "keyless").length).toBe(0);
+      // Nothing at all was adopted: a record created before the liveness check would show here.
+      expect(liveRegistry().listAgents().length).toBe(before);
+    }, 20_000);
+
+    it("negative control: no shutdown in between, the agent pin spawns", async () => {
+      writeAgent("keyless", "model: cerebras/gpt-oss-120b\n");
+      const root = session;
+      if (!root) throw new Error("no session");
+      vi.spyOn(root.modelRuntime, "checkAuth").mockImplementation(async () => ({ type: "api_key" }));
+      const events = publishedRoot().pi.events;
+
+      const reply = await spawnOverBus(events, "liveness-agent-pass", "quick", { description: "liveness" }, "keyless");
+
+      expect(reply.success).toBe(true);
+      // The run later ends on pi's own first-prompt check (no cerebras key); this control asserts the
+      // reply and the record's creation.
+      expect(recordOf((reply as { success: true; data: { id: string } }).data.id)).toBeDefined();
+    });
+
+    it("refuses an RPC string model whose activation ended during checkAuth, creating no record", async () => {
+      const root = session;
+      if (!root) throw new Error("no session");
+      let releaseAuth: (value: unknown) => void = () => {};
+      vi.spyOn(root.modelRuntime, "checkAuth").mockImplementation(() => new Promise((resolve) => { releaseAuth = resolve; }));
+      const events = publishedRoot().pi.events;
+
+      // The handler awaits resolveSpawnModel for the string; spawnTopLevelChecked awaits nothing itself.
+      const pending = spawnOverBus(events, "liveness-string", "quick", { description: "liveness", model: "cerebras/gpt-oss-120b" });
+      await vi.waitFor(() => expect(vi.mocked(root.modelRuntime.checkAuth)).toHaveBeenCalledWith("cerebras"), { timeout: 10_000 });
+      await root.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+      releaseAuth({ type: "api_key" });
+
+      expect(await pending).toEqual({ success: false, error: "session ended" });
+      // Whatever its status: a record created before the liveness check may already have settled,
+      // so a status filter would let it through.
+      expect(liveRegistry().listAgents().filter((row) => row.type === "general-purpose").length).toBe(0);
+    }, 20_000);
+
+    it("negative control: no shutdown in between, the string model spawns", async () => {
+      const root = session;
+      if (!root) throw new Error("no session");
+      vi.spyOn(root.modelRuntime, "checkAuth").mockImplementation(async () => ({ type: "api_key" }));
+      const events = publishedRoot().pi.events;
+
+      const reply = await spawnOverBus(events, "liveness-string-pass", "quick", { description: "liveness", model: "cerebras/gpt-oss-120b" });
+      const id = (reply as { success: true; data: { id: string } }).data.id;
+      const record = recordOf(id);
+
+      expect(reply.success).toBe(true);
+      expect(record).toBeDefined();
+      await record?.promise;
+      // A record exists on the requested model; with no cerebras key its own first prompt ends it with
+      // pi's text, which this control does not judge.
+      expect(record?.invocation?.modelId).toBe("cerebras/gpt-oss-120b");
+    });
+  });
+
+  it("books a settled child's spend as usage entries, not on a tool result", async () => {
     const root = session;
     if (!root) throw new Error("no session");
     await root.prompt("spawn-now");
@@ -471,24 +672,22 @@ describe("subagents across a real /reload (faux provider)", () => {
     release();
     await vi.waitFor(() => expect(liveRegistry().listAgents().find((record) => record.id === id)?.status).toBe("completed"), { timeout: 10_000 });
     const record = publishedRoot().manager.getRecord(id);
-    if (!record?.usageBaseline) throw new Error("the settled child did not record its session total");
+    if (!record?.lifetimeUsage) throw new Error("the settled child did not record its session total");
 
-    // One assistant response produces three concurrent built-in tool calls. pi awaits the batch and
-    // emits the finalized toolResult messages sequentially, so the handler drains only the first.
+    // The child's whole run was booked as `kind: "subagent"` usage entries in this session, one read at a
+    // time, and their sum is the child's own total.
+    const tokens = (u: { input: number; output: number; cacheRead?: number; cacheWrite: number }) => u.input + u.output + (u.cacheRead ?? 0) + u.cacheWrite;
+    const entries = root.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "subagent" && entry.note === id);
+    expect(entries.length).toBeGreaterThan(0);
+    const booked = entries.reduce((sum, entry) => sum + (entry.type === "usage" ? tokens(entry.usage) : 0), 0);
+    expect(booked).toBe(tokens(record.lifetimeUsage));
+
+    // A parallel tool batch carries nothing: the spend never waits for a result.
     await root.prompt("parallel-now");
     const batch = root.messages.filter((message) => message.role === "toolResult" && message.toolName === "bash").slice(-3);
     expect(batch).toHaveLength(3);
-    const first = batch[0] as typeof batch[number] & { subagentUsage?: { v: number; agents: Record<string, { input: number; output: number; cacheWrite: number }> } };
-    expect(first.usage).toBeDefined();
-    expect(first.subagentUsage?.v).toBe(1);
-    expect(first.subagentUsage?.agents[id]).toMatchObject({
-      input: record.usageBaseline.input,
-      output: record.usageBaseline.output,
-      cacheWrite: record.usageBaseline.cacheWrite,
-    });
-    expect(batch.slice(1).every((message) => !message.usage && !("subagentUsage" in message))).toBe(true);
+    expect(batch.every((message) => !message.usage && !("subagentUsage" in message))).toBe(true);
   }, 30_000);
-
   it("keeps a running subagent running across /reload and delivers its result in the reloaded session", async () => {
     const root = session;
     if (!root) throw new Error("no session");
@@ -579,97 +778,6 @@ describe("subagents across a real /reload (faux provider)", () => {
     } finally {
       undo();
     }
-  }, 20_000);
-
-  it("a new successor ignores the aggregate when the frontier map already represents that spend", async () => {
-    const root = session;
-    if (!root) throw new Error("no session");
-    const dto = handoverItem("frontier-id");
-    const totals = { input: 7, output: 3, cacheWrite: 0 };
-    const handover = new ReloadHandover([{ dto }], [], [], totals, emptyPool(), new Map(), new Set(), new Map([[dto.id, totals]]));
-    const undo = publishExtra([handover]);
-    try {
-      await reloadRoot(root);
-    } finally {
-      undo();
-    }
-
-    // The current successor reads the frontier, not both it and the aggregate; its first tool result
-    // must account for ten tokens, not the twenty a double-add would put into the parent's session.
-    await root.prompt("spawn-now");
-    expect(toolResultUsage(root, "Agent")?.totalTokens).toBe(10);
-  }, 20_000);
-
-  it("books nothing for a frontier that only a seed moved", async () => {
-    const root = session;
-    if (!root) throw new Error("no session");
-    const dto = handoverItem("seeded-id");
-    const totals = { input: 7, output: 3, cacheWrite: 0 };
-    // A resumed child with prior history: its first bind seeded the frontier, no read grew the pool, and no
-    // drain followed before the reload. So the aggregate is absent and the written claim is still empty.
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, emptyPool(), new Map(), new Set(), new Map([[dto.id, totals]]), new Map());
-    const undo = publishExtra([handover]);
-    try {
-      await reloadRoot(root);
-    } finally {
-      undo();
-    }
-
-    // That total is the child's own history, not spend this parent was ever told about. Pooling the frontier
-    // would put ten tokens on this result and a marker beside them claiming history nobody watched accrue.
-    await root.prompt("spawn-now");
-    expect(toolResultUsage(root, "Agent")).toBeUndefined();
-  }, 20_000);
-
-  it("writes no marker for a hand-over whose claim already covers its frontier", async () => {
-    const root = session;
-    if (!root) throw new Error("no session");
-    const dto = handoverItem("drained-id");
-    const totals = { input: 7, output: 3, cacheWrite: 0 };
-    // Drained before the reload: the frontier and the claim a persisted marker covers are the same total, so
-    // there is nothing left to say. Dropping the written seed would emit a marker at that total on the
-    // successor's first result — a duplicate of a claim the file already carries, with no spend beside it.
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, emptyPool(), new Map(), new Set(), new Map([[dto.id, totals]]), new Map([[dto.id, totals]]));
-    const undo = publishExtra([handover]);
-    try {
-      await reloadRoot(root);
-    } finally {
-      undo();
-    }
-
-    await root.prompt("spawn-now");
-    const results = root.messages.filter((message) => message.role === "toolResult" && message.toolName === "Agent");
-    expect(results).toHaveLength(1);
-    expect(results[0]?.usage).toBeUndefined();
-    expect(results[0] && "subagentUsage" in results[0]).toBe(false);
-  }, 20_000);
-
-  it("adopts a hand-over from a release without takeUnreported, and folds in the spend its take still carries", async () => {
-    const root = session;
-    if (!root) throw new Error("no session");
-    const dto = handoverItem("older-idle");
-    const delta = { input: 7, output: 3, cacheWrite: 0 };
-    const handover = new ReloadHandover([{ dto }], [], [], delta, emptyPool());
-    // Both members postdate this publisher: it has no frontier, and its aggregate is only in `take`.
-    Reflect.deleteProperty(handover, "frontier");
-    Object.defineProperty(handover, "takeUnreported", { value: undefined, configurable: true });
-    const undo = publishExtra([handover]);
-    try {
-      await reloadRoot(root);
-    } finally {
-      undo();
-    }
-
-    // Before the fix the hoist called the missing member: `subagents:init-error` recorded `handover-adoption` and,
-    // because `takeHandovers` had already emptied the store, the hand-over was adopted by nobody and stopped by nobody.
-    const initErrors = root.sessionManager
-      .getEntries()
-      .filter((entry) => entry.type === "custom" && entry.customType === "subagents:init-error");
-    expect(initErrors).toEqual([]);
-    expect(publishedRoot().manager.getRecord(dto.id)?.status).toBe("completed");
-    // Its delta is not stranded either: the older `take` hands it out with the queue, and it rides the next tool result.
-    await root.prompt("spawn-now");
-    expect(toolResultUsage(root, "Agent")?.totalTokens).toBe(10);
   }, 20_000);
 
   it("hands the draining run's AgentSession to the reloaded root's viewer", async () => {
@@ -1236,13 +1344,14 @@ describe("subagents across a real /reload (faux provider)", () => {
     if (!draining?.session) throw new Error("no draining session");
     const drainingSession = draining.session;
     expect(await steerOverBus(publishedRoot().pi.events, draining.id, "STEER-NOTE")).toEqual({ success: true });
+    // RPC steer is attributed to main: the child reads a custom message, not the owner's user turn.
 
     release();
     await vi.waitFor(
       () => expect(after.listAgents().find((r) => r.id === draining.id)?.status).toBe("completed"),
       { timeout: 10_000 },
     );
-    expect(hasUserText(drainingSession, "STEER-NOTE")).toBe(true);
+    expect(hasMessageText(drainingSession, "STEER-NOTE")).toBe(true);
   }, 20_000);
 
   it("delivers a root SendMessage to a draining subagent after a reload", async () => {
@@ -1266,10 +1375,89 @@ describe("subagents across a real /reload (faux provider)", () => {
       () => expect(after.listAgents().find((r) => r.id === draining.id)?.status).toBe("completed"),
       { timeout: 10_000 },
     );
-    expect(hasUserText(drainingSession, "STEER-NOTE")).toBe(true);
+    expect(hasMessageText(drainingSession, "STEER-NOTE")).toBe(true);
   }, 20_000);
 
-  it("drives a nested spawn, get_subagent_result and steer from a draining parent", async () => {
+  /** Spawns a group of children over the bus and returns their ids; they run until `endGroup`. The default pool holds four. */
+  async function fillPool(tag: string, count: number): Promise<string[]> {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    groupGates.set(tag, { opened, open });
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const reply = await spawnOverBus(publishedRoot().pi.events, `${tag}-${i}`, `${CHILD_TASK} ${tag} ${i}`, { description: `${tag} ${i}` });
+      if (!reply.success || !reply.data) throw new Error("spawn refused");
+      ids.push(reply.data.id);
+    }
+    return ids;
+  }
+
+  const statusesOf = (ids: string[]) => ids.map((id) => liveRegistry().listAgents().find((row) => row.id === id)?.status);
+
+  /** Lets a group answer and waits until each run has settled, so their slots are free. */
+  async function endGroup(tag: string, ids: string[]): Promise<void> {
+    groupGates.get(tag)?.open();
+    await vi.waitFor(() => expect(ids.map((id) => publishedRoot().manager.getRecord(id)?.settled)).toEqual(ids.map(() => true)), { timeout: 10_000 });
+  }
+
+  it("frees the slots of runs that end between two reloads while another run drains through both (#383)", async () => {
+    const root = session;
+    if (!root) throw new Error("no session");
+    vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+    const [long = ""] = await fillPool("long", 1);
+    const ending = await fillPool("ending", 3);
+    await reloadRoot(root);
+    vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+    await endGroup("ending", ending);
+    await reloadRoot(root);
+    expect(statusesOf([long])).toEqual(["running"]);
+
+    const next = await fillPool("next", 4);
+
+    // One run is live, so three of the four fit.
+    expect(statusesOf(next)).toEqual(["running", "running", "running", "queued"]);
+  }, 20_000);
+
+  it("admits the nested child of a draining parent through the reloaded root's pool (#383)", async () => {
+    const root = session;
+    if (!root) throw new Error("no session");
+    mkdirSync(join(tmp, "agents"), { recursive: true });
+    writeFileSync(join(tmp, "agents", "nester.md"), "---\ndescription: delegates to general-purpose\nallowed_subagents: general-purpose\n---\nYou delegate.\n");
+    parentSpawnsOnRelease = true;
+    parentLeavesChild = true;
+    vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+    await root.prompt("spawn-parent-now");
+    const parentId = liveRegistry().listAgents()[0]?.id ?? "";
+    // The pool is full at the reload, then only the parent is left of it.
+    const before = await fillPool("before", 3);
+    await reloadRoot(root);
+    // The gate runs in pi's before_provider_request hook, which a faux request only reaches wrapped.
+    const unwrap = awaitPayloadOnFaux(faux.api);
+    vi.spyOn(publishedRoot().pi, "sendMessage").mockImplementation(() => {});
+    await endGroup("before", before);
+    await fillPool("staying", 2);
+    const filler = await fillPool("filler", 1);
+    childStarted = new Promise<void>((resolve) => {
+      markChildStarted = resolve;
+    });
+
+    releaseParent();
+    const nested = () => publishedRoot().manager.listAgents().find((r) => r.parentAgentId === parentId);
+    // The live pool is full again: the child waits at the gate for one of its slots.
+    await vi.waitFor(() => expect(nested()?.gated).toBe(true), { timeout: 10_000 });
+
+    await endGroup("filler", filler);
+    await vi.waitFor(() => expect(nested()?.gated).toBe(false), { timeout: 10_000 });
+    expect(nested()?.status).toBe("running");
+    // The parent parks on the child and gives its slot back; the child holds the freed one, so one more run fits.
+    await vi.waitFor(() => expect(publishedRoot().manager.getRecord(parentId)?.waiting).toBeDefined(), { timeout: 10_000 });
+    expect(statusesOf(await fillPool("last", 2))).toEqual(["running", "queued"]);
+    unwrap();
+  }, 20_000);
+
+  it("drives a nested spawn, ListAgents and steer from a draining parent", async () => {
     const root = session;
     if (!root) throw new Error("no session");
     // Only a parent that lists general-purpose in allowed_subagents gets the Agent tool for its nested spawn.
@@ -1312,7 +1500,7 @@ describe("subagents across a real /reload (faux provider)", () => {
       () => expect(liveRegistry().listAgents().find((r) => r.id === parentId)?.status).toBe("completed"),
       { timeout: 10_000 },
     );
-    expect(hasUserText(nestedSession, "STEER-NOTE")).toBe(true);
+    expect(hasMessageText(nestedSession, "STEER-NOTE")).toBe(true);
     expect(parentSawChild).toBe(true);
     expect(liveRegistry().listAgents().find((r) => r.id === parentId)?.result).toContain("PARENT-FINISHED");
   }, 20_000);
@@ -1784,11 +1972,10 @@ describe("subagents across a real /reload (faux provider)", () => {
     expect(taken.mock.results[0]?.value).toEqual([]);
     const child = draining.getRecord(childId);
     if (!child) throw new Error("no child record");
-    // Until this activation's listener observes the queued wake, the old manager holds the child in flight: its parent's pull
-    // answers "already delivered", and the background-work provider still lists it.
+    // Until this activation's listener observes the queued wake, the old manager still holds the child in flight, and
+    // the background-work provider still lists it.
     const sid = child.spawnerSessionId ?? "";
     const listed = () => listSubagentWork(draining, { sessionId: sid, sessionIds: [sid], nowMs: Date.now() }).map((item) => item.id);
-    expect(draining.resultReachedParent(child)).toBe(true);
     expect(listed()).toContain(childId);
 
     releaseParentHold();
@@ -1796,7 +1983,6 @@ describe("subagents across a real /reload (faux provider)", () => {
     expect(starts.filter((m) => m.customType === "subagent-notification" && JSON.stringify(m.content).includes(childId))).toHaveLength(1);
     expect(child.resultDelivered).toBe(true);
     expect(listed()).not.toContain(childId);
-    expect(draining.resultReachedParent(child)).toBe(false);
     expect(liveRegistry().listAgents().find((r) => r.id === parentId)?.result ?? "").not.toContain("not delivered");
   }, 20_000);
 
@@ -1906,10 +2092,10 @@ describe("subagents across a real /reload (faux provider)", () => {
     expect(reported.filter((event) => event.id === id).map((event) => event.usage.totalTokens)).toEqual([total]);
   }, 20_000);
 
-  it("reports a stopped hand-over's late usage through the root that stopped it, as a live message", async () => {
+  it("reports a stopped hand-over's late usage through the root that stopped it, and books it before that root shuts down", async () => {
     const dto = handoverItem("late-run");
     const pool = emptyPool();
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, pool);
+    const handover = new ReloadHandover([{ dto }], [], [], pool);
     // Published by a session that has been replaced: the next session adopts nothing and stops it.
     publishHandovers("replaced-session", [handover]);
 
@@ -1927,42 +2113,25 @@ describe("subagents across a real /reload (faux provider)", () => {
 
     // Once, under the id the event carries — not the hand-over's draining pool.
     expect(reported.map((event) => [event.id, event.usage.totalTokens])).toEqual([["late-run", 10]]);
-    // With reportUsage on, the next tool result of this activation carries it, as a live message's spend does.
-    await started.prompt("spawn-now");
-    expect(toolResultUsage(started, "Agent")?.totalTokens).toBe(10);
-  }, 20_000);
-
-  it("still emits a stopped hand-over's late usage with reportUsage off", async () => {
-    const dto = handoverItem("late-run");
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, emptyPool());
-    publishHandovers("replaced-session", [handover]);
-    // The next activation loads its settings from the global file, which this run points at the temp agent dir.
-    writeFileSync(join(tmp, "subagents.json"), JSON.stringify({ reportUsage: false }));
-
-    const started = await startSession();
-    other = started;
-
-    const reported: Array<{ id: string; usage: { totalTokens: number } }> = [];
-    const off = publishedRoot().pi.events.on("subagents:usage", (event) => {
-      reported.push(event as { id: string; usage: { totalTokens: number } });
-    });
-    handover.emit({ kind: "usage", dto, usage: { input: 7, output: 3, cacheWrite: 0 } });
-    off();
-
-    // What this pins is the ungated ledger emit: move the `subagents:usage` emit under `if (reportUsage)` and
-    // it goes red. reportUsage decides whether the parent session's own totals include the spend, not whether it
-    // happened — and the off path adds nothing to a tool result for a reason this cannot discriminate
-    // (`withUsageReporting` returns before draining), so the assertion below records the outcome, it does not gate it.
-    expect(reported.map((event) => [event.id, event.usage.totalTokens])).toEqual([["late-run", 10]]);
-    await started.prompt("spawn-now");
-    expect(toolResultUsage(started, "Agent")?.usage).toBeUndefined();
+    // Batched since #335: no entry until the window closes or the session ends. A shutdown is the flush
+    // that must not lose it, so that is the one this asserts; the DTO carried no model, so the entry
+    // admits that instead of naming one.
+    expect(started.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "subagent")).toEqual([]);
+    await started.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    const entries = started.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "subagent" && entry.note === "late-run unattributed");
+    expect(entries).toHaveLength(1);
+    const entry = entries[0] as { usage: { input: number; output: number } };
+    expect(entry.usage).toMatchObject({ input: 7, output: 3 });
+    // This session has already been told to quit; afterEach owns the other one.
+    other = undefined;
+    started.dispose();
   }, 20_000);
 
   it("republishes a hand-over it has not reached, queued spec intact, when a reload interrupts the adoption", async () => {
     const root = session;
     if (!root) throw new Error("no session");
-    const first = new ReloadHandover([{ dto: handoverItem("item-a") }, { dto: handoverItem("item-b") }], [], [], undefined, emptyPool());
-    const second = new ReloadHandover([], [{ id: "queued-spec", type: "general-purpose", prompt: "p", options: { description: "queued" } }], [], undefined, emptyPool());
+    const first = new ReloadHandover([{ dto: handoverItem("item-a") }, { dto: handoverItem("item-b") }], [], [], emptyPool());
+    const second = new ReloadHandover([], [{ id: "queued-spec", type: "general-purpose", prompt: "p", options: { description: "queued" } }], [], emptyPool());
     let fired = false;
     let shutdown: Promise<unknown> = Promise.resolve();
     const removeItem = first.removeItem.bind(first);
@@ -1996,7 +2165,7 @@ describe("subagents across a real /reload (faux provider)", () => {
     if (!root) throw new Error("no session");
     const dto = handoverItem("quit-late");
     const usage = { input: 7, output: 3, cacheWrite: 0 };
-    const handover = new ReloadHandover([{ dto }], [], [], undefined, {
+    const handover = new ReloadHandover([{ dto }], [], [], {
       runningCount: () => 1,
       // The quit site stops the hand-over and then aborts its pool. The last message an aborted run reported arrives
       // here (a faux child reports none on abort), which is the wiring under test: with `h.stop()` it is dropped.

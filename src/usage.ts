@@ -1,7 +1,9 @@
 /** usage.ts — Token usage: shapes, accumulator operators, session-stats readers. */
 
 import type { Usage } from "@earendil-works/pi-ai";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
+import { ownEntries } from "./session-role.js";
+import { formatContext } from "./shared/report.js";
 
 /**
  * Lifetime usage components: one session's cumulative spend. A record's value is read from
@@ -21,8 +23,35 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
  * message (`usage.cost.total`, priced from the model's rates), not a cumulative
  * figure. Both are optional because a model with no pricing data reports no
  * cost, and because every accumulator predates them; absent reads as 0.
+ *
+ * `byModel` splits those same totals by the `provider/model` account that billed them (issue
+ * #247): one subagent can rotate accounts, switch models, or roll up nested children on other
+ * accounts, so one model per record cannot describe it. Every carrier of a LifetimeUsage — the
+ * record and its DTO, a ledger claim, a booked usage entry — moves it by value, so the breakdown
+ * rides along with no second channel. Absent means "no breakdown known" (a claim or hand-over from
+ * an older release) or "nothing spent"; it is never an empty object, so a reader that finds it may
+ * rely on it summing to the totals whenever every part was attributed. Keys are
+ * `<provider>/<model>`, or `UNATTRIBUTED_USAGE_KEY` for spend pi recorded without either.
  */
-export type LifetimeUsage = { input: number; output: number; cacheWrite: number; cacheRead?: number; cost?: number };
+export type LifetimeUsage = UsageTotals & { byModel?: Record<string, UsageTotals> };
+
+/** The five accumulated fields: one account's share, or a whole session's. Split out so a breakdown cannot nest one. */
+export type UsageTotals = { input: number; output: number; cacheWrite: number; cacheRead?: number; cost?: number };
+
+/**
+ * The `byModel` key for spend pi recorded with no provider or model: a compaction or branch
+ * summary's `usage` and a tool result's own `usage`. Never `"model in effect"`: pi resolves a
+ * virtual or routed selection to a physical model per summarization request
+ * (`_getSummarizationRequestAuth`, agent-session.js:258-291 in pi 1.5.0), so the nearest
+ * `model_change` can name the virtual model and the nearest assistant message another account,
+ * and an extension-supplied summary has no model at all. A guess would bill an account that never
+ * spent it; an explicit bucket keeps the total and admits what is unknown. pi tracks the missing
+ * entry fields as earendil-works/pi#11090, and `summaryAccount` already reads them if present.
+ *
+ * Deliberately not pi's `"Tools/summaries"`: a tracker splits a key on `/` into a provider and a
+ * model, and a key with no `/` cannot collide with an account.
+ */
+export const UNATTRIBUTED_USAGE_KEY = "unattributed";
 
 /**
  * Sum of lifetime *token* components for DISPLAY, or 0 if undefined.
@@ -39,13 +68,47 @@ export function getLifetimeCost(u?: LifetimeUsage): number {
   return u?.cost ?? 0;
 }
 
-/** Add a usage delta into a target accumulator (mutates target). */
+/**
+ * Add a usage delta into a target accumulator (mutates target). A delta that carries a breakdown
+ * merges it key by key, which is also the nested roll-up: a descendant's account lands beside the
+ * ancestor's own, never inside it, and two agents billed to one account add up under that key.
+ *
+ * Copy-on-write on the maps: the new breakdown is a fresh object with a fresh value for every key
+ * the delta touched. The record's `lifetimeUsage`, `usageBaseline` and `foldedUsage` are shallow
+ * copies of each other, so merging into a shared map would inflate the baseline and swallow the
+ * record's next delta (the aliasing bug #218 fixed, one level down).
+ *
+ * A breakdown is all-or-nothing: the result keeps one only when it can still account for every
+ * field it splits. A delta with a map added to totals that already spent without one would name
+ * only the delta's accounts; a delta without one added to totals that have a map would leave that
+ * map summing short. Both are reachable (a hand-over or claim from a release that predates #247, a
+ * recovered ancestor whose folded child had none), so the map is dropped rather than shipped as a
+ * partial claim. The one exception is totals that spent nothing yet: their map is empty by
+ * definition, so the delta's is the whole truth and is adopted.
+ *
+ * Calling this on per-key totals, neither side has a map and nothing happens.
+ */
 export function addUsage(into: LifetimeUsage, delta: LifetimeUsage): void {
+  const accounted = into.byModel !== undefined || isEmptyUsage(into);
   into.input += delta.input;
   into.output += delta.output;
   into.cacheWrite += delta.cacheWrite;
   if (delta.cacheRead) into.cacheRead = (into.cacheRead ?? 0) + delta.cacheRead;
   if (delta.cost) into.cost = (into.cost ?? 0) + delta.cost;
+  if (delta.byModel && accounted) into.byModel = mergeByModel(into.byModel ?? {}, delta.byModel);
+  else delete into.byModel;
+}
+
+/** Merge one breakdown into another, key by key. Never mutates either side's map or values. */
+function mergeByModel(into: Record<string, UsageTotals>, delta: Record<string, UsageTotals>): Record<string, UsageTotals> {
+  const merged: Record<string, UsageTotals> = { ...into };
+  for (const [account, share] of Object.entries(delta)) {
+    if (isEmptyUsage(share)) continue;
+    const total = { ...(merged[account] ?? zeroUsage()) };
+    addUsage(total, share);
+    merged[account] = total;
+  }
+  return merged;
 }
 
 /**
@@ -83,71 +146,35 @@ function zeroUsage(): LifetimeUsage {
   return { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, cost: 0 };
 }
 
-/** Field-wise maximum: an accounted total is a frontier, so a shrinking source never lowers it. */
-export function maxUsage(a: LifetimeUsage, b: LifetimeUsage): LifetimeUsage {
-  return {
-    input: Math.max(a.input, b.input),
-    output: Math.max(a.output, b.output),
-    cacheWrite: Math.max(a.cacheWrite, b.cacheWrite),
-    cacheRead: Math.max(a.cacheRead ?? 0, b.cacheRead ?? 0),
-    cost: Math.max(a.cost ?? 0, b.cost ?? 0),
-  };
-}
-
-/** How far "now" is past "before", field by field, clamped at 0: a session file is append-only. */
-function excessUsage(now: LifetimeUsage, before: LifetimeUsage): LifetimeUsage {
+/**
+ * How far "now" is past "before", field by field, clamped at 0: a session file is append-only.
+ * The breakdown grows per key the same way, and is kept only when it can still sum to the delta:
+ * with a previous breakdown, or from an empty baseline. A non-empty baseline without one (a
+ * hand-over from a release that predates #247) would make the whole growth look like one account's,
+ * so the delta carries no breakdown and the record keeps its honest "unknown" instead.
+ */
+export function excessUsage(now: LifetimeUsage, before: LifetimeUsage): LifetimeUsage {
   const growth = (a: number | undefined, b: number | undefined) => Math.max(0, (a ?? 0) - (b ?? 0));
-  return {
+  const grown: LifetimeUsage = {
     input: growth(now.input, before.input),
     output: growth(now.output, before.output),
     cacheWrite: growth(now.cacheWrite, before.cacheWrite),
     cacheRead: growth(now.cacheRead, before.cacheRead),
     cost: growth(now.cost, before.cost),
   };
+  if (now.byModel && (before.byModel || isEmptyUsage(before))) {
+    const merged: Record<string, UsageTotals> = {};
+    for (const [account, share] of Object.entries(now.byModel)) {
+      const part = excessUsage(share, before.byModel?.[account] ?? { input: 0, output: 0, cacheWrite: 0 });
+      if (!isEmptyUsage(part)) merged[account] = part;
+    }
+    if (Object.keys(merged).length > 0) grown.byModel = merged;
+  }
+  return grown;
 }
 
-/**
- * Sum of two pi Usages, field by field, keeping the optional splits when either side reports
- * them. A tool result can already carry usage (a tool that ran other tools through
- * ctx.executeTool), and that spend belongs in the parent's totals beside ours.
- */
-export function combineUsage(first: Usage, second: Usage): Usage {
-  return {
-    input: first.input + second.input,
-    output: first.output + second.output,
-    cacheRead: first.cacheRead + second.cacheRead,
-    cacheWrite: first.cacheWrite + second.cacheWrite,
-    ...(first.cacheWrite1h !== undefined || second.cacheWrite1h !== undefined
-      ? { cacheWrite1h: (first.cacheWrite1h ?? 0) + (second.cacheWrite1h ?? 0) }
-      : {}),
-    ...(first.reasoning !== undefined || second.reasoning !== undefined
-      ? { reasoning: (first.reasoning ?? 0) + (second.reasoning ?? 0) }
-      : {}),
-    totalTokens: first.totalTokens + second.totalTokens,
-    cost: {
-      input: first.cost.input + second.cost.input,
-      output: first.cost.output + second.cost.output,
-      cacheRead: first.cost.cacheRead + second.cost.cacheRead,
-      cacheWrite: first.cost.cacheWrite + second.cost.cacheWrite,
-      total: first.cost.total + second.cost.total,
-      // A sum is provider-reported only when every part is.
-      totalFromProvider: first.cost.totalFromProvider === true && second.cost.totalFromProvider === true,
-    },
-  };
-}
-
-/**
- * One agent's accounting frontier, as it rides on a tool result: the child session's own
- * total through which every earlier read is either drained into a persisted result or
- * deliberately excluded. The version lets a later shape be ignored rather than misread.
- */
-export type UsageMarker = { v: 1; agents: Record<string, LifetimeUsage> };
-
-/** What a drain hands the tool result it rides on: the spend to add, and the frontier that claims it. */
-export type DrainedUsage = { usage?: Usage; marker?: UsageMarker };
-
-/** A usage accumulator read from an entry or a message, or undefined when it is malformed. Absent splits read as 0. */
-export function readLifetimeUsage(value: unknown): LifetimeUsage | undefined {
+/** The five accumulated fields, or undefined when the value is malformed. Absent splits read as 0. */
+function readUsageTotals(value: unknown): UsageTotals | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { input, output, cacheWrite, cacheRead, cost } = value as Record<string, unknown>;
   const fields = [input, output, cacheWrite, cacheRead ?? 0, cost ?? 0];
@@ -156,143 +183,62 @@ export function readLifetimeUsage(value: unknown): LifetimeUsage | undefined {
 }
 
 /**
- * The latest marker per agent from a session's entries. The marker rides on a tool result rather than
- * in a custom entry, so the usage it accounts for and the claim are one persisted object; a marker
- * written before a compaction is still read, because compaction appends and never shrinks the file.
+ * A usage accumulator read from a ledger entry or a DTO, or undefined when it is malformed.
+ * Absent splits read as 0. A malformed (or empty) breakdown drops the whole `byModel` rather than
+ * keeping a partial map: the totals are still right, and the invariant that a present breakdown
+ * sums to them is what a consumer keys its accounting off.
  */
-export function readUsageMarkers(entries: readonly SessionEntry[]): Map<string, LifetimeUsage> {
-  const markers = new Map<string, LifetimeUsage>();
-  for (const entry of entries) {
-    if (entry.type !== "message") continue;
-    const marker = (entry.message as { subagentUsage?: Partial<UsageMarker> }).subagentUsage;
-    if (marker?.v !== 1 || !marker) continue;
-    const agents = marker.agents;
-    if (typeof agents !== "object" || agents === null) continue;
-    for (const [id, total] of Object.entries(agents)) {
-      const parsed = readLifetimeUsage(total);
-      if (parsed) markers.set(id, parsed);
-    }
-  }
-  return markers;
+export function readLifetimeUsage(value: unknown): LifetimeUsage | undefined {
+  const totals = readUsageTotals(value);
+  if (!totals) return undefined;
+  const byModel = readByModel((value as { byModel?: unknown }).byModel);
+  return byModel ? { ...totals, byModel } : totals;
 }
 
+/** A breakdown read from a totals object: every value through the five-field reader, or nothing at all. */
+function readByModel(value: unknown): Record<string, UsageTotals> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const byModel: Record<string, UsageTotals> = {};
+  for (const [account, share] of Object.entries(value)) {
+    const parsed = readUsageTotals(share);
+    if (!parsed) return undefined;
+    if (!isEmptyUsage(parsed)) byModel[account] = parsed;
+  }
+  return Object.keys(byModel).length > 0 ? byModel : undefined;
+}
+
+/** The usage `kind` this extension books its subagent spend under: `pi.appendUsage({ kind: ... })`. */
+export const SUBAGENT_USAGE_KIND = "subagent";
+
+/** The word a booked entry's `note` ends with when the child never named the account that billed it. */
+export const UNATTRIBUTED_NOTE = "unattributed";
+
 /**
- * Subagent spend that the parent session has not been told about yet.
+ * The spend this session's own `kind: "subagent"` usage entries already booked, summed per agent id.
  *
- * Subagents run in their own pi sessions, so none of what they spend appears in
- * the parent's `getSessionStats()`. Pi does aggregate `toolResult.usage` into
- * those stats, though — so the way back into the parent's footer and `/cost` is
- * to hang the spend on a tool result. Background agents finish between tool
- * calls with nothing to hang it on, hence a pool: each session read's growth is
- * added here as it happens, and the next tool result this extension returns
- * carries whatever has accumulated.
+ * Each booking appends one entry per account (pi.appendUsage, #272), noted with the agent's id; its
+ * readings — since the agent's last booking, at its settle, its removal, its adoption into a reloaded
+ * activation, or a shutdown — land together, so an entry is a window, not one read. Spend the child
+ * never attributed is noted `<id> unattributed`. Reading them back is what makes an entry and a
+ * walked child total comparable: recovery books only the difference between the file and this sum, so
+ * a restart cannot re-book what a live read already took. The entries are keyed the way
+ * `sessionFileUsage` keys a child's file, so both sides of that subtraction name the same accounts.
  *
- * Drain empties it, so each delta is reported exactly once no matter how many
- * results are returned or how many agents were running. A delta is the growth of
- * a session's own totals since the previous read, so a source that read it twice
- * in one turn contributes nothing the second time.
+ * A fork copies its source's entries, so the caller filters them (`ownEntries` in session-role.ts).
  */
-export class PendingUsagePool {
-  private pending: LifetimeUsage = zeroUsage();
-  /** Per agent, the child session's own total every earlier read is accounted for through. */
-  private frontier = new Map<string, LifetimeUsage>();
-  /** Per agent, the total a persisted marker or a booked claim already covers. */
-  private written = new Map<string, LifetimeUsage>();
-
-  /** Add an opaque delta: a hand-over from a release that reports one sum, not a per-agent frontier. */
-  add(delta: LifetimeUsage): void {
-    addUsage(this.pending, delta);
+export function bookedSubagentUsage(entries: readonly SessionEntry[]): Map<string, LifetimeUsage> {
+  const booked = new Map<string, LifetimeUsage>();
+  for (const entry of entries) {
+    if (entry.type !== "usage" || entry.kind !== SUBAGENT_USAGE_KIND || !entry.note) continue;
+    const id = entry.note.split(" ", 1)[0];
+    if (!id) continue;
+    const share = usageToLifetime(entry.usage);
+    const account = entry.note === `${id} ${UNATTRIBUTED_NOTE}` ? UNATTRIBUTED_USAGE_KEY : `${entry.provider}/${entry.model}`;
+    const total = booked.get(id) ?? zeroUsage();
+    addUsage(total, { ...share, byModel: { [account]: share } });
+    booked.set(id, total);
   }
-
-  /**
-   * Account for one absolute read: `totals` is that agent's own session total, never a
-   * delta. Adds the growth past the frontier to the pool and raises the frontier by it, so
-   * the same totals twice add nothing and a shrinking total (a bug) subtracts nothing.
-   */
-  report(id: string, totals: LifetimeUsage): LifetimeUsage {
-    const before = this.frontier.get(id);
-    const frontier = before ? maxUsage(before, totals) : { ...totals };
-    this.frontier.set(id, frontier);
-    const growth = excessUsage(frontier, before ?? zeroUsage());
-    if (!isEmptyUsage(growth)) addUsage(this.pending, growth);
-    return growth;
-  }
-
-  /** Raise the frontier to `totals` and pool nothing: what was read before it was never watched. */
-  seed(id: string, totals: LifetimeUsage): void {
-    const before = this.frontier.get(id);
-    this.frontier.set(id, before ? maxUsage(before, totals) : { ...totals });
-  }
-
-  /**
-   * Seed the frontier and the written claim for every id a startup found already accounted for: the
-   * markers in the file, and the totals of booked claims. Each is a claim, so it raises both. Never a
-   * claim still to be booked, or the drain that books it would skip its marker.
-   */
-  seedAccounted(markers: ReadonlyMap<string, LifetimeUsage>, booked: ReadonlyMap<string, LifetimeUsage>): void {
-    for (const source of [markers, booked]) {
-      for (const [id, total] of source) {
-        const frontier = maxUsage(this.frontier.get(id) ?? zeroUsage(), total);
-        this.frontier.set(id, frontier);
-        this.written.set(id, maxUsage(this.written.get(id) ?? zeroUsage(), frontier));
-      }
-    }
-  }
-
-  /**
-   * Seed a reload hand-over's accounting state exactly as it stands: the frontier every read was
-   * accounted through, and the claim a persisted marker already covers. They differ where an exclusion
-   * (a first-bind seed, an off read) moved the frontier with no spend, so each raises its own map.
-   * The hand-over's aggregate is the pending spend and is added separately, never derived from these.
-   */
-  seedState(frontier: ReadonlyMap<string, LifetimeUsage>, written: ReadonlyMap<string, LifetimeUsage>): void {
-    for (const [id, total] of frontier) this.frontier.set(id, maxUsage(this.frontier.get(id) ?? zeroUsage(), total));
-    for (const [id, total] of written) {
-      const claim = maxUsage(this.written.get(id) ?? zeroUsage(), total);
-      this.written.set(id, claim);
-      this.frontier.set(id, maxUsage(this.frontier.get(id) ?? zeroUsage(), claim));
-    }
-  }
-
-  /** Every accounted agent's frontier: a reload hands this over instead of one opaque sum. */
-  frontierSnapshot(): Map<string, LifetimeUsage> {
-    return new Map(this.frontier);
-  }
-
-  /** Every written claim beside it, so a successor can seed both and pool only what is still pending. */
-  writtenSnapshot(): Map<string, LifetimeUsage> {
-    return new Map(this.written);
-  }
-
-  /**
-   * Take the pool as the message that reports it: the accumulated spend as a pi Usage, and a
-   * marker for every agent whose frontier moved past what a persisted marker claims. Both are
-   * undefined when there is nothing to say, so a caller leaves the message untouched. The
-   * marker is never derived from the pool: it is the frontier, and an exclusion moves it with
-   * no spend at all.
-   */
-  drain(): DrainedUsage {
-    const taken = this.takeLifetime();
-    const agents: Record<string, LifetimeUsage> = {};
-    for (const [id, frontier] of this.frontier) {
-      const written = this.written.get(id) ?? zeroUsage();
-      if (isEmptyUsage(excessUsage(frontier, written))) continue;
-      agents[id] = { ...frontier };
-      this.written.set(id, frontier);
-    }
-    return {
-      usage: taken && toReportedUsage(taken),
-      marker: Object.keys(agents).length > 0 ? { v: 1, agents } : undefined,
-    };
-  }
-
-  /** Take the raw accumulated delta, resetting the pool. Lets a reloading activation hand it to its successor. */
-  takeLifetime(): LifetimeUsage | undefined {
-    if (isEmptyUsage(this.pending)) return undefined;
-    const taken = this.pending;
-    this.pending = zeroUsage();
-    return taken;
-  }
+  return booked;
 }
 
 /** One pi Usage as a lifetime accumulator, so a file walk and a live read compare like for like. */
@@ -301,22 +247,54 @@ function usageToLifetime(usage: Usage): LifetimeUsage {
 }
 
 /**
+ * The account a compaction or branch summary was billed to. pi 1.5.0 writes their `usage` with no
+ * provider or model; if a later release adds the fields (earendil-works/pi#11090), read them
+ * rather than ignore them. Until then the spend is the explicit unattributed bucket.
+ */
+function summaryAccount(entry: object): string {
+  const { provider, model } = entry as { provider?: unknown; model?: unknown };
+  return typeof provider === "string" && provider !== "" && typeof model === "string" && model !== ""
+    ? `${provider}/${model}`
+    : UNATTRIBUTED_USAGE_KEY;
+}
+
+/**
  * A session file's whole-file totals, mirroring pi's own getSessionStats() bucket for bucket:
  * usage entries, a compaction or branch summary's usage, and the usage of a toolResult or an
  * assistant message. A session with no live AgentSession has no stats reader, and pi exports
  * none, so this is the one place that re-derives pi's sum. A pi release that adds a bucket
  * fails the test that compares this with a real session rather than silently under-recovering.
+ *
+ * The same walk builds `byModel` (#247), keyed the way pi's own `getUsageCostBreakdown` keys its
+ * `/session` table: an assistant message to `<provider>/<responseModel ?? model>` (a routed request
+ * is billed to the model that answered), a `usage` entry (a cache warm) to its own
+ * `<provider>/<model>`, and a summary or a tool result to `UNATTRIBUTED_USAGE_KEY`. One walk, so a
+ * live session and a file-only one cannot disagree, and a key with nothing spent is omitted so the
+ * map never carries a zero entry.
  */
 export function sessionFileUsage(entries: readonly SessionEntry[]): LifetimeUsage {
   const totals = zeroUsage();
+  const byModel: Record<string, UsageTotals> = {};
+  const add = (usage: Usage, account: string): void => {
+    const share = usageToLifetime(usage);
+    addUsage(totals, share);
+    let bucket = byModel[account];
+    if (!bucket) {
+      bucket = zeroUsage();
+      byModel[account] = bucket;
+    }
+    addUsage(bucket, share);
+  };
   for (const entry of entries) {
-    if (entry.type === "usage") addUsage(totals, usageToLifetime(entry.usage));
-    else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) addUsage(totals, usageToLifetime(entry.usage));
+    if (entry.type === "usage") add(entry.usage, `${entry.provider}/${entry.model}`);
+    else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) add(entry.usage, summaryAccount(entry));
     if (entry.type !== "message") continue;
     const message = entry.message;
-    if (message.role === "toolResult" && message.usage) addUsage(totals, usageToLifetime(message.usage));
-    else if (message.role === "assistant") addUsage(totals, usageToLifetime(message.usage));
+    if (message.role === "toolResult" && message.usage) add(message.usage, UNATTRIBUTED_USAGE_KEY);
+    else if (message.role === "assistant") add(message.usage, `${message.provider}/${message.responseModel ?? message.model}`);
   }
+  for (const [account, share] of Object.entries(byModel)) if (isEmptyUsage(share)) delete byModel[account];
+  if (Object.keys(byModel).length > 0) totals.byModel = byModel;
   return totals;
 }
 
@@ -330,7 +308,19 @@ export type SessionStatsLike = {
   cost?: number;
   contextUsage?: { percent: number | null; contextWindow?: number | null };
 };
-export type SessionLike = { getSessionStats(): SessionStatsLike };
+/**
+ * A session's readable entries, which is where the per-account breakdown comes from: pi exposes
+ * no per-model stats reader, but `AgentSession.sessionManager` is public and `getSessionStats()`
+ * walks the same entries. Optional because a stats-only fixture has none, and then the read simply
+ * reports no breakdown rather than a guessed one.
+ *
+ * `getHeader` is what tells a fork from a session that started its own file: a header naming a
+ * `parentSession` means the entries before that timestamp were copied from it (#267).
+ */
+export type SessionLike = {
+  getSessionStats(): SessionStatsLike;
+  sessionManager?: { getEntries(): readonly SessionEntry[]; getHeader?(): SessionHeader | null };
+};
 
 /** A session's whole-file totals as a lifetime accumulator. The cost is pi's own `usage.cost.total` sum, never ours. */
 function statsToLifetime(stats: SessionStatsLike): LifetimeUsage {
@@ -345,21 +335,41 @@ function statsToLifetime(stats: SessionStatsLike): LifetimeUsage {
  * did not watch accrue. Otherwise every field's delta is clamped at 0 — a session file is
  * append-only, so a shrinking total is a bug, and the clamp keeps that bug from ever subtracting
  * from a record or from the parent's pool.
+ *
+ * The totals stay pi's own `getSessionStats()` (#218); the breakdown of those same totals comes
+ * from `sessionFileUsage` over the entries pi just walked, so a live session and a file-only
+ * recovery produce it with one function. The session is bound at a single read, so this cannot
+ * catch a file that is a message ahead or behind its own stats.
+ *
+ * A fork is the exception (#267 D8): `getSessionStats()` sums the whole file, and a fork's file
+ * holds its parent's prefix, so pi's number would bill the child for history it never spent and fold
+ * that into every ancestor. A session whose header names a `parentSession` is read over its own
+ * entries at one boundary (`ownEntries`) — the seed, every growth delta and the settle read alike,
+ * because they all come through here.
  */
 export function readSessionUsage(session: SessionLike, baseline?: LifetimeUsage): { stats: LifetimeUsage; delta: LifetimeUsage } {
-  const stats = statsToLifetime(session.getSessionStats());
+  const entries = session.sessionManager?.getEntries();
+  const header = session.sessionManager?.getHeader?.() ?? null;
+  const fileUsage = entries === undefined ? undefined : sessionFileUsage(ownEntries(header, entries));
+  const stats = header?.parentSession && fileUsage ? fileUsage : statsToLifetime(session.getSessionStats());
+  if (fileUsage?.byModel) stats.byModel = fileUsage.byModel;
   if (!baseline) return { stats, delta: { input: 0, output: 0, cacheWrite: 0 } };
-  const growth = (now: number, before = 0) => Math.max(0, now - before);
-  return {
-    stats,
-    delta: {
-      input: growth(stats.input, baseline.input),
-      output: growth(stats.output, baseline.output),
-      cacheWrite: growth(stats.cacheWrite, baseline.cacheWrite),
-      cacheRead: growth(stats.cacheRead ?? 0, baseline.cacheRead),
-      cost: growth(stats.cost ?? 0, baseline.cost),
-    },
-  };
+  return { stats, delta: excessUsage(stats, baseline) };
+}
+
+/**
+ * A breakdown as the `subagents:usage` event carries it: one pi `Usage` per account, the same
+ * shape the event's aggregate takes. Undefined when there is no breakdown or every key spent
+ * nothing, so the event omits the key rather than attaching an empty object.
+ */
+export function toReportedByModel(byModel: Record<string, UsageTotals> | undefined): Record<string, Usage> | undefined {
+  if (!byModel) return undefined;
+  const reported: Record<string, Usage> = {};
+  for (const [account, share] of Object.entries(byModel)) {
+    const usage = toReportedUsage(share);
+    if (usage) reported[account] = usage;
+  }
+  return Object.keys(reported).length > 0 ? reported : undefined;
 }
 
 /** Whether a value carries no spend at all (absent fields count as 0). */
@@ -402,11 +412,6 @@ export function getSessionContextPercent(session: SessionLike | undefined): numb
   } catch { return null; }
 }
 
-/** Format a context-window size for the report: "1.0M" at ≥1M, else "NNNk". */
-function formatContextWindow(contextWindow: number): string {
-  return contextWindow >= 1_000_000 ? "1.0M" : `${(contextWindow / 1000).toFixed(0)}k`;
-}
-
 /**
  * Context-window utilization as `<percent>% of <window>` (e.g. "61.0% of 200k"),
  * or null when unavailable (no model contextWindow, post-compaction, a
@@ -417,10 +422,6 @@ export function formatSessionContext(session: SessionLike | undefined): string |
   if (!session) return null;
   try {
     const usage = session.getSessionStats().contextUsage;
-    const percent = usage?.percent;
-    const contextWindow = usage?.contextWindow;
-    if (percent == null || !Number.isFinite(percent) || percent < 0) return null;
-    if (contextWindow == null || !Number.isFinite(contextWindow) || contextWindow <= 0) return null;
-    return `${percent.toFixed(1)}% of ${formatContextWindow(contextWindow)}`;
+    return formatContext(usage?.percent, usage?.contextWindow);
   } catch { return null; }
 }

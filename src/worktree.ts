@@ -1,5 +1,6 @@
 /**
- * worktree.ts — Git worktree isolation for agents.
+ * worktree.ts — Git worktree isolation for agents, as the pi CLI runs it: the rules of `shared/worktree.ts`, each step
+ * done at once with a child process, and this process's switch.
  *
  * Creates a temporary git worktree so the agent works on an isolated copy of the repo.
  * On completion, if no changes were made, the worktree is cleaned up.
@@ -7,26 +8,25 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
+import { realOrSelf } from "./shared/spawn-cwd.js";
+import {
+  cleanupWorktreeSteps,
+  createWorktreeSteps,
+  pruneWorktreesSteps,
+  recreateWorktreeSteps,
+  validateWorktreeSteps,
+  type WorktreeCleanupResult,
+  type WorktreeInfo,
+  type WorktreeRecord,
+  type WorktreeStep,
+  type WorktreeSteps,
+} from "./shared/worktree.js";
 
-export interface WorktreeInfo {
-  /** Absolute path to the worktree directory (the copied repo's root). */
-  path: string;
-  /** Branch name created for this worktree (if changes exist). */
-  branch: string;
-  /** Commit SHA that the worktree was created from. */
-  baseSha: string;
-  /**
-   * Where the agent should work inside the worktree: the equivalent of the
-   * cwd the worktree was created from. Equals `path` when that cwd was the
-   * repo root; points at the copied subdirectory when it was deeper (e.g. a
-   * monorepo package), so the requested scoping survives isolation.
-   */
-  workPath: string;
-}
+export type { WorktreeCleanupResult, WorktreeInfo, WorktreeRecord };
+export { realOrSelf };
 
 /**
  * Project-wide switch for worktree isolation (`worktreeIsolation` in
@@ -37,7 +37,7 @@ export interface WorktreeInfo {
  * of the same fix: on a large repo where every worktree costs real time and
  * disk, turning it off means no caller can create one, whatever it passes.
  */
-let worktreeIsolationEnabled = true;
+let worktreeIsolationEnabled = DEFAULT_SETTINGS.worktreeIsolation;
 
 export function setWorktreeIsolationEnabled(enabled: boolean): void {
   worktreeIsolationEnabled = enabled;
@@ -47,13 +47,27 @@ export function isWorktreeIsolationEnabled(): boolean {
   return worktreeIsolationEnabled;
 }
 
-export interface WorktreeCleanupResult {
-  /** Whether changes were found in the worktree. */
-  hasChanges: boolean;
-  /** Branch name if changes were committed. */
-  branch?: string;
-  /** Worktree path if it was kept. */
-  path?: string;
+/** One step, done now. */
+function doStep(step: WorktreeStep): string | boolean {
+  if ("exists" in step) return existsSync(step.exists);
+  if ("real" in step) return realOrSelf(step.real);
+  return execFileSync("git", [...step.git], { cwd: step.cwd, stdio: "pipe", timeout: step.timeoutMs }).toString().trim();
+}
+
+/** Runs a rule to its end before it returns; a failed step is the rule's to handle. */
+function run<T>(steps: WorktreeSteps<T>): T {
+  let at = steps.next();
+  while (!at.done) {
+    let answer: string | boolean;
+    try {
+      answer = doStep(at.value);
+    } catch (err) {
+      at = steps.throw(err);
+      continue;
+    }
+    at = steps.next(answer);
+  }
+  return at.value;
 }
 
 /**
@@ -61,150 +75,31 @@ export interface WorktreeCleanupResult {
  * Returns the worktree path, or undefined if not in a git repo.
  */
 export function createWorktree(cwd: string, agentId: string): WorktreeInfo | undefined {
-  // Verify we're in a git repo with at least one commit (HEAD must exist)
-  let baseSha: string;
-  let subdir: string;
-  try {
-    execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd, stdio: "pipe", timeout: 5000 });
-    baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd, stdio: "pipe", timeout: 5000 })
-      .toString()
-      .trim();
-    // Where cwd sits inside the repo ("" at the root): the agent must work at
-    // the same subdirectory inside the copy, or a monorepo-package cwd would
-    // silently widen to the whole repo. realpath both sides — git emits
-    // resolved paths while cwd may arrive through a symlink (macOS /tmp).
-    const topLevel = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, stdio: "pipe", timeout: 5000 })
-      .toString()
-      .trim();
-    subdir = relative(realpathSync(topLevel), realpathSync(cwd));
-  } catch {
-    return undefined;
-  }
+  return run(createWorktreeSteps(cwd, agentId, tmpdir()));
+}
 
-  const branch = `pi-agent-${agentId}`;
-  const suffix = randomUUID().slice(0, 8);
-  const worktreePath = join(tmpdir(), `pi-agent-${agentId}-${suffix}`);
+/** Why the directory at `worktree.path` is not this agent's own worktree, or undefined when it is. */
+export function validateWorktree(worktree: WorktreeRecord, anchor: string): string | undefined {
+  return run(validateWorktreeSteps(worktree, anchor));
+}
 
-  try {
-    // Create detached worktree at HEAD
-    execFileSync("git", ["worktree", "add", "--detach", worktreePath, "HEAD"], {
-      cwd,
-      stdio: "pipe",
-      timeout: 30000,
-    });
-    return { path: worktreePath, branch, baseSha, workPath: subdir ? join(worktreePath, subdir) : worktreePath };
-  } catch {
-    // If worktree creation fails, return undefined (agent runs in normal cwd)
-    return undefined;
-  }
+/** Recreate a removed worktree at its recorded path. Returns git's reason on failure and never throws. */
+export function recreateWorktree(worktree: WorktreeRecord, anchor: string, branch: string | undefined): string | undefined {
+  return run(recreateWorktreeSteps(worktree, anchor, branch));
 }
 
 /**
- * Clean up a worktree after agent completion.
- * - If no changes: remove worktree entirely.
- * - If changes exist: create a branch, commit changes, return branch info.
+ * Clean up a worktree after agent completion: its changes go to a branch, the copy is removed — and stays when git
+ * could not save them, with the reason, as on Pi Roam. A settle therefore never loses work: either the branch has it
+ * or the copy it is in is still there, and the answer says which.
  */
-export function cleanupWorktree(
-  cwd: string,
-  worktree: WorktreeInfo,
-  agentDescription: string,
-): WorktreeCleanupResult {
-  if (!existsSync(worktree.path)) {
-    return { hasChanges: false };
-  }
-
-  try {
-    // Check for uncommitted changes in the worktree
-    const status = execFileSync("git", ["status", "--porcelain"], {
-      cwd: worktree.path,
-      stdio: "pipe",
-      timeout: 10000,
-    }).toString().trim();
-
-    if (status) {
-      // Changes exist — stage, commit, and create a branch
-      execFileSync("git", ["add", "-A"], { cwd: worktree.path, stdio: "pipe", timeout: 10000 });
-      // Truncate description for commit message (no shell sanitization needed — execFileSync uses argv)
-      const safeDesc = agentDescription.slice(0, 200);
-      const commitMsg = `pi-agent: ${safeDesc}`;
-      execFileSync("git", ["commit", "--no-verify", "-m", commitMsg], {
-        cwd: worktree.path,
-        stdio: "pipe",
-        timeout: 10000,
-      });
-    } else {
-      const currentSha = execFileSync("git", ["rev-parse", "HEAD"], {
-        cwd: worktree.path,
-        stdio: "pipe",
-        timeout: 5000,
-      }).toString().trim();
-
-      if (currentSha === worktree.baseSha) {
-        // No changes — remove worktree
-        removeWorktree(cwd, worktree.path);
-        return { hasChanges: false };
-      }
-    }
-
-    // Create a branch pointing to the worktree's HEAD.
-    // If the branch already exists, append a suffix to avoid overwriting previous work.
-    let branchName = worktree.branch;
-    try {
-      execFileSync("git", ["branch", branchName], {
-        cwd: worktree.path,
-        stdio: "pipe",
-        timeout: 5000,
-      });
-    } catch {
-      // Branch already exists — use a unique suffix
-      branchName = `${worktree.branch}-${Date.now()}`;
-      execFileSync("git", ["branch", branchName], {
-        cwd: worktree.path,
-        stdio: "pipe",
-        timeout: 5000,
-      });
-    }
-    // Update branch name in worktree info for the caller
-    worktree.branch = branchName;
-
-    // Remove the worktree (branch persists in main repo)
-    removeWorktree(cwd, worktree.path);
-
-    return {
-      hasChanges: true,
-      branch: worktree.branch,
-      path: worktree.path,
-    };
-  } catch {
-    // Best effort cleanup on error
-    try { removeWorktree(cwd, worktree.path); } catch { /* ignore */ }
-    return { hasChanges: false };
-  }
-}
-
-/**
- * Force-remove a worktree.
- */
-function removeWorktree(cwd: string, worktreePath: string): void {
-  try {
-    execFileSync("git", ["worktree", "remove", "--force", worktreePath], {
-      cwd,
-      stdio: "pipe",
-      timeout: 10000,
-    });
-  } catch {
-    // If git worktree remove fails, try pruning
-    try {
-      execFileSync("git", ["worktree", "prune"], { cwd, stdio: "pipe", timeout: 5000 });
-    } catch { /* ignore */ }
-  }
+export function cleanupWorktree(cwd: string, worktree: WorktreeRecord, agentDescription: string): WorktreeCleanupResult {
+  return run(cleanupWorktreeSteps(cwd, worktree, agentDescription, { keepOnFailure: true }));
 }
 
 /**
  * Prune any orphaned worktrees (crash recovery).
  */
 export function pruneWorktrees(cwd: string): void {
-  try {
-    execFileSync("git", ["worktree", "prune"], { cwd, stdio: "pipe", timeout: 5000 });
-  } catch { /* ignore */ }
+  run(pruneWorktreesSteps(cwd));
 }

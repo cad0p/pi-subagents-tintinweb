@@ -1,0 +1,48 @@
+// The page half's words.
+import type { AgentCount, AgentState } from "./agents.ts";
+import { subagentsPlugin } from "./plugin.ts";
+
+/** Those the command menu shows, which takes Pi Roam's own messages. */
+export const messages = subagentsPlugin.messages({
+  en: {
+    agent: "Agent profile",
+    loading: "Loading…",
+    noAgent: "No agent type matches",
+    words: (text: string) => text,
+  },
+});
+
+/** How many rows stand above the message box before "more". */
+export const SHOWN = 4;
+
+export const WORDS = {
+  title: "Agents",
+  hide: "Hide agents",
+  show: "Show agents",
+  more: (count: number) => `${count} more`,
+  fewer: "Show fewer",
+  state: { asking: "Waiting for you", running: "Working", waiting: "Waiting", queued: "Queued", failed: "Failed", stopped: "Stopped", done: "Done" } satisfies Record<AgentState, string>,
+  elapsed: (seconds: number) =>
+    seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s` : `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`,
+};
+
+export const countWords = ({ state, count }: AgentCount): string => `${count} ${state === "asking" ? "waiting for you" : state}`;
+
+type Step = { readonly kind: "thinking" | "compacting" | "working" } | { readonly kind: "tools"; readonly names: readonly string[] };
+
+const TOOLS: Readonly<Record<string, string>> = {
+  bash: "Running a command",
+  read: "Reading",
+  edit: "Editing",
+  write: "Writing",
+  codemode: "Running a script",
+  Agent: "Starting an agent",
+};
+
+export function stepWords(step: Step | undefined): string {
+  if (step === undefined || step.kind === "working") return "Working";
+  if (step.kind === "thinking") return "Thinking";
+  if (step.kind === "compacting") return "Compacting";
+  const [first] = step.names;
+  return first === undefined ? "Working" : (TOOLS[first] ?? first);
+}

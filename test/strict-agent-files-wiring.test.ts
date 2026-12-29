@@ -32,6 +32,7 @@ function makePi() {
       registerEntryRenderer: vi.fn(),
       registerTool: vi.fn((t: any) => tools.set(t.name, t)),
       registerCommand: vi.fn(),
+      registerShortcut: vi.fn(),
       on: vi.fn((event: string, handler: any) => lifecycle.set(event, handler)),
       events: { emit: vi.fn(), on: vi.fn(() => vi.fn()) },
       appendEntry: vi.fn(),
@@ -194,6 +195,7 @@ describe("strictAgentFiles gates extension activation", () => {
         },
         deliver: async () => "delivered",
         getRecord: () => undefined,
+        sessionFileOf: async () => undefined,
         resolveRecord: () => undefined,
         resultReachedParent: () => false,
         isDraining: () => false,
@@ -203,6 +205,7 @@ describe("strictAgentFiles gates extension activation", () => {
       // sampled by a fresh tool set — the advertised type list is fixed at build.
       const buildNested = () => createNestedSubagentTools({
         manager,
+        root: manager,
         pi: {} as never,
         parentAgentId: "parent-1",
         depth: 1,
@@ -227,13 +230,8 @@ describe("strictAgentFiles gates extension activation", () => {
         );
         return (result.content[0] as { text: string }).text;
       };
-      const advertised = () =>
-        (nested[0].parameters as { properties: { subagent_type: { description: string } } })
-          .properties.subagent_type.description;
-
-      // Not advertised as a nested type ...
-      expect(advertised()).not.toContain("hermetic");
-      // ... and not spawnable, which is what the refusal is for.
+      // Not spawnable, which is what the refusal is for. The schema carries no type
+      // list any more, so the refusal is the only place the branch names it.
       expect(await spawnHermetic()).toContain("Unknown or disabled nested agent type");
       expect(spawned).toEqual([]);
 
@@ -243,7 +241,6 @@ describe("strictAgentFiles gates extension activation", () => {
       expect(() => subagentsExtension(makePi().pi)).not.toThrow();
       expect(isStrictAgentFilesEnabled()).toBe(false);
       nested = buildNested();
-      expect(advertised()).toContain("hermetic");
       expect(await spawnHermetic()).toContain("Agent ID: child-1");
       expect(spawned).toEqual(["hermetic"]);
     } finally {

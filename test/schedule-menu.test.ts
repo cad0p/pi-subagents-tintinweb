@@ -178,6 +178,37 @@ describe("showSchedulesMenu", () => {
     expect(elapsed).toBeLessThan(1_000);
   });
 
+  // #360: a job's cwd and isolation are shown when set, and shown as stored — a corrupted
+  // non-string value is the reason its fires fail, so the user has to see it.
+  it("shows the cwd and isolation lines only when the job sets them", async () => {
+    const { scheduler } = fakeScheduler([
+      job({ id: "job-1", cwd: "/target/project", isolation: "worktree" }),
+      job({ id: "job-2" }),
+      job({ id: "job-3", cwd: 42 as unknown as string }),
+    ]);
+    const { ctx, details } = fakeCtx(0);
+
+    await showSchedulesMenu(ctx, scheduler);
+    expect(details[0].split("\n").slice(0, 5)).toEqual([
+      "name:      job",
+      "schedule:  5m (interval)",
+      "agent:     general-purpose",
+      "cwd:       /target/project",
+      "isolation: worktree",
+    ]);
+  });
+
+  it("renders a stored non-string cwd as stored, and omits both lines when unset", async () => {
+    const { scheduler } = fakeScheduler([job({ id: "job-1" }), job({ id: "job-2", cwd: 42 as unknown as string })]);
+    const { ctx, details } = fakeCtx(1);
+
+    await showSchedulesMenu(ctx, scheduler);
+
+    // Only the selected row's details are rendered: the second, whose cwd is the corrupted value.
+    expect(details[0]).toContain("cwd:       42\n");
+    expect(details[0]).not.toContain("isolation:");
+  });
+
   it("tolerates a non-string prompt from a corrupted store entry", async () => {
     const jobs = [job({ id: "job-1", prompt: 42 as unknown as string })];
     const { scheduler } = fakeScheduler(jobs);

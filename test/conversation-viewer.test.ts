@@ -308,6 +308,79 @@ describe("ConversationViewer", () => {
     });
   });
 
+  describe("custom messages", () => {
+    const W = 200;
+
+    it("renders a framed agent message with its sender instead of skipping it", () => {
+      const messages = [{
+        role: "custom",
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="main">\nhello\n</cross-session-message>',
+        display: true,
+        details: { from: "main" },
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      const joined = (viewer as any).buildContentLines(W).join("\n");
+      expect(joined).toContain("[Message from main]");
+      expect(joined).toContain('<cross-session-message from="main">');
+      expect(joined).toContain("hello");
+    });
+
+    it("names a named sender's short id next to its name, as the transcript does (#356)", () => {
+      const messages = [{
+        role: "custom",
+        customType: "pi-subagents-message",
+        content: '<cross-session-message from="worker" from-id="4d602738">\nhello\n</cross-session-message>',
+        display: true,
+        details: { from: "worker" },
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      expect((viewer as any).buildContentLines(W).join("\n")).toContain("[Message from worker · 4d602738]");
+    });
+
+    it("renders another displayed custom type by its type name", () => {
+      const messages = [{
+        role: "custom",
+        customType: "other-extension-note",
+        content: "note text",
+        display: true,
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      const joined = (viewer as any).buildContentLines(W).join("\n");
+      expect(joined).toContain("[other-extension-note]");
+      expect(joined).toContain("note text");
+    });
+
+    it("skips a custom message pi hides (display: false), like the fork's wakes", () => {
+      const messages = [{
+        role: "custom",
+        customType: "pi-subagents-wake",
+        content: "wake text",
+        display: false,
+        timestamp: 1,
+      }];
+      const viewer = new ConversationViewer(
+        mockTui(30, W), mockSession(messages), mockRecord(), undefined, ansiTheme(), vi.fn(),
+      );
+
+      const joined = (viewer as any).buildContentLines(W).join("\n");
+      expect(joined).not.toContain("[pi-subagents-wake]");
+      expect(joined).not.toContain("wake text");
+    });
+  });
+
   describe("safety net against upstream wrapTextWithAnsi bugs", () => {
     // These tests call buildContentLines() directly (via the private method)
     // because render() has its own truncation via row(). The safety net in
@@ -652,6 +725,61 @@ describe("ConversationViewer", () => {
       expect(out).toContain("tool");
       expect(out).toContain("file");
       expect(out).toContain("list");
+    });
+  });
+
+  describe("prompt mode in the header (#324)", () => {
+    it("names an append agent's mode in plain words", () => {
+      const viewer = new ConversationViewer(
+        mockTui(30, 120), mockSession(), mockRecord({ type: "general-purpose" }), undefined, ansiTheme(), vi.fn(),
+      );
+      const out = viewer.render(120).join("\n");
+      expect(out).toContain("prompt: inherits parent");
+      expect(out).not.toContain("twin");
+    });
+
+    it("draws the phrase whole or not at all, keeping the live figures", () => {
+      const renderAt = (width: number) => {
+        const viewer = new ConversationViewer(
+          mockTui(30, width),
+          mockSession(),
+          mockRecord({ type: "general-purpose", lifetimeUsage: { input: 13100, output: 0, cacheWrite: 0, cost: 0.01 } }),
+          undefined,
+          ansiTheme(),
+          vi.fn(),
+          undefined,
+          undefined,
+          undefined,
+          true, // showCost
+        );
+        return viewer.render(width);
+      };
+
+      // All or nothing across the range: a push-then-truncate header draws a stub
+      // ("· prompt: inhe...") that says less than nothing.
+      for (let width = 60; width <= 120; width++) {
+        const header = renderAt(width)[1];
+        expect(header.includes("prompt:") === header.includes("prompt: inherits parent"), `width ${width}: ${header}`).toBe(true);
+      }
+
+      // 80 columns: no room for the phrase, and the token count and cost keep theirs.
+      const narrow = renderAt(80)[1];
+      expect(narrow).not.toContain("prompt:");
+      expect(narrow).toContain("13.1k token");
+      expect(narrow).toContain("~$0.01");
+
+      // 100 columns: the phrase fits with margin, beside every figure.
+      const wide = renderAt(100)[1];
+      expect(wide).toContain("prompt: inherits parent");
+      expect(wide).toContain("13.1k token");
+      expect(wide).toContain("~$0.01");
+    });
+
+    it("shows nothing for a replace agent", () => {
+      const viewer = new ConversationViewer(
+        mockTui(30, 120), mockSession(), mockRecord({ type: "Explore" }), undefined, ansiTheme(), vi.fn(),
+      );
+      expect(viewer.render(120).join("\n")).not.toContain("prompt:");
     });
   });
 });

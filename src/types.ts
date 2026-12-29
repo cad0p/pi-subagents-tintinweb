@@ -2,100 +2,11 @@
  * types.ts — Type definitions for the subagent system.
  */
 
-import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession, FileEntry } from "@earendil-works/pi-coding-agent";
 import type { ChildSessionSettings, SessionLifecycle, TurnBudget } from "./agent-runner.js";
+import type { IsolationMode, AgentConfig as SharedAgentConfig, SubagentType, ThinkingLevel } from "./shared/types.js";
 import type { LifetimeUsage, SessionLike } from "./usage.js";
-
-export type { ThinkingLevel };
-
-/** Agent type: any string name (built-in defaults or user-defined). */
-export type SubagentType = string;
-
-/** Names of the three embedded default agents. */
-export const DEFAULT_AGENT_NAMES = ["general-purpose", "Explore", "Plan"] as const;
-
-/** Memory scope for persistent agent memory. */
-export type MemoryScope = "user" | "project" | "local";
-
-/**
- * Isolation mode for agent execution.
- *
- * `"off"` exists for the caller's benefit, not the runtime's: models that fill
- * every optional parameter had no legal way to decline a single-value
- * `isolation` field and kept spawning worktrees they had just reasoned their
- * way out of. It is an input spelling only — `resolveAgentInvocationConfig`
- * collapses it to `undefined`, so nothing downstream sees a value other than
- * `"worktree"`. In an agent file it is a genuine veto, since agent config
- * outranks tool-call params.
- */
-export type IsolationMode = "worktree" | "off";
-
-/** Unified agent configuration — used for both default and user-defined agents. */
-export interface AgentConfig {
-  name: string;
-  displayName?: string;
-  description: string;
-  builtinToolNames?: string[];
-  /** Raw `ext:` selector entries from the `tools:` CSV, e.g. ["ext:foo", "ext:bar/x"].
-   * Presence of any entry flips extension tools to an explicit allowlist. */
-  extSelectors?: string[];
-  /** Tool denylist — these tools are removed even if `builtinToolNames` or extensions include them. */
-  disallowedTools?: string[];
-  /** true = inherit all, string[] = only listed, false = none */
-  extensions: true | string[] | false;
-  /** Extension-name denylist applied after the `extensions:` include set. Exclude wins.
-   * Plain canonical names only (case-insensitive); no paths, no wildcard. */
-  excludeExtensions?: string[];
-  /** true = inherit all, string[] = only listed, false = none */
-  skills: true | string[] | false;
-  /** Child-session model scope (`ctx.scopedModels`). true/undefined = inherit
-   *  the parent session's resolved scope, string[] = only the listed model
-   *  patterns (pi's `--models` grammar: globs and `:thinking` suffixes
-   *  included), false = no scope. Controls which models the child session
-   *  offers for cycling and to in-session extensions that read the scope
-   *  (e.g. pi-fallback-provider's settle-boundary fallback). */
-  scopedModels?: true | string[] | false;
-  model?: string;
-  thinking?: ThinkingLevel;
-  maxTurns?: number;
-  /** Keep this subagent's pi session file after the run settles. Every run
-   *  writes a session file while it runs (crash recovery); without this the file
-   *  is deleted when the agent record is removed — the eviction (`evictAfterMinutes`) or a
-   *  session switch. */
-  persistSession?: boolean;
-  /** Write the subagent's .output transcript. Defaults to true; false suppresses only that transcript. */
-  outputTranscript?: boolean;
-  /** Optional directory for the run's pi session file. Omitted = pi's normal session location. */
-  sessionDir?: string;
-  /**
-   * Nested delegation, off by default: undefined = no nested tools;
-   * "all" = any enabled agent; string[] = only those agent types.
-   */
-  allowedSubagents?: "all" | string[];
-  /** Per-agent nesting cap. Can only tighten the inherited
-   *  `maxSubagentDepth`, never raise it. Omitted = inherit. */
-  maxSubagentDepth?: number;
-  systemPrompt: string;
-  promptMode: "replace" | "append";
-  /** Default for spawn: fork parent conversation. undefined = caller decides. */
-  inheritContext?: boolean;
-  /** Persistent memory scope — agents with memory get a persistent directory and MEMORY.md */
-  memory?: MemoryScope;
-  /**
-   * Isolation mode — "worktree" runs the agent in a temporary git worktree,
-   * "off" refuses one even when the caller asks (frontmatter outranks params).
-   */
-  isolation?: IsolationMode;
-  /** true = this is an embedded default agent (informational) */
-  isDefault?: boolean;
-  /** false = agent is hidden from the registry */
-  enabled?: boolean;
-  /** Where this agent was loaded from */
-  source?: "default" | "project" | "global";
-  /** Path of the .md it was loaded from. Unset for embedded defaults. */
-  sourcePath?: string;
-}
+import type { WorktreeRecord } from "./worktree.js";
 
 
 /**
@@ -104,19 +15,45 @@ export interface AgentConfig {
  * interrupted record — crashed, or stopped at a shutdown — restarted from its file with a note on its interruption), "held" (parked until a teardown or a hand-over's
  * adoption ends), or false (nothing was delivered: still settling, stopped with its parent, or no session left to reopen).
  */
-export type DeliverOutcome = "delivered" | "queued" | "resumed" | "resumedAfterCrash" | "held" | false;
+export type { DeliverOutcome } from "./shared/delivery-text.js";
+export * from "./shared/types.js";
+
+/** An agent's configuration in the pi CLI: the shared one, and what only the CLI has. */
+export interface AgentConfig extends SharedAgentConfig {
+  /** Keep this subagent's pi session file after the run settles. Every run
+   *  writes a session file while it runs (crash recovery); without this the file
+   *  is deleted when the agent record is removed — the eviction (`evictAfterMinutes`) or a
+   *  session switch. */
+  persistSession?: boolean;
+}
+
+/** One input parked for later: the text, who sent it (absent = the owner), and the sending agent's short id. */
+export type QueuedInput = { text: string; from?: string; fromId?: string };
 
 export interface AgentRecord {
   id: string;
+  /** Readable address given at spawn (1-64 of `[A-Za-z0-9_-]`, unique case-insensitively). Absent on an unnamed
+   *  record and on one recovered from a ledger entry that predates names. */
+  name?: string;
   type: SubagentType;
   description: string;
   /** `interrupted`: a run cut short by a crash or a quit and rebuilt from the ledger. A final, resumable status that behaves like `stopped`. */
   status: "queued" | "running" | "completed" | "steered" | "aborted" | "stopped" | "error" | "interrupted";
   result?: string;
   error?: string;
+  /** The tool the run is executing right now, for `ListAgents`. Stamped by the manager's activity
+   *  wrappers; cleared when the tool ends and wherever the run-local turn count resets. */
+  currentTool?: string;
   toolUses: number;
   startedAt: number;
   completedAt?: number;
+  /**
+   * When this process adopted the record from a ledger (`adoptInterrupted`). A recovered record keeps the time its
+   * run actually ended in `completedAt`, because the row and its elapsed time show that end (#333); the eviction
+   * window starts here instead, so a pause or a crash older than `evictAfterMinutes` is not swept on the first
+   * cleanup tick after the restart.
+   */
+  adoptedAt?: number;
   /** Set on a run recovered from a crash: when the crash was detected. */
   interruptedAt?: number;
   /** Set on a run recovered from a crash: when its session file last saved anything (the crash came after it); unset when unreadable. */
@@ -129,6 +66,8 @@ export interface AgentRecord {
   runCwd?: string;
   /** Directory the run loaded its agent config from. */
   configCwd?: string;
+  /** Where the agent file's relative `extensions:` paths resolved, when not `configCwd` (a `cwd` run, #360). Recovered runs only. */
+  typeRoot?: string;
   /** Live child session. Set while the record runs or is torn down; cleared at settle. */
   session?: AgentSession;
   /** Session file kept after `session` is dropped, so a failed reload can reopen the child. */
@@ -141,7 +80,9 @@ export interface AgentRecord {
   sessionSnapshot?: SessionLike;
   /** Entries of an in-memory child (no session file), captured at settle so a resume can reopen it. */
   memoryEntries?: FileEntry[];
-  /** Resolved inputs the child was built from; `resume` rebuilds its session from them. */
+  /** Resolved inputs the child was built from; `resume` rebuilds its session from them. Its
+   *  model and thinking level are the request for a session with no messages; a session with
+   *  messages restores its own (#264). */
   childSettings?: ChildSessionSettings;
   /** Resolved `persist_session` for this run, captured at spawn so the removal
    *  path never re-resolves the agent registry. A resume reuses the record and
@@ -161,27 +102,33 @@ export interface AgentRecord {
   /** Whether a completion was already announced for this run. A hand-over carries it so the adopting
    *  activation does not announce a run the old activation reported; a resume clears it for its new run. */
   notified?: boolean;
-  /** Set when result was already consumed via get_subagent_result — suppresses completion notification. */
+  /** Set when the result was already shown to its consumer (the RPC `consume` verb) — suppresses the
+   *  completion notification. */
   resultConsumed?: boolean;
   /** Set once the run's result reached its consumer or can no longer reach one: the completion nudge was
-   *  sent (a throwing send counts, so a retry cannot duplicate it), the parent pulled it with
-   *  `get_subagent_result`, or the owning parent settled and aborted this child. Set by `index.ts`
-   *  (nudge/pull) and `agent-manager.ts` (parent settle). Read by the pi-background-work provider, which
+   *  sent (a throwing send counts, so a retry cannot duplicate it), an RPC caller marked it consumed, or the
+   *  owning parent settled and aborted this child. Set by `index.ts` (nudge/consume) and
+   *  `agent-manager.ts` (parent settle). Read by the pi-background-work provider, which
    *  lists a record until this is true. A resume clears it for the new run. */
   resultDelivered?: boolean;
   /** Set when the owning parent refused this child's nested result after NESTED_SEND_ATTEMPTS sends. The child stays pullable,
    *  its parent's finish names it, and the parent does not wait on it. A resume clears it. */
   nestedStalled?: boolean;
   /** Steering messages queued before the session was ready. */
-  pendingSteers?: string[];
-  /** Input parked while a teardown runs (`transition`); handed over as one resume when it ends. */
-  pendingInput?: string[];
+  pendingSteers?: QueuedInput[];
+  /** Input parked while a teardown runs (`transition`); delivered item by item when it ends. */
+  pendingInput?: QueuedInput[];
   /** Counts runs of the session. Increments at each run start; the finish check's quiet ticks must share one value. */
   runSeq?: number;
-  /** Set at `agent_end`, cleared by the finish check that run scheduled. Input is held while set. */
+  /** Set at `agent_end`, cleared by the finish check that run scheduled. `agent_end` ends a low-level attempt, not
+   *  necessarily the run: pi's retry, the settle boundary and compaction continue the same run in place, so input
+   *  steers into a session that still streams and is held only once it has stopped. */
   ending?: boolean;
   /** Input received in the ending window; handed over by the finish check's wake. Blocks finish until then. */
-  held?: string[];
+  held?: QueuedInput[];
+  /** Framed steers sent into the record's session that pi has not started yet, by batch. A custom message never
+   *  enters the session's prompt queue, so `clearQueue` cannot report it: the finish's loss report names what is left. */
+  sentFramed?: Array<{ batch: string; content: string }>;
   /** Deliveries whose `prompt()` has not reported yet (preflight). Blocks finish until they do. */
   preflight?: number;
   /** Set while the run waits at the slot gate for a pool slot. Cleared when the slot is granted or the wait ends. */
@@ -199,24 +146,40 @@ export interface AgentRecord {
   turnBudget?: TurnBudget;
   /** The working directory the run started in. The run cap reads its background-work policy here, at spawn and at resume. */
   cwd?: string;
-  /** Set when the run ended at the wall-time cap. The status stays `completed`; the label and notification read this. */
+  /**
+   * Read-only legacy: an older release ended the run at the wall-time cap. Nothing writes it now, the cap itself no
+   * longer ends a run, and it survives only while such a record is in memory — the ledger persists neither field.
+   */
   limitReason?: "time";
-  /** Which cap event ended the run: `wrapped` after the heads-up's wrap-up settle, `stopped` at the hard stop. Unset on a record from an older release, which reads the plain time-limit label. */
+  /** Read-only legacy, with `limitReason`: which cap event ended the run — `wrapped`, or `stopped` at the hard stop. */
   timeLimit?: "wrapped" | "stopped";
-  /** The run cap in minutes, stored when the cap is armed, so the notification can name it. */
+  /** The run cap in minutes, stored when the interval is armed. A run the cap no longer ends keeps it; it is not an outcome. */
   capMinutes?: number;
-  /** Set when the cap's heads-up reached the run. The next settle that finds no pending input ends the lifecycle. */
-  capForced?: boolean;
   /** Set when the owning parent settled and aborted this nested child. Input is refused: nobody can read the answer. */
   ownerAborted?: boolean;
+  /** How this run ended when it was not its own finish: `stop` = a deliberate stop (user, RPC, `TaskStop`, parent
+   *  cascade, quit), `pause` = its parent's settle paused it. Cleared by `resume`. */
+  endedBy?: "stop" | "pause";
+  /** Who stopped the run when it was not a person: the model of `main` or of an agent (by id) with `TaskStop`, or another
+   *  extension over `subagents:rpc:stop`. Absent = the user (a UI surface, or interrupting main). Cleared by `resume`. */
+  stoppedBy?: "main" | "rpc" | { agentId: string };
+  /**
+   * Set on a nested run recovered as paused (#298): the parent whose end paused it, when that parent's run ended and
+   * the description it settled with, read from the same ledger. A pause writes no settle entry of its own, so recovery
+   * reads the cause from the rewritten spawn entry, or — on a ledger from an older release — from that parent settle
+   * while the child's spawn entry is still open. With no endedAt there is no parent record of the end in this ledger.
+   */
+  pausedBy?: { parentId: string; endedAt?: number; description?: string };
+  /**
+   * Nested runs a quit stopped before their spawn entry, read from this record's own session file at recovery (#333):
+   * no transcript, so nothing can resume them, and only this record's context still holds their prompts. Its resume
+   * note names them; `askUser` carries the crash policy's decision for them. Cleared by the resume that delivers it.
+   */
+  stoppedChildren?: { stops: { id: string; type?: string; description?: string }[]; askUser: boolean };
   /** Worktree info if the agent is running in an isolated worktree. */
-  worktree?: { path: string; branch: string; baseSha: string; workPath: string };
+  worktree?: WorktreeRecord;
   /** Worktree cleanup result after agent completion. */
   worktreeResult?: { hasChanges: boolean; branch?: string };
-  /** Path to the streaming output transcript file. */
-  outputFile?: string;
-  /** Cleanup function for the output file stream subscription. */
-  outputCleanup?: () => void;
   /**
    * Lifetime usage breakdown: this session's own cumulative spend (read from pi's
    * `getSessionStats()`) plus what descendants folded in. Total = input + output +
@@ -246,36 +209,21 @@ export interface AgentRecord {
    *  carries no turn), so it describes the current run; the record's `toolUses`
    *  stays cumulative across resumes. A second source exists in the `Agent`
    *  tool's execute closure (the closure-local `AgentActivity.turnCount` used
-   *  for the live FleetView row), which is unreachable from `get_subagent_result`'s
-   *  separate execute — hence the record needs its own field.
-   *  `get_subagent_result` surfaces it in its running header;
-   *  the `checkpoint` tool reads it as the turn label. */
+   *  for the live FleetView row), which is unreachable from a surface that reads
+   *  the record — hence the record needs its own field. `ListAgents` reads it
+   *  through the roster line's status. */
   turnCount?: number;
-  /** Latest checkpoint written by the subagent's `checkpoint` tool call.
-   *  Undefined until the subagent calls the tool. The full history lives in
-   *  the `.checkpoints.md` file; this field holds only the latest for inline
-   *  display in `get_subagent_result`. */
-  lastCheckpoint?: {
-    turn: number;
-    summary: string;
-  };
-  /** Whether at least one `.checkpoints.md` write succeeded for this agent.
-   *  Latching-true: set to true on the first successful write and never reset
-   *  to false. `get_subagent_result` only surfaces the `Checkpoint history:`
-   *  path when this is true — a failed first write leaves `lastCheckpoint` set
-   *  (the in-memory display is still useful) but must not advertise a file
-   *  that doesn't exist. A later failure after earlier successes returns the
-   *  soft warning but leaves the flag true so the parent can still read the
-   *  file's prior content. */
-  checkpointsFileOk?: boolean;
-  /** The child session's ID, set at spawn. The `checkpoint` tool reads
-   *  ctx.sessionManager.getSessionId() to find its own record. */
+  /** The child session's ID, set at spawn: the key a child's own record is
+   *  found by, and the session its transcript is filed under. */
   sessionId?: string;
   /** Session key of the session that spawned this record, captured once in `AgentManager.spawn()`: the
    *  parent record's `sessionId` for a nested record, otherwise the main session's id from the spawning
    *  context. The pi-background-work provider reports the record under this key. Never recomputed. */
   spawnerSessionId?: string;
-  /** Resolved spawn params, captured for UI display. Fixed at spawn time. */
+  /** Resolved spawn params for UI display, kept current: a model or thinking switch inside a
+   *  child's view rewrites it (`adoptSessionModel`, and the view's own write-back), and the settle
+   *  tail adopts the live session's last selection, so the FleetView row and the record footer name
+   *  the model the session last reported — which is what the next resume restores (#264). */
   invocation?: AgentInvocation;
   /** Nesting depth: a top-level subagent is 1, its children 2, and so on. */
   depth?: number;
@@ -291,22 +239,43 @@ export interface AgentRecord {
    *  spawns inherit it so their transcripts file under the same session
    *  directory as their ancestors' instead of the child session's own id. */
   rootSessionId?: string;
+  /** Directory this branch started in, before any worktree isolation: every nested
+   *  spawn inherits it, so a relative `session_dir` resolves outside every ancestor
+   *  worktree that cleanup will delete. Absent on a record spawned by an older release. */
+  rootCwd?: string;
+  /** The trust-checked `cwd` target this branch runs in (#360): set by a `cwd` spawn, kept by its nested spawns
+   *  without their own `cwd` or a worktree. Every reopen re-checks its trust. Absent on a record from an older release,
+   *  which resumes as it was recorded. */
+  cwdRoot?: string;
   /** Effective max turns applied to the agent's run — caller-supplied value,
    *  then the agent-config value, then the settings default
-   *  (`getDefaultMaxTurns()`), then normalized. Captured at spawn so
-   *  `renderRunning` and the `checkpoint` tool read the same value the
-   *  FleetView row displays (the activity tracker is closure-local and
-   *  unreachable from `get_subagent_result`). Resolved in `manager.spawn`
+   *  (`getDefaultMaxTurns()`), then normalized. Captured at spawn so a surface
+   *  that reads the record sees the same value the FleetView row displays (the
+   *  activity tracker is closure-local and unreachable from it). Resolved in `manager.spawn`
    *  so every spawn path (Agent tool, scheduler, RPC) agrees on the value. */
   effectiveMaxTurns?: number;
 }
 
 /**
  * What a session reports as its level: pi's `ThinkingLevel` plus the `"off"` a
- * model with thinking disabled reports. Display-only — spawning still takes a
- * `ThinkingLevel`, so this widening cannot leak into an invocation.
+ * model with thinking disabled reports. Spawning still takes a `ThinkingLevel`
+ * (`RunOptions`), but a resume request can be `"off"`: the child view stores what
+ * the user picked, so the two stored settings (`ChildSessionSettings`,
+ * `SpawnedLedgerEntry`) carry this union.
  */
 export type EffectiveThinkingLevel = ThinkingLevel | "off";
+
+/**
+ * Advertised thinking levels, ordered to mirror pi-ai's EXTENDED_THINKING_LEVELS
+ * (`off` + every `ThinkingLevel`). Single source for the generated-agent template,
+ * the `/agents` wizard and a child view's /thinking completions and cycle, so these
+ * lists can't drift behind pi again (#147). Availability of any level still depends
+ * on the host pi version and the selected model — pi clamps unsupported levels down.
+ */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+/** pi's `DEFAULT_THINKING_LEVEL` (`core/defaults.js`), unexported there: the level a session falls back to. */
+export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
 
 export interface AgentInvocation {
   /** Short display name for tight rows, e.g. "haiku 4.5". Always set once known. */
@@ -316,21 +285,22 @@ export interface AgentInvocation {
   /** The level actually in effect, once a session exists to report one. */
   thinking?: EffectiveThinkingLevel;
   /**
-   * What the caller asked for, kept only when they did not get it — pi clamped
-   * the level to the model's capabilities. The snapshot exists to answer "did
-   * the spawn honor my instructions?", which it cannot do if the request is
-   * lost, so it is never overwritten once set.
+   * The level the spawn requested, or — after a switch made in the child's view —
+   * the level the session ended at: view writes store pi's outcome, never a separate
+   * request, so a `thinking`/`requestedThinking` pair only diverges when pi clamped a
+   * spawn request. Compared against `thinking` for the "(asked X)" tag.
    */
   requestedThinking?: EffectiveThinkingLevel;
   maxTurns?: number;
-  inheritContext?: boolean;
   isolation?: IsolationMode;
-}
-
-export interface EnvInfo {
-  isGitRepo: boolean;
-  branch: string;
-  platform: string;
+  /**
+   * The agent profile the child view last applied (`/agent`, ctrl+space, #265); undefined means the
+   * spawn type. A /reload hand-over carries both this and `childSettings`, which holds the scope the
+   * apply wrote, so a re-pointed settled child resumes on its new profile. The crash ledger records
+   * neither: a recovered run keeps its spawn type's scope — its model and level come from its own
+   * session file (#264).
+   */
+  profile?: string;
 }
 
 /**
@@ -350,13 +320,15 @@ export interface ScheduledSubagent {
   /** Computed at create time for interval/once. */
   intervalMs?: number;
 
-  // spawn params (subset of Agent tool params; no inherit_context, no resume)
+  // spawn params (subset of Agent tool params; no fork, no resume)
   subagent_type: SubagentType;
   prompt: string;
   model?: string;
   thinking?: ThinkingLevel;
   max_turns?: number;
   isolation?: IsolationMode;
+  /** The spawn's `cwd`, absolute, checked at registration and again by every fire (#360). */
+  cwd?: string;
 
   // state
   enabled: boolean;

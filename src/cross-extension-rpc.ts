@@ -10,9 +10,12 @@
  */
 
 import { type AgentResolution, ambiguousAgentIdText } from "./agent-id.js";
-import { deliveryText } from "./delivery-text.js";
-import { isolatedParamError } from "./invocation-config.js";
-import { type ModelRegistry, resolveModel } from "./model-resolver.js";
+import type { DeliverOptions } from "./agent-manager.js";
+import { removedParamError } from "./invocation-config.js";
+import { MAIN_SENDER } from "./message-frame.js";
+import { type ModelRegistry, resolveSpawnModel } from "./model-resolver.js";
+import { deliveryText } from "./shared/delivery-text.js";
+import { toSingleLine } from "./shared/text-safety.js";
 import type { AgentRecord, DeliverOutcome } from "./types.js";
 
 /** Minimal event bus interface needed by the RPC handlers. */
@@ -29,10 +32,22 @@ export type RpcReply<T = void> =
 /** RPC protocol version — bumped when the envelope or method contracts change. */
 export const PROTOCOL_VERSION = 2;
 
+/**
+ * What a spawn hands back: the new agent's id, and every warning the Agent tool
+ * would show for the same spawn — pi's custom-id warning for a model string or an
+ * agent's `model:` pin. `warnings` is omitted when the spawn had nothing to say.
+ */
+export interface SpawnOutcome {
+  id: string;
+  warnings?: string[];
+}
+
 /** Minimal AgentManager interface needed by the spawn/stop/consume/steer RPCs. */
 export interface SpawnCapable {
-  spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): string;
-  abort(id: string): boolean;
+  spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): SpawnOutcome | Promise<SpawnOutcome>;
+  abort(id: string, mode?: "stop" | "pause", by?: AgentRecord["stoppedBy"]): boolean;
+  /** Why the last delivery to a record was refused, when it was. */
+  refusalOf(id: string): string | undefined;
   /**
    * Resolve a caller-supplied id or prefix, for the ownership check stop,
    * consume and steer share. Narrowed to the fields that check and its
@@ -44,15 +59,16 @@ export interface SpawnCapable {
   ): AgentResolution<Pick<AgentRecord, "id" | "type" | "description" | "parentAgentId">> | undefined;
   /**
    * Mark a settled agent's result as read by the caller, suppressing the
-   * completion notification — what `get_subagent_result` does when it returns
-   * one. False when there is no such agent, or it has not settled yet.
+   * completion notification — the caller already showed the model that result.
+   * False when there is no such agent, or it has not settled yet.
    */
   consumeResult(id: string): boolean;
   /**
-   * Deliver a message to an agent's conversation — what `SendMessage` does; a
-   * finished agent is resumed. False when the agent is unknown or cannot take input.
+   * Deliver a message to an agent's conversation, as main's `SendMessage` would: any running
+   * agent takes it, a finished one is resumed if main owns it. False when the agent is unknown
+   * or cannot take input.
    */
-  steer(id: string, message: string): Promise<DeliverOutcome>;
+  steer(id: string, message: string, options?: DeliverOptions): Promise<DeliverOutcome>;
 }
 
 export interface RpcDeps {
@@ -106,21 +122,25 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
   });
 
   const unsubSpawn = handleRpc<{ requestId: string; type: string; prompt: string; options?: any }>(
-    events, "subagents:rpc:spawn", ({ type, prompt, options }) => {
+    events, "subagents:rpc:spawn", async ({ type, prompt, options }) => {
       const ctx = getCtx();
       if (!ctx) throw new Error("No active session");
 
       // Options arrive unvalidated, so the removed flag would otherwise reach
       // the manager and be ignored — a failed result is the honest answer.
-      const isolatedError = isolatedParamError(options);
-      if (isolatedError) throw new Error(isolatedError);
+      const removedError = removedParamError(options);
+      if (removedError) throw new Error(removedError);
 
       // Cross-extension RPC callers (e.g. pi-tasks TaskExecute) naturally
       // forward serializable values, so options.model can be a string like
-      // "openai-codex/gpt-5.5". Resolve it to a real Model instance here
-      // — same pattern the scheduler path already uses — so the spawned
-      // agent's auth lookup doesn't crash with "No API key found for
-      // undefined".
+      // "openai-codex/gpt-5.5". Resolve it with pi's own resolver here, so a
+      // string pi refuses — or whose provider has no API key — is an error
+      // reply instead of a silently different model. The call's thinkingLevel,
+      // then the string's `:suffix`, are the explicit level and beat the agent's
+      // `thinking:` downstream, exactly as `--thinking` beats the suffix. pi resolves
+      // an unknown id as a custom model id with a warning, and a caller over the bus has
+      // no UI for it: the warning rides the reply instead.
+      const warnings: string[] = [];
       let normalizedOptions = options ?? {};
       if (typeof normalizedOptions.model === "string") {
         const registry = (ctx as { modelRegistry?: ModelRegistry }).modelRegistry;
@@ -129,44 +149,48 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
             `Model override "${normalizedOptions.model}" provided but ctx.modelRegistry is unavailable`,
           );
         }
-        const resolved = resolveModel(normalizedOptions.model, registry);
-        if (typeof resolved === "string") {
-          // resolveModel returns a human-readable error string when the
-          // input doesn't match any available model. Surface it instead of
-          // silently falling back so the caller sees the auth/typo issue.
-          throw new Error(resolved);
-        }
-        normalizedOptions = { ...normalizedOptions, model: resolved };
+        const resolved = await resolveSpawnModel(registry, normalizedOptions.model, normalizedOptions.thinkingLevel);
+        if ("error" in resolved) throw new Error(resolved.error);
+        if (resolved.warning) warnings.push(resolved.warning);
+        normalizedOptions = { ...normalizedOptions, model: resolved.model, thinkingLevel: resolved.thinkingLevel };
       }
 
-      return { id: manager.spawn(pi, ctx, type, prompt, normalizedOptions) };
+      const spawned = await manager.spawn(pi, ctx, type, prompt, normalizedOptions);
+      // The spawner's own warnings (an agent's `model:` pin) join the model string's. Sanitized once at
+      // the reply boundary — the resolvers already return `toSingleLine` text, and a spawn path that adds
+      // a warning later cannot put a newline or a control byte into the field. Empty is "no warnings".
+      const replyWarnings = [...warnings, ...(spawned.warnings ?? [])]
+        .map(toSingleLine)
+        .filter((warning) => warning.length > 0);
+      return replyWarnings.length > 0 ? { id: spawned.id, warnings: replyWarnings } : { id: spawned.id };
     },
   );
 
-  // Only the session's own agents are this RPC's to stop, steer or consume. A
-  // nested child is owned by the agent *waiting on it*, and aborting, redirecting
-  // or silencing it out from under that owner turns another extension's request
-  // into a failed step here. Defence in depth rather than a live hole: no RPC
-  // hands out agent ids, so a caller has no ordinary way to name one it does not
-  // own — but the guard is cheap and the id may leak some other way.
+  // Resolution shared by the verbs that take an agent id, then an optional filter to
+  // the session's own top-level agents. `consume` filters: its object is a
+  // notification addressed to main, so another owner's child is not its to read.
+  // `stop` and `steer` do not — they act as main, and main may stop or steer any
+  // agent, a nested child included (#303). For a stop that also means an
+  // out-of-process caller no longer needs an id it owns.
   //
-  // Resolution comes first, then ownership filters the candidates: a prefix that
-  // matches a nested child and a top-level agent resolves to the top-level one,
-  // and an ambiguous prefix never names another owner's child. Returns the
-  // resolved id, which is what the verb acts on — never the caller's prefix.
-  const assertOwned = (agentId: string): string => {
+  // Resolution comes first, then the filter narrows the candidates: a prefix that
+  // matches a nested child and a top-level agent resolves to the top-level one for
+  // `consume`, and an ambiguous prefix never names another owner's child there.
+  // Returns the resolved id, which is what the verb acts on — never the caller's
+  // prefix.
+  const resolveRpcAgent = (agentId: string, ownedOnly: boolean): string => {
     const resolved = manager.resolveRecord(agentId);
     if (!resolved) throw new Error("Agent not found");
     const candidates = "record" in resolved ? [resolved.record] : resolved.ambiguous;
-    const owned = candidates.filter((record) => !record.parentAgentId);
-    if (owned.length === 0) throw new Error("Agent is owned by another agent");
-    if (owned.length > 1) throw new Error(ambiguousAgentIdText(agentId, owned));
-    return owned[0].id;
+    const accepted = ownedOnly ? candidates.filter((record) => !record.parentAgentId) : candidates;
+    if (accepted.length === 0) throw new Error("Agent is owned by another agent");
+    if (accepted.length > 1) throw new Error(ambiguousAgentIdText(agentId, accepted));
+    return accepted[0].id;
   };
 
   const unsubStop = handleRpc<{ requestId: string; agentId: string }>(
     events, "subagents:rpc:stop", ({ agentId }) => {
-      if (!manager.abort(assertOwned(agentId))) throw new Error("Agent not found");
+      if (!manager.abort(resolveRpcAgent(agentId, false), "stop", "rpc")) throw new Error("Agent not found");
     },
   );
 
@@ -177,7 +201,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
   // handshake: an extension built against protocol v2 simply never calls it.
   const unsubConsume = handleRpc<{ requestId: string; agentId: string }>(
     events, "subagents:rpc:consume", ({ agentId }) => {
-      if (!manager.consumeResult(assertOwned(agentId))) throw new Error("Agent not found or still running");
+      if (!manager.consumeResult(resolveRpcAgent(agentId, true))) throw new Error("Agent not found or still running");
     },
   );
 
@@ -185,15 +209,22 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
   // that agent needs — a second CI failure on the head it is already fixing, a
   // review that landed mid-run — can hand it over instead of spawning a second
   // agent for the same work or dropping the fact. Outside the ping version
-  // handshake, like consume: additive and best-effort.
+  // handshake, like consume: additive and best-effort. A name works wherever an
+  // id does (the shared resolver accepts both); the documented contract stays
+  // "by id", because an out-of-process caller has no way to learn a name.
   const unsubSteer = handleRpc<{ requestId: string; agentId: string; message: unknown }>(
     events, "subagents:rpc:steer", async ({ agentId, message }) => {
       if (typeof message !== "string" || message.trim().length === 0) {
         throw new Error("Steer message must be a non-empty string");
       }
-      const id = assertOwned(agentId);
-      const outcome = await manager.steer(id, message);
-      if (outcome === false) throw new Error(deliveryText(id, outcome));
+      // Main's audience, not the top-level one: an out-of-process caller may steer a nested child, and only the
+      // owner is checked, inside `deliver`, when the target has already settled.
+      const resolved = manager.resolveRecord(agentId);
+      if (!resolved) throw new Error("Agent not found");
+      if ("ambiguous" in resolved) throw new Error(ambiguousAgentIdText(agentId, resolved.ambiguous));
+      const id = resolved.record.id;
+      const outcome = await manager.steer(id, message, { from: MAIN_SENDER, sender: "main" });
+      if (outcome === false) throw new Error(deliveryText(id, outcome, manager.refusalOf(id)));
     },
   );
 

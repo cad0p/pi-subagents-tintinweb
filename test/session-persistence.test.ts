@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { createAgentSession } = vi.hoisted(() => ({ createAgentSession: vi.fn() }));
@@ -21,8 +21,10 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
   return { ...actual, createAgentSession };
 });
 
-import { type RunOptions, runAgent } from "../src/agent-runner.js";
+import { createChildSession, type RunOptions, resolveChildSettings, resumeAgent, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
+import { openChildSession } from "../src/ledger.js";
+import type { NestedAgentManager } from "../src/nested-tools.js";
 import type { AgentConfig } from "../src/types.js";
 
 const pi = {
@@ -41,6 +43,7 @@ function fakeSession(sessionManager: SessionManager, onPrompt: () => void) {
     sessionManager,
     getActiveToolNames: () => [] as string[],
     setActiveToolsByName: () => {},
+    setSessionName: () => {},
     bindExtensions: async () => {},
     subscribe: () => () => {},
     abort: () => {},
@@ -140,6 +143,20 @@ describe("subagent session persistence (real SessionManager)", () => {
     return { sessionManager, fileExistedDuringRun };
   }
 
+  /** What the manager hands a nested spawn: the branch's root cwd is the project. */
+  const nestedRuntime = (rootCwd: string) => ({
+    // The agent registered below names no `allowed_subagents`, so it gets the messaging
+    // pair only; the manager is read for the parent-record lookup of the child prompt's
+    // attribution sentence.
+    manager: { getRecord: () => undefined } as unknown as NestedAgentManager,
+    parentAgentId: "parent-agent",
+    depth: 2,
+    // The product's default cap. This agent at depth 2 is a leaf, so it has no spawn
+    // tools, and its own session_dir base still applies — the issue's ordinary case.
+    maxSubagentDepth: 2,
+    rootCwd,
+  });
+
   /** The child's session file — the only non-parent file in the session dir. */
   function childFiles(): string[] {
     return readdirSync(sessionDir).filter((f) => join(sessionDir, f) !== parentSessionFile);
@@ -170,6 +187,32 @@ describe("subagent session persistence (real SessionManager)", () => {
     const header = headerOf(sessionManager.getSessionFile()!);
     expect(header.type).toBe("session");
     expect(header.parentSession).toBe(parentSessionFile);
+  });
+
+  // #310 — the role entry is in the session before the first message, and pi's lazy persist
+  // writes it as the first entry after the header without creating the file any earlier.
+  it("records the child's role entry before its first message, as the first entry on disk", async () => {
+    registerAgent();
+    let sessionManager!: SessionManager;
+    let atCreation: { entries: SessionEntry[]; fileExists: boolean } | undefined;
+    createAgentSession.mockImplementation(async (options: { sessionManager: SessionManager }) => {
+      sessionManager = options.sessionManager;
+      const file = sessionManager.getSessionFile()!;
+      atCreation = { entries: sessionManager.getEntries(), fileExists: existsSync(file) };
+      return { session: fakeSession(sessionManager, () => {}) };
+    });
+
+    await runAgent(ctx(), "persisted", "go", { pi, agentId: "a1b2c3d4e5f6", sessionName: "probe" });
+
+    expect(atCreation?.fileExists).toBe(false);
+    expect(atCreation?.entries).toEqual([expect.objectContaining({ type: "custom", customType: "subagents:role" })]);
+    const entries = readFileSync(sessionManager.getSessionFile()!, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(entries[0].type).toBe("session");
+    expect(entries[1]).toMatchObject({
+      type: "custom",
+      customType: "subagents:role",
+      data: { v: 1, role: "subagent", id: "a1b2c3d4e5f6", name: "probe", type: "persisted", depth: 1 },
+    });
   });
 
   it("follows the parent's custom session dir when session_dir is omitted, not PI_CODING_AGENT_SESSION_DIR", async () => {
@@ -206,6 +249,98 @@ describe("subagent session persistence (real SessionManager)", () => {
     expect(existsSync(file)).toBe(true);
   });
 
+  it("roots a nested agent's relative session_dir at the root project, not its parent's worktree (#87)", async () => {
+    registerAgent({ sessionDir: ".sessions", persistSession: true });
+
+    const { sessionManager } = await run({ cwd: worktree, nestedRuntime: nestedRuntime(root) });
+
+    const file = sessionManager.getSessionFile()!;
+    expect(dirname(file)).toBe(join(root, ".sessions"));
+    // Only the directory base moves: the run still happens in the parent's
+    // worktree, and the file still nests under the spawner.
+    expect(headerOf(file).cwd).toBe(worktree);
+    expect(headerOf(file).parentSession).toBe(parentSessionFile);
+    rmSync(worktree, { recursive: true, force: true });
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it("roots an isolated grandchild's file outside both worktrees", async () => {
+    registerAgent({ sessionDir: ".sessions", persistSession: true });
+    const nested = join(root, "nested-worktree");
+    mkdirSync(nested);
+
+    const { sessionManager } = await run({
+      cwd: nested,
+      // An isolated grandchild's own worktree hangs off its parent's: the #86
+      // fallback alone would still resolve inside the doomed parent copy.
+      worktree: { path: nested, parentCwd: worktree },
+      nestedRuntime: nestedRuntime(root),
+    });
+
+    const file = sessionManager.getSessionFile()!;
+    expect(dirname(file)).toBe(join(root, ".sessions"));
+    expect(headerOf(file).cwd).toBe(nested);
+    rmSync(nested, { recursive: true, force: true });
+    rmSync(worktree, { recursive: true, force: true });
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it("leaves an absolute session_dir alone, whatever the roots are", async () => {
+    const absDir = join(root, "abs-sessions");
+    registerAgent({ sessionDir: absDir });
+
+    const { sessionManager } = await run({
+      cwd: worktree,
+      worktree: { path: worktree, parentCwd: join(root, "parent-project") },
+      nestedRuntime: nestedRuntime(join(root, "elsewhere")),
+    });
+
+    expect(dirname(sessionManager.getSessionFile()!)).toBe(absDir);
+  });
+
+  it("expands a ~/ session_dir before applying any base", async () => {
+    const home = join(root, "home");
+    mkdirSync(home);
+    vi.stubEnv("HOME", home);
+    registerAgent({ sessionDir: "~/nested-sessions" });
+
+    const { sessionManager } = await run({ cwd: worktree, nestedRuntime: nestedRuntime(root) });
+
+    expect(dirname(sessionManager.getSessionFile()!)).toBe(join(home, "nested-sessions"));
+  });
+
+  it("reopens a nested agent's retained file after its worktree is gone, and resumes into it", async () => {
+    // A guard, not a distinct mechanism: it catches the same base regression,
+    // and proves the file that survived cleanup is the one a resume reopens.
+    registerAgent({ sessionDir: ".sessions", persistSession: true });
+    const runOptions = { cwd: worktree, nestedRuntime: nestedRuntime(root) };
+    const { sessionManager } = await run(runOptions);
+    const file = sessionManager.getSessionFile()!;
+    // A marker no other file in the tree holds: the reopen must read this one.
+    sessionManager.appendMessage({
+      role: "user",
+      content: [{ type: "text", text: "marked-before-cleanup" }],
+      timestamp: Date.now(),
+    });
+    rmSync(worktree, { recursive: true, force: true });
+
+    // `SessionManager.open` recreates a missing path silently, so assert the
+    // file really is there before reopening it.
+    expect(existsSync(file)).toBe(true);
+    const settings = await resolveChildSettings(ctx(), "persisted", { pi, ...runOptions });
+    const reopened = openChildSession(file, settings.effectiveCwd);
+    expect(reopened?.getSessionFile()).toBe(file);
+    expect(JSON.stringify(reopened!.getEntries())).toContain("marked-before-cleanup");
+
+    createAgentSession.mockImplementation(async (options: { sessionManager: SessionManager }) => ({
+      session: fakeSession(options.sessionManager, () => {}),
+    }));
+    const session = await createChildSession(settings, reopened!, { agentId: "nested" });
+    await resumeAgent(session, "resumed prompt");
+
+    expect(JSON.stringify(reopened!.getEntries().at(-1))).toContain("resumed prompt");
+  });
+
   it("runs in memory when the host session has no file", async () => {
     // A host session with no file is ephemeral — pi's `--no-session`, or an SDK
     // host that built `SessionManager.inMemory`. Its children must leave nothing
@@ -227,5 +362,7 @@ describe("subagent session persistence (real SessionManager)", () => {
     expect(sessionManager.isPersisted()).toBe(false);
     expect(sessionManager.getSessionFile()).toBeUndefined();
     expect(childFiles()).toEqual([]);
+    // It still records its role: an in-memory child holds the entry, it just has no file to put it in.
+    expect(sessionManager.getEntries().filter((entry) => entry.type === "custom" && entry.customType === "subagents:role")).toHaveLength(1);
   });
 });

@@ -4,14 +4,14 @@
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
-import { attachSessionLifecycle } from "../src/agent-runner.js";
+import { attachSessionLifecycle, getGraceTurns } from "../src/agent-runner.js";
 
 interface FakeSession {
   session: AgentSession;
   subscribe: ReturnType<typeof vi.fn>;
   steer: ReturnType<typeof vi.fn>;
   abort: ReturnType<typeof vi.fn>;
-  turnEnd: () => void;
+  turnEnd: (answered?: boolean) => void;
   finish: () => void;
 }
 
@@ -42,8 +42,9 @@ function fakeSession(): FakeSession {
     subscribe,
     steer,
     abort,
-    turnEnd: () => {
-      for (const listener of listeners) listener({ type: "turn_end" });
+    /** A turn that called tools; `answered`: one that ended in the agent's answer. */
+    turnEnd: (answered = false) => {
+      for (const listener of listeners) listener({ type: "turn_end", toolResults: answered ? [] : [{ role: "toolResult" }] });
     },
     finish: () => resolvePrompt?.(),
   };
@@ -75,6 +76,26 @@ describe("attachSessionLifecycle", () => {
     expect(fake.steer).toHaveBeenCalledTimes(1);
     fake.finish();
     await second;
+    lifecycle.detach();
+  });
+
+  it("an answer on the last turn, or on the last grace turn, is the end: nothing is asked and nothing is aborted", async () => {
+    const fake = fakeSession();
+    const lifecycle = attachSessionLifecycle(fake.session);
+    const first = lifecycle.prompt("go", { maxTurns: 2 });
+    fake.turnEnd();
+    fake.turnEnd(true);
+    fake.finish();
+    expect(await first).toMatchObject({ steered: false, aborted: false });
+    expect(fake.steer).not.toHaveBeenCalled();
+
+    const second = lifecycle.prompt("again", { maxTurns: 2 });
+    for (let turn = 1; turn < 2 + getGraceTurns(); turn++) fake.turnEnd();
+    fake.turnEnd(true);
+    fake.finish();
+    expect(await second).toMatchObject({ steered: true, aborted: false });
+    expect(fake.steer).toHaveBeenCalledTimes(1);
+    expect(fake.abort).not.toHaveBeenCalled();
     lifecycle.detach();
   });
 

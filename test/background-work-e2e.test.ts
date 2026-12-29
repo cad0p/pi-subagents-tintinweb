@@ -134,28 +134,30 @@ describe("background-work provider — full stack", () => {
     expect(record?.spawnerSessionId).toBe(sessionKey(run.parentSession.sessionManager));
   });
 
-  it("a result settling inside a live parent turn stays listed until its parked nudge is released", async () => {
+  it("a result settling inside a live parent turn stays listed while its nudge is parked", async () => {
     let beforePull: string[] | undefined;
     let afterPull: string[] | undefined;
     let pulled = "";
+    let consumedAfterRead = true;
     run = await runPrintMode({
       prompt: "Pull.",
       additionalExtensionPaths: [PROBE],
       respond: async (context) => {
         if (!isParent(context)) return "child done";
         if (toolResults(context, "Agent").length === 0) return agentCall({ description: "pulled", prompt: "Work." });
-        const pull = toolResults(context, "get_subagent_result")[0];
-        if (pull) {
-          pulled = resultText(pull);
-          // Read inside the live session: after the run ends, shutdown clears the records anyway. The parked nudge
-          // was released at the tool call's message_end, before the pull (the pull path is pinned in get-subagent-result.test.ts).
+        const listing = toolResults(context, "ListAgents")[0];
+        if (listing) {
+          pulled = resultText(listing);
+          // Read inside the live session: after the run ends, shutdown clears the records anyway. A roster read is
+          // not a consume, so the record is still listed here; the parked nudge goes out at the next boundary.
           afterPull = mainListing();
+          consumedAfterRead = liveRecord("pulled")?.resultConsumed === true;
           return "pulled";
         }
         // Holds the parent's model call, so the child settles inside a live turn and its nudge parks.
         await vi.waitFor(() => expect(liveRecord("pulled")?.status).toBe("completed"));
         beforePull = mainListing();
-        return fauxToolCall("get_subagent_result", { agent_id: String(liveRecord("pulled")?.id ?? "") });
+        return fauxToolCall("ListAgents", {});
       },
     });
 
@@ -163,8 +165,11 @@ describe("background-work provider — full stack", () => {
     expect(record).toBeDefined();
     expect(beforePull).toEqual([record?.id]);
     expect(pulled).toContain("child done");
-    expect(afterPull).toEqual([]);
-    expect(record?.resultDelivered).toBe(true);
+    // A roster read carries the last report line and consumes nothing: the record stays listed while its
+    // notification is parked, and nothing about the read marks it delivered.
+    expect(afterPull).toEqual([record?.id]);
+    expect(consumedAfterRead).toBe(false);
+    expect(record?.resultDelivered).not.toBe(true);
   });
 
   it("lists a nested child under its spawner's child session, not the main session", async () => {

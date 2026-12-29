@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { worktreeNote } from "../src/shared/worktree.js";
 import { cleanupWorktree, createWorktree, pruneWorktrees } from "../src/worktree.js";
 
 /**
@@ -68,25 +69,6 @@ describe("worktree", () => {
       } finally {
         rmSync(emptyRepo, { recursive: true, force: true });
       }
-    });
-
-    it("workPath equals path when created from the repo root", () => {
-      const wt = createWorktree(repoDir, "root-wp")!;
-      expect(wt.workPath).toBe(wt.path);
-      try { execFileSync("git", ["worktree", "remove", "--force", wt.path], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
-    });
-
-    it("workPath preserves subdirectory scoping (monorepo package cwd)", () => {
-      mkdirSync(join(repoDir, "packages", "api"), { recursive: true });
-      writeFileSync(join(repoDir, "packages", "api", "index.ts"), "export {}");
-      execFileSync("git", ["add", "-A"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["commit", "-m", "add package"], { cwd: repoDir, stdio: "pipe" });
-
-      const wt = createWorktree(join(repoDir, "packages", "api"), "subdir-wp")!;
-      expect(wt).toBeDefined();
-      expect(wt.workPath).toBe(join(wt.path, "packages", "api"));
-      expect(existsSync(wt.workPath)).toBe(true);
-      try { execFileSync("git", ["worktree", "remove", "--force", wt.path], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
     });
 
     it("uses unique paths for multiple worktrees", () => {
@@ -212,6 +194,33 @@ describe("worktree", () => {
       // Cleanup
       try { execFileSync("git", ["branch", "-D", result1.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
       try { execFileSync("git", ["branch", "-D", result2.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
+    });
+
+    it("keeps the copy and names it when git could not save its changes", () => {
+      // A settle whose preservation commit fails — no git identity, a signing failure, a broken copy: the work must
+      // not go with the copy. Signing stands in for any such failure: it is not a hook, so --no-verify cannot skip it.
+      execFileSync("git", ["config", "commit.gpgsign", "true"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "gpg.program", "/bin/false"], { cwd: repoDir, stdio: "pipe" });
+
+      const wt = createWorktree(repoDir, "kept-1")!;
+      writeFileSync(join(wt.path, "kept-work.txt"), "the work git could not save");
+
+      const result = cleanupWorktree(repoDir, wt, "kept");
+
+      expect(result.hasChanges).toBe(true);
+      expect(result.branch).toBeUndefined();
+      expect(result.failure).toBeTruthy();
+      expect(result.path).toBe(wt.path);
+      // The work is still there, and the note names the copy, in Pi Roam's words.
+      expect(existsSync(join(wt.path, "kept-work.txt"))).toBe(true);
+      expect(worktreeNote(result)).toContain("Its changes could not be saved to a branch (");
+      expect(worktreeNote(result)).toContain(`They are still in its worktree: \`${wt.path}\`.`);
+
+      // A later prune (another settle's shutdown) leaves a copy it can still see where it is.
+      pruneWorktrees(repoDir);
+      expect(existsSync(join(wt.path, "kept-work.txt"))).toBe(true);
+
+      execFileSync("git", ["worktree", "remove", "--force", wt.path], { cwd: repoDir, stdio: "pipe" });
     });
 
     it("handles already-deleted worktree gracefully", () => {

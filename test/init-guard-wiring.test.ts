@@ -70,11 +70,14 @@ function makePi() {
   const pi = {
     registerTool: vi.fn((t: any) => tools.set(t.name, t)),
     registerCommand: vi.fn(),
+    registerShortcut: vi.fn(),
     registerEntryRenderer: vi.fn(),
+    registerMessageRenderer: vi.fn(),
     on: vi.fn((event: string, handler: any) => lifecycle.set(event, handler)),
     events: { emit: vi.fn(), on: vi.fn(() => vi.fn()) },
     appendEntry: vi.fn(),
     sendMessage: vi.fn(),
+    getThinkingLevel: vi.fn(() => "medium"),
   } as any;
   return { pi, tools, lifecycle };
 }
@@ -154,7 +157,7 @@ describe("init-guard wiring", () => {
 
     expect(tools.has("Agent")).toBe(true);
     expect(tools.has("SendMessage")).toBe(true);
-    expect(tools.has("get_subagent_result")).toBe(true);
+    expect(tools.has("ListAgents")).toBe(true);
 
     const entryCalls = pi.appendEntry.mock.calls.filter((c: any[]) => c[0] === "subagents:init-error");
     expect(entryCalls).toHaveLength(1);
@@ -176,7 +179,7 @@ describe("init-guard wiring", () => {
 
     expect(tools.has("Agent")).toBe(true);
     expect(tools.has("SendMessage")).toBe(true);
-    expect(tools.has("get_subagent_result")).toBe(true);
+    expect(tools.has("ListAgents")).toBe(true);
     const entryCalls = pi.appendEntry.mock.calls.filter((c: any[]) => c[0] === "subagents:init-error");
     expect(entryCalls).toHaveLength(0);
   });
@@ -294,7 +297,7 @@ describe("init-guard wiring", () => {
     });
     expect(() => subagentsExtension(pi)).not.toThrow();
     expect(tools.has("Agent")).toBe(true);
-    expect(tools.has("get_subagent_result")).toBe(true);
+    expect(tools.has("ListAgents")).toBe(true);
 
     // The renderer is the one that failed, so the failure still has to reach the
     // transcript through the plain entry append.
@@ -329,7 +332,7 @@ describe("init-guard wiring", () => {
     expect(() => subagentsExtension(pi)).not.toThrow();
     expect(tools.has("Agent")).toBe(true);
     expect(tools.has("SendMessage")).toBe(true);
-    expect(tools.has("get_subagent_result")).toBe(true);
+    expect(tools.has("ListAgents")).toBe(true);
 
     const ui = makeUi();
     await lifecycle.get("session_start")({ reason: "startup" }, makeCtx(ui, cwd));

@@ -5,10 +5,9 @@
  * Two rules run through all of it. A cost is shown only when there is one to
  * show: a model pi has no rates for reports 0, and printing `$0.00` beside its
  * tokens would claim the run was measured and free rather than never measured.
- * And each surface punctuates its own — the markdown report joins stats with
- * `·`, `get_subagent_result` uses pipe-separated `Label: value` fields — which is
- * why the cost travels as a number and is formatted at the end, not baked into
- * the token string.
+ * And the surface punctuates its own — the markdown notification joins stats with
+ * `·` — which is why the cost travels as a number and is formatted at the end,
+ * not baked into the token string.
  *
  * Every test names what it would catch if the surface were stubbed out.
  */
@@ -27,6 +26,7 @@ import { setQuietMs } from "../src/agent-manager.js";
 import { attachSessionLifecycle, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
 import subagentsExtension, { formatTaskNotification } from "../src/index.js";
+import { DEFAULT_SHOW_COST } from "../src/settings.js";
 import type { AgentRecord } from "../src/types.js";
 import { formatCost } from "../src/ui/agent-display.js";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.js";
@@ -182,7 +182,7 @@ describe("FleetView's running row", () => {
   });
 });
 
-describe("get_subagent_result", () => {
+describe("completion notification", () => {
   let cwd: string;
   let agentDir: string;
   let previousCwd: string;
@@ -228,8 +228,8 @@ describe("get_subagent_result", () => {
     return { pi, tools };
   }
 
-  /** Spawn a background agent that spends `cost`, then read its report back. */
-  async function reportAfterSpending(tools: Map<string, unknown>, cost: number): Promise<string> {
+  /** Spawn a background agent that spends `cost`, then render its completion notification. */
+  async function reportAfterSpending(tools: Map<string, unknown>, cost: number, showCost: boolean): Promise<string> {
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
       // A session whose totals carry the spend, then a read signal: the manager reads the session.
       const spend: SessionSpend = { input: 0, output: 0 };
@@ -247,42 +247,38 @@ describe("get_subagent_result", () => {
       undefined, undefined, spawnCtx(cwd),
     );
     const record = (globalThis as Record<symbol, { listAgents(): AgentRecord[] }>)[MANAGER_KEY].listAgents()[0];
-    // The finish check settles the record a quiet tick after the run: read the report once it has finished.
+    // The finish check settles the record a quiet tick after the run: read it once it has finished.
     await record.promise;
-    const id = record.id;
-    const result = tools.get("get_subagent_result") as {
-      execute(id: string, params: Record<string, unknown>, s?: unknown, u?: unknown, c?: unknown): Promise<ToolResult>;
-    };
-    const report = await result.execute("tc-2", { agent_id: id }, undefined, undefined, spawnCtx(cwd));
-    return report.content[0].text;
+    return formatTaskNotification(record, { failurePreviewMaxChars: 65536 }, showCost);
   }
 
-  it("reports the cost as its own labelled field", async () => {
+  it("reports the cost beside the token count", async () => {
     // Catches a cost that is computed and never rendered on this surface.
     const { tools } = boot({ showCost: true });
-    expect(await reportAfterSpending(tools, COST)).toContain("Cost: ~$0.0123");
+    const report = await reportAfterSpending(tools, COST, true);
+    expect(report).toContain("1.2k token");
+    expect(report).toContain("~$0.0123");
   });
 
   it("defaults to on", async () => {
-    // Empty settings: nothing but the code default can be in play. This is the
-    // one place that would catch the flag and the report renderer's own copy
-    // drifting apart — a file that omits the key applies neither.
+    // Empty settings: nothing but the code default can be in play.
     const { tools } = boot({});
-    expect(await reportAfterSpending(tools, COST)).toContain("Cost: ~$0.0123");
+    expect(await reportAfterSpending(tools, COST, DEFAULT_SHOW_COST)).toContain("~$0.0123");
+    expect(DEFAULT_SHOW_COST).toBe(true);
   });
 
-  it("omits the field entirely when unpriced", async () => {
-    // `Cost: $0.00` would read as measured-and-free.
+  it("omits the figure entirely when unpriced", async () => {
+    // `$0.00` would read as measured-and-free.
     const { tools } = boot({ showCost: true });
-    const report = await reportAfterSpending(tools, 0);
+    const report = await reportAfterSpending(tools, 0, true);
     expect(report).toContain("1.2k token");
-    expect(report).not.toContain("Cost:");
+    expect(report).not.toContain("$");
   });
 
-  it("omits the field when the setting is off", async () => {
+  it("omits the figure when the setting is off", async () => {
     const { tools } = boot({ showCost: false });
-    const report = await reportAfterSpending(tools, COST);
+    const report = await reportAfterSpending(tools, COST, false);
     expect(report).toContain("1.2k token");
-    expect(report).not.toContain("Cost:");
+    expect(report).not.toContain("$");
   });
 });

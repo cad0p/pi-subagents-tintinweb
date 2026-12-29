@@ -17,8 +17,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The label must call pi's exported resolver, never match on its own.
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
+  return { ...actual, resolveCliModel: vi.fn(actual.resolveCliModel) };
+});
 
 vi.mock("../src/agent-runner.js", async () => {
   const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
@@ -40,11 +46,12 @@ vi.mock("../src/worktree.js", async (importOriginal) => {
 
 import { AgentManager, setQuietMs } from "../src/agent-manager.js";
 import { runAgent } from "../src/agent-runner.js";
-import { registerAgents } from "../src/agent-types.js";
+import { getAgentConfig, registerAgents } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
-import { buildInvocationTags, type Theme } from "../src/ui/agent-display.js";
+import { agentModelLabel, buildInvocationTags, type Theme } from "../src/ui/agent-display.js";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.js";
+import { fakeModelRegistry } from "./helpers/model-registry.js";
 import { MANAGER_KEY, makePi, spawnCtx } from "./helpers/subagents-harness.js";
 
 // Settles wait a quiet window; a few ms keeps the suite fast (production keeps 1000 ms).
@@ -70,6 +77,7 @@ function reportingSession(
     getSessionStats: () => ({ tokens: { input: spend.input, output: spend.output, cacheWrite: spend.cacheWrite ?? 0, cacheRead: spend.cacheRead ?? 0 }, cost: spend.cost ?? 0 }),
     sessionId: "child-session-id",
     dispose: vi.fn(),
+    subscribe: () => () => {},
     isStreaming: false,
     agent: { state: { isStreaming: false }, hasQueuedMessages: () => false }, clearQueue: () => ({ steering: [], followUp: [] }),
     sendCustomMessage: () => Promise.resolve(),
@@ -222,8 +230,8 @@ describe("the read-back reaching the surfaces", () => {
   const handle = () =>
     (globalThis as Record<symbol, { listAgents(): AgentRecord[] }>)[MANAGER_KEY];
 
-  /** Spawn through the real Agent tool against a parent model, then let the
-   *  child session report its own — the record must end up with the child's. */
+  /** Spawn through the real Agent tool, then let the child session report
+   *  its own model — the record must end up with the child's. */
   async function spawnAndReport(tools: Map<string, unknown>, level: string, cost = 0.01): Promise<AgentRecord> {
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
       // The session's own totals move, then the run says usage may have been appended: the
@@ -243,16 +251,16 @@ describe("the read-back reaching the surfaces", () => {
       { prompt: "go", description: "model", subagent_type: "general-purpose" },
       undefined,
       undefined,
-      // The parent runs a different model: the pre-session snapshot can only
-      // guess at that one, so the assertion below is about the read-back.
+      // The parent runs a different model. An unpinned spawn has no
+      // pre-session model snapshot, so the assertion below is about the read-back.
       { ...spawnCtx(cwd), model: PARENT_MODEL },
     );
     return handle().listAgents()[0];
   }
 
-  it("makes the record authoritative, not the parent model it started from", async () => {
-    // Catches a surface that re-derives "the request, else the parent": it would
-    // report gpt-5.5 while the child ran haiku.
+  it("makes the record authoritative once the child session reports", async () => {
+    // Catches a surface that re-derives the spawn request instead of adopting
+    // the session: it would miss that the child ran haiku.
     const { tools } = boot();
     const record = await spawnAndReport(tools, "low");
 
@@ -285,6 +293,88 @@ describe("the read-back reaching the surfaces", () => {
     record.invocation = { ...record.invocation, requestedThinking: "max" };
 
     expect(buildInvocationTags(record.invocation).tags).toContain("thinking: low (asked max)");
+  });
+
+  it("carries no prompt-mode tag on the Agent result row (#324)", async () => {
+    // `append` is the default type's mode, so a "(twin)" label rode on most rows
+    // and named nothing a reader knows. The row renders the invocation's tags, and
+    // only those: the prompt mode is not one of them.
+    const { tools } = boot();
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
+      options.onSessionCreated?.(reportingSession(CHILD_MODEL, "low"));
+      return { responseText: "done", session: reportingSession(CHILD_MODEL, "low"), aborted: false, steered: false };
+    });
+
+    const result = await tools.get("Agent").execute(
+      "tc-mode",
+      { prompt: "go", description: "mode row", subagent_type: "general-purpose", max_turns: 5 },
+      undefined,
+      undefined,
+      { ...spawnCtx(cwd), model: PARENT_MODEL },
+    );
+
+    // The positive tag first: without it this case would also pass if the row stopped
+    // carrying tags at all, which is the one thing it must not regress to.
+    const tags = (result as { details?: { tags?: string[] } }).details?.tags;
+    expect(tags).toContain("max turns: 5");
+    expect(tags).not.toContain("twin");
+  });
+});
+
+describe("the /agents model label", () => {
+  const registry = fakeModelRegistry([
+    { provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
+    { provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus 4.6" },
+    { provider: "openrouter", id: "anthropic/claude-haiku-4.5", name: "Haiku 4.5" },
+    { provider: "cerebras", id: "gpt-oss-120b", name: "GPT OSS 120B" },
+    { provider: "p", id: "gpt-oss:120b", name: "GPT OSS 120B" },
+  ], { authed: ["anthropic", "p", "openrouter"] });
+
+  it("labels the built-in Explore as settings default (it pins no model)", () => {
+    expect(agentModelLabel(getAgentConfig("Explore")?.model, registry)).toBe("settings default");
+  });
+
+  it("names pi's settings default for an unpinned agent, synchronously", () => {
+    // The menu cannot run the async scope pivot; the honest static label is the
+    // rule itself, not a guess at which model will win it.
+    expect(agentModelLabel(undefined, registry)).toBe("settings default");
+  });
+
+  it("reads (unavailable) for a pin pi cannot resolve", () => {
+    expect(agentModelLabel("missing/no-such-model", registry)).toBe("no-such-model (unavailable)");
+  });
+
+  it("reads (no API key) for a resolvable pin on an unauthed provider", () => {
+    expect(agentModelLabel("cerebras/gpt-oss-120b", registry)).toBe("gpt-oss-120b (no API key)");
+  });
+
+  it("reads (custom id) for pi's custom-id fallback", () => {
+    expect(agentModelLabel("anthropic/zz", registry)).toBe("zz (custom id)");
+  });
+
+  it("names the provider pi resolved instead (the gateway rule)", () => {
+    expect(agentModelLabel("anthropic/claude-haiku-4.5", registry)).toBe("claude-haiku-4.5 (→ openrouter/anthropic/claude-haiku-4.5)");
+  });
+
+  it("keeps a resolvable pin's label unchanged", () => {
+    expect(agentModelLabel("anthropic/claude-haiku-4-5", registry)).toBe("claude-haiku-4-5");
+  });
+
+  it("strips a suffix for the arrow comparison but keeps it in the label", () => {
+    expect(agentModelLabel("anthropic/claude-opus-4-6:high", registry)).toBe("claude-opus-4-6:high");
+  });
+
+  it("never cuts a colon-bearing id carried verbatim", () => {
+    // "120b" is no level, so the whole id is the pin; stripping a colon suffix here would cut it.
+    expect(agentModelLabel("p/gpt-oss:120b", registry)).toBe("gpt-oss:120b");
+  });
+
+  it("asks pi's resolver once with the raw pin", () => {
+    const spy = vi.mocked(resolveCliModel);
+    spy.mockClear();
+    agentModelLabel("anthropic/claude-haiku-4.5", registry);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0].cliModel).toBe("anthropic/claude-haiku-4.5");
   });
 });
 
@@ -327,9 +417,9 @@ describe("FleetView's model row", () => {
   }
 
   it("names the model and level when enabled", () => {
-    // Catches the common case the old widget could not express: an agent that
-    // inherited the parent's model showed a thinking level with no model beside
-    // it. Both come from the record's single snapshot.
+    // Catches the common case the old widget could not express: model and
+    // thinking level must travel together. Both come from the record's single
+    // snapshot.
     const row = renderRow(true);
     expect(row).toContain("haiku 4.5");
     expect(row).toContain("thinking: low");

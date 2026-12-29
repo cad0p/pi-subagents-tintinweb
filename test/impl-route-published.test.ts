@@ -68,7 +68,6 @@ async function buildChild(runOpts: { agentId?: string; onToolActivity?: (activit
           skills: false,
           systemPrompt: "You are published.",
           promptMode: "replace",
-          inheritContext: false,
           extensions: [FIXTURE],
           extSelectors: [`ext:${extensionCanonicalName(FIXTURE)}`],
         } as AgentConfig,

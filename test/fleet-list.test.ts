@@ -6,10 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../src/agent-manager.js";
 import { registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
+import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel, resolveFleetKeys } from "../src/fleet-keys.js";
+import { describeModel } from "../src/model-resolver.js";
 import type { AgentRecord } from "../src/types.js";
 import { type AgentActivity, getDisplayName } from "../src/ui/agent-display.js";
 import { FleetList, type FleetUICtx, formatFleetElapsed } from "../src/ui/fleet-list.js";
-import { TO_MAIN_KEYS } from "../src/ui/native-view.js";
 import { paintedScreen } from "./helpers/painted-screen.js";
 
 // ---- Key sequences (see node_modules/@earendil-works/pi-tui/dist/keys.js) ----
@@ -21,6 +22,13 @@ const ESC = "\x1b";
 const ENTER = "\r";
 // Kitty-protocol key-RELEASE for ↓ (event type 3) — listeners receive these too.
 const DOWN_RELEASE = "\x1b[1;1:3B";
+// shift+arrows (xterm modified-cursor shape) and a kitty RELEASE of shift+↓.
+const SHIFT_DOWN = "\x1b[1;2B";
+const SHIFT_UP = "\x1b[1;2A";
+const SHIFT_LEFT = "\x1b[1;2D";
+const SHIFT_RIGHT = "\x1b[1;2C";
+const SHIFT_DOWN_RELEASE = "\x1b[1;2:3B";
+const CTRL_ALT_DOWN = "\x1b[1;7B";
 
 /** Plain text: markup tags would count toward visibleWidth and skew the fit rules. */
 const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
@@ -50,6 +58,7 @@ function fakeManager(agents: AgentRecord[], draining: string[] = []): AgentManag
     isDraining: (id: string) => draining.includes(id),
     abort: () => true,
     steer: vi.fn(() => Promise.resolve("delivered" as const)),
+    refusalOf: vi.fn(),
     settledTranscript: () => undefined,
   } as unknown as AgentManager;
 }
@@ -81,6 +90,7 @@ interface HarnessOptions {
   activity?: Map<string, AgentActivity>;
   showCost?: () => boolean;
   showModel?: () => boolean;
+  fleetKeys?: () => FleetKeys;
 }
 
 function harness(agents: AgentRecord[], draining: string[] = [], options: HarnessOptions = {}): Harness {
@@ -112,7 +122,7 @@ function harness(agents: AgentRecord[], draining: string[] = [], options: Harnes
   };
 
   const manager = fakeManager(agents, draining);
-  const fleet = new FleetList(manager, options.activity ?? new Map(), options.showCost, options.showModel);
+  const fleet = new FleetList(manager, options.activity ?? new Map(), options.showCost, options.showModel, options.fleetKeys);
   fleet.setUICtx(ui);
   fleet.update();
 
@@ -155,7 +165,7 @@ describe("FleetList navigation", () => {
     const res = h.press(DOWN);
     expect(res).toEqual({ consume: true });
     // main selected, list active → nav hint shown
-    expect(h.render()[0]).toContain("↑↓ select · → nested · enter view · esc back");
+    expect(h.render()[0]).toContain("shift+↑↓ select · shift+→ nested · enter view · esc back");
   });
 
   it("also activates on ← (matches the '← for agents' hint)", () => {
@@ -319,6 +329,24 @@ describe("FleetList rendering", () => {
     expect(agentLine).toMatch(/13\.1k token · \d+s/); // "<tokens> · <seconds>s" (timing-agnostic)
   });
 
+  it("carries no prompt-mode tag on a row (#324)", () => {
+    // `append` is the default type's mode, so a "(twin)" tag rode on most rows and
+    // named nothing a reader knows; the row names the agent and its figures only.
+    const appendRow = harness([makeRecord({ description: "append row" })]).render(120).find((l) => l.includes("append row"))!;
+    expect(appendRow).toContain(getDisplayName("general-purpose"));
+    expect(appendRow).not.toContain("twin");
+    expect(appendRow).not.toContain("prompt:");
+    const replaceRow = harness([makeRecord({ type: "Explore", description: "replace row" })]).render(120).find((l) => l.includes("replace row"))!;
+    expect(replaceRow).not.toContain("prompt:");
+  });
+
+  it("labels a row with the type's display name, not the id the model passes back", () => {
+    const h = harness([makeRecord({ name: "probe", description: "named probe" })]);
+    const row = h.render(120).find((l) => l.includes("named probe"))!;
+    expect(row).toContain("probe (Agent)");
+    expect(row).not.toContain("general-purpose");
+  });
+
   it("marks a running row as draining while the manager holds it in a draining pool", () => {
     const agents = [makeRecord({ id: "a1", description: "draining one" })];
     const draining = harness(agents, ["a1"]).render().find((l) => l.includes("draining one"));
@@ -423,6 +451,19 @@ describe("FleetList row figures", () => {
     expect(off).not.toContain("sonnet 4.6");
   });
 
+  it("collapses a custom model id's control characters in the model column", () => {
+    // pi's custom-id fallback builds the model with name and id both equal to the pin's id part, so a
+    // project agent file can put an escape sequence and a newline into a row (#277, decision 4).
+    const { modelName } = describeModel({ provider: "anthropic", id: "x\u001b[2J\nfake" });
+    const rec = makeRecord({ id: "ci1", description: "custom one", invocation: { modelName } });
+    const line = harness([rec], [], { showModel: () => true }).render(120).find(l => l.includes("custom one"));
+    expect(line).toBeDefined();
+    expect(line).not.toContain("\u001b");
+    expect(line).not.toContain("\n");
+    // The payload stays visible as text: the row still names what it runs.
+    expect(line).toContain("x fake");
+  });
+
   it("shows turns against the cap and tool uses on a running row", () => {
     const rec = makeRecord({ id: "t1", description: "turns one", toolUses: 3 });
     const activity = new Map([["t1", activityFor({ turnCount: 2, maxTurns: 5, toolUses: 3 })]]);
@@ -468,7 +509,9 @@ describe("FleetList row figures", () => {
     const wide = h.render(120).find(l => l.includes("narrow one"));
     expect(wide).toContain("sonnet 4.6");
     expect(wide).toContain("2 tool uses");
-    const narrow = h.render(45).find(l => l.includes("narrow one"));
+    // 39 cols: the tag-free row is narrower, so "too narrow" is too — the same two
+    // figures go, and the description still fits beside the tokens.
+    const narrow = h.render(39).find(l => l.includes("narrow one"));
     expect(narrow).not.toContain("sonnet 4.6");
     expect(narrow).not.toContain("2 tool uses");
     expect(narrow).toContain("13.1k token");
@@ -477,13 +520,14 @@ describe("FleetList row figures", () => {
   it("drops model first, then turns, then tool uses, as the row narrows", () => {
     const rec = makeRecord({ id: "d1", description: "drop one", toolUses: 3, turnCount: 2, effectiveMaxTurns: 5, invocation: { modelName: "sonnet 4.6", thinking: "high" } });
     const h = harness([rec], [], { showModel: () => true });
-    // 80 cols: the full row does not fit, so only the model goes.
-    const modelDropped = h.render(80).find(l => l.includes("◯"));
+    // 60 cols: the tag-free row is narrower, so the full row still does not fit and
+    // only the model goes.
+    const modelDropped = h.render(60).find(l => l.includes("◯"));
     expect(modelDropped).not.toContain("sonnet");
     expect(modelDropped).toContain("↻2≤5");
     expect(modelDropped).toContain("3 tool uses");
-    // 50 cols: model and turns go, tool uses stay.
-    const turnsDropped = h.render(50).find(l => l.includes("◯"));
+    // 45 cols: model and turns go, tool uses stay.
+    const turnsDropped = h.render(45).find(l => l.includes("◯"));
     expect(turnsDropped).not.toContain("↻2≤5");
     expect(turnsDropped).toContain("3 tool uses");
   });
@@ -575,6 +619,23 @@ describe("FleetList overlay lifecycle", () => {
     viewer!.handleInput("\r");                       // Enter → send
 
     expect(h.manager.steer).toHaveBeenCalledWith("live", "go left");
+  });
+
+  it("T9: a refused steer from the viewer notifies the manager's refusal reason", async () => {
+    const agents = [makeRecord({ id: "live", description: "the one" })];
+    const h = harness(agents);
+    vi.mocked(h.manager.steer).mockResolvedValueOnce(false);
+    vi.mocked(h.manager.refusalOf).mockReturnValueOnce("branch pi-agent-x is gone");
+    h.press(DOWN);
+    h.press(DOWN);
+    h.press(ENTER);
+
+    const viewer = h.overlayComponent();
+    viewer!.handleInput("\r");
+    for (const ch of "go left") viewer!.handleInput(ch);
+    viewer!.handleInput("\r");
+
+    await vi.waitFor(() => expect(h.notifications).toContain("Nothing was delivered to agent live: branch pi-agent-x is gone"));
   });
 
   it("does NOT auto-close when the viewed agent finishes (final output stays readable)", () => {
@@ -993,6 +1054,64 @@ describe("FleetList nested rows (#146)", () => {
     expect(h.overlayOpened()).toBe(true);
     expect(h.overlayComponent()).toBeDefined();
   });
+
+  it("keeps a paused child's row past the linger window, with its parent above it (#235)", () => {
+    vi.useFakeTimers();
+    try {
+      const completedAt = Date.now();
+      // The parent ended (a time limit, say) and is long past its own window: the child it paused is the
+      // only reason its row is still on screen, as a context row.
+      const p = parent({ startedAt: completedAt - 20_000, status: "completed", completedAt });
+      const c = child({
+        startedAt: completedAt - 10_000,
+        status: "stopped",
+        endedBy: "pause",
+        completedAt,
+        session: undefined,
+        sessionSnapshot: FAKE_SESSION as any,
+      });
+      const h = harness([p, c]);
+      vi.setSystemTime(completedAt + 60_000); // both rows are well past FINISHED_LINGER_MS
+
+      h.press(DOWN); // activate (main)
+      h.press(DOWN); // the parent row
+      expect(h.render().find(l => l.includes("parent job"))).toContain("▸ 1 nested (1 paused)");
+
+      h.press(RIGHT); // expand → the child row, selected
+      const paused = h.render();
+      const parentIdx = paused.findIndex(l => l.includes("parent job"));
+      const childIdx = paused.findIndex(l => l.includes("child job"));
+      expect(parentIdx).toBeGreaterThanOrEqual(0); // the parent outlives its own window too
+      expect(childIdx).toBeGreaterThan(parentIdx);
+      expect(paused[parentIdx]).toContain("✓"); // its own run finished normally
+      expect(paused[childIdx]).toMatch(/^ {2}⏺ {3}↳ /); // nested under it, not a depth-1 root
+      expect(paused[childIdx]).toMatch(/ paused$/); // paused, not killed: never " stopped"
+
+      // The parent resumes it: `resume` clears the flag, so the run is an ordinary one again.
+      c.status = "running";
+      c.completedAt = undefined;
+      c.endedBy = undefined;
+      h.press(LEFT); // collapse → the parent row, with the tag
+      expect(h.render().find(l => l.includes("parent job"))).toContain("▸ 1 nested (1 running)");
+      h.press(RIGHT);
+      const resumed = h.render().find(l => l.includes("child job"));
+      expect(resumed).toBeDefined();
+      expect(resumed).not.toContain(" paused");
+
+      // It settles again: a flag the resume left behind would only surface here, as a paused tag.
+      c.status = "completed";
+      c.completedAt = Date.now();
+      h.press(LEFT);
+      expect(h.render().find(l => l.includes("parent job"))).toContain("▸ 1 nested (1 finished)");
+      h.press(RIGHT);
+      const settled = h.render().find(l => l.includes("child job"));
+      expect(settled).toBeDefined();
+      expect(settled).toContain("✓");
+      expect(settled).not.toContain(" paused");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("FleetList selection follows the record (#146)", () => {
@@ -1160,7 +1279,7 @@ describe("FleetList owns navigation (#178)", () => {
     expect(h.press(DOWN)).toEqual({ consume: true }); // onto the agent row
     expect(view.opened).toEqual(["a1"]);
     expect(h.render().find(l => l.includes("one"))).toContain("⏺");
-    expect(h.render()[0]).toContain(`${TO_MAIN_KEYS} back to main · esc interrupts`);
+    expect(h.render()[0]).toContain(`${fleetDirectionLabel(DEFAULT_FLEET_KEYS, "left")} back to main · esc interrupts`);
 
     expect(h.press(UP)).toEqual({ consume: true }); // back onto `main`
     expect(view.closes).toEqual(["switch"]);
@@ -1491,5 +1610,90 @@ describe("FleetView keeps its marker and its transcript in step (#178 review)", 
     h.fleet.update();
     expect(view.isOpen()).toBe(false);
     expect(h.render()).toEqual([]); // no rows, so the widget clears itself
+  });
+});
+
+describe("FleetView fleet keys (#254)", () => {
+  const mk = (over: Partial<AgentRecord>) => makeRecord(over);
+
+  it("shift+↓ activates the list with a draft in the host prompt; plain ↓ does not", () => {
+    const h = harness([mk({ id: "a1", description: "one" })]);
+    h.setEditorText("draft in main");
+    expect(h.press(DOWN)).toBeUndefined(); // the plain arrow stays the editor's
+    expect(h.press(SHIFT_DOWN)).toEqual({ consume: true });
+    expect(h.render().find(l => l.includes("main"))).toContain("⏺");
+    // The draft itself is untouched: the list moves the cursor, never the text.
+    expect(h.render()[0]).toContain("shift+↑↓ select");
+  });
+
+  it("a kitty release of a fleet key moves nothing and opens nothing", () => {
+    const h = harness([mk({ id: "a1", description: "one" })]);
+    const view = fakeNativeView();
+    h.fleet.setNativeView(view);
+    h.setEditorText("draft in main");
+    h.press(SHIFT_DOWN); // activate on the press half
+    expect(h.render().find(l => l.includes("main"))).toContain("⏺");
+    h.press(SHIFT_DOWN_RELEASE);
+    h.press(SHIFT_DOWN_RELEASE); // a release is not a second tap: it must not reach a1
+    expect(view.opened).toEqual([]);
+    expect(h.render().find(l => l.includes("main"))).toContain("⏺");
+  });
+
+  it("shift+↑↓←→ mirror the plain arrows: activate, move, expand, back", () => {
+    const parent = mk({ id: "p", description: "parent", startedAt: 1000 });
+    const child = mk({ id: "c", description: "kid", startedAt: 2000, parentAgentId: "p" });
+    const h = harness([parent, child]);
+    const view = fakeNativeView();
+    h.fleet.setNativeView(view);
+    expect(h.press(SHIFT_DOWN)).toEqual({ consume: true }); // activate → cursor on main
+    expect(h.press(SHIFT_DOWN)).toEqual({ consume: true }); // → parent row
+    expect(view.opened).toEqual(["p"]);
+    expect(h.press(SHIFT_RIGHT)).toEqual({ consume: true }); // expand → first child
+    expect(view.opened).toEqual(["p", "c"]);
+    expect(h.press(SHIFT_LEFT)).toEqual({ consume: true }); // collapse → parent
+    expect(view.opened).toEqual(["p", "c", "p"]);
+    expect(h.press(SHIFT_LEFT)).toEqual({ consume: true }); // top level → main
+    expect(view.isOpen()).toBe(false);
+    expect(h.press(SHIFT_UP)).toEqual({ consume: true }); // above main: deactivate
+    expect(h.render().some(l => l.includes("shift+← for agents"))).toBe(true);
+  });
+
+  it("a child draft keeps plain arrows/Enter/Esc for the child editor; fleet keys still navigate", () => {
+    const h = harness([
+      mk({ id: "a1", description: "one", startedAt: 1000 }),
+      mk({ id: "a2", description: "two", startedAt: 2000 }),
+    ]);
+    const view = fakeNativeView();
+    h.fleet.setNativeView(view);
+    h.press(DOWN); h.press(DOWN); // open a1
+    h.setEditorText("draft-for-A");
+    expect(h.press(UP)).toBeUndefined(); // its history
+    expect(h.press(DOWN)).toBeUndefined();
+    expect(h.press(LEFT)).toBeUndefined(); // its cursor
+    expect(h.press(ENTER)).toBeUndefined(); // its submit — steers the shown child
+    expect(h.press(ESC)).toBeUndefined(); // its interrupt
+    expect(view.opened).toEqual(["a1"]); // nothing moved, nothing opened
+    expect(h.render().find(l => l.includes("one"))).toContain("⏺");
+    // The configured keys are the way to the next child without losing the draft.
+    expect(h.press(SHIFT_DOWN)).toEqual({ consume: true });
+    expect(view.opened).toEqual(["a1", "a2"]);
+  });
+
+  it("a configured ctrl+alt+↓ navigates and the default shift+↓ does not", () => {
+    const h = harness([mk({ id: "a1", description: "one" })], [], {
+      fleetKeys: () => resolveFleetKeys({ up: "ctrl+alt+up", down: "ctrl+alt+down", left: "ctrl+alt+left", right: "ctrl+alt+right" }),
+    });
+    expect(h.render()[0]).toContain("ctrl+alt+← for agents · ctrl+alt+↓ to manage");
+    expect(h.press(SHIFT_DOWN)).toBeUndefined(); // rebound: the old key is the editor's now
+    expect(h.press(CTRL_ALT_DOWN)).toEqual({ consume: true });
+    expect(h.render()[0]).toContain("ctrl+alt+↑↓ select · ctrl+alt+→ nested · enter view · esc back");
+  });
+
+  it("the hint collapses a shared modifier prefix and splits when the keys differ", () => {
+    const h = harness([mk({ id: "a1", description: "one" })], [], {
+      fleetKeys: () => resolveFleetKeys({ up: "ctrl+up", down: "shift+down" }),
+    });
+    h.press(SHIFT_DOWN); // down is the one rebound key that still activates
+    expect(h.render()[0]).toContain("ctrl+↑/shift+↓ select");
   });
 });

@@ -7,32 +7,60 @@
  * (`ctx.ui.setFooter`). A close puts the host container back at its saved index; it is re-attached,
  * never rebuilt, so a host turn that was streaming keeps its components.
  *
- * PR 1 is a snapshot: the transcript is read when the view opens, on the refresh key, on a queued
- * dialog, and on the extension bus events that name the record. There is no per-token tap; the
- * live view is PR 2.
+ * The transcript is read when the view opens, on the refresh key, on the extension bus events that
+ * name the record, and on the child's own bus as each message or tool result lands. A child-UI
+ * change or a dialog flag updates the footer and the parked dialog in place, never re-reading it.
+ * There is no per-token tap: a message is shown once it is complete.
  */
 
+import { clampThinkingLevel, getSupportedThinkingLevels, type Model, modelsAreEqual } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
   type AgentSessionEvent,
   type AppKeybinding,
-  CustomEditor,
+  type CustomEditor,
   copyToClipboard,
   ExtensionEditorComponent,
   ExtensionInputComponent,
   ExtensionSelectorComponent,
   FooterComponent,
+  InteractiveMode,
   type KeybindingsManager,
+  type ModelCycleResult,
+  ModelSelectorComponent,
   type ReadonlyFooterDataProvider,
+  type ScopedModel,
   type SessionEntry,
   type SessionManager,
+  type SettingsManager,
   type Theme,
+  ThinkingSelectorComponent,
   ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
-import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
+import { CombinedAutocompleteProvider, type Component, Container, type EditorTheme, type MarkdownTheme, matchesKey, type SlashCommand, Spacer, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 import { type AgentManager, adoptSessionModel } from "../agent-manager.js";
-import { toSingleLine } from "../text-safety.js";
-import type { AgentRecord } from "../types.js";
+import { DEFAULT_FLEET_KEYS, type FleetKeys, fleetDirectionLabel } from "../fleet-keys.js";
+import { describeModel, type ModelRegistry, noApiKeyMessage } from "../model-resolver.js";
+import { ApplyQueue, CUSTOM_PROFILE, configPins, DEFAULT_PROFILE, nextProfile, nothingApplied, profileSummary, resolveProfileSpec, withinProfile } from "../profile.js";
+import { FORK_ENTRY_TYPE, ownEntries, ROLE_ENTRY_TYPE } from "../session-role.js";
+import { toSingleLine } from "../shared/text-safety.js";
+import { type AgentConfig, type AgentRecord, DEFAULT_THINKING_LEVEL, type EffectiveThinkingLevel, THINKING_LEVELS } from "../types.js";
+import {
+  addArminEgg,
+  addChangelog,
+  addEarendilEgg,
+  addHotkeys,
+  addSessionInfo,
+  type ChildCommandSource,
+  type ChildShortcuts,
+  childCommandRefusal,
+  childSlashCommands,
+  commandName,
+  debugLogPath,
+  lastAssistantText,
+  ThemedText,
+  writeDebugLog,
+} from "./child-commands.js";
 import {
   answerChildDialog,
   type ChildDialogRequest,
@@ -43,6 +71,7 @@ import {
   onChildUIChange,
   pendingChildDialogs,
 } from "./child-ui.js";
+import { markProfileEditorFactory, ProfileEditor, profilePicker } from "./profile-editor.js";
 
 /** The one probe key: never wrap a wrapper. */
 const PROBE_KEY = Symbol.for("pi-subagents:native-view-probe");
@@ -55,40 +84,90 @@ const PROBE_KEY = Symbol.for("pi-subagents:native-view-probe");
 const DEFERRED_REBUILD_MS = 100;
 
 /**
- * pi's 13 app-action handlers that are not kept. Each one acts on the main session or replaces it;
- * a notice is the only honest thing to print. `app.interrupt` and `app.exit` are not in this map
- * (they are the onEscape/onCtrlD fallbacks in CustomEditor.handleInput), so they cannot print one.
+ * pi's app actions that replace or clear the session. A record's session anchors its ledger, usage,
+ * worktree and nested children, so there is no child analogue; a notice is the only honest thing to
+ * print. `app.interrupt` and `app.exit` are not in this map (they are the onEscape/onCtrlD fallbacks
+ * in CustomEditor.handleInput), so they cannot print one.
  */
 const BLOCKED_ACTIONS: readonly AppKeybinding[] = [
-  "app.clear",
-  "app.suspend",
-  "app.thinking.cycle",
-  "app.thinking.toggle",
-  "app.model.cycleForward",
-  "app.model.cycleBackward",
-  "app.model.select",
-  "app.message.followUp",
-  "app.message.dequeue",
   "app.session.new",
   "app.session.tree",
   "app.session.fork",
   "app.session.resume",
 ];
 
-/**
- * The key that leaves a child view: ← goes back one level in FleetView, and repeated it reaches
- * `main` from any depth. FleetView's hint and the view's notices both read this, so the two cannot
- * name different keys.
- */
-export const TO_MAIN_KEYS = "←";
+/** Actions a later part of #249 wires to the shown child, so the notice names the part, not main. */
+const LATER_ACTIONS: ReadonlyMap<AppKeybinding, string> = new Map([
+  ["app.clear", "part 3"],
+  ["app.suspend", "part 3"],
+  ["app.message.followUp", "part 3"],
+  ["app.message.dequeue", "part 3"],
+]);
 
 /** The notice for something the child view refuses because only the main session can do it. */
-function mainSessionNotice(what: string, plural: boolean): string {
-  return `${what} ${plural ? "act" : "acts"} on the main session; press ${TO_MAIN_KEYS} to go back to main`;
+function mainSessionNotice(what: string, plural: boolean, backLabel: string): string {
+  return `${what} ${plural ? "act" : "acts"} on the main session; press ${backLabel} to go back to main`;
 }
+
+/** The settled refusal when the record's model no longer resolves: `writeChildModel` writes nothing. */
+const NO_CHILD_MODEL = "This child has no model; resume it to set a thinking level";
+/**
+ * The refusal of a settled caller whose record went live (or is winding down) while it waited:
+ * the switch it applied through the record would race the session that owns the write now.
+ */
+const CHILD_BUSY_REFUSAL = "this child is busy; nothing applied";
+/**
+ * A child's model and thinking surface (§1): the live session when the record has one, the
+ * record's own resolved settings when it does not. Every read and every level goes through it, so
+ * a handler has one shape for both paths and only the apply step branches.
+ */
+interface ChildModelSurface {
+  model: Model<any> | undefined;
+  /** The level in effect for `model`, clamped — a raw request may be unsupported (`max` on `high`). */
+  thinkingLevel: EffectiveThinkingLevel;
+  scopedModels: AgentSession["scopedModels"];
+  modelRuntime: AgentSession["modelRuntime"];
+  settingsManager: SettingsManager;
+  getAvailableThinkingLevels(): EffectiveThinkingLevel[];
+}
+
+/**
+ * The slice of pi's `InteractiveMode` its private `findExactModelMatch` reads
+ * (interactive-mode.js): the child's scope and runtime, and the two notices it prints. The stand-in
+ * below provides nothing else, and a compat row pins that read set.
+ */
+interface ExactModelMatchHost {
+  session: Pick<AgentSession, "scopedModels" | "modelRuntime">;
+  showStatus(message: string): void;
+  showWarning(message: string): void;
+}
+
+/** pi's private matcher (interactive-mode.js), as called through the exported class. */
+type ExactModelMatch = (this: ExactModelMatchHost, searchTerm: string) => Promise<Model<any> | undefined>;
+
+/**
+ * The slice of pi's `InteractiveMode` its private `maybeWarnAboutAnthropicSubscriptionAuth` reads
+ * (interactive-mode.js): the settings gate, its warn-once flag, the child's model and runtime.
+ */
+interface AnthropicWarningHost {
+  settingsManager: SettingsManager;
+  /** pi's per-InteractiveMode field; the view maps it onto the open view's own state. */
+  anthropicSubscriptionWarningShown: boolean;
+  session: Pick<AgentSession, "model" | "modelRuntime">;
+  showWarning(message: string): void;
+}
+
+/** pi's private warn-once check (interactive-mode.js), as called through the exported class. */
+type AnthropicWarning = (this: AnthropicWarningHost, model: Model<any>) => Promise<void>;
 
 export interface EditorLike {
   getText(): string;
+  /**
+   * The text with [paste #N] markers expanded — what submit actually sends. Draft
+   * saves and restores must read this: setText clears the paste map, so a saved
+   * marker would come back as its short literal and be steered as that string.
+   */
+  getExpandedText?(): string;
   setText(text: string): void;
   addToHistory?(text: string): void;
   setAutocompleteProvider?(provider: unknown): void;
@@ -107,6 +186,9 @@ export interface EditorLike {
 /** The live renderer pi uses; only the members the view touches. */
 export interface ViewTUI {
   requestRender(force?: boolean): void;
+  /** pi's terminal, for the /debug dump; absent on a double that only renders. */
+  terminal?: { columns: number; rows: number };
+  render?(width: number): string[];
   hasActiveSelection?(): boolean;
 }
 
@@ -131,15 +213,35 @@ export interface InteractiveModeView {
   readonly sessionManager: SessionManager;
   pendingTools: Map<string, ToolExecutionComponent>;
   toolOutputExpanded: boolean;
-  hideThinkingBlock: boolean;
   outputPad: number;
   hiddenThinkingLabel?: string;
   editor: EditorLike;
   defaultEditor: EditorLike;
+  /** pi's fd path for @-completion (IM:254); the child's autocomplete provider reads it too. */
+  fdPath?: string;
   footer: { invalidate(): void };
   ui: ViewTUI;
   keybindings: KeybindingsManager;
-  settingsManager: { getExternalEditorCommand(): string | undefined };
+  /**
+   * pi's own manager for the HOST session (`get settingsManager()` delegating to
+   * `this.session.settingsManager`, interactive-mode.js:360-361). Read only outside
+   * `withChildRuntime`: inside the swap the getter resolves the child's stale cache.
+   */
+  settingsManager: SettingsManager;
+  /**
+   * pi's selector slot (private: `interactive-mode.d.ts:422`): swap the editor for a component,
+   * `done()` restores and focuses the editor, and the returned `dispose` is called on `done()`
+   * and on close. No import can name it, so the compat row in test/compat pins it.
+   */
+  showSelector(create: (done: () => void) => { component: Component; focus: Component; dispose?: () => void }): void;
+  /**
+   * pi's own ctrl+t handler (private: `interactive-mode.d.ts:393`): flips the global
+   * `hideThinkingBlock`, writes the global setting and applies it to `this.chatContainer` —
+   * which the view swaps to the child's transcript first (toggleThinkingVisibility).
+   */
+  toggleThinkingBlockVisibility(): void;
+  /** Private (`interactive-mode.js:3887`): re-applies the global flag to `this.chatContainer`, then requests a render. */
+  updateThinkingBlockVisibility(): void;
   isShuttingDown: boolean;
   resetExtensionUI(): void;
   setupAutocompleteProvider(): void;
@@ -151,7 +253,7 @@ export interface InteractiveModeView {
   handleCtrlD(): void;
   handleOpenExternalEditor(): Promise<void>;
   getRegisteredToolDefinition(name: string): unknown;
-  getMarkdownThemeWithSettings(): unknown;
+  getMarkdownThemeWithSettings(): MarkdownTheme;
   getMarkdownTransformers(): unknown[];
   pushExtensionDialog(component: Component, blocked?: { kind: string; message: string }): void;
   removeExtensionDialog(component: Component): void;
@@ -217,10 +319,15 @@ export function installCaptureProbe(
 
 let capturedMode: InteractiveModeView | undefined;
 
-/** Install the probe at factory time. The first `renderInitialMessages` of an empty session fires it. */
-export function captureInteractiveMode(interactiveModeClass: { prototype: unknown }): void {
+/**
+ * Install the probe at factory time. The first `renderInitialMessages` of an empty session fires it.
+ * `onCapture` runs once the instance is captured: work that needs the live main session object
+ * (a restored profile's scope write) waits for it.
+ */
+export function captureInteractiveMode(interactiveModeClass: { prototype: unknown }, onCapture?: () => void): void {
   installCaptureProbe(interactiveModeClass.prototype as { renderSessionEntries?: unknown }, (im) => {
     capturedMode = im;
+    onCapture?.();
   });
 }
 
@@ -288,13 +395,28 @@ interface ViewState {
   footerSession?: AgentSession;
   childPendingTools: Map<string, ToolExecutionComponent>;
   childToolOutputExpanded: boolean;
+  /** One anthropic-subscription warning per open, where pi's flag is per InteractiveMode lifetime. */
+  anthropicWarningShown: boolean;
   dialogRequest?: ChildDialogRequest;
   dialogComponent?: Component;
   footer?: ChildFooter | RecordFooter;
+  /** The editor factory installed before this view's (the main profile editor), restored on close. */
+  hostEditorFactory?: EditorFactory;
+}
+
+/** pi's `setEditorComponent` factory, structurally. */
+type EditorFactory = (tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => EditorLike;
+
+/** The agent registry and model registry the child view's `/agent` and ctrl+space read (#265). */
+export interface ChildProfiles {
+  /** Enabled agent types, in registry order: the picker rows and the ctrl+space cycle. */
+  types(): string[];
+  config(type: string): AgentConfig | undefined;
+  registry(): ModelRegistry | undefined;
 }
 
 export interface NativeViewOptions {
-  manager: Pick<AgentManager, "getRecord" | "settledSessionManager" | "steer" | "abort">;
+  manager: Pick<AgentManager, "getRecord" | "recordSettledSelection" | "settledSessionManager" | "steer" | "abort" | "refusalOf">;
   /** The root session's latest context; `ctx.ui` is the footer/editor/theme surface. */
   getContext: () => NativeViewContext | undefined;
   /** The captured `InteractiveMode`, or undefined when the probe never fired. */
@@ -305,6 +427,13 @@ export interface NativeViewOptions {
    * learns that the row it points at is no longer the transcript on screen (a failed open, or pi's reload).
    */
   onClosed?: () => void;
+  /**
+   * The same fleet-key getter FleetList takes: the notices name the configured "back" key, so a
+   * rebind cannot leave them pointing at a key that does nothing. Read live, per notice.
+   */
+  fleetKeys?: () => FleetKeys;
+  /** The agent profiles a shown child can be re-pointed to; absent, `/agent` is not offered. */
+  profiles?: ChildProfiles;
 }
 
 /** The parts of `ExtensionContext` the view reads. */
@@ -312,7 +441,9 @@ export interface NativeViewContext {
   ui: {
     theme: Theme;
     setFooter(factory: ((tui: TUI, theme: Theme, footerData: ReadonlyFooterDataProvider) => Component & { dispose?(): void }) | undefined): void;
-    setEditorComponent(factory: ((tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => EditorLike) | undefined): void;
+    setEditorComponent(factory: EditorFactory | undefined): void;
+    /** The factory pi holds now; the view saves it on open and puts it back on close. */
+    getEditorComponent?(): EditorFactory | undefined;
     notify(message: string, type?: "info" | "warning" | "error"): void;
   };
 }
@@ -405,7 +536,7 @@ export class RecordFooter implements Component {
     const elapsed = `${Math.max(0, Math.round(((record.completedAt ?? Date.now()) - record.startedAt) / 1000))}s`;
     const stats = record.sessionSnapshot?.getSessionStats?.();
     const tokens = stats ? stats.tokens.input + stats.tokens.output + stats.tokens.cacheWrite : 0;
-    const model = record.invocation?.modelId ?? record.invocation?.modelName ?? "-";
+    const model = toSingleLine(record.invocation?.modelId ?? record.invocation?.modelName ?? "-");
     const lines = [
       `${record.id} · ${toSingleLine(record.type)} · ${toSingleLine(status)} · ${elapsed}`,
       [`model ${model}`, tokens > 0 ? `${tokens} tokens` : "", record.runCwd ?? ""].filter(Boolean).join(" · "),
@@ -418,6 +549,15 @@ export class RecordFooter implements Component {
 
 export class NativeTranscriptView {
   private state: ViewState | undefined;
+  /**
+   * Each child's saved prompt, keyed by record id — a resume reuses the record, so the
+   * same agent gets its draft back. View state, not record state: the map dies with the
+   * activation, so a draft never survives a /reload (the same baseline main has — an
+   * editor holding text cannot type /reload at all).
+   */
+  private drafts = new Map<string, string>();
+  /** One profile-apply queue per child id (#265): a fast second ctrl+space waits for the first. */
+  private profileApplies = new Map<string, ApplyQueue>();
 
   constructor(private options: NativeViewOptions) {}
 
@@ -432,6 +572,11 @@ export class NativeTranscriptView {
   /** The record the open view shows, so landing on the row it already shows is not a rebuild. */
   shownId(): string | undefined {
     return this.isOpen() ? this.state?.id : undefined;
+  }
+
+  /** The configured "back to main" key's label, read live like FleetView's hint does. */
+  private backLabel(): string {
+    return fleetDirectionLabel(this.options.fleetKeys?.() ?? DEFAULT_FLEET_KEYS, "left");
   }
 
   /** The bus event handler: repaint only when the event names the shown record. */
@@ -459,6 +604,13 @@ export class NativeTranscriptView {
       return "refused";
     }
     if (this.state) this.close("switch");
+    // A record that left the manager takes its draft and its profile-apply queue with it: re-adding the id starts empty.
+    for (const draftId of this.drafts.keys()) {
+      if (this.options.manager.getRecord(draftId) === undefined) this.drafts.delete(draftId);
+    }
+    for (const queueId of this.profileApplies.keys()) {
+      if (this.options.manager.getRecord(queueId) === undefined) this.profileApplies.delete(queueId);
+    }
 
     // Read after the close: while a view is open the host container is detached, so its index is
     // only meaningful once the close put it back.
@@ -475,7 +627,10 @@ export class NativeTranscriptView {
       hostContainer,
       hostIndex,
       childContainer: new Container(),
-      hostDraft: im.editor.getText(),
+      // getExpandedText, never getText: restoreEditor seeds this back and pi's
+      // defaultEditor.setText clears the paste map, so a saved [paste #N] marker would
+      // submit as its short literal after any child visit.
+      hostDraft: im.editor.getExpandedText?.() ?? im.editor.getText(),
       saved: {
         showError: im.showError,
         showWarning: im.showWarning,
@@ -498,6 +653,7 @@ export class NativeTranscriptView {
       rebuildDeferred: false,
       childPendingTools: new Map(),
       childToolOutputExpanded: im.toolOutputExpanded,
+      anthropicWarningShown: false,
     };
     this.state = state;
     this.installNoticeWrappers(im, state);
@@ -634,6 +790,12 @@ export class NativeTranscriptView {
     const im = this.options.getMode();
     const state = this.state;
     if (!im || !state) return;
+    // The draft save runs first, on a state's first close only: a mid-restore throw below leaves
+    // this.state set, and a later open() finishing the same close must not file the hostDraft that
+    // restoreEditor already wrote back under the child's id. The reload and quit reasons skip it —
+    // on reload the reset wrapper has already put hostDraft into this editor, so saving would file
+    // the host's text under the child's id.
+    if (state.active && reason !== "reload" && reason !== "quit") this.saveDraft(state);
     // Step 1, for every reason and before anything can paint: deactivate, unsubscribe, restore the
     // six instance wrappers. Assignment only; it never renders. The state stays until the restore
     // finishes, so a throw below leaves a view that isOpen() still reports as closed and a later
@@ -669,6 +831,22 @@ export class NativeTranscriptView {
     im.updateEditorBorderColor();
     im.ui.requestRender(true);
     this.state = undefined;
+  }
+
+  /**
+   * File the child editor's draft under the record's id — read as getExpandedText, never
+   * getText (see EditorLike). An empty draft or a record already gone deletes instead of
+   * storing: nothing may come back under an id that no longer names an agent.
+   */
+  private saveDraft(state: ViewState): void {
+    const ed = state.editor;
+    if (!ed) return;
+    const draft = ed.getExpandedText?.() ?? ed.getText();
+    if (draft === "" || this.options.manager.getRecord(state.id) === undefined) {
+      this.drafts.delete(state.id);
+    } else {
+      this.drafts.set(state.id, draft);
+    }
   }
 
   /** Whether a paint is allowed: an active view on a live (not shutting-down) instance. */
@@ -759,7 +937,30 @@ export class NativeTranscriptView {
     const sessionManager = childSession?.sessionManager ?? this.options.manager.settledSessionManager(state.id);
     if (!sessionManager) return; // no transcript to read: a queued record
     state.childContainer.clear();
-    const entries = sessionManager.buildContextEntries();
+    // A fork's entries start with the parent's copied prefix, which is not this child's transcript:
+    // the view opens at its own first turn, under one line naming the fork (#267). The child's OWN
+    // marker is the last one: a fork of a fork copies its parent's marker into the prefix and appends
+    // its own, and only the child's own boundary starts its transcript (#331 F3).
+    const context = sessionManager.buildContextEntries();
+    const fromEnd = [...context].reverse().findIndex((entry) => entry.type === "custom" && entry.customType === FORK_ENTRY_TYPE);
+    const forkAt = fromEnd < 0 ? -1 : context.length - 1 - fromEnd;
+    const entries = forkAt < 0 ? context : context.slice(forkAt + 1);
+    if (forkAt >= 0) {
+      // The marker is written right after the child's own role entry, which is not part of the copy: the
+      // line counts what the parent contributed — its copied turns, its role entry and its own marker on
+      // a fork of a fork — so only the entry immediately before the marker is excluded (#331 F3).
+      const beforeMarker = context[forkAt - 1];
+      const inherited = beforeMarker?.type === "custom" && beforeMarker.customType === ROLE_ENTRY_TYPE
+        ? forkAt - 1
+        : forkAt;
+      state.childContainer.addChild(
+        new ThemedText(
+          () => this.options.getContext()?.ui.theme.fg("dim", `  ⎇ inherited ${inherited} entries from the parent session`) ?? "",
+          1,
+          0,
+        ),
+      );
+    }
     if (childSession) {
       this.withChildRuntime(im, state, childSession, sessionManager, () => {
         im.renderSessionEntries(entries, { updateFooter: false, populateHistory: options.populateHistory });
@@ -833,13 +1034,29 @@ export class NativeTranscriptView {
   private installEditor(im: InteractiveModeView, ctx: NativeViewContext, state: ViewState): void {
     // `embedWorkingStatus` keeps pi's working indicator in the editor's own top border. Without it
     // pi draws it in `statusContainer`, a separate row that does not line up with the editor.
-    ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => new CustomEditor(tui, editorTheme, keybindings, { embedWorkingStatus: true }));
+    // The label on the top rule names the shown child's profile; the main session's own editor (the
+    // factory pi holds now) is saved and put back on close, or the main label would be dropped.
+    state.hostEditorFactory = ctx.ui.getEditorComponent?.();
+    // Marked: a root session_start while this view is open must not read it as another extension's.
+    ctx.ui.setEditorComponent(markProfileEditorFactory((tui: TUI, editorTheme: EditorTheme, keybindings: KeybindingsManager) => new ProfileEditor(
+      tui, editorTheme, keybindings,
+      () => this.childProfileLabel(im, state),
+      (text) => ctx.ui.theme.fg("dim", text),
+      { embedWorkingStatus: true },
+    )));
     const editor = im.editor;
     if (editor === im.defaultEditor) throw new Error("native view: pi did not install the custom editor");
     const ed = editor as CustomEditor;
+    // pi copied the host draft into the new editor (IM:2310); the host draft is kept in
+    // hostDraft, and this child's own draft — saved on its last close — comes back instead.
+    ed.setText(this.drafts.get(state.id) ?? "");
+    // That setText pushed an undo snapshot of the host text pi seeded (IM:2310), so one ctrl+-
+    // would restore main's draft into the child prompt and Enter would steer it there.
+    // `undoStack` is a private field, hence the peek: a rename turns the ?. into a silent no-op,
+    // and the real-editor ctrl+- test row is what reddens.
+    (ed as unknown as { undoStack?: { clear(): void } }).undoStack?.clear();
+    // Assigned last: a setText throw above leaves nothing saveable under the new id.
     state.editor = ed;
-    // pi copied the host draft into the new editor (IM:2219); the draft is kept in hostDraft.
-    ed.setText("");
     // pi's copied onChange writes im.isBashMode from the text; a child ! must not flip host state.
     ed.onChange = () => {};
     ed.onSubmit = (text: string) => this.submit(im, state, text);
@@ -847,26 +1064,34 @@ export class NativeTranscriptView {
     ed.onEscape = () => this.interrupt(state);
     ed.onCtrlD = () => im.handleCtrlD();
     ed.onExtensionShortcut = (data: string) => {
+      // pi copies the host's shortcut dispatcher only into an editor that has none, so the root's
+      // ctrl+space never reaches this one: it cycles the shown child's profile here instead.
+      if (this.options.profiles && matchesKey(data, "ctrl+space")) {
+        void this.cycleChildProfile(im, state);
+        return true;
+      }
       if (!im.keybindings.matches(data, "app.session.rename")) return false;
       this.repaint();
       return true;
     };
-    const record = this.options.manager.getRecord(state.id);
-    const childSession = record?.session;
-    const sessionManager = childSession?.sessionManager ?? this.options.manager.settledSessionManager(state.id);
-    if (sessionManager) {
-      const provider = new CombinedAutocompleteProvider(undefined, sessionManager.getCwd());
-      state.childProvider = provider;
-      ed.setAutocompleteProvider(provider);
-    }
-    // Start from an empty map: pi copied the host's handlers in (IM:2250-2253), including ones that
-    // replace or clear the main session. Only three act on something the view can honour.
+    this.setChildAutocomplete(im, state);
+    // Start from an empty map: pi copied the host's handlers in (IM:2342-2344), including ones that
+    // replace or clear the main session. Only three act on something the view can honour; every other
+    // action says whether main owns it or a later part of #249 wires it here.
     ed.actionHandlers.clear();
     ed.onAction("app.tools.expand", () => this.toggleExpansion(im, state));
     ed.onAction("app.message.copy", () => { void this.copyChild(im, state); });
     ed.onAction("app.editor.external", () => { void im.handleOpenExternalEditor(); });
+    ed.onAction("app.thinking.cycle", () => this.cycleThinking(im, state));
+    ed.onAction("app.thinking.toggle", () => this.toggleThinkingVisibility(im, state));
+    ed.onAction("app.model.cycleForward", () => { void this.cycleModel(im, state, "forward"); });
+    ed.onAction("app.model.cycleBackward", () => { void this.cycleModel(im, state, "backward"); });
+    ed.onAction("app.model.select", () => this.showModelSelector(im, state));
     for (const action of BLOCKED_ACTIONS) {
-      ed.onAction(action, () => this.notice(im, state, mainSessionNotice(action, false)));
+      ed.onAction(action, () => this.notice(im, state, mainSessionNotice(action, false, this.backLabel())));
+    }
+    for (const [action, part] of LATER_ACTIONS) {
+      ed.onAction(action, () => this.notice(im, state, `${action} is not wired into the child view yet — it lands in ${part} of #249`));
     }
     // The reset runs before our shutdown handler on reload and after it on new/resume; without this
     // wrapper a child draft becomes the host draft on every reload.
@@ -876,7 +1101,9 @@ export class NativeTranscriptView {
     };
     state.wrappers.setupAutocompleteProvider = () => {
       state.saved.setupAutocompleteProvider.call(im);
-      if (im.editor === state.editor && state.childProvider) state.editor.setAutocompleteProvider(state.childProvider);
+      // pi rebuilt its own provider for the host session: rebuild the child's from the child's own
+      // runner and templates, so a reload cannot leak the host's commands into this editor.
+      this.setChildAutocomplete(im, state);
     };
     im.resetExtensionUI = state.wrappers.resetExtensionUI;
     im.setupAutocompleteProvider = state.wrappers.setupAutocompleteProvider;
@@ -887,10 +1114,11 @@ export class NativeTranscriptView {
     if (!ed) return;
     if (im.editor === ed) {
       ed.setText(state.hostDraft);
-      // IM restores defaultEditor from our text (IM:2259), so the host draft comes back, never the child's.
-      this.options.getContext()?.ui.setEditorComponent(undefined);
+      // IM carries our text into the editor it restores (IM:2350), so the host draft comes back,
+      // never the child's. The saved factory is the main session's own editor; none means pi's default.
+      this.options.getContext()?.ui.setEditorComponent(state.hostEditorFactory);
     }
-    if (im.editor !== im.defaultEditor) {
+    if (!state.hostEditorFactory && im.editor !== im.defaultEditor) {
       console.warn("[pi-subagents] native view: pi did not restore the default editor");
     }
   }
@@ -918,7 +1146,8 @@ export class NativeTranscriptView {
 
   /**
    * Esc in a child view: interrupt the run it shows, and nothing else — the view stays open, so the
-   * user can read how the run ended. Leaving is navigation only (`TO_MAIN_KEYS`).
+   * user can read how the run ended. Leaving is navigation only — FleetView's `left` key,
+   * `shift+←` by default.
    *
    * Nothing is announced here: pi renders the abort in the transcript this view shows, as it does in
    * the main session — an aborted assistant message reads "Operation aborted" and an aborted tool
@@ -931,21 +1160,37 @@ export class NativeTranscriptView {
     this.options.manager.abort(state.id);
   }
 
+  /**
+   * Enter in a child view: pi's own dispatch order (IM:2595-2755), bound to the shown child.
+   *
+   * A supported built-in runs here, against the child's session and into the child's container; a
+   * built-in the view does not run yet is refused with a notice naming why; an extension command, a
+   * prompt template or an unknown `/word` goes through `manager.steer`, so pi executes it on the
+   * child's own runner or hands it to the child's model — the `/agents` a root-only registration
+   * never reaches (see child-commands.ts). Bash mode is part 4 and says so.
+   */
   private submit(im: InteractiveModeView, state: ViewState, text: string): void {
     if (!this.canPaint(im, state)) return;
     const trimmed = text.trim();
     if (!trimmed) return;
-    if (trimmed.startsWith("/") || trimmed.startsWith("!")) {
-      const what = trimmed.startsWith("!") ? "Bash mode" : "Slash commands";
-      this.notice(im, state, mainSessionNotice(what, true));
-      return;
+    if (trimmed.startsWith("!")) {
+      // pi enters bash mode only when a command follows the bang; a bare "!" or "!!" falls through
+      // to the model as text (IM:2741-2745), so the refusal is on the command, not the prefix.
+      const command = (trimmed.startsWith("!!") ? trimmed.slice(2) : trimmed.slice(1)).trim();
+      if (command) {
+        this.notice(im, state, "bash mode is not wired into the child view yet — it lands in part 4 of #249");
+        return;
+      }
     }
+    if (trimmed.startsWith("/") && this.runChildCommand(im, state, trimmed)) return;
     state.editor?.addToHistory?.(trimmed);
     im.ui.requestRender();
     void this.options.manager.steer(state.id, trimmed).then(
       (outcome) => {
         if (!this.canPaint(im, state)) return;
-        if (outcome === false) this.notice(im, state, "could not deliver to " + state.id);
+        // A refusal carries the manager's own reason, which names the owner a nested record has to go through; only a
+        // bare refusal falls back to the id.
+        if (outcome === false) this.notice(im, state, this.options.manager.refusalOf(state.id) ?? "could not deliver to " + state.id);
         else this.repaint();
       },
       (error: unknown) => {
@@ -954,12 +1199,883 @@ export class NativeTranscriptView {
     );
   }
 
+  /**
+   * The built-in half of the dispatcher: true when the input was handled or refused, false when it
+   * is not a built-in this table knows and must be forwarded. pi matches most built-ins on the
+   * exact submitted text, so "/quit now" is prompt text on main and forwards here too; a refusal
+   * fires only where pi would have run the command — the exact text, or an arg-taking name
+   * (child-commands.ts, IM:2595-2755).
+   */
+  private runChildCommand(im: InteractiveModeView, state: ViewState, trimmed: string): boolean {
+    const name = commandName(trimmed);
+    const exact = trimmed === `/${name}`;
+    if (name === "thinking") {
+      this.handleThinkingCommand(im, state, trimmed);
+      return true;
+    }
+    if (name === "model") {
+      void this.handleModelCommand(im, state, trimmed);
+      return true;
+    }
+    if (name === "agent" && this.options.profiles) {
+      void this.handleAgentCommand(im, state, trimmed, this.options.profiles);
+      return true;
+    }
+    if (name === "session" && exact) {
+      this.showSessionInfo(im, state);
+      return true;
+    }
+    if (name === "name") {
+      this.handleNameCommand(im, state, trimmed);
+      return true;
+    }
+    if (name === "copy" && exact) {
+      void this.copyChild(im, state);
+      return true;
+    }
+    if (name === "changelog" && exact) {
+      const ctx = this.options.getContext();
+      if (ctx) addChangelog(state.childContainer, ctx.ui.theme, im.getMarkdownThemeWithSettings());
+      im.ui.requestRender();
+      return true;
+    }
+    if (name === "hotkeys" && exact) {
+      const ctx = this.options.getContext();
+      if (ctx) {
+        const child = this.options.manager.getRecord(state.id)?.session;
+        // The child runner's shortcuts are the ones that can fire here, never the host's.
+        const shortcuts: ChildShortcuts | undefined = child?.extensionRunner.getShortcuts(im.keybindings.getEffectiveConfig());
+        addHotkeys(state.childContainer, ctx.ui.theme, im.getMarkdownThemeWithSettings(), shortcuts);
+      }
+      im.ui.requestRender();
+      return true;
+    }
+    if (name === "debug" && exact) {
+      this.writeDebug(im, state);
+      return true;
+    }
+    if (name === "arminsayshi" && exact) {
+      const ctx = this.options.getContext();
+      // ArminComponent takes pi's whole TUI; ViewTUI is the narrow surface the view doubles, and pi
+      // exports no smaller interface, so the one unchecked widening stays here.
+      if (ctx) addArminEgg(state.childContainer, im.ui as unknown as TUI);
+      im.ui.requestRender();
+      return true;
+    }
+    if (name === "dementedelves" && exact) {
+      const ctx = this.options.getContext();
+      if (ctx) addEarendilEgg(state.childContainer, ctx.ui.theme);
+      im.ui.requestRender();
+      return true;
+    }
+    const refusal = childCommandRefusal(name, exact, this.backLabel());
+    if (refusal) {
+      this.notice(im, state, refusal);
+      return true;
+    }
+    return false;
+  }
+
+  // ---- model and thinking, on the shown child (#249 part 2) ----
+
+  /**
+   * The shown child's model and thinking surface (§1). Live: the session itself. Settled: the
+   * record — `invocation` is what it last ran on (a session that switched without this view is
+   * adopted into it), `childSettings` the fallback for a record that never reported one.
+   * The settled current is the level it RAN at (`invocation.thinking`), falling back to pi's
+   * switch chain and clamped: a raw `max` request on a `high` model must not seed a cycle at `off`.
+   */
+  private childSurface(im: InteractiveModeView, record: AgentRecord): ChildModelSurface {
+    const session = record.session;
+    const childSettings = record.childSettings;
+    const settingsManager = im.settingsManager;
+    const modelRuntime = session?.modelRuntime ?? childSettings?.parentModelRuntime ?? im.session.modelRuntime;
+    const levels = (model: Model<any> | undefined): EffectiveThinkingLevel[] =>
+      model ? getSupportedThinkingLevels(model) : [...THINKING_LEVELS];
+    if (session) {
+      return {
+        model: session.model,
+        thinkingLevel: session.thinkingLevel,
+        scopedModels: session.scopedModels,
+        modelRuntime,
+        settingsManager,
+        getAvailableThinkingLevels: () => levels(session.model),
+      };
+    }
+    // What the record last ran on wins: a switch that bypassed this view (a fallback rotation, a
+    // child extension's setModel) is adopted into `invocation` at settle, while `childSettings.model`
+    // still names the spawn request. The settings are the fallback for a record that never reported.
+    const modelId = record.invocation?.modelId;
+    const slash = modelId?.indexOf("/") ?? -1;
+    const reported = modelId && slash > 0 ? modelRuntime.getModel(modelId.slice(0, slash), modelId.slice(slash + 1)) : undefined;
+    const model = reported ?? childSettings?.model;
+    const current = !model
+      ? "off"
+      : clampThinkingLevel(model, record.invocation?.thinking
+        // A crash-seeded record always carries `thinking` from its session file; the request and
+        // the settings chain cover one that somehow does not.
+        ?? record.invocation?.requestedThinking
+        ?? childSettings?.thinkingLevel
+        ?? settingsManager.getModelThinkingLevel(model.provider, model.id)
+        ?? settingsManager.getDefaultThinkingLevel()
+        ?? DEFAULT_THINKING_LEVEL);
+    return {
+      model,
+      thinkingLevel: current,
+      scopedModels: childSettings?.scopedModels ?? [],
+      modelRuntime,
+      settingsManager,
+      getAvailableThinkingLevels: () => levels(model),
+    };
+  }
+
+  /**
+   * pi's `_getThinkingLevelForModelSwitch` (agent-session.js:2181-2194) on a surface: the scoped
+   * entry's explicit level, then the per-model override, then the global default, then the level
+   * the child is at — clamped to the model being switched to, as `setThinkingLevel` would.
+   */
+  private levelForModelSwitch(surface: ChildModelSurface, model: Model<any>, explicit?: EffectiveThinkingLevel): EffectiveThinkingLevel {
+    const level = explicit
+      ?? surface.settingsManager.getModelThinkingLevel(model.provider, model.id)
+      ?? surface.settingsManager.getDefaultThinkingLevel()
+      ?? surface.thinkingLevel;
+    return clampThinkingLevel(model, level);
+  }
+
+  /**
+   * The write-back, the one write site for every view-initiated switch. `level` is what pi's
+   * session ended at for a live call (`session.thinkingLevel` after pi's own clamp), or the pick a
+   * settled resume will run — the record stores pi's outcome, as on main, and keeps no separate
+   * requested value for a view write (owner ruling 2026-11-19). `requestedThinking` takes the same
+   * level so an equal pair prints no "(asked X)" tag (agent-display.ts:221).
+   *
+   * The session file is the record of the switch (#264): a settled caller appends pi's own
+   * `model_change` / `thinking_level_change` through the manager, so the next reopen restores it.
+   * `viaSession` is the liveness the caller observed when it branched — a settled caller whose
+   * record went live while it awaited is refused, because the session owns the write now; a live
+   * caller is never refused, since pi already applied and persisted its switch.
+   * Returns false when nothing was written.
+   */
+  private writeChildModel(
+    record: AgentRecord,
+    model: Model<any> | undefined,
+    level: EffectiveThinkingLevel,
+    { viaSession, modelSwitched }: { viaSession: boolean; modelSwitched: boolean },
+  ): boolean {
+    if (!model) return false;
+    const selection = { model: modelSwitched ? model : undefined, thinkingLevel: level };
+    if (viaSession) {
+      // pi appended the switch to the file before the caller's await returned
+      // (`core/agent-session.js:2156`). Only a record that left its session meanwhile needs the
+      // append too: it rescues the in-memory case, where the live switch landed after the settle's
+      // capture copied the entries. A duplicate model_change is harmless, as pi's own setModel
+      // appends unconditionally.
+      if (!record.session) this.options.manager.recordSettledSelection(record.id, selection);
+    } else if (!this.options.manager.recordSettledSelection(record.id, selection)) {
+      return false;
+    }
+    if (record.childSettings) {
+      record.childSettings.model = model;
+      record.childSettings.thinkingLevel = level;
+    }
+    record.invocation = {
+      ...record.invocation,
+      ...describeModel(model),
+      thinking: level,
+      requestedThinking: level,
+    };
+    return true;
+  }
+
+  /** The shift+tab handler: pi's `cycleThinkingLevel` live, the same walk over the record when settled. */
+  private cycleThinking(im: InteractiveModeView, state: ViewState): void {
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const session = record.session;
+    if (session) {
+      const level = session.cycleThinkingLevel();
+      if (level === undefined) {
+        this.notice(im, state, "Current model does not support thinking");
+        return;
+      }
+      this.writeChildModel(record, session.model, level, { viaSession: true, modelSwitched: false });
+      state.footer?.invalidate();
+      this.notice(im, state, `Thinking level: ${level}`);
+      return;
+    }
+    const surface = this.childSurface(im, record);
+    // No model is a different refusal from a model without thinking: /thinking and the selector
+    // say the same thing on the same record, and none of the three claims a write it cannot make.
+    if (!surface.model) {
+      this.notice(im, state, NO_CHILD_MODEL);
+      return;
+    }
+    // pi guards the cycle on `supportsThinking()` (agent-session.js:2156-2158) and IM prints this
+    // on a non-reasoning model (IM:3771-3780); without the guard a settled "off"-only surface
+    // walks off->off and reports a change pi refuses.
+    if (!surface.model.reasoning) {
+      this.notice(im, state, "Current model does not support thinking");
+      return;
+    }
+    const levels = surface.getAvailableThinkingLevels();
+    const index = levels.indexOf(surface.thinkingLevel);
+    const next = levels[(index + 1) % levels.length] ?? "off";
+    if (!this.writeChildModel(record, surface.model, next, { viaSession: false, modelSwitched: false })) {
+      this.notice(im, state, CHILD_BUSY_REFUSAL);
+      return;
+    }
+    this.notice(im, state, `Thinking level: ${next} (applies on resume)`);
+  }
+
+  /**
+   * ctrl+t: pi's own toggle (interactive-mode.js:3830-3835), unmodified — it flips the global
+   * `hideThinkingBlock`, writes the global setting through the host manager (the getter sees the
+   * unshadowed session), applies it to `this.chatContainer` and shows its own status. The swap
+   * points that container at the child's transcript, so the gesture does exactly what it does on
+   * main — global write included (owner ruling 2026-11-19, decision 9b). The setting is global, so
+   * once the host container is back the apply runs again to flip main's existing blocks too; pi's
+   * apply only walks `this.chatContainer` and requests a render, both safe with the host detached.
+   */
+  private toggleThinkingVisibility(im: InteractiveModeView, state: ViewState): void {
+    const chatContainer = im.chatContainer;
+    im.chatContainer = state.childContainer;
+    try {
+      im.toggleThinkingBlockVisibility();
+    } finally {
+      im.chatContainer = chatContainer;
+    }
+    im.updateThinkingBlockVisibility();
+  }
+
+  /** IM:4350-4364 — /thinking: the selector with no argument, pi's validation with one. */
+  private handleThinkingCommand(im: InteractiveModeView, state: ViewState, trimmed: string): void {
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const surface = this.childSurface(im, record);
+    const term = trimmed.slice("/thinking".length).trim();
+    if (!term) {
+      this.showThinkingSelector(im, state, surface);
+      return;
+    }
+    const normalized = term.toLowerCase();
+    const levels = surface.getAvailableThinkingLevels();
+    const level = levels.find((candidate) => candidate.toLowerCase() === normalized);
+    if (!level) {
+      im.showError(`Unknown thinking level "${term}". Available levels: ${levels.join(", ")}.`);
+      return;
+    }
+    this.applyThinkingLevel(im, state, level, false);
+  }
+
+  /** Apply a picked or typed level: the child's session when live, the record's settings when settled. */
+  private applyThinkingLevel(im: InteractiveModeView, state: ViewState, level: EffectiveThinkingLevel, persist: boolean): void {
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const session = record.session;
+    if (session) {
+      try {
+        session.setThinkingLevel(level, { persist: false });
+      } catch (error) {
+        // pi's showError, like its own selectThinkingLevel: an error is an error in every view.
+        if (this.canPaint(im, state)) im.showError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      // The record stores what pi's session ended at, not the requested arg — pi clamps.
+      this.writeChildModel(record, session.model, session.thinkingLevel, { viaSession: true, modelSwitched: false });
+      state.footer?.invalidate();
+    } else {
+      // `writeChildModel` refuses on no model, so a level applied here would be reported and
+      // never written: refuse once, before the write and before "(applies on resume)".
+      const surface = this.childSurface(im, record);
+      if (!surface.model) {
+        this.notice(im, state, NO_CHILD_MODEL);
+        return;
+      }
+      if (!this.writeChildModel(record, surface.model, level, { viaSession: false, modelSwitched: false })) {
+        this.notice(im, state, CHILD_BUSY_REFUSAL);
+        return;
+      }
+    }
+    // pi's persist arm writes the REQUESTED level to the global default on the HOST manager: the
+    // child's own SettingsManager writes the file but leaves the host's in-memory merge stale.
+    if (persist) im.settingsManager.setDefaultThinkingLevel(level);
+    this.notice(im, state, persist
+      ? `Default thinking level: ${level}`
+      : `Thinking level: ${level}${session ? "" : " (applies on resume)"}`);
+  }
+
+  /** IM:4376-4387 — pi's thinking selector, bound to the shown child's surface. */
+  private showThinkingSelector(im: InteractiveModeView, state: ViewState, surface: ChildModelSurface): void {
+    im.showSelector((done) => {
+      const pick = (level: EffectiveThinkingLevel, persist: boolean): void => {
+        this.applyThinkingLevel(im, state, level, persist);
+        done();
+      };
+      const selector = new ThinkingSelectorComponent(
+        surface.thinkingLevel,
+        surface.getAvailableThinkingLevels(),
+        (level) => pick(level, false),
+        () => { done(); im.ui.requestRender(); },
+        (level) => pick(level, true),
+        im.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+      );
+      return { component: selector, focus: selector };
+    });
+  }
+
+  /** IM:4388-4408 — /model: the selector with no argument, an exact match with one. */
+  private async handleModelCommand(im: InteractiveModeView, state: ViewState, trimmed: string): Promise<void> {
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const term = trimmed.slice("/model".length).trim();
+    if (!term) {
+      this.showModelSelector(im, state);
+      return;
+    }
+    const match = await this.findExactModelMatch(im, state, this.childSurface(im, record), term);
+    if (match) {
+      await this.applyModel(im, state, match, false);
+      return;
+    }
+    if (this.canPaint(im, state)) this.showModelSelector(im, state, term);
+  }
+
+  /**
+   * IM:4409-4434 — pi's `findExactModelMatch` (interactive-mode.js), called on the exported class
+   * with a stand-in for `this`: pi does not export the method, and in production the package root
+   * is pi's bundle, so no deep import of `core/model-resolver.js` names it. The stand-in carries
+   * the child's scope and runtime; both notices reach the host im only while this view can paint.
+   *
+   * The cached match, the scope gate, the 15 s catalog refresh and its warnings are pi's own, so a
+   * release that changes `/model <term>` changes this view with it. A release that renames the
+   * method leaves the reach undefined: say so and fall through to the selector, never throw.
+   */
+  private async findExactModelMatch(im: InteractiveModeView, state: ViewState, surface: ChildModelSurface, term: string): Promise<Model<any> | undefined> {
+    const method: unknown = Reflect.get(InteractiveMode.prototype, "findExactModelMatch");
+    if (typeof method !== "function") {
+      if (this.canPaint(im, state)) im.showError("pi's exact model match is missing in this pi release; pick a model from the list");
+      return undefined;
+    }
+    const host: ExactModelMatchHost = {
+      session: { scopedModels: surface.scopedModels, modelRuntime: surface.modelRuntime },
+      showStatus: (message: string) => { if (this.canPaint(im, state)) im.showStatus(message); },
+      showWarning: (message: string) => { if (this.canPaint(im, state)) im.showWarning(message); },
+    };
+    try {
+      return await (method as ExactModelMatch).call(host, term);
+    } catch (error) {
+      // A throw out of pi's method must not escape into pi's input handler: say so, let the selector take the term.
+      if (this.canPaint(im, state)) im.showError(`pi's exact model match failed: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+
+  /** IM:4522-4546 — pi's model selector on the child's model, runtime and scope, through showSelector. */
+  private showModelSelector(im: InteractiveModeView, state: ViewState, initialSearchInput?: string): void {
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const surface = this.childSurface(im, record);
+    im.showSelector((done) => {
+      const pick = (model: Model<any>, persist: boolean): void => {
+        void this.applyModel(im, state, model, persist).finally(() => {
+          done();
+          im.ui.requestRender();
+        });
+      };
+      const defaultProvider = im.settingsManager.getDefaultProvider();
+      const defaultModel = im.settingsManager.getDefaultModel();
+      const selector = new ModelSelectorComponent(
+        im.ui as unknown as TUI,
+        surface.model,
+        surface.modelRuntime,
+        surface.scopedModels,
+        (model) => pick(model, false),
+        () => { done(); im.ui.requestRender(); },
+        initialSearchInput,
+        (model) => pick(model, true),
+        defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined,
+      );
+      // pi's own factory returns the dispose (IM:4545): showSelector calls it on done and on close,
+      // and the component's refresh timer and in-flight refresh are what leak without it.
+      return { component: selector, focus: selector, dispose: () => selector.dispose() };
+    });
+  }
+
+  /**
+   * Apply a picked model. Live: pi's `setModel`, then §8's write with the session's post-switch
+   * level. Settled: `setModel`'s auth guard, then §8's write with the level pi's switch chain
+   * resolves. A settle during the await must not read the torn-down session, so the level comes
+   * from the awaited local, and only the live chrome branches on identity.
+   */
+  private async applyModel(im: InteractiveModeView, state: ViewState, model: Model<any>, persist: boolean): Promise<void> {
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const childSession = record.session;
+    let level: EffectiveThinkingLevel;
+    if (childSession) {
+      try {
+        await childSession.setModel(model, { persist: false });
+      } catch (error) {
+        if (this.canPaint(im, state)) im.showError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      level = childSession.thinkingLevel;
+    } else {
+      const surface = this.childSurface(im, record);
+      if (!(await surface.modelRuntime.checkAuth(model.provider))) {
+        if (this.canPaint(im, state)) im.showError(`No API key for ${model.provider}/${model.id}`);
+        return;
+      }
+      level = this.levelForModelSwitch(surface, model);
+    }
+    const current = this.options.manager.getRecord(state.id) ?? record;
+    // The liveness this caller observed, not the record's now: a settled caller whose record went
+    // live while `checkAuth` ran is refused rather than racing the session that owns the write.
+    if (!this.writeChildModel(current, model, level, { viaSession: childSession !== undefined, modelSwitched: true })) {
+      if (this.canPaint(im, state)) this.notice(im, state, CHILD_BUSY_REFUSAL);
+      return;
+    }
+    if (persist) this.persistModelChoice(im, current, childSession, model);
+    if (current.session === childSession) state.footer?.invalidate();
+    if (!this.canPaint(im, state)) return;
+    const settled = current.session === undefined;
+    this.notice(im, state, persist
+      ? `Default model: ${model.provider}/${model.id}`
+      : `Model: ${model.id}${settled ? " (applies on resume)" : ""}`);
+    void this.warnAboutAnthropicSubscription(im, state, model, this.childSurface(im, current).modelRuntime);
+  }
+
+  // ---- agent profile, on the shown child (#265) ----
+
+  /** `/agent` in the child's completions, with the enabled types as its argument completions. */
+  private agentCommand(): SlashCommand[] {
+    const profiles = this.options.profiles;
+    if (!profiles) return [];
+    return [{
+      name: "agent",
+      description: "Run this subagent as an agent profile (model, thinking, scoped_models)",
+      argumentHint: "<type>",
+      getArgumentCompletions: (prefix) => {
+        const lower = prefix.trim().toLowerCase();
+        const items = profiles.types().filter((type) => type.toLowerCase().startsWith(lower)).map((type) => ({ value: type, label: toSingleLine(type) }));
+        return items.length ? items : null;
+      },
+    }];
+  }
+
+  /**
+   * The shown child's label: its profile (the spawn type until `/agent` re-points it) while its
+   * model and thinking stay inside what that profile pins or its scope allows, `(custom)` once
+   * outside. A state comparison read per render, so a crash-recovered child never shows a profile
+   * its model has left.
+   */
+  private childProfileLabel(im: InteractiveModeView, state: ViewState): string {
+    const record = this.options.manager.getRecord(state.id);
+    const profiles = this.options.profiles;
+    if (!record || !profiles) return "";
+    const name = record.invocation?.profile ?? record.type;
+    const registry = profiles.registry();
+    if (!registry) return name;
+    const surface = this.childSurface(im, record);
+    const inside = withinProfile(configPins(profiles.config(name), registry), {
+      model: surface.model,
+      thinking: surface.thinkingLevel,
+      scope: surface.scopedModels,
+    });
+    return inside ? name : CUSTOM_PROFILE;
+  }
+
+  /** `/agent` in a child view: the picker with no argument, a direct apply with one. A child has no `default`. */
+  private async handleAgentCommand(im: InteractiveModeView, state: ViewState, trimmed: string, profiles: ChildProfiles): Promise<void> {
+    const arg = trimmed.slice("/agent".length).trim();
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    if (!arg) {
+      im.showSelector((done) => {
+        const current = record.invocation?.profile ?? record.type;
+        const list = profilePicker(profiles.types(), profiles.config, current, (type) => {
+          done();
+          void this.queueChildProfile(state.id, () => this.applyChildProfile(im, state, type, profiles));
+        }, () => { done(); im.ui.requestRender(); });
+        return { component: list, focus: list };
+      });
+      return;
+    }
+    // `resolveEnabledTypeIn`'s rule: an exact match wins, else exactly one case-insensitive match.
+    const folded = profiles.types().filter((name) => name.toLowerCase() === arg.toLowerCase());
+    const type = profiles.types().find((name) => name === arg) ?? (folded.length === 1 ? folded[0] : undefined);
+    if (!type) {
+      const hint = arg.toLowerCase() === DEFAULT_PROFILE ? "a subagent has no default profile; " : "";
+      this.notice(im, state, `Unknown or disabled agent type "${toSingleLine(arg)}": ${hint}available: ${profiles.types().map(toSingleLine).join(", ")}`);
+      return;
+    }
+    await this.queueChildProfile(state.id, () => this.applyChildProfile(im, state, type, profiles));
+  }
+
+  /** ctrl+space in a child view: the next enabled agent type after the child's profile, wrapping. */
+  private cycleChildProfile(im: InteractiveModeView, state: ViewState): Promise<void> {
+    // The next type is read inside the queued step, after the previous apply wrote the record.
+    return this.queueChildProfile(state.id, async () => {
+      const profiles = this.options.profiles;
+      const record = this.options.manager.getRecord(state.id);
+      if (!profiles || !record) return;
+      const next = nextProfile(profiles.types(), record.invocation?.profile ?? record.type);
+      if (next) await this.applyChildProfile(im, state, next, profiles);
+    });
+  }
+
+  /** Profile applies on one child run one at a time; each child has its own queue. */
+  private queueChildProfile(id: string, step: () => Promise<void>): Promise<void> {
+    let queue = this.profileApplies.get(id);
+    if (!queue) {
+      queue = new ApplyQueue();
+      this.profileApplies.set(id, queue);
+    }
+    return queue.run(step);
+  }
+
+  /**
+   * Apply a profile to the shown child, whole or not at all. Live: the session writes `/model` and
+   * `/thinking` make (persist: false) plus the scope, mirrored into `childSettings` because the
+   * record write-back carries model and thinking only and a resume reads the scope from there.
+   * Settled: the model and level land in the child's session file as pi's own entries (as `/model`
+   * does, #264) and the scope in `childSettings`, the next resume's request — and a record without
+   * one (ledger-recovered, never resumed here) refuses, since writing a partial request would
+   * fabricate a resolution the runner owns.
+   */
+  private async applyChildProfile(im: InteractiveModeView, state: ViewState, type: string, profiles: ChildProfiles): Promise<void> {
+    const registry = profiles.registry();
+    const config = profiles.config(type);
+    if (!registry || !config) return;
+    const warnings: string[] = [];
+    const resolved = await resolveProfileSpec(config, registry, (message) => warnings.push(message));
+    const refuse = (reason: string): void => {
+      if (this.canPaint(im, state)) this.notice(im, state, `Agent profile ${toSingleLine(type)}: ${reason}`);
+    };
+    if ("refusal" in resolved) return refuse(nothingApplied(resolved.refusal));
+    const spec = resolved.spec;
+    const pinned = spec.model;
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const session = record.session;
+    if (session) {
+      if (pinned && registry.hasConfiguredAuth?.(pinned.model) === false) {
+        return refuse(nothingApplied(noApiKeyMessage(pinned.model.provider, pinned.pin)));
+      }
+      if (pinned) {
+        try {
+          await session.setModel(pinned.model, { persist: false });
+        } catch (error) {
+          return refuse(`${error instanceof Error ? error.message : String(error)}; nothing applied`);
+        }
+      }
+      if (spec.thinking) session.setThinkingLevel(spec.thinking, { persist: false });
+      if (spec.scope) session.setScopedModels(spec.scope);
+      this.writeChildProfile(record, type, session.model, session.thinkingLevel, spec.scope, { viaSession: true, modelSwitched: pinned !== undefined });
+      state.footer?.invalidate();
+    } else {
+      if (!record.childSettings) return refuse("this child has no resume settings yet; resume it first");
+      const surface = this.childSurface(im, record);
+      if (pinned && !(await surface.modelRuntime.checkAuth(pinned.model.provider))) {
+        return refuse(nothingApplied(noApiKeyMessage(pinned.model.provider, pinned.pin)));
+      }
+      const model = pinned?.model ?? surface.model;
+      if (!model) return refuse(NO_CHILD_MODEL);
+      const level = spec.thinking
+        ? clampThinkingLevel(model, spec.thinking)
+        : pinned ? this.levelForModelSwitch(surface, model) : surface.thinkingLevel;
+      if (!this.writeChildProfile(this.options.manager.getRecord(state.id) ?? record, type, model, level, spec.scope, { viaSession: false, modelSwitched: pinned !== undefined })) {
+        if (this.canPaint(im, state)) this.notice(im, state, CHILD_BUSY_REFUSAL);
+        return;
+      }
+    }
+    if (!this.canPaint(im, state)) return;
+    const current = this.options.manager.getRecord(state.id) ?? record;
+    const surface = this.childSurface(im, current);
+    const summary = profileSummary(type, { model: surface.model, thinking: surface.thinkingLevel, scope: surface.scopedModels });
+    this.notice(im, state, [`${summary}${session ? "" : " (applies on resume)"}`, ...warnings].join("\n"));
+  }
+
+  /**
+   * The record half of a profile apply: model and thinking through the one write site, the scope
+   * into the resume request, then the name. The scope and the name land only when the model write
+   * did, so a refused apply leaves no scope the next resume would pair with the old model.
+   */
+  private writeChildProfile(
+    record: AgentRecord,
+    type: string,
+    model: Model<any> | undefined,
+    level: EffectiveThinkingLevel,
+    scope: ScopedModel[] | undefined,
+    liveness: { viaSession: boolean; modelSwitched: boolean },
+  ): boolean {
+    if (!this.writeChildModel(record, model, level, liveness)) return false;
+    if (scope && record.childSettings) record.childSettings.scopedModels = scope;
+    record.invocation = { ...record.invocation, profile: type };
+    return true;
+  }
+
+  /**
+   * pi's `_addPersistedDefaultToNonEmptyScope` (agent-session.js:2044-2057), on the HOST manager:
+   * the global default, then — only when the child HAS a scope that does not cover the model — the
+   * scope append (so ctrl+p reaches the saved model) and the enabledModels append.
+   */
+  private persistModelChoice(im: InteractiveModeView, record: AgentRecord, session: AgentSession | undefined, model: Model<any>): void {
+    im.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
+    const scope = session ? session.scopedModels : record.childSettings?.scopedModels;
+    if (!scope?.length) return;
+    if (scope.some((entry) => modelsAreEqual(entry.model, model))) return;
+    const next = [...scope, { model }];
+    if (session) session.setScopedModels(next);
+    else if (record.childSettings) record.childSettings.scopedModels = next;
+    const enabled = im.settingsManager.getEnabledModels();
+    if (!enabled?.length) return;
+    const reference = `${model.provider}/${model.id}`;
+    if (enabled.some((pattern) => pattern.toLowerCase() === reference.toLowerCase())) return;
+    im.settingsManager.setEnabledModels([...enabled, reference]);
+  }
+
+  /**
+   * ctrl+p / shift+ctrl+p: pi's `cycleModel` when the child is live; a settled record walks its own
+   * scope (filtered to what the runtime still serves) or the snapshot, the same modulo pi uses,
+   * with `modelsAreEqual` locating the current model, and re-resolves the level per §4.
+   */
+  private async cycleModel(im: InteractiveModeView, state: ViewState, direction: "forward" | "backward"): Promise<void> {
+    const record = this.options.manager.getRecord(state.id);
+    if (!record) return;
+    const childSession = record.session;
+    if (childSession) {
+      let result: ModelCycleResult | undefined;
+      try {
+        result = await childSession.cycleModel(direction);
+      } catch (error) {
+        if (this.canPaint(im, state)) im.showError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      if (!result) {
+        if (this.canPaint(im, state)) {
+          this.notice(im, state, childSession.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available");
+        }
+        return;
+      }
+      const current = this.options.manager.getRecord(state.id) ?? record;
+      this.writeChildModel(current, result.model, result.thinkingLevel, { viaSession: true, modelSwitched: true });
+      if (current.session === childSession) state.footer?.invalidate();
+      if (!this.canPaint(im, state)) return;
+      const thinking = result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
+      this.notice(im, state, `Switched to ${result.model.name || result.model.id}${thinking}`);
+      void this.warnAboutAnthropicSubscription(im, state, result.model, childSession.modelRuntime);
+      return;
+    }
+    const surface = this.childSurface(im, record);
+    const snapshot = surface.modelRuntime.getAvailableSnapshot();
+    let next: Model<any> | undefined;
+    let explicit: EffectiveThinkingLevel | undefined;
+    if (surface.scopedModels.length > 0) {
+      const available = new Set(snapshot.map((model) => `${model.provider}\0${model.id}`));
+      const scoped = surface.scopedModels.filter((entry) => available.has(`${entry.model.provider}\0${entry.model.id}`));
+      if (scoped.length <= 1) {
+        this.notice(im, state, "Only one model in scope");
+        return;
+      }
+      let index = scoped.findIndex((entry) => modelsAreEqual(entry.model, surface.model));
+      if (index === -1) index = 0;
+      const picked = scoped[direction === "forward" ? (index + 1) % scoped.length : (index - 1 + scoped.length) % scoped.length];
+      next = picked.model;
+      explicit = picked.thinkingLevel;
+    } else {
+      if (snapshot.length <= 1) {
+        this.notice(im, state, "Only one model available");
+        return;
+      }
+      let index = snapshot.findIndex((model) => modelsAreEqual(model, surface.model));
+      if (index === -1) index = 0;
+      next = snapshot[direction === "forward" ? (index + 1) % snapshot.length : (index - 1 + snapshot.length) % snapshot.length];
+    }
+    const level = this.levelForModelSwitch(surface, next, explicit);
+    if (!this.writeChildModel(record, next, level, { viaSession: false, modelSwitched: true })) {
+      this.notice(im, state, CHILD_BUSY_REFUSAL);
+      return;
+    }
+    const thinking = next.reasoning && level !== "off" ? ` (thinking: ${level})` : "";
+    this.notice(im, state, `Switched to ${next.name || next.id}${thinking} (applies on resume)`);
+    void this.warnAboutAnthropicSubscription(im, state, next, surface.modelRuntime);
+  }
+
+  /**
+   * IM:4450-4475 — pi's `maybeWarnAboutAnthropicSubscriptionAuth` (interactive-mode.js), called on
+   * the exported class with a stand-in for `this`: the settings gate, the oauth/api-key check and
+   * the warning text are pi's. pi's warn-once flag is an instance field, mapped here onto this
+   * open's state (pi warns once per InteractiveMode, the view once per open); the warning reaches
+   * the host im only while this view can paint, since the auth lookup can outlive it. A throw out
+   * of pi's method, before or after its own guard, costs only the warning.
+   */
+  private async warnAboutAnthropicSubscription(
+    im: InteractiveModeView,
+    state: ViewState,
+    model: Model<any>,
+    modelRuntime: AgentSession["modelRuntime"],
+  ): Promise<void> {
+    const method: unknown = Reflect.get(InteractiveMode.prototype, "maybeWarnAboutAnthropicSubscriptionAuth");
+    // Warning-only: a renamed method costs this notice, and the compat row is what reddens.
+    if (typeof method !== "function") return;
+    const host: AnthropicWarningHost = {
+      settingsManager: im.settingsManager,
+      get anthropicSubscriptionWarningShown() { return state.anthropicWarningShown; },
+      set anthropicSubscriptionWarningShown(shown: boolean) { state.anthropicWarningShown = shown; },
+      // pi's default argument is `this.session.model`; the view always names the model it switched to.
+      session: { model, modelRuntime },
+      showWarning: (message: string) => { if (this.canPaint(im, state)) im.showWarning(message); },
+    };
+    try {
+      await (method as AnthropicWarning).call(host, model);
+    } catch {
+      // pi's own try starts after its settings read, and every call site voids this promise: a throw
+      // outside pi's guard costs only the warning, never an unhandled rejection on a model switch.
+    }
+  }
+
+  /**
+   * `/session` (IM:5669): the child's own stats, name and usage, from its entries — the walk pi's
+   * `getSessionStats` takes, so a settled record prints the same numbers as a live one. Read-only,
+   * so it works on both. Nothing awaits between reading the record and using the session, so a settle
+   * that lands in between cannot hand this a torn-down session: the read is the value used.
+   */
+  private showSessionInfo(im: InteractiveModeView, state: ViewState): void {
+    const ctx = this.options.getContext();
+    if (!ctx) return;
+    const record = this.options.manager.getRecord(state.id);
+    const child = record?.session;
+    const sessionManager = child?.sessionManager ?? this.options.manager.settledSessionManager(state.id);
+    if (!record || !sessionManager) {
+      this.notice(im, state, noTranscriptMessage(record ?? ({ status: "completed" } as AgentRecord)));
+      return;
+    }
+    const model = child?.model;
+    addSessionInfo(state.childContainer, ctx.ui.theme, {
+      // A fork's file holds its parent's prefix, so /session reads what this child itself wrote (#267):
+      // the same boundary its spend is booked at.
+      entries: ownEntries(sessionManager.getHeader(), sessionManager.getEntries()),
+      sessionFile: sessionManager.getSessionFile(),
+      sessionId: sessionManager.getSessionId(),
+      sessionName: sessionManager.getSessionName(),
+      cacheWarmingStatus: child?.cacheWarmingStatus,
+      cacheWarmingMode: (child?.settingsManager ?? im.settingsManager).getCacheWarmingMode(),
+      selectedModelKey: model ? `${model.provider}/${model.id}` : undefined,
+    });
+    im.ui.requestRender();
+  }
+
+  /**
+   * `/name [name]` (IM:5645). Reading the current name works on a settled record; setting one is a
+   * write into the child's own session file, so a settled record gets the resume-first notice.
+   */
+  private handleNameCommand(im: InteractiveModeView, state: ViewState, trimmed: string): void {
+    const ctx = this.options.getContext();
+    if (!ctx) return;
+    const theme = ctx.ui.theme;
+    const record = this.options.manager.getRecord(state.id);
+    const child = record?.session;
+    const sessionManager = child?.sessionManager ?? this.options.manager.settledSessionManager(state.id);
+    const name = trimmed.replace(/^\/name\s*/, "").trim();
+    if (!name) {
+      const current = sessionManager?.getSessionName();
+      if (current) {
+        state.childContainer.addChild(new Spacer(1));
+        state.childContainer.addChild(new ThemedText(() => theme.fg("dim", `Session name: ${current}`), 1, 0));
+      } else {
+        this.notice(im, state, "Usage: /name <name>");
+      }
+      im.ui.requestRender();
+      return;
+    }
+    if (!child) {
+      this.notice(im, state, "the agent is settled — /name writes its session file; resume it first");
+      return;
+    }
+    child.setSessionName(name);
+    const stored = sessionManager?.getSessionName();
+    if (stored !== name) {
+      this.notice(im, state, `session name was normalized from ${JSON.stringify(name)} to ${JSON.stringify(stored)}`);
+    }
+    state.childContainer.addChild(new Spacer(1));
+    state.childContainer.addChild(new ThemedText(() => theme.fg("dim", `Session name set: ${stored ?? name}`), 1, 0));
+    im.ui.requestRender();
+  }
+
+  /** `/debug` (IM:5898): the rendered lines and the child's messages, into pi's debug log. */
+  private writeDebug(im: InteractiveModeView, state: ViewState): void {
+    const ctx = this.options.getContext();
+    if (!ctx) return;
+    const record = this.options.manager.getRecord(state.id);
+    const child = record?.session;
+    const sessionManager = child?.sessionManager ?? this.options.manager.settledSessionManager(state.id);
+    const width = im.ui.terminal?.columns ?? 80;
+    const height = im.ui.terminal?.rows ?? 24;
+    // pi dumps the whole screen; the view reads what it has and the log's header says which.
+    const screen = im.ui.render?.(width);
+    const messages = child?.messages ?? sessionManager?.buildSessionContext().messages ?? [];
+    const path = debugLogPath();
+    try {
+      writeDebugLog(path, {
+        width,
+        height,
+        lines: screen ?? state.childContainer.render(width),
+        messages,
+        source: screen ? "pi's rendered screen" : "the child transcript",
+      });
+    } catch (error) {
+      this.notice(im, state, "debug log failed: " + (error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    // IM:5922 — the check line is accent, the path muted, in a ThemedText like pi's.
+    state.childContainer.addChild(new Spacer(1));
+    state.childContainer.addChild(new ThemedText(() => `${ctx.ui.theme.fg("accent", "✓ Debug log written")}\n${ctx.ui.theme.fg("muted", path)}`, 1, 1));
+    im.ui.requestRender();
+  }
+
+  /**
+   * Point the view editor's autocomplete at the child: the built-ins plus the child's own prompt
+   * templates, extension commands and skills (IM:468-546). A settled record offers the built-ins, and
+   * a typed extension command still runs through `deliver`. The host's set is never offered, so
+   * `/agents` — registered only on the root activation — cannot appear.
+   */
+  private setChildAutocomplete(im: InteractiveModeView, state: ViewState): void {
+    const ed = state.editor;
+    if (!ed) return;
+    const record = this.options.manager.getRecord(state.id);
+    const child = record?.session;
+    const sessionManager = child?.sessionManager ?? this.options.manager.settledSessionManager(state.id);
+    if (!record || !sessionManager) return;
+    // A settled record has no live session: hand the list the record's own surface, so /model and
+    // /thinking argument completions work exactly where this slice makes the commands work.
+    let source: ChildCommandSource | undefined = child;
+    if (!source) {
+      const surface = this.childSurface(im, record);
+      source = {
+        scopedModels: surface.scopedModels,
+        modelRuntime: surface.modelRuntime,
+        getAvailableThinkingLevels: () => surface.getAvailableThinkingLevels(),
+        promptTemplates: [],
+      };
+    }
+    // pi's third argument is its fd helper path (IM:546): omitting it left @-path completion dead
+    // in a child view. fdPath is a class field with no public type, so it is optional here and the
+    // compat test pins the real field — a rename reddens there, not silently here.
+    const provider = new CombinedAutocompleteProvider(childSlashCommands(source, this.agentCommand()), sessionManager.getCwd(), im.fdPath);
+    state.childProvider = provider;
+    ed.setAutocompleteProvider(provider);
+  }
+
   private async copyChild(im: InteractiveModeView, state: ViewState): Promise<void> {
     if (im.ui.hasActiveSelection?.() === true) {
       await im.handleCopyCommand({ preferSelection: true, flashConfirmation: true });
       return;
     }
-    const text = this.options.manager.getRecord(state.id)?.session?.getLastAssistantText() ?? "";
+    const record = this.options.manager.getRecord(state.id);
+    // A settled record has no session to ask; its transcript carries the same last reply.
+    const text = record?.session?.getLastAssistantText()
+      ?? lastAssistantText(this.options.manager.settledSessionManager(state.id)?.buildSessionContext().messages ?? []);
     if (!text) {
       this.notice(im, state, "no child reply to copy yet");
       return;
@@ -1070,25 +2186,46 @@ export class NativeTranscriptView {
   }
 
   /**
-   * The one thing on the child's own bus no other event carries: a model (or thinking level)
-   * switched inside the run. The footer repaints itself from the session, but `record.invocation`
-   * is what RecordFooter and the FleetView row read, so it is refreshed from the live session here
-   * and pi is asked for a frame.
+   * The child's own bus, two jobs. A model (or thinking level) switched inside the run: the footer
+   * repaints itself from the session, but `record.invocation` is what RecordFooter and the FleetView
+   * row read, so it is refreshed from the live session here and pi is asked for a frame. And the
+   * transcript: a message or a tool result that lands while this record is shown is re-read, which
+   * is what makes the view live instead of a snapshot.
    */
   private onSessionEvent(state: ViewState, event: AgentSessionEvent): void {
     const switched = event.type === "thinking_level_changed"
       || (event.type === "entry_appended" && event.entry.type === "model_change");
-    if (!switched || this.state !== state || !state.active) return;
-    const record = this.options.manager.getRecord(state.id);
-    const session = record?.session;
-    const im = this.options.getMode();
-    if (!record || !session || !im) return;
-    // The spawn's own write-back, so a switch inside the run records the model and the effective
-    // level the same way a spawn does — the caller's request stays when pi clamped it.
-    adoptSessionModel(record, session);
-    const theme = this.options.getContext()?.ui.theme;
-    if (theme && state.editor) state.editor.borderColor = theme.getThinkingBorderColor(session.thinkingLevel);
-    im.ui.requestRender();
+    if (switched) {
+      if (this.state !== state || !state.active) return;
+      const record = this.options.manager.getRecord(state.id);
+      const session = record?.session;
+      const im = this.options.getMode();
+      if (!record || !session || !im) return;
+      // The spawn's own write-back, so a switch inside the run records the model and the effective
+      // level the same way a spawn does — the caller's request stays when pi clamped it.
+      adoptSessionModel(record, session);
+      const theme = this.options.getContext()?.ui.theme;
+      if (theme && state.editor) state.editor.borderColor = theme.getThinkingBorderColor(session.thinkingLevel);
+      im.ui.requestRender();
+      return;
+    }
+    // The two arrivals that reach the rebuilt transcript: `entry_appended` for an appended entry
+    // (`ctx.appendEntry` included), `message_end` for a user, assistant, toolResult or custom
+    // message. Two pi-rendered entries arrive through neither. A compaction summary is the reachable
+    // one, and stays stale until the next arrival repaints (`sessionManager.appendCompaction`, no
+    // `entry_appended`; a top-level record repaints that one from `subagents:compacted`). A
+    // bashExecution message cannot occur in a child view (`sessionManager.appendMessage`, no
+    // `message_end`; only `executeBash` and an extension handling bash itself record one).
+    // `tool_execution_end` is deliberately not
+    // here either: it appends nothing, so a rebuild would only redraw the frame on screen. pi
+    // notifies listeners and *then* appends (`_emit`, then `appendMessage`), with no await between,
+    // so the rebuild waits one microtask: by then the entry is on the session and the rebuild sees
+    // it. A view that closed or switched records in between paints nothing.
+    if (event.type !== "message_end" && event.type !== "entry_appended") return;
+    if (this.state !== state || !state.active) return;
+    queueMicrotask(() => {
+      if (this.state === state && state.active) this.repaint();
+    });
   }
 
   /** Clear only the footer this view installed: another extension's wins, as the wrappers do. */
@@ -1185,6 +2322,6 @@ export class NativeTranscriptView {
 /** FleetView's current refusal for a record with no readable transcript. */
 export function noTranscriptMessage(record: AgentRecord): string {
   if (record.status === "queued" || (record.status === "running" && record.gated === true)) return "queued, not started yet";
-  if (record.status === "stopped" && record.completedAt != null) return "stopped before it started";
+  if (record.status === "stopped" && record.completedAt != null && record.endedBy !== "pause") return "stopped before it started";
   return `Agent is ${toSingleLine(record.status)} — no session available.`;
 }

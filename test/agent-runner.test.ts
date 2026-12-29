@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ExtensionUIContext, ScopedModel } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,8 +11,14 @@ const {
   getAgentDir,
   sessionManagerInMemory,
   sessionManagerCreate,
+  sessionManagerContext,
+  sessionManagerEntries,
+  sessionManagerAppendEntry,
   settingsManagerCreate,
   settingsManagerGetSessionDir,
+  settingsManagerGetEnabledModels,
+  settingsManagerGetDefaultProvider,
+  settingsManagerGetDefaultModel,
 } = vi.hoisted(() => ({
   createAgentSession: vi.fn(),
   defaultResourceLoaderCtor: vi.fn(),
@@ -24,10 +30,37 @@ const {
     },
   },
   getAgentDir: vi.fn(() => "/mock/agent-dir"),
-  sessionManagerInMemory: vi.fn(() => ({ kind: "memory-session-manager" })),
-  sessionManagerCreate: vi.fn(() => ({ kind: "persistent-session-manager" })),
+  // What the child's manager reports for `buildSessionContext()`: pi's restore predicate is
+  // messages, not entries (`core/sdk.js:84-85`), so a test sets this to simulate a reopened
+  // session and leaves it empty for a fresh spawn (#264).
+  sessionManagerContext: { messages: [] as unknown[] },
+  // What the child's manager reports for `getEntries()`: the role write (#310) walks it. Empty on a
+  // fresh spawn, so the write always appends; a test that simulates a resumed file seeds it.
+  sessionManagerEntries: { current: [] as unknown[] },
+  sessionManagerAppendEntry: vi.fn(),
+  sessionManagerInMemory: vi.fn(() => ({
+    kind: "memory-session-manager",
+    buildSessionContext: () => ({ messages: sessionManagerContext.messages }),
+    getEntries: () => sessionManagerEntries.current,
+    appendCustomEntry: sessionManagerAppendEntry,
+  })),
+  sessionManagerCreate: vi.fn(() => ({
+    kind: "persistent-session-manager",
+    buildSessionContext: () => ({ messages: sessionManagerContext.messages }),
+    getEntries: () => sessionManagerEntries.current,
+    appendCustomEntry: sessionManagerAppendEntry,
+  })),
   settingsManagerGetSessionDir: vi.fn(() => undefined as string | undefined),
-  settingsManagerCreate: vi.fn(() => ({ kind: "settings-manager", getSessionDir: settingsManagerGetSessionDir })),
+  settingsManagerGetEnabledModels: vi.fn(() => undefined as string[] | undefined),
+  settingsManagerGetDefaultProvider: vi.fn(() => undefined as string | undefined),
+  settingsManagerGetDefaultModel: vi.fn(() => undefined as string | undefined),
+  settingsManagerCreate: vi.fn(() => ({
+    kind: "settings-manager",
+    getSessionDir: settingsManagerGetSessionDir,
+    getEnabledModels: settingsManagerGetEnabledModels,
+    getDefaultProvider: settingsManagerGetDefaultProvider,
+    getDefaultModel: settingsManagerGetDefaultModel,
+  })),
 }));
 
 vi.mock("@earendil-works/pi-coding-agent", async () => ({
@@ -88,12 +121,17 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
     }
   },
   getAgentDir,
+  // The nested tool set is built for every manager-spawned child now, so the runner's
+  // tests need the identity wrapper the real module exports.
+  defineTool: (definition: unknown) => definition,
   SessionManager: { inMemory: sessionManagerInMemory, create: sessionManagerCreate },
   SettingsManager: { create: settingsManagerCreate },
 }));
 
 vi.mock("../src/agent-types.js", () => ({
   BUILTIN_TOOL_NAMES: ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  // The lazy Agent spec reads the process registry when no root froze one.
+  getAvailableTypes: () => ["general-purpose"],
   getConfig: vi.fn(() => ({
     displayName: "Explore",
     description: "Explore",
@@ -110,13 +148,10 @@ vi.mock("../src/agent-types.js", () => ({
     skills: false,
     systemPrompt: "You are Explore.",
     promptMode: "replace",
-    inheritContext: false,
   })),
   getMemoryToolNames: vi.fn(() => []),
   getReadOnlyMemoryToolNames: vi.fn(() => []),
   getToolNamesForType: vi.fn(() => ["read"]),
-  // Snippets for the <tools> block; the real one builds them from pi's factories.
-  getBuiltinToolSnippets: vi.fn(() => ({ read: "Read a file" })),
 }));
 
 // Extension files a source resolves to (#92), keyed by source. The mock package manager and loader resolve
@@ -140,11 +175,10 @@ vi.mock("../src/env.js", () => ({
   detectEnv: vi.fn(async () => ({ isGitRepo: false, branch: "", platform: "linux" })),
 }));
 
-vi.mock("../src/prompts.js", () => ({
+vi.mock("../src/shared/prompts.js", () => ({
   buildAgentPrompt: vi.fn(() => "system prompt"),
-  // Identity: the retargeting itself is unit-tested against the real module
-  // (prompts.test.ts); here we assert what the runner asks it to list.
-  retargetToolsSection: vi.fn((prompt: string) => prompt),
+  // The identity block a fork's first prompt opens with; its text is unit-tested in prompts.test.ts.
+  forkIdentity: vi.fn(() => "fork identity"),
 }));
 
 vi.mock("../src/memory.js", () => ({
@@ -156,23 +190,36 @@ vi.mock("../src/skill-loader.js", () => ({
   preloadSkills: vi.fn(() => []),
 }));
 
+// The real fork projection, spied so one row can stand in a fake parent manager: `vi.fn(actual)` keeps
+// every other row's behaviour, the refusals that read the file included (#267 F7).
+vi.mock("../src/fork.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/fork.js")>();
+  return { ...actual, forkProjection: vi.fn(actual.forkProjection) };
+});
+
 import {
   attachSessionLifecycle,
-  EXCLUDED_TOOL_NAMES,
+  type ChildSessionSettings,
+  createChildSession,
   extensionCanonicalName,
   extensionCanonicalNames,
   isDiagnosticActivity,
   parseExtensionsSpec,
   parseExtSelectors,
+  resolveChildSettings,
   resolveScopedModels,
   resumeAgent,
+  resumeForkSettings,
   runAgent,
   type SessionLifecycle,
-  SUBAGENT_TOOL_NAMES,
   teardownChildSession,
 } from "../src/agent-runner.js";
-import { retargetToolsSection } from "../src/prompts.js";
-import type { AgentConfig } from "../src/types.js";
+import type { ForkSettings } from "../src/fork.js";
+import { forkProjection } from "../src/fork.js";
+import type { NestedAgentManager } from "../src/nested-tools.js";
+import { buildAgentPrompt } from "../src/shared/prompts.js";
+import { preloadSkills } from "../src/skill-loader.js";
+import type { AgentConfig, AgentRecord } from "../src/types.js";
 import { answerChildDialog, childUIState, clearChildUI, createChildUIProxy, pendingChildDialogs } from "../src/ui/child-ui.js";
 
 function createSession(finalText: string) {
@@ -223,10 +270,12 @@ const pi = {} as any;
 beforeEach(() => {
   createAgentSession.mockReset();
   defaultResourceLoaderCtor.mockClear();
-  vi.mocked(retargetToolsSection).mockClear();
   getAgentDir.mockClear();
   sessionManagerInMemory.mockClear();
   sessionManagerCreate.mockClear();
+  sessionManagerContext.messages = [];
+  sessionManagerEntries.current = [];
+  sessionManagerAppendEntry.mockReset();
   ctx.sessionManager.getSessionFile.mockReset();
   // A normal host session has a file; the ephemeral case opts out per test.
   ctx.sessionManager.getSessionFile.mockReturnValue("/sessions/parent.jsonl");
@@ -234,6 +283,12 @@ beforeEach(() => {
   ctx.sessionManager.getSessionDir.mockReturnValue("/sessions");
   settingsManagerGetSessionDir.mockReset();
   settingsManagerGetSessionDir.mockReturnValue(undefined);
+  settingsManagerGetEnabledModels.mockReset();
+  settingsManagerGetEnabledModels.mockReturnValue(undefined);
+  settingsManagerGetDefaultProvider.mockReset();
+  settingsManagerGetDefaultProvider.mockReturnValue(undefined);
+  settingsManagerGetDefaultModel.mockReset();
+  settingsManagerGetDefaultModel.mockReturnValue(undefined);
   settingsManagerCreate.mockClear();
   ctx.isProjectTrusted.mockClear();
   resolvedSources.clear();
@@ -277,7 +332,7 @@ describe("agent-runner final output capture", () => {
 
     await runAgent(ctx, "Explore", "Say CONFIGURED", { pi, cwd: "/tmp/worktree" });
 
-    expect(getAgentDir).toHaveBeenCalledTimes(1);
+    expect(getAgentDir).toHaveBeenCalledTimes(2);
     expect(defaultResourceLoaderCtor).toHaveBeenCalledWith(expect.objectContaining({
       cwd: "/tmp/worktree",
       agentDir: "/mock/agent-dir",
@@ -344,13 +399,171 @@ describe("agent-runner final output capture", () => {
     expect(result.failure).toBeUndefined();
   });
 
-  it("does not name the child session, leaving pi's /name field to the user", async () => {
+  it("does not name the child session when the run has no name, leaving pi's /name field to the user", async () => {
     const { session } = createSession("NAMED");
     createAgentSession.mockResolvedValue({ session });
 
     await runAgent(ctx, "Explore", "go", { pi, agentId: "a1b2c3d4e5f6" });
 
     expect(session.setSessionName).not.toHaveBeenCalled();
+  });
+
+  it("names the child's pi session from the run's name, before onSessionCreated sees it", async () => {
+    const { session } = createSession("NAMED");
+    createAgentSession.mockResolvedValue({ session });
+    session.setSessionName.mockImplementation((name: string) => {
+      (session as { sessionName?: string }).sessionName = name;
+    });
+    const seen: (string | undefined)[] = [];
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "a1b2c3d4e5f6",
+      sessionName: "audit",
+      // A hook that paints the child must already read the name: the set happens before this fires.
+      onSessionCreated: () => seen.push((session as { sessionName?: string }).sessionName),
+    });
+
+    expect(session.setSessionName).toHaveBeenCalledTimes(1);
+    expect(session.setSessionName).toHaveBeenCalledWith("audit");
+    expect(seen).toEqual(["audit"]);
+  });
+
+  it("resumes an unnamed session with the record's name, once", async () => {
+    const { session } = createSession("RESUMED");
+    session.setSessionName.mockImplementation((name: string) => {
+      (session as { sessionName?: string }).sessionName = name;
+    });
+
+    const result = await resumeAgent(session as any, "Continue", { sessionName: "audit" });
+
+    expect(result.text).toBe("RESUMED");
+    expect(session.setSessionName).toHaveBeenCalledTimes(1);
+    expect(session.setSessionName).toHaveBeenCalledWith("audit");
+  });
+
+  it("keeps a reopened session's own name, which is the child's or the user's /name", async () => {
+    const { session } = createSession("RESUMED");
+    (session as { sessionName?: string }).sessionName = "user-name";
+
+    await resumeAgent(session as any, "Continue", { sessionName: "audit" });
+
+    expect(session.setSessionName).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent-runner session role entry (#310)", () => {
+  it("records a top-level child's role before its extensions bind", async () => {
+    const { session } = createSession("ROLE");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "a1b2c3d4e5f6",
+      sessionName: "probe",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "a1b2c3d4e5f6", depth: 1 },
+    });
+
+    expect(sessionManagerAppendEntry).toHaveBeenCalledTimes(1);
+    expect(sessionManagerAppendEntry).toHaveBeenCalledWith("subagents:role", {
+      v: 1,
+      role: "subagent",
+      id: "a1b2c3d4e5f6",
+      name: "probe",
+      type: "Explore",
+      depth: 1,
+    });
+    // A top-level agent has no spawning agent, so the key is absent rather than null.
+    expect(Object.keys(sessionManagerAppendEntry.mock.calls[0][1] as object)).not.toContain("parentAgentId");
+    // The write precedes the loader call that binds the child's extensions.
+    expect(sessionManagerAppendEntry.mock.invocationCallOrder[0]).toBeLessThan(
+      session.bindExtensions.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("records a nested child's own depth and its spawning agent", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("NESTED").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "child-uuid-00002",
+      parentAgentId: "parent-uuid-0001",
+      // The manager sets nestedRuntime.depth to this agent's own depth, not its parent's.
+      nestedRuntime: { manager: { getRecord: () => undefined } as unknown as NestedAgentManager, parentAgentId: "child-uuid-00002", depth: 2 },
+    });
+
+    expect(sessionManagerAppendEntry).toHaveBeenCalledWith("subagents:role", {
+      v: 1,
+      role: "subagent",
+      id: "child-uuid-00002",
+      type: "Explore",
+      depth: 2,
+      parentAgentId: "parent-uuid-0001",
+    });
+  });
+
+  it("marks a direct caller's child without an id, and gives it depth 1 when no runtime is passed", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("DIRECT").session });
+
+    await runAgent(ctx, "Explore", "go", { pi });
+
+    expect(sessionManagerAppendEntry).toHaveBeenCalledWith("subagents:role", { v: 1, role: "subagent", type: "Explore", depth: 1 });
+    expect(Object.keys(sessionManagerAppendEntry.mock.calls[0][1] as object)).not.toContain("id");
+  });
+
+  it("writes no message, so the child's request is the one the prompt alone produces", async () => {
+    const { session } = createSession("CLEAN");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, agentId: "a1b2c3d4e5f6" });
+
+    // A plain `custom` entry is state, not context: the session's messages stay the prompt's own.
+    expect(session.messages).toEqual([{ role: "assistant", content: [{ type: "text", text: "CLEAN" }] }]);
+  });
+
+  it("appends nothing when the session already holds this agent's entry", async () => {
+    sessionManagerEntries.current = [{ type: "custom", customType: "subagents:role", data: { id: "a1b2c3d4e5f6" } }];
+    createAgentSession.mockResolvedValue({ session: createSession("DEDUPED").session });
+
+    await runAgent(ctx, "Explore", "go", { pi, agentId: "a1b2c3d4e5f6" });
+
+    expect(sessionManagerAppendEntry).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent-runner prompt attribution", () => {
+  const parent = { id: "parent-uuid-0001", name: "recon" } as AgentRecord;
+  const manager = { getRecord: (id: string) => (id === parent.id ? parent : undefined) } as unknown as NestedAgentManager;
+
+  /** The extras the run handed the prompt builder. */
+  function extrasOfRun(): { parentRef?: string } | undefined {
+    return vi.mocked(buildAgentPrompt).mock.calls.at(-1)?.[3];
+  }
+
+  it("names the parent that started a nested child, never the child itself", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("NESTED").session });
+
+    // The manager hands the child its own id in nestedRuntime.parentAgentId, and its real parent in parentAgentId.
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "child-uuid-00001",
+      parentAgentId: parent.id,
+      nestedRuntime: { manager, parentAgentId: "child-uuid-00001", depth: 2 },
+    });
+
+    expect(extrasOfRun()?.parentRef).toBe("recon");
+  });
+
+  it("leaves a top-level child's sentence naming main alone", async () => {
+    createAgentSession.mockResolvedValue({ session: createSession("TOP").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "child-uuid-00002",
+      nestedRuntime: { manager, parentAgentId: "child-uuid-00002", depth: 1 },
+    });
+
+    expect(extrasOfRun()?.parentRef).toBeUndefined();
   });
 });
 
@@ -382,7 +595,7 @@ describe("agent-runner resumed max_turns budget", () => {
   it("resumeAgent applies the max_turns it is given, so a resumed run gets a fresh soft limit", async () => {
     const { session, listeners } = createSession("RESUMED");
     session.prompt = vi.fn(async () => {
-      for (const l of listeners) l({ type: "turn_end" });
+      for (const l of listeners) l({ type: "turn_end", toolResults: [{ role: "toolResult" }] });
     });
 
     await resumeAgent(session as any, "go", { maxTurns: 1 });
@@ -770,7 +983,6 @@ function makeAgentConfig(overrides: Record<string, unknown> = {}) {
     skills: false as boolean | string[],
     systemPrompt: "Test.",
     promptMode: "replace" as const,
-    inheritContext: false,
     ...overrides,
   };
 }
@@ -839,7 +1051,7 @@ describe("agent-runner session persistence", () => {
     expect(sessionManagerInMemory).not.toHaveBeenCalled();
     expect(sessionManagerCreate).toHaveBeenCalledWith("/tmp", "/sessions", { parentSession: "/sessions/parent.jsonl" });
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      sessionManager: { kind: "persistent-session-manager" },
+      sessionManager: expect.objectContaining({ kind: "persistent-session-manager" }),
     }));
   });
 
@@ -865,7 +1077,7 @@ describe("agent-runner session persistence", () => {
     expect(sessionManagerCreate).not.toHaveBeenCalled();
     expect(ctx.sessionManager.getSessionDir).not.toHaveBeenCalled();
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      sessionManager: { kind: "memory-session-manager" },
+      sessionManager: expect.objectContaining({ kind: "memory-session-manager" }),
     }));
   });
 
@@ -943,6 +1155,128 @@ describe("agent-runner session persistence", () => {
   });
 });
 
+// #264 — a resumed child continues on its session's own selection, as `pi --session <file>` does.
+// pi restores only when `createAgentSession` gets neither a model nor a thinkingLevel
+// (`core/sdk.js:84-101`, `121-127`), so a manager reporting messages must see neither.
+describe("agent-runner resumed child selection (#264)", () => {
+  const m1 = { provider: "acme", id: "m1", name: "m1" };
+  const m2 = { provider: "acme", id: "m2", name: "m2" };
+  const models = [m1, m2];
+
+  function contextWith(models: Array<{ provider: string; id: string; name?: string }>) {
+    return {
+      ...ctx,
+      modelRegistry: {
+        find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+        getAll: () => models,
+        getAvailable: () => models,
+      },
+    };
+  }
+
+  /** A hand-built child request, for the settings a view can leave behind ("off" included). */
+  function settings(over: Partial<ChildSessionSettings> = {}): ChildSessionSettings {
+    return {
+      type: "Explore",
+      agentConfig: undefined,
+      effectiveCwd: "/tmp",
+      configCwd: "/tmp",
+      projectTrusted: true,
+      extensions: false,
+      excludeExtensions: undefined,
+      extSelectors: [],
+      noSkills: true,
+      systemPrompt: "a prompt",
+      toolNames: ["read"],
+      parentActiveTools: new Set(),
+      nestedTools: [],
+      model: m2,
+      thinkingLevel: "low",
+      scopedModels: [],
+      parentModelRuntime: undefined,
+      ...over,
+    };
+  }
+
+  it("omits the model and the level for a session with messages, and still passes the scope", async () => {
+    const { session } = createSession("RESUMED");
+    createAgentSession.mockResolvedValue({ session });
+    settingsManagerGetEnabledModels.mockReturnValue(["acme/m1:high", "acme/m2"]);
+    sessionManagerContext.messages = [
+      { role: "user", content: "go" },
+      { role: "assistant", content: [], provider: "acme", model: "m1" },
+    ];
+
+    await runAgent(contextWith(models), "Explore", "continue", { pi, model: m2 as any, thinkingLevel: "low" });
+
+    const opts = createAgentSession.mock.calls[0][0];
+    expect(opts).not.toHaveProperty("model");
+    expect(opts).not.toHaveProperty("thinkingLevel");
+    // D4: scope is not in pi session files, so it keeps coming from the record.
+    expect((opts.scopedModels as ScopedModel[]).map((entry) => `${entry.model.provider}/${entry.model.id}`)).toEqual(["acme/m1", "acme/m2"]);
+  });
+
+  // Negative control for the test above: with no messages the request must flow as it always has.
+  it("passes the model and the level for a session with no messages", async () => {
+    const { session } = createSession("FRESH");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, model: m2 as any, thinkingLevel: "low" });
+
+    expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ model: m2, thinkingLevel: "low" }));
+  });
+
+  it("reads pi's predicate as messages: entries alone do not stop the request", async () => {
+    const { session } = createSession("ENTRIES-ONLY");
+    createAgentSession.mockResolvedValue({ session });
+    // A branch with model and level entries but no message: pi does not restore it
+    // (`core/sdk.js:84-85`), so the request must still be passed.
+    sessionManagerCreate.mockReturnValueOnce({
+      kind: "persistent-session-manager",
+      buildSessionContext: () => ({ messages: [] }),
+      getEntries: () => [
+        { type: "model_change", provider: "acme", modelId: "m1" },
+        { type: "thinking_level_change", thinkingLevel: "low" },
+      ],
+      appendCustomEntry: sessionManagerAppendEntry,
+    });
+
+    await runAgent(ctx, "Explore", "go", { pi, model: m2 as any, thinkingLevel: "low" });
+
+    expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ model: m2, thinkingLevel: "low" }));
+  });
+
+  it("passes a stored level of off for a session with no messages", async () => {
+    const { session } = createSession("OFF");
+    createAgentSession.mockResolvedValue({ session });
+
+    await createChildSession(settings({ thinkingLevel: "off" }), sessionManagerInMemory() as any, {});
+
+    expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ model: m2, thinkingLevel: "off" }));
+  });
+
+  it("reports pi's restore warning to onModelFallback", async () => {
+    const { session } = createSession("FALLBACK");
+    createAgentSession.mockResolvedValue({ session, modelFallbackMessage: "Could not restore model acme/m1. Using acme/m2" });
+    const onModelFallback = vi.fn();
+
+    await runAgent(ctx, "Explore", "go", { pi, onModelFallback });
+
+    expect(onModelFallback).toHaveBeenCalledWith("Could not restore model acme/m1. Using acme/m2");
+  });
+
+  // Negative control: a clean session has no warning to surface.
+  it("does not call onModelFallback when pi restored the session's model", async () => {
+    const { session } = createSession("CLEAN");
+    createAgentSession.mockResolvedValue({ session });
+    const onModelFallback = vi.fn();
+
+    await runAgent(ctx, "Explore", "go", { pi, onModelFallback });
+
+    expect(onModelFallback).not.toHaveBeenCalled();
+  });
+});
+
 describe("agent-runner master tool allowlist", () => {
   it("extensions: true with extension tools — all 7 built-ins plus extension tools land in the allowlist", async () => {
     vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
@@ -1000,7 +1334,7 @@ describe("agent-runner master tool allowlist", () => {
     vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
     vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
     withExtensions({
-      "/ext/evil.ts": ["Agent", "get_subagent_result", "SendMessage", "ok_ext"],
+      "/ext/evil.ts": ["Agent", "ListAgents", "SendMessage", "ok_ext"],
     });
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
@@ -1009,16 +1343,9 @@ describe("agent-runner master tool allowlist", () => {
 
     const tools = lastToolsPassed();
     expect(tools).not.toContain("Agent");
-    expect(tools).not.toContain("get_subagent_result");
+    expect(tools).not.toContain("ListAgents");
     expect(tools).not.toContain("SendMessage");
     expect(tools).toContain("ok_ext");
-  });
-
-  it("checkpoint is not in EXCLUDED_TOOL_NAMES or SUBAGENT_TOOL_NAMES (regression guard)", () => {
-    // A regression adding `checkpoint` to either set would silently drop it
-    // from the subagent allowlist — these pin that it never happens.
-    expect(EXCLUDED_TOOL_NAMES).not.toContain("checkpoint");
-    expect(Object.values(SUBAGENT_TOOL_NAMES)).not.toContain("checkpoint");
   });
 
   it("extensions: false with disallowedTools — denylist applies to built-ins", async () => {
@@ -1130,8 +1457,9 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     expect(settingsManagerCreate).toHaveBeenCalledWith("/tmp", "/mock/agent-dir", { projectTrusted: false });
-    // One manager for both, so the loader and the session agree on what loads.
-    const settingsManager = settingsManagerCreate.mock.results[0].value;
+    // The first manager is the throwaway settings-default reader; the second
+    // is the child session's own, shared by loader and session so they agree.
+    const settingsManager = settingsManagerCreate.mock.results[1].value;
     expect(lastLoaderOpts().settingsManager).toBe(settingsManager);
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ settingsManager }));
   });
@@ -1146,7 +1474,7 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", configCwd: "/project" });
 
-    expect(settingsManagerCreate).toHaveBeenCalledTimes(2);
+    expect(settingsManagerCreate).toHaveBeenCalledTimes(3);
     for (const call of settingsManagerCreate.mock.calls) {
       expect(call).toEqual(["/project", "/mock/agent-dir", { projectTrusted: true }]);
     }
@@ -1164,7 +1492,7 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, cwd: "/worktree", configCwd: "/worktree" });
 
-    expect(settingsManagerCreate).toHaveBeenCalledTimes(1);
+    expect(settingsManagerCreate).toHaveBeenCalledTimes(2);
   });
 
   it("mirrors --no-mcp and --no-extensions into the child loader", async () => {
@@ -1260,28 +1588,65 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
     expect(filtered.extensions.map((e) => e.path)).toEqual(["/ext/mcp.ts", "<inline:pi-subagents-scope>"]);
   });
 
-  it("retargets the inherited <tools> block at the tools THIS agent declares", async () => {
-    setup({ extensions: true });
-    withExtensions({
-      "builtin:codemode": [{ name: "codemode" }],
-      "builtin:tool-search": [{ name: "tool_search" }],
-      "/ext/mcp.ts": [
-        { name: "mcp__srv__lookup", exposure: "codemode" },
-        { name: "mcp__srv__direct", exposure: "direct", promptSnippet: "Look something up" },
-      ],
-    });
+  it("a replace child's prompt is its own text, without AGENTS.md or APPEND_SYSTEM.md", async () => {
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    const [prompt, declared, snippets] = vi.mocked(retargetToolsSection).mock.calls[0];
-    expect(prompt).toBe("system prompt");
-    expect(declared).toEqual([...BUILTINS_7, "codemode", "tool_search", "mcp__srv__direct"]);
-    expect(declared).not.toContain("mcp__srv__lookup");
-    // Built-in snippets come from pi's definitions (mocked here), extension
-    // snippets from the child's own tool definitions.
-    expect(snippets).toEqual({ read: "Read a file", mcp__srv__direct: "Look something up" });
+    const opts = lastLoaderOpts() as {
+      systemPromptOverride?: (base: string | undefined) => string;
+      appendSystemPromptOverride?: (base: string[]) => string[];
+      noContextFiles?: boolean;
+      extensionFactories: { name: string }[];
+    };
+    expect(opts.systemPromptOverride?.("pi's base")).toBe("system prompt");
+    expect(opts.appendSystemPromptOverride?.(["APPEND_SYSTEM.md"])).toEqual([]);
+    expect(opts.noContextFiles).toBe(true);
+    expect(opts.extensionFactories.map((factory) => factory.name)).not.toContain("pi-subagents-child-prompt");
+  });
+
+  it("a child that turns skills off loads none of the parent's --skill paths; one with skills loads them", async () => {
+    const flags = parentFlags as typeof parentFlags & { skillPaths?: string[] };
+    flags.skillPaths = ["/skills/parent-skill"];
+    try {
+      const { session } = createSession("OK");
+      createAgentSession.mockResolvedValue({ session });
+      await runAgent(ctx, "scout", "go", { pi, agentConfig: makeAgentConfig({ promptMode: "append", skills: false }) });
+      expect((lastLoaderOpts() as { additionalSkillPaths?: string[] }).additionalSkillPaths).toEqual([]);
+
+      const second = createSession("OK");
+      createAgentSession.mockResolvedValue({ session: second.session });
+      await runAgent(ctx, "scout", "go", { pi, agentConfig: makeAgentConfig({ promptMode: "append", skills: true }) });
+      const secondOpts = defaultResourceLoaderCtor.mock.calls.at(-1)?.[0] as { additionalSkillPaths?: string[] };
+      expect(secondOpts.additionalSkillPaths).toEqual(["/skills/parent-skill"]);
+    } finally {
+      delete flags.skillPaths;
+    }
+  });
+
+  it("an append child gets the prompt pi renders for it, with its block as the last section (#364)", async () => {
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "scout", "go", { pi, agentConfig: makeAgentConfig({ promptMode: "append" }) });
+
+    const opts = lastLoaderOpts() as {
+      noContextFiles?: boolean;
+      extensionFactories: { name: string; factory: (ext: unknown) => void }[];
+    };
+    // No override: pi renders the child's own preamble, model, tools, rules and context files.
+    expect(opts).not.toHaveProperty("systemPromptOverride");
+    expect(opts).not.toHaveProperty("appendSystemPromptOverride");
+    expect(opts.noContextFiles).toBeFalsy();
+    // The block is written by the last inline factory, on every run's prompt options.
+    const last = opts.extensionFactories.at(-1);
+    expect(last?.name).toBe("pi-subagents-child-prompt");
+    const handlers = new Map<string, (event: unknown) => void>();
+    last?.factory({ on: (name: string, handler: (event: unknown) => void) => handlers.set(name, handler) });
+    const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    handlers.get("before_agent_start")?.(event);
+    expect(event.systemPromptOptions.sections).toEqual({ subagent: "system prompt" });
   });
 
   it("takes back the tools pi would not declare, keeping them registered", async () => {
@@ -1324,17 +1689,79 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
     expect(lastLoaderOpts().noExtensions).toBe(false);
   });
 
-  it("a child with no tools loses the inherited <tools> block entirely", async () => {
-    vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: false }));
-    vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: false }));
-    vi.mocked(getToolNamesForType).mockReturnValueOnce([]);
+  // #360 D4/D12: a `cwd` child runs as if pi had started in the target — its loader cwd IS its
+  // config root, and pi's own trust rules passed for it at the spawn.
+  it("a cwd child roots its loader and settings at the target, trusted under an untrusted parent (#360)", async () => {
+    setup();
+    withExtensions({});
+    ctx.isProjectTrusted.mockReturnValueOnce(false);
+    const { session } = createSession("TARGET");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", cwdRoot: "/target" });
+
+    // The loader discovers extensions, packages, settings, skills and AGENTS.md at its own cwd, so the
+    // target's config loads and the parent's is never read (#360 D12).
+    expect(lastLoaderOpts()).toMatchObject({ cwd: "/target", noExtensions: false });
+    for (const call of settingsManagerCreate.mock.calls) {
+      expect(call).toEqual(["/target", "/mock/agent-dir", { projectTrusted: true }]);
+    }
+    // One manager, not pi's cross-directory pair: the run's working directory IS its config root, so
+    // `isProjectTrusted()` is true even where the parent session was not (#360 D5).
+    expect(createAgentSession.mock.calls[0][0].settingsManager).toBe(lastLoaderOpts().settingsManager);
+  });
+
+  it("a cwd child preloads the target's skills and resolves agent-file paths at its type root (#360)", async () => {
+    setup({ skills: ["alpha", "beta"], extensions: ["./ext/local.ts"] });
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
 
-    await runAgent(ctx, "Explore", "go", { pi });
+    await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", cwdRoot: "/target", typeRoot: "/parent-project" });
 
-    const [, declared] = vi.mocked(retargetToolsSection).mock.calls[0];
-    expect(declared).toEqual([]);
+    expect(vi.mocked(preloadSkills)).toHaveBeenCalledWith(["alpha", "beta"], "/target");
+    // The agent file is the spawning session's, so a relative `extensions:` entry resolves there and not
+    // at the directory the run was sent into (#360 call 17).
+    expect(lastLoaderOpts().additionalExtensionPaths).toEqual([resolve("/parent-project", "ext/local.ts")]);
+    expect(lastLoaderOpts().cwd).toBe("/target");
+  });
+
+  it("a cwd append child gets the target's project context, not the parent's (#360 D12)", async () => {
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "scout", "go", {
+      pi,
+      cwd: "/target",
+      cwdRoot: "/target",
+      agentConfig: makeAgentConfig({ promptMode: "append" }),
+    });
+
+    const opts = lastLoaderOpts() as { noContextFiles?: boolean; cwd?: string };
+    // pi adds AGENTS.md/CLAUDE.md from the loader's cwd, which is the target: the parent's files are
+    // never in reach of this child's prompt.
+    expect(opts.cwd).toBe("/target");
+    expect(opts.noContextFiles).toBeFalsy();
+    // No override: pi renders the child's own preamble, tools and rules, and the block rides in as
+    // the last section.
+    expect(opts).not.toHaveProperty("systemPromptOverride");
+    expect(opts).not.toHaveProperty("appendSystemPromptOverride");
+  });
+
+  it("a replace-mode cwd child gets no project context at all (#360 D12)", async () => {
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", cwdRoot: "/target" });
+
+    const opts = lastLoaderOpts() as {
+      noContextFiles?: boolean;
+      systemPromptOverride?: (base: string | undefined) => string;
+      appendSystemPromptOverride?: (base: string[]) => string[];
+    };
+    // `prompt_mode: replace` still means the agent's own text and nothing pi would add (#26).
+    expect(opts.noContextFiles).toBe(true);
+    expect(opts.systemPromptOverride?.("pi's base")).toBe("system prompt");
+    expect(opts.appendSystemPromptOverride?.(["APPEND_SYSTEM.md"])).toEqual([]);
   });
 });
 
@@ -1685,6 +2112,229 @@ describe("agent-runner extension allowlist", () => {
     );
     expect(errorCalls).toEqual([]);
     expect(lastToolsPassed()).toContain("mcp_tool");
+  });
+});
+
+
+// #287 / #267 / #366 — a fork spawn forks the parent's session file. The parent values it needs are
+// taken with the rest of the handles, at spawn: a queued spawn starts after its parent's run may have ended
+// and that ctx throws by then.
+describe("agent-runner fork spawn (#267, #366)", () => {
+  /** A parent ctx whose every getter throws once the parent ends, as a settled parent's does. */
+  const parentGoingStale = (options: { file?: string } = {}) => {
+    let stale = false;
+    const live = <T>(value: T): T => {
+      if (stale) throw new Error("This extension ctx is stale after session replacement or reload.");
+      return value;
+    };
+    return {
+      ctx: {
+        get cwd() { return live("/tmp"); },
+        get model() { return undefined; },
+        get scopedModels() { return live([]); },
+        get modelRegistry() { return live({ find: vi.fn(), getAvailable: vi.fn(() => []) }); },
+        getSystemPrompt: () => live("parent prompt"),
+        isProjectTrusted: () => live(true),
+        sessionManager: {
+          getBranch: vi.fn(() => live([])),
+          // The parent's prompt sections, which a fork's loader flags follow.
+          buildSessionProjection: () => live({ messages: [] as unknown[] }),
+          getSessionFile: () => live(options.file),
+          getSessionDir: () => live("/sessions"),
+        },
+      } as any,
+      goStale: () => { stale = true; },
+    };
+  };
+
+  it("refuses a parent with no session file, so nothing is invented to fork", async () => {
+    const { ctx: parent } = parentGoingStale();
+    const { session } = createSession("NEVER");
+    createAgentSession.mockResolvedValue({ session });
+
+    await expect(runAgent(parent, "fork", "do the work", { pi, inheritContext: true })).rejects.toThrow(
+      "Cannot start a fork: your session has no file to fork. Start another agent type instead.",
+    );
+    expect(createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses a spawn with no captured fork point rather than guessing a cut", async () => {
+    const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
+    const { session } = createSession("NEVER");
+    createAgentSession.mockResolvedValue({ session });
+
+    await expect(runAgent(parent, "fork", "do the work", { pi, inheritContext: true })).rejects.toThrow(
+      "Cannot start a fork: your session has no message to fork from, only the call being made now. Start another agent type instead.",
+    );
+    expect(createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("reports the pre-flight's model warning to the owner's warning sink, and nothing for a prompt the rebuild changed", async () => {
+    // The pre-flight's warning is only useful if it reaches the UI: `onModelFallback` is that sink — the
+    // manager shows it as a warning notification. The tool-activity channel has no surface for a message.
+    const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
+    vi.mocked(forkProjection).mockReturnValueOnce({
+      manager: {
+        buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        getEntries: () => [],
+        appendCustomEntry: vi.fn(),
+        getSessionFile: () => undefined,
+      } as never,
+      forkPointId: "p1",
+    });
+    const { session } = createSession("WARNED");
+    // The copied head replays as "PARENT" and the child's rebuild differs: no longer a warning (#372), since
+    // the rebuild runs before the child's before_agent_start handlers. The child landed on faux/m2 while the
+    // copy ran faux/m1, which is the warning the owner must see.
+    session.messages = [
+      { role: "system", content: "PARENT", sections: { preamble: "PARENT" }, timestamp: 0 } as never,
+      { role: "user", content: "task" } as never,
+    ];
+    session.systemPrompt = "REBUILT";
+    session.getActiveToolNames = vi.fn(() => ["read"]);
+    session.model = { provider: "faux", id: "m2" };
+    createAgentSession.mockResolvedValue({ session });
+
+    const onModelFallback = vi.fn();
+    const toolNames: string[] = [];
+    await runAgent(parent, "Explore", "go", {
+      pi: { getActiveTools: () => ["read"] } as never,
+      inheritContext: true,
+      forkAnchor: { leafId: "leaf-1", toolCallId: "call-1" },
+      onToolActivity: (activity) => toolNames.push(activity.toolName),
+      onModelFallback,
+    });
+
+    expect(onModelFallback).toHaveBeenCalledTimes(1);
+    const [warning] = onModelFallback.mock.calls[0];
+    expect(warning).toBe(
+      "fork: the child runs faux/m2, not faux/m1, the model its copied prefix ran, so the provider cannot reuse that prefix's cache; the copied messages are still the fork's.",
+    );
+    // Nothing rides the tool-activity channel here: it counts tool uses and paints a tool name, never a message.
+    expect(toolNames).toEqual([]);
+    // It forked: the prompt went out.
+    expect(session.prompt).toHaveBeenCalled();
+  });
+
+  it("refuses a fork whose tool block differs: no prompt, the session torn down and its copied file removed", async () => {
+    const { ctx: parent } = parentGoingStale({ file: "/sessions/parent.jsonl" });
+    const dir = mkdtempSync(join(tmpdir(), "fork-tool-refusal-"));
+    const copy = join(dir, "child.jsonl");
+    writeFileSync(copy, "{}\n");
+    vi.mocked(forkProjection).mockReturnValueOnce({
+      manager: {
+        buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        getEntries: () => [],
+        appendCustomEntry: vi.fn(),
+        getSessionFile: () => copy,
+      } as never,
+      forkPointId: "p1",
+    });
+    const { session } = createSession("REFUSED");
+    // The parent declares read then bash; the child would declare them the other way round.
+    session.getActiveToolNames = vi.fn(() => ["bash", "read"]);
+    (session as { model?: unknown }).model = { provider: "faux", id: "m1" };
+    createAgentSession.mockResolvedValue({ session });
+
+    try {
+      await expect(
+        runAgent(parent, "Explore", "go", {
+          pi: { getActiveTools: () => ["read", "bash"] } as never,
+          inheritContext: true,
+          forkAnchor: { leafId: "leaf-1", toolCallId: "call-1" },
+        }),
+      ).rejects.toThrow(
+        "Cannot start a fork: the child would declare your tools in a different order (bash, read), so its tool block would differ from yours. Start another agent type instead.",
+      );
+      expect(session.prompt).not.toHaveBeenCalled();
+      expect(session.dispose).toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a spawn that does not inherit never reads the branch", async () => {
+    const { ctx: parent } = parentGoingStale();
+    const { session } = createSession("PLAIN");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(parent, "Explore", "plain", { pi });
+
+    expect(session.prompt.mock.calls[0][0]).toBe("plain");
+    expect(parent.sessionManager.getBranch).not.toHaveBeenCalled();
+  });
+});
+
+
+// #267 §6 — a fork child's reopen. The marker in its file is what keeps fork mode: without it the
+// rebuilt settings would put back the append-mode override and the agent's allowlist, and the first
+// post-resume request would no longer start with the bytes the spawn sent.
+describe("agent-runner fork child session (#267)", () => {
+  const forkSettings: ForkSettings = { noSkills: true, noContextFiles: true, tools: ["read", "bash"], identity: "IDENTITY" };
+
+  function settings(overrides: Partial<ChildSessionSettings> = {}): ChildSessionSettings {
+    return {
+      type: "Explore",
+      agentConfig: undefined,
+      effectiveCwd: "/tmp",
+      configCwd: "/tmp",
+      projectTrusted: true,
+      extensions: true,
+      excludeExtensions: undefined,
+      extSelectors: [],
+      noSkills: false,
+      systemPrompt: "",
+      toolNames: ["read", "bash", "edit"],
+      parentActiveTools: new Set(["read", "bash"]),
+      nestedTools: [],
+      model: undefined,
+      thinkingLevel: undefined,
+      scopedModels: [],
+      parentModelRuntime: undefined,
+      ...overrides,
+    };
+  }
+
+  const manager = () => ({
+    buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+    getEntries: () => [],
+    appendCustomEntry: vi.fn(),
+  }) as any;
+
+  it("takes its prompt from the copied transcript and declares the parent's tools in its order", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+
+    await createChildSession(settings({ fork: forkSettings }), manager(), {});
+
+    const loaderOpts = lastLoaderOpts();
+    // No override at all: pi rebuilds the prompt the copied entry carries, and the child's identity
+    // arrives in its first user message instead.
+    expect(loaderOpts).not.toHaveProperty("systemPromptOverride");
+    expect(loaderOpts).not.toHaveProperty("appendSystemPromptOverride");
+    // The loader flags follow the parent's own sections.
+    expect(loaderOpts).toMatchObject({ noSkills: true, noContextFiles: true });
+    // Exactly the parent's list, in the parent's order.
+    expect(lastToolsPassed()).toEqual(["read", "bash"]);
+  });
+
+  it("passes no tools on a reopen, so pi restores the loadout from the transcript", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+
+    // What the marker's reopen builds: the flags follow the copied prompt's sections, and nothing is
+    // passed for the tools or the selection (pi restores both).
+    const resumed = resumeForkSettings(
+      settings({ fork: forkSettings, model: undefined, thinkingLevel: "high", pinSelection: true }),
+      { preamble: "P", project_context: "CTX" },
+    );
+
+    await createChildSession(resumed, manager(), {});
+
+    expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("tools");
+    expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("thinkingLevel");
+    expect(resumed.fork).toEqual({ noSkills: true, noContextFiles: false });
   });
 });
 
@@ -2340,27 +2990,23 @@ describe("resolveScopedModels", () => {
     };
   }
 
-  const parent: ScopedModel[] = [
-    { model: { provider: "acme", id: "m1" } as any },
-    { model: { provider: "acme", id: "m2" } as any },
-  ];
+  const models = [{ provider: "acme", id: "m1", name: "m1" }, { provider: "acme", id: "m2", name: "m2" }];
+  const settingsPatterns = ["acme/m1", "acme/m2"];
 
-  it("undefined/true inherit the parent scope as a copy", async () => {
-    const viaUndefined = await resolveScopedModels(undefined, parent, makeRegistry([]));
-    const viaTrue = await resolveScopedModels(true, parent, makeRegistry([]));
+  it("undefined/true resolve the settings scope", async () => {
+    const viaUndefined = await resolveScopedModels(undefined, settingsPatterns, makeRegistry(models));
+    const viaTrue = await resolveScopedModels(true, settingsPatterns, makeRegistry(models));
 
-    expect(viaUndefined).toEqual(parent);
-    expect(viaTrue).toEqual(parent);
-    expect(viaUndefined).not.toBe(parent);
-    expect(viaTrue).not.toBe(parent);
+    expect(viaUndefined.map((e) => `${e.model.provider}/${e.model.id}`)).toEqual(["acme/m1", "acme/m2"]);
+    expect(viaTrue.map((e) => `${e.model.provider}/${e.model.id}`)).toEqual(["acme/m1", "acme/m2"]);
   });
 
-  it("treats a missing parent scope as empty", async () => {
-    expect(await resolveScopedModels(undefined, undefined, makeRegistry([]))).toEqual([]);
+  it("treats a missing settings scope as empty", async () => {
+    expect(await resolveScopedModels(undefined, undefined, makeRegistry(models))).toEqual([]);
   });
 
-  it("false gives an empty scope even when the parent has one", async () => {
-    expect(await resolveScopedModels(false, parent, makeRegistry([]))).toEqual([]);
+  it("false gives an empty scope even when settings have one", async () => {
+    expect(await resolveScopedModels(false, settingsPatterns, makeRegistry(models))).toEqual([]);
   });
 
   it("resolves an explicit list in order, deduplicating, and warns on unresolved entries", async () => {
@@ -2369,7 +3015,7 @@ describe("resolveScopedModels", () => {
 
     const resolved = await resolveScopedModels(
       ["acme/m2", "acme/m1", "acme/m2", "missing/model"],
-      parent,
+      ["acme/unused"],
       makeRegistry(models),
       warn,
     );
@@ -2385,7 +3031,7 @@ describe("resolveScopedModels", () => {
 
     // getAll() would admit unauthenticated models and silently break pi's
     // available-only filtering, so the absence must fail into the catch.
-    expect(await resolveScopedModels(["acme/m1"], parent, noAvailability as any, warn)).toEqual([]);
+    expect(await resolveScopedModels(["acme/m1"], undefined, noAvailability as any, warn)).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain("availability list");
   });
@@ -2399,8 +3045,8 @@ describe("resolveScopedModels", () => {
       },
     };
 
-    expect(await resolveScopedModels(["acme/m1"], parent, broken, warn)).toEqual([]);
-    // Fail closed, like an entry that matches nothing — never the parent's scope.
+    expect(await resolveScopedModels(["acme/m1"], undefined, broken, warn)).toEqual([]);
+    // Fail closed, like an entry that matches nothing.
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain("credential store unavailable");
   });
@@ -2544,19 +3190,32 @@ describe("agent-runner model scope", () => {
     { model: { provider: "acme", id: "m2" } as any },
   ];
 
-  it("inherits the parent session's scoped models by default", async () => {
+  it("resolves the settings scope by default, never the parent session scope", async () => {
     const { session } = createSession("SCOPED");
     createAgentSession.mockResolvedValue({ session });
-    const context = { ...ctx, scopedModels: parentScoped };
+    const models = [{ provider: "acme", id: "m1", name: "m1" }, { provider: "acme", id: "m2", name: "m2" }];
+    settingsManagerGetEnabledModels.mockReturnValue(["acme/m1:high", "acme/m2"]);
+    const context = {
+      ...ctx,
+      scopedModels: parentScoped,
+      modelRegistry: {
+        find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+        getAll: () => models,
+        getAvailable: () => models,
+      },
+    };
 
     await runAgent(context, "Explore", "go", { pi });
 
-    const passed = createAgentSession.mock.calls[0][0].scopedModels;
-    expect(passed).toEqual(parentScoped);
-    expect(passed).not.toBe(parentScoped); // a copy, not the parent's array
+    const passed = createAgentSession.mock.calls[0][0].scopedModels as ScopedModel[];
+    expect(passed.map((e) => `${e.model.provider}/${e.model.id}:${e.thinkingLevel ?? "none"}`)).toEqual([
+      "acme/m1:high",
+      "acme/m2:none",
+    ]);
+    expect(passed).not.toEqual(parentScoped);
   });
 
-  it("passes an explicit scoped_models list instead of the parent scope", async () => {
+  it("passes an explicit scoped_models list instead of the settings scope", async () => {
     const { session } = createSession("EXPLICIT");
     createAgentSession.mockResolvedValue({ session });
     const models = [{ provider: "acme", id: "m1", name: "m1" }, { provider: "acme", id: "m2", name: "m2" }];
@@ -2588,7 +3247,7 @@ describe("agent-runner model scope", () => {
     expect(createAgentSession.mock.calls[0][0].scopedModels).toEqual([]);
   });
 
-  it("scoped_models: none gives the child an empty scope, parent scope or not", async () => {
+  it("scoped_models: none gives the child an empty scope, settings scope or not", async () => {
     const { session } = createSession("NONE-PARENT");
     createAgentSession.mockResolvedValue({ session });
     const context = { ...ctx, scopedModels: parentScoped };
@@ -2730,5 +3389,109 @@ describe("agent-runner child ui context", () => {
     // A dialog queued after the teardown must not reach the retired record's hook.
     void createChildUIProxy("answerable-dialogs", { answerable: true }).confirm("Late?", "the record is gone");
     expect(flags).toHaveLength(seen);
+  });
+});
+
+describe("nested tool set split (#304)", () => {
+  it("a leaf at the cap gets the messaging pair, never the spawn pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({ allowedSubagents: "all" }));
+    createAgentSession.mockResolvedValue({ session: createSession("LEAF").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "leaf-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "leaf-0001", depth: 2, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toContain("ListAgents");
+    expect(tools).toContain("SendMessage");
+    expect(tools).not.toContain("Agent");
+    expect(tools).not.toContain("TaskStop");
+  });
+
+  it("a child that never opted into nesting still gets the messaging pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("NO-OPT-IN").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "plain-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "plain-0001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toContain("ListAgents");
+    expect(tools).toContain("SendMessage");
+    expect(tools).not.toContain("Agent");
+    expect(tools).not.toContain("TaskStop");
+  });
+
+  it("a fork declares the parent's spawn pair although its agent never opted in (#267)", async () => {
+    // A spawning parent always carries the four, so a fork has to declare them too or its tool block
+    // — and the cache prefix — differs. The pair is a declaration: the call is refused at execute.
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("FORKED").session });
+    const parentTools = ["read", "bash", "Agent", "ListAgents", "SendMessage", "TaskStop"];
+
+    const settings = await resolveChildSettings(undefined, "Explore", {
+      pi: { getActiveTools: () => parentTools } as never,
+      inheritContext: true,
+      parent: {
+        cwd: "/tmp",
+        projectTrusted: true,
+        modelRegistry: { find: vi.fn(), getAvailable: () => [] } as never,
+        activeTools: parentTools,
+        session: { file: "/sessions/parent.jsonl", dir: "/sessions" },
+      },
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "fork-00001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    expect(settings.nestedTools.map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+    await createChildSession(settings, {
+      buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+      getEntries: () => [],
+      appendCustomEntry: vi.fn(),
+    } as never, {});
+    // Exactly the parent's list, in the parent's order: the spawn pair included.
+    expect(lastToolsPassed()).toEqual(parentTools);
+  });
+
+  it("a fork's reopen rebuilds the parent's spawn pair too, so a recovered child keeps its block", async () => {
+    // A crash-recovered record re-derives its settings off the ledger (#267 §6). Its marker says the prefix
+    // was copied, so the tool set the spawn declared has to come back with it (#267 F1).
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({}));
+    createAgentSession.mockResolvedValue({ session: createSession("REOPENED").session });
+
+    const settings = await resolveChildSettings(undefined, "Explore", {
+      pi: {} as never,
+      forkedSession: true,
+      forResume: true,
+      parent: {
+        cwd: "/tmp",
+        projectTrusted: true,
+        modelRegistry: { find: vi.fn(), getAvailable: () => [] } as never,
+        session: { file: "/sessions/forked.jsonl", dir: "/sessions" },
+      },
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "fork-00002", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    expect(settings.nestedTools.map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
+    // Nothing is forked here: the reopen is what supplies the prompt and the loadout.
+    expect(settings.fork).toBeUndefined();
+  });
+
+  it("an opted-in child below the cap gets all four, so the split is not an always-pair", async () => {
+    vi.mocked(getAgentConfig).mockReturnValueOnce(makeConfig({ allowedSubagents: "all" }));
+    createAgentSession.mockResolvedValue({ session: createSession("SPAWNER").session });
+
+    await runAgent(ctx, "Explore", "go", {
+      pi,
+      agentId: "spawner-0001",
+      nestedRuntime: { manager: {} as NestedAgentManager, parentAgentId: "spawner-0001", depth: 1, maxSubagentDepth: 2 },
+    });
+
+    const tools = lastToolsPassed();
+    expect(tools).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
   });
 });

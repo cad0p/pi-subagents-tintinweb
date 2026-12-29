@@ -1,5 +1,5 @@
 /**
- * model-scope.ts — the `scopeModels` policy, shared by the top-level Agent tool
+ * model-scope.ts — the `scopeModels` policy (`shared/model-scope.ts`) in the pi CLI, shared by the top-level Agent tool
  * and the nested delegation tools so a nested spawn cannot escape the allowlist
  * the top-level path enforces.
  *
@@ -7,14 +7,19 @@
  * `disableDefaults` lives in agent-types.ts: both entry points need it, and a
  * setting only one path can read is a setting the other path silently ignores.
  *
- * This fork has no caller-supplied model (the `model`/`thinking` tool params
- * were removed), so every effective model is either frontmatter-pinned or
- * inherited from the parent — the policy is always warn-and-proceed. See the
+ * This fork has no caller-supplied model on the `Agent` tool (the
+ * `model`/`thinking` tool params were removed), so the spawn paths that call
+ * this policy only have a model to validate when frontmatter pins one. An
+ * unpinned spawn passes no model here and resolves pi's settings scope itself;
+ * a pinned one is always warn-and-proceed. See the
  * SubagentsSettings.scopeModels docstring for the rationale.
  */
 
-import { isModelInScope, type ModelRegistryRef, readEnabledModels, resolveEnabledModels } from "./enabled-models.js";
-import { toSingleLine } from "./text-safety.js";
+import { resolveModelScopeWithDiagnostics, type ScopedModel } from "@earendil-works/pi-coding-agent";
+import { availableModelsRuntime, type ModelRegistry } from "./model-resolver.js";
+import { piHost } from "./pi-host.js";
+import { type ModelScopeCheck as SharedModelScopeCheck, modelScopeWarning as sharedModelScopeWarning } from "./shared/model-scope.js";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
 
 /**
  * When enabled, subagent model choices are validated against `enabledModels`
@@ -22,41 +27,39 @@ import { toSingleLine } from "./text-safety.js";
  * `<cwd>/.pi/settings.json` (project overrides global). Off by default; opt-in
  * via `/agents → Settings`.
  */
-let scopeModelsEnabled = false;
+let scopeModelsEnabled = DEFAULT_SETTINGS.scopeModels;
 
 export function isScopeModelsEnabled(): boolean { return scopeModelsEnabled; }
 export function setScopeModelsEnabled(enabled: boolean): void { scopeModelsEnabled = enabled; }
 
-export interface ModelScopeCheck {
-  model: { provider: string; id: string } | undefined;
-  /** Where pi's settings are read from — the branch's config root. */
-  cwd: string;
-  modelRegistry: ModelRegistryRef;
-  /** Display name used in the warning. */
-  agentLabel: string;
-  /** The raw `model:` frontmatter input, when there was one. */
-  modelInput?: string;
+/**
+ * Resolve patterns the way pi resolves `--models` and `/scoped-models`:
+ * an exact `provider/id`, a bare or partial id, a glob over `provider/id` or the
+ * bare id, and a `:thinking` suffix, filtered to the available models and with
+ * every provider an ambiguous entry names. Delegated rather than re-implemented
+ * — the fork's own resolver accepted only exact `provider/id` entries, so an
+ * allowlist of globs resolved to nothing and the check never warned (#289) — and
+ * delegating is the only way that survives a pi upgrade.
+ *
+ * `availableModelsRuntime` hands pi's resolver the registry's availability list, so a pi
+ * release that reads another runtime member, or a failing registry, throws here; the shared
+ * rules catch it rather than fail the spawn.
+ */
+export async function resolvePiModelPatterns(
+  patterns: string[],
+  registry: ModelRegistry,
+): Promise<{ scopedModels: ScopedModel[]; diagnostics: readonly { message: string }[] }> {
+  return resolveModelScopeWithDiagnostics(patterns, availableModelsRuntime(registry));
 }
 
-/**
- * Check the effective resolved model against the user's enabledModels list.
- *
- * Returns the warning to surface, or undefined when the model is in scope or
- * there is nothing to validate against (feature off, no allowlist). Both
- * entry points proceed regardless: frontmatter is authoritative (the agent's
- * author/installer chose it) and an inherited model was chosen by the user when
- * starting the session.
- */
-export function modelScopeWarning(args: ModelScopeCheck): string | undefined {
-  const { model, cwd, modelRegistry, agentLabel, modelInput } = args;
-  if (!scopeModelsEnabled || !model) return undefined;
+export type ModelScopeCheck = Omit<SharedModelScopeCheck, "resolvePatterns"> & { modelRegistry: ModelRegistry };
 
-  const allowed = resolveEnabledModels(readEnabledModels(cwd), modelRegistry, cwd);
-  if (!allowed || isModelInScope(model, allowed)) return undefined;
-
-  // Both fields come from agent frontmatter (untrusted, LLM- or user-authored)
-  // and land in a toast or a tool result: collapse newlines and strip control
-  // bytes here so neither caller has to remember.
-  const modelLabel = toSingleLine(modelInput ?? `${model.provider}/${model.id}`);
-  return `Agent "${toSingleLine(agentLabel)}" using out-of-scope model "${modelLabel}"`;
+/** The out-of-scope warning for a pinned model, or undefined, also when `scopeModels` is off. Both entry points proceed regardless. */
+export async function modelScopeWarning(args: ModelScopeCheck): Promise<string | undefined> {
+  if (!scopeModelsEnabled) return undefined;
+  const { modelRegistry, ...check } = args;
+  return sharedModelScopeWarning(piHost, {
+    ...check,
+    resolvePatterns: (patterns) => resolvePiModelPatterns(patterns, modelRegistry),
+  });
 }

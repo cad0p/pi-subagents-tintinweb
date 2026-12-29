@@ -3,30 +3,43 @@
  *
  * A session file with no live `AgentSession` has no `getSessionStats()`, so recovery reads the
  * entries itself (`sessionFileUsage`) and follows each child's own spawn entries down the tree.
- * The claims and the markers are read by `readAccounted` and `readUsageMarkers`; this module only
- * decides which totals exist and whether the file predates markers at all.
+ * What the file already booked is read separately (`readAccounted`, `bookedSubagentUsage`); this
+ * module only decides which totals exist, and whether the file predates the stamp at all.
  */
 
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
 import { type AccountedTotal, openChildSession, type SpawnedLedgerEntry, spawnsOf } from "./ledger.js";
-import { type LifetimeUsage, maxUsage, sessionFileUsage } from "./usage.js";
+import { ownEntries } from "./session-role.js";
+import { type LifetimeUsage, sessionFileUsage } from "./usage.js";
 
-/** Opens a child's session entries by file; a missing or unreadable file returns undefined. */
-export type ChildEntriesReader = (sessionFile: string) => readonly SessionEntry[] | undefined;
+/** A child's session as the walk reads it: its header, which tells a fork from a session of its own. */
+export interface ChildSessionEntries {
+  header: SessionHeader | null;
+  entries: readonly SessionEntry[];
+}
 
-const readChildEntries: ChildEntriesReader = (sessionFile) => openChildSession(sessionFile)?.getEntries();
+/** Opens a child's session by file; a missing or unreadable file returns undefined. */
+export type ChildEntriesReader = (sessionFile: string) => ChildSessionEntries | undefined;
+
+const readChildEntries: ChildEntriesReader = (sessionFile) => {
+  const manager = openChildSession(sessionFile);
+  return manager ? { header: manager.getHeader(), entries: manager.getEntries() } : undefined;
+};
 
 /**
- * Every surviving child's own cumulative total, plus the totals of records with no file left.
+ * Every surviving child's own cumulative total, found by following each spawn's session file.
  *
- * An accounted entry supplies a total without opening a file, but never replaces one: a claim only
- * covers the file as it stood, and spend after it is exactly the gap recovery has to book. An id
- * known only from its accounted entry (a removed nested record whose file and intermediate parents
- * are gone) is recovered from the entry alone.
+ * The walk reads files, nothing else: a child file that is gone has no spend left to book, because
+ * a removal only unlinks a file whose run's spend was already booked as usage entries. A child's own
+ * spawn entries are followed too, so a nested run is recovered from its own file rather than from
+ * its parent's total.
+ *
+ * A fork's file holds its source's prefix (#267), so both the total and the spawns it contributes
+ * come from its own entries: a crashed fork child must not adopt its parent's sibling runs, and the
+ * history it copied must not be booked a second time through it.
  */
 export function walkUsageTotals(
   spawns: ReadonlyMap<string, SpawnedLedgerEntry>,
-  accounted: ReadonlyMap<string, AccountedTotal>,
   readEntries: ChildEntriesReader = readChildEntries,
 ): Map<string, LifetimeUsage> {
   const totals = new Map<string, LifetimeUsage>();
@@ -36,16 +49,12 @@ export function walkUsageTotals(
     const spawn = queue.shift();
     if (!spawn || visited.has(spawn.id)) continue;
     visited.add(spawn.id);
-    let total = accounted.get(spawn.id)?.total;
-    const entries = readEntries(spawn.sessionFile);
-    if (entries) {
-      const fileTotal = sessionFileUsage(entries);
-      total = total ? maxUsage(total, fileTotal) : fileTotal;
-      queue.push(...spawnsOf(entries).values());
-    }
-    if (total) totals.set(spawn.id, total);
+    const child = readEntries(spawn.sessionFile);
+    if (!child) continue;
+    const own = ownEntries(child.header, child.entries);
+    totals.set(spawn.id, sessionFileUsage(own));
+    queue.push(...spawnsOf(own).values());
   }
-  for (const [id, claim] of accounted) if (!totals.has(id)) totals.set(id, claim.total);
   return totals;
 }
 
@@ -60,9 +69,9 @@ export function isLegacyUsageFile(spawns: ReadonlyMap<string, unknown>, stamped:
   return spawns.size > 0 && !stamped;
 }
 
-/** The stamp a legacy file gets: every spawn's total, booked, so the exclusion survives a quit with no tool result. */
+/** The stamp a legacy file gets: every spawn's total, so a quit before the next read cannot make a later start book it. */
 export function legacySeeds(totals: ReadonlyMap<string, LifetimeUsage>): Record<string, AccountedTotal> {
   const seeds: Record<string, AccountedTotal> = {};
-  for (const [id, total] of totals) seeds[id] = { total, booked: true };
+  for (const [id, total] of totals) seeds[id] = { total };
   return seeds;
 }

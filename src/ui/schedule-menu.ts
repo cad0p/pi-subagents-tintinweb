@@ -10,7 +10,7 @@
 
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { SubagentScheduler } from "../schedule.js";
-import { safeTruncate, stripControlChars, toSingleLine } from "../text-safety.js";
+import { safeTruncate, stripControlChars, toSingleLine } from "../shared/text-safety.js";
 import type { ScheduledSubagent } from "../types.js";
 
 /** Format an ISO timestamp as relative time ("in 4h", "2d ago", "—"). */
@@ -72,6 +72,9 @@ function formatDetails(j: ScheduledSubagent, scheduler: SubagentScheduler): stri
     `name:      ${toSingleLine(j.name)}`,
     `schedule:  ${toSingleLine(j.schedule)} (${toSingleLine(j.scheduleType)})`,
     `agent:     ${toSingleLine(j.subagent_type)}`,
+    // Each only when set; a stored non-string `cwd` is shown as stored, so the user sees why its fires fail.
+    ...(j.cwd !== undefined ? [`cwd:       ${toSingleLine(String(j.cwd))}`] : []),
+    ...(j.isolation !== undefined ? [`isolation: ${toSingleLine(j.isolation)}`] : []),
     `created:   ${toSingleLine(j.createdAt)}`,
     `last run:  ${toSingleLine(j.lastRun ?? "—")} (${toSingleLine(j.lastStatus ?? "—")})`,
     `next run:  ${toSingleLine(next)}`,
