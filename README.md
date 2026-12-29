@@ -61,6 +61,20 @@ pi -e ./src/index.ts
 
 In the pi CLI, install only one subagents extension. Running this one alongside another (for example `pi-subagents` or `@tintinweb/pi-subagents`) is unsupported: they can register the same tool names and share process-wide state.
 
+## Upgrading from 0.22.0
+
+0.23.0 is the first official release since 0.22.0. What you must change:
+
+1. **Update pi to 1.8.0 or newer**, before this package. After installing, restart pi once: a `/reload` from 0.22.0 loses the agents that are running.
+2. **Use `SendMessage` and `ListAgents` where you named the old tools.** This goes for prompts, scripts and the `tools:` lists in agent files. `steer_subagent` becomes `SendMessage({ to, message })`, a finished agent is `SendMessage`d or shown by `ListAgents` instead of `get_subagent_result`, and `checkpoint` is gone: the agent reports with `SendMessage` to `@parent` or `main`.
+3. **Add `prompt_mode: replace`** to an agent file whose text is meant to be the whole system prompt. Without it the text is added to pi's own prompt.
+4. **Take removed keys out of agent files.** `isolated: true` becomes `extensions: false`, `skills: false` and `scoped_models: false`; `inherit_context` becomes a call with `subagent_type: "fork"`; `output_transcript` goes. And out of `subagents.json`: `widgetMode`, `fleetView`, `reportUsage`, `outputTranscript`, `toolDescriptionMode`.
+5. **Check the models of your agents.** A `model:` that matches nothing, matches several providers or has no key stops the agent from starting — write `provider/model`. An agent without a `model:` starts on pi's default model and thinking level, no longer on the chat's.
+
+In Pi Roam, two things differ from the pi CLI: a project's agent file that replaces the instructions, or leaves the steering rules out, runs only in a folder the pi CLI's own rule trusts; and leaving an extension out for one agent takes away only its tools, not what it adds to the instructions.
+
+What behaves differently with nothing to change, and what is new, is at the top of [CHANGELOG.md](./CHANGELOG.md).
+
 ## In Pi Roam
 
 The same package gives the agents of a Pi Roam chat the four tools of this page, `Agent`, `SendMessage`, `ListAgents` and `TaskStop`, with the same agent files and `subagents.json`. Each agent is a chat of its own that you can open, write to and stop, in Pi Roam's list of agents.
