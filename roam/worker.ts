@@ -11,10 +11,10 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withCancel, withTicks } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, SessionRequestWrites, until, withCancel, withTicks } from "@earendil-works/pi-roam/v1";
+import { conversationId, type ConversationKey, type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
-import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { admitBySessionAccess, chord, type ConversationId, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   SessionHarness,
   SessionSettings,
@@ -84,6 +84,10 @@ const PROJECT_FILE = Symbol.for("pc.subagents.project-file");
 /** The files PROJECT_FILE answers for, by their name in the folder's `.pi`. */
 const REWIND_FILE = "tree-navigator.json";
 const FILES_FOR_OTHERS: readonly unknown[] = [REWIND_FILE, "background-work.json"];
+/** Asked of pc-approvals: a helper's conversation in, its questions to a person whose answer hasn't reached it yet out. */
+const OPEN_ASKS = Symbol.for("pc.approvals.open-asks");
+type OpenAsks = (helper: ConversationId, context: object) => Promise<string[]>;
+
 /** How long the session's models are waited for. */
 const MODELS_MS = 10_000;
 /** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
@@ -517,7 +521,20 @@ export default defineFacet((host, self) => {
       },
     };
 
+    /** Nobody to ask: no question of a helper outlives its run here. */
+    const openAsks = async (helper: string, context: object): Promise<string[]> =>
+      (await ((globalThis as Record<symbol, unknown>)[OPEN_ASKS] as OpenAsks | undefined)?.(conversationId(helper as ConversationKey), context)) ?? [];
+
     const engine = createRoamEngine({
+      asks: {
+        open: openAsks,
+        takeBack: async (helper: string, context: object) => {
+          for (const request of await openAsks(helper, context))
+            await chord(async (ctx) => {
+              await (await ctx.get(SessionRequestWrites, { session: runtime.value!.session })).withdraw({ request: request as never }, ctx);
+            }, context as never).catch(() => undefined);
+        },
+      },
       waits: (helper, on) => {
         if (waiting.get(helper) === on) return;
         if (on === undefined) waiting.delete(helper);

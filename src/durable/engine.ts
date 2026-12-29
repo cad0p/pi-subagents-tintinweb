@@ -98,7 +98,10 @@ import {
   worktreeNote,
 } from "../shared/index.js";
 import {
+  CAP_REPORT_NOTICE,
+  CAP_REPORT_STEER,
   LIST_AGENTS_DESCRIPTION,
+  OPEN_ASK_NOTE,
   SCHEDULE_FORK_REFUSAL,
   SCHEDULE_NESTED_REFUSAL,
   SCHEDULING_OFF,
@@ -378,6 +381,10 @@ const ROW_WAIT_MS = 60_000;
 const HELD_POLL_MS = 500;
 /** How many of those looks one takes while the helper only waits for a timer: at the timer's own time it looks at once. */
 const WAKE_LOOKS = 4;
+/** How late at most a report that was sent while a question of the helper is open looks again. */
+const TOLD_POLL_MAX_MS = 30_000;
+/** How often in a row the host may fail to say which questions are open before a report goes without knowing. */
+const ASKS_TRIES = 20;
 /** A timer or a heartbeat as pi-heartbeat's plugin stores it. Whoever has one armed isn't done: it will be woken. */
 const WAKES = ["pc.timers.timer", "pc.timers.heartbeat"] as const;
 /** pi-durable's task of a request to the model: a conversation in a run has one, also while its tools work. */
@@ -569,11 +576,18 @@ export function createRoamEngine(
     /** Called when a helper's own chat doesn't say why it rests: only a timer will wake it, or its run waits for a place.
      *  Undefined: neither any more. After a restart a host asks `onTimers` first. */
     waits?: (helper: string, on: "timer" | "place" | undefined) => void;
+    /** The questions a helper asked a person and whose answer hasn't reached its chat yet, and how they are taken back.
+     *  The answer wakes the helper by itself. Left out: no question outlives a run. */
+    asks?: {
+      open(helper: string, context: Context): Promise<readonly string[]>;
+      takeBack(helper: string, context: Context): Promise<void>;
+    };
   } = {},
 ): Extension {
   const rowWaitMs = options.rowWaitMs ?? ROW_WAIT_MS;
   const heldPollMs = options.heldPollMs ?? HELD_POLL_MS;
   const gatePollMs = options.gatePollMs ?? GATE_POLL_MS;
+  const toldPollMs = heldPollMs * WAKE_LOOKS;
   const now = options.rules?.now ?? (() => Date.now());
   /** The person's files as the call being served resolved them (`rules.person`): the host and folder the rules read. */
   let personNow: PersonNow | undefined;
@@ -1010,13 +1024,40 @@ export function createRoamEngine(
 
   /**
    * Whether the answer of helper helper has to wait: it is still in a run, or a message to one of ITS OWN helpers is
-   * under way. A message to a sibling doesn't count: two helpers that write to each other would wait for ever.
+   * under way. A message to a sibling doesn't count: two helpers that write to each other would wait for ever. Nor does
+   * one that was told already and only stays for a person's answer.
    */
   const busy = async (tx: Tx, helper: ConversationId, self: unknown): Promise<boolean> =>
     (await tx.doc(LiveDoc, helper)).run !== undefined ||
-    (await messageUnderWay(tx, (task, to) => task.id !== self && rows[to]?.parent === String(helper)));
+    (await messageUnderWay(tx, (task, to) => task.id !== self && rows[to]?.parent === String(helper) && toldOf(task) === undefined));
 
   const phaseOf = (task: StoredTask) => (task.state.checkpoint as { phase?: string } | undefined)?.phase;
+  const toldOf = (task: StoredTask) => (task.state.checkpoint as { told?: Told } | undefined)?.told;
+
+  /** The helpers that have reported and will again: a question of theirs, or of a helper of theirs, is still open. */
+  const toldIn = async (tx: Tx): Promise<Set<string>> => {
+    const told = new Set<string>();
+    await messageUnderWay(tx, (task, to) => {
+      if (toldOf(task) !== undefined) told.add(to);
+      return false;
+    });
+    return told;
+  };
+
+  const asksFailed = new Map<string, number>();
+  /** Whether a question of helper is open; undefined: the host can't say now, and is asked again. */
+  const asksOpen = async (helper: string, context: Context): Promise<boolean | undefined> => {
+    if (options.asks === undefined) return false;
+    try {
+      const open = (await options.asks.open(helper, context)).length > 0;
+      asksFailed.delete(helper);
+      return open;
+    } catch {
+      const failed = (asksFailed.get(helper) ?? 0) + 1;
+      asksFailed.set(helper, failed);
+      return failed < ASKS_TRIES ? undefined : false;
+    }
+  };
 
   /** The conversations that may be in a run now; their LiveDoc says whether they are. */
   const workingIn = async (tx: Tx): Promise<Set<string>> => {
@@ -1136,7 +1177,7 @@ export function createRoamEngine(
       const row = (await tx.doc(RowsDoc)).rows[String(helper)];
       if (row?.life !== life || row.stoppedByOwner === true) return "over";
       if (!(await messageUnderWay(tx, (_task, to) => to === String(helper)))) return "over";
-      const works = goesOn()?.asks(String(helper)) === true || (await busy(tx, helper, undefined));
+      const works = goesOn()?.asks(String(helper)) === true || (await busy(tx, helper, undefined)) || (await toldIn(tx)).has(String(helper));
       return works || (await wakesIn(tx)).has(String(helper)) ? "on" : "ending";
     },
     reportedAt: async (tx, helper) => (await tx.doc(RowsDoc)).rows[String(helper)]?.reportedAt,
@@ -1234,8 +1275,9 @@ export function createRoamEngine(
       if (phase !== "settled") return scopeOf(parent).phases[phase](task, runtime, context);
       // Only its owner hears what an agent answers; another agent that wrote to it hears back when it writes, as in the
       // CLI. The owner's own message is still under way: nobody else can wake a finished agent.
-      const { from, author, first } = task.input;
-      if (first !== true && author.kind === "conversation" && String(from ?? author.conversation) !== parent)
+      const owners = ({ from, author, first }: any) =>
+        first === true || author.kind !== "conversation" || String(from ?? author.conversation) === parent;
+      if (!owners(task.input))
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       // A helper is done when its own helpers are, when no other model takes its run over, and when no timer will wake it:
       // its report waits for them, and carries its newest answer.
@@ -1244,6 +1286,13 @@ export function createRoamEngine(
       let onTimer = false;
       let held = false;
       let more = false;
+      // A helper with a question open to a person has reported when it rests, and this carrier stays: the answer wakes the
+      // helper by itself, and what it makes of it would reach nobody without one. `told` is what its owner heard last.
+      const helper = String(task.input.to);
+      const { told } = task.state.checkpoint as { told?: Told };
+      const open = await asksOpen(helper, context);
+      let stays: Told | undefined;
+      let over = false;
       await runtime.commit(async (tx: Tx) => {
         const asks = goesOn()?.asks(String(task.input.to)) === true;
         held = asks || (await busy(tx, task.input.to, runtime.taskId));
@@ -1258,23 +1307,47 @@ export function createRoamEngine(
           // Not only at the timer's time: it can be cancelled, or another message can wake the helper before.
           if (wake !== undefined) next = Math.max(next, Math.min(wake.at, runtime.now() + heldPollMs * WAKE_LOOKS));
         }
-        if (held) return { status: "sleeping", until: next, checkpoint: task.state.checkpoint };
+        const stopped = row?.stoppedByOwner === true;
+        if (!held && open === undefined && !stopped) held = true;
+        if (held) return { status: "sleeping", until: told === undefined ? next : Math.max(next, runtime.now() + toldPollMs), checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
         const last = (await tx.doc(LiveDoc, task.input.to)).runFailure;
         failure = last === undefined ? undefined : { reason: last.reason, detail: last.detail };
+        // A script that waits for this answer has it now, and nobody hears a second one.
+        const waited = (task.input as { waits?: unknown }).waits !== undefined;
+        if (!waited && !stopped && (open === true || (await messageUnderWay(tx, (one, to) => rows[to]?.parent === helper && toldOf(one) !== undefined))))
+          stays = { answer: newest ?? 0, failed: Number(last?.taskId ?? 0), at: now() };
+        // One carrier stays for a helper: that of the newest message.
+        if (told !== undefined && !stopped && (await messageUnderWay(tx, (one, to) => to === helper && Number(one.id) > Number(runtime.taskId) && phaseOf(one) === "settled" && owners(one.input)))) {
+          held = true;
+          return { status: "terminal", outcome: { status: "completed", result: null } };
+        }
+        if (told !== undefined && !stopped) {
+          const heard = told.answer === (newest ?? 0) && told.failed === Number(last?.taskId ?? 0);
+          // Asked for its report by the time cap, it has sent that itself.
+          const said = !heard && stays !== undefined && (row?.reportedAt ?? 0) >= told.at && (await onlyCapSince(tx, task.input.to, told.answer));
+          if (stays !== undefined && (heard || said)) {
+            held = true;
+            const wait = Math.min(TOLD_POLL_MAX_MS, Math.max(toldPollMs, (now() - told.at) / 20));
+            return { status: "sleeping", until: runtime.now() + wait, checkpoint: { ...task.state.checkpoint, told: heard ? told : stays } };
+          }
+          over = heard;
+        }
         more = rows[String(task.input.to)]?.worktree !== undefined && (await arriving(tx, String(task.input.to), runtime.taskId));
         return undefined;
       }, context);
       if (onTimer || !held) options.waits?.(String(task.input.to), onTimer ? "timer" : undefined);
       if (held) return;
-      const note = more ? "" : await closeCopy(String(task.input.to), context);
+      // The copy stays for what the answer brings.
+      const note = stays !== undefined ? "\n\n" + OPEN_ASK_NOTE : more ? "" : await closeCopy(helper, context);
+      if (over) return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       await readPerson(context);
-      const told = reporting(String(task.input.to), runtime, newest, note, failure);
-      const settled = await told.readSignal(SubmissionSettled, "settled-1", context);
+      const teller = reporting(helper, stays === undefined ? runtime : staying(runtime, toldPollMs, { ...task.state.checkpoint, told: stays }), newest, note, failure, told !== undefined);
+      const settled = await teller.readSignal(SubmissionSettled, "settled-1", context);
       const stopped = settled?.kind === "value" && settled.value.status === "unanswered" && settled.value.reason === "aborted";
-      if (stopped && rows[String(task.input.to)]?.stoppedByOwner === true) return tellStop(task, told, parent, context);
-      await scopeOf(parent).phases[phase](task, told, context);
-      forgetStop(String(task.input.to));
+      if ((stopped || told !== undefined) && rows[helper]?.stoppedByOwner === true) return tellStop(task, teller, parent, context);
+      await scopeOf(parent).phases[phase](task, teller, context);
+      forgetStop(helper);
     };
 
   /**
@@ -1321,8 +1394,8 @@ export function createRoamEngine(
   });
 
   /** runtime, whose report of helper is the CLI's: how it ended, what it took, its answer, then `note`. */
-  const reporting = (helper: string, runtime: any, newest?: number, note = "", failed?: RunFailure): any =>
-    answering(runtime, newest, failed, async (tx, failure, settled) => {
+  const reporting = (helper: string, runtime: any, newest?: number, note = "", failed?: RunFailure, again = false): any =>
+    answering(runtime, newest, failed, again, async (tx, failure, settled) => {
       const { settings, registry, host } = rulesNow();
       const row = rows[helper];
       const type = row?.type ?? "";
@@ -1597,11 +1670,13 @@ export function createRoamEngine(
     // whole roster, not one per helper.
     let waiting = new Set<string>();
     let wakes = new Map<string, Wake>();
+    let told = new Set<string>();
     // Running again, and before their first request: they wait for a place again.
     const again = new Set<string>();
     await api.commit(async (tx) => {
       waiting = await queuedIn(tx);
       wakes = await wakesIn(tx);
+      told = await toldIn(tx);
       const stored = (await tx.doc(RowsDoc)).rows;
       for (const [conversation] of visible) if (stored[conversation]?.leftPlace === true && stored[conversation].allow === undefined) again.add(conversation);
     }, context);
@@ -1615,7 +1690,7 @@ export function createRoamEngine(
           ? "stopped"
           : live?.run !== undefined && again.has(conversation)
             ? "queued"
-            : live?.run !== undefined || goesOn()?.asks(conversation) === true || (wakes.has(conversation) && row.stoppedByOwner !== true)
+            : live?.run !== undefined || goesOn()?.asks(conversation) === true || ((wakes.has(conversation) || told.has(conversation)) && row.stoppedByOwner !== true)
             ? "running"
             : waiting.has(conversation)
               ? "queued"
@@ -2285,6 +2360,8 @@ export function createRoamEngine(
         for (const { conversation } of victims) {
           for (const wake of wakes.get(conversation)?.tasks ?? []) await durableOf()?.abortTask(wake, context).catch(() => undefined);
           if (wakes.has(conversation)) options.waits?.(conversation, undefined);
+          // Its questions too: their answer would.
+          await options.asks?.takeBack(conversation, context).catch(() => undefined);
         }
         for (const victim of victims)
           if (waiting.has(victim.conversation)) await change(victim.conversation, { stopped: true }, undefined, context);
@@ -2558,6 +2635,46 @@ async function newestAnswer(tx: Tx, conversation: ConversationId): Promise<numbe
   return undefined;
 }
 
+/** What a helper's owner heard last: the entry of the answer, the task of the failed run, and when (epoch milliseconds). */
+type Told = { readonly answer: number; readonly failed: number; readonly at: number };
+
+/** Whether helper was given nothing since entry `since` but the time cap's word to report. */
+async function onlyCapSince(tx: Tx, conversation: ConversationId, since: number): Promise<boolean> {
+  let asked = false;
+  let cursor: Parameters<Tx["scanEntries"]>[2];
+  do {
+    const page = await tx.scanEntries({ conversationId: conversation, order: "descending" }, 100, cursor);
+    for (const entry of page.items) {
+      if (entry.id <= since) return asked;
+      for (const message of entry.model ?? []) {
+        if (message.role !== "user") continue;
+        const text = typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+        if (text !== CAP_REPORT_STEER && text !== CAP_REPORT_NOTICE) return false;
+        asked = true;
+      }
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return asked;
+}
+
+/** runtime, whose task sleeps on as `checkpoint` says where it would end. */
+function staying(runtime: any, ms: number, checkpoint: object): any {
+  return new Proxy(runtime, {
+    get(target, key) {
+      const value = target[key];
+      if (typeof value !== "function") return value;
+      if (key !== "commit") return value.bind(target);
+      return (write: (tx: Tx) => unknown, ...rest: unknown[]) =>
+        target.commit(async (tx: Tx) => {
+          const next = (await write(tx)) as { status?: string; outcome?: { status?: string } } | undefined;
+          const ends = next?.status === "terminal" && next.outcome?.status === "completed";
+          return ends ? { status: "sleeping", until: runtime.now() + ms, checkpoint } : next;
+        }, ...rest);
+    },
+  });
+}
+
 /** How a helper's newest run failed. */
 type RunFailure = { readonly reason: string; readonly detail?: string };
 
@@ -2565,12 +2682,14 @@ type RunFailure = { readonly reason: string; readonly detail?: string };
  * runtime, whose settled answer is newest when that came later than the one that settled the message, and whose report
  * is what `words` makes of the engine's own, in the commit that sends it. A message whose run failed on its model settles
  * there and then; when the helper went on with another model, what came of it is its newest answer, or how the last run
- * failed (`failure`). `after` is done once the report is sent.
+ * failed (`failure`). `again`: that message was reported before, and only what came after it counts. `after` is done
+ * once the report is sent.
  */
 function answering(
   runtime: any,
   newest: number | undefined,
   failure: RunFailure | undefined,
+  again: boolean,
   words: (tx: Tx, text: string, settled: SettledSubmissionRecord | undefined) => Promise<{ text: string; after(): Promise<void> }>,
 ): unknown {
   let settled: SettledSubmissionRecord | undefined;
@@ -2603,7 +2722,10 @@ function answering(
         const signal = read?.kind === "value" ? read.value : undefined;
         if (signal?.status !== "done" && signal?.status !== "unanswered") return read;
         settled = signal;
-        if (signal.status === "unanswered" && signal.reason === "model_error") {
+        if (again && (failure ?? newest) !== undefined) {
+          const { status: _status, answer: _answer, reason: _reason, detail: _detail, ...message } = signal;
+          settled = (failure !== undefined ? { ...message, status: "unanswered", ...failure } : { ...message, status: "done", answer: newest }) as SettledSubmissionRecord;
+        } else if (signal.status === "unanswered" && signal.reason === "model_error") {
           const { reason, detail, ...message } = signal;
           if (failure !== undefined) settled = { ...signal, detail, ...failure };
           else if (newest !== undefined) settled = { ...message, status: "done", answer: newest };
