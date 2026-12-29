@@ -119,6 +119,7 @@ import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, schedul
 import { folderRefusal, folderToAsk, spawnFolder, type TrustFiles } from "./spawn-folder.js";
 import {
   agentLabelOf,
+  CHATS_SHOWN,
   type ChatList,
   findChat,
   isChatId,
@@ -2202,7 +2203,7 @@ export function createRoamEngine(
         const context = await enter(api, outer);
         const records = (await recordsOf(api, String(api.conversationId), context)).filter(({ archived }) => archived !== true);
         const jobs = await jobsOf(api, context);
-        const chats = await chatsOf(api, context);
+        const chats = await chatsOf(CHATS_SHOWN, api, context);
         return answered(
           rosterText(records, now()) +
             (jobs.length === 0 ? "" : "\n" + jobLines(jobs)) +
@@ -2313,18 +2314,18 @@ export function createRoamEngine(
   type HostTool = (name: string, args: Record<string, unknown>, context: Context) => Promise<unknown>;
   const hostTool = (api: Api): HostTool | undefined => (api as unknown as { executeTool?: HostTool }).executeTool;
 
-  /** How many chats a name is looked up among. */
-  const MAX_CHATS = 500;
+  /** How many pages of the host's list are read for one answer, whatever its cursors say. */
+  const MAX_CHAT_PAGES = 20;
   /**
-   * The chats this one may write to, from Roam's `pi.agent-to-agent` list, at most 500; `undefined` where the host has
-   * no such list or refuses it (the tool is off here).
+   * The chats this one may write to, from Roam's `pi.agent-to-agent` list, until `enough` are known; `undefined` where
+   * the host has no such list or refuses it (the tool is off here).
    */
-  const chatsOf = async (api: Api, context: Context): Promise<ChatList | undefined> => {
+  const chatsOf = async (enough: number, api: Api, context: Context): Promise<ChatList | undefined> => {
     const exec = hostTool(api);
     if (exec === undefined) return undefined;
     const chats = new Map<string, OtherChat>();
     let cursor: string | undefined;
-    do {
+    for (let pages = 0; pages < MAX_CHAT_PAGES && chats.size < enough; pages++) {
       let page: { isError?: boolean; structuredOutput?: unknown };
       try {
         page = (await exec("pi__agent_to_agent__messages__list", cursor === undefined ? {} : { cursor }, context)) as typeof page;
@@ -2336,10 +2337,10 @@ export function createRoamEngine(
       if (page.isError === true || !Array.isArray(list?.sessions)) return undefined;
       for (const { session, name } of list.sessions)
         if (typeof session === "string") chats.set(session, { id: session, name: typeof name === "string" ? name : "" });
-      const next = typeof list.next === "string" && list.next !== cursor ? list.next : undefined;
-      cursor = next;
-    } while (cursor !== undefined && chats.size < MAX_CHATS);
-    return { chats: [...chats.values()], more: cursor !== undefined };
+      if (typeof list.next !== "string") return { chats: [...chats.values()], more: false };
+      cursor = list.next;
+    }
+    return { chats: [...chats.values()], more: true };
   };
 
   /**
@@ -2349,7 +2350,7 @@ export function createRoamEngine(
   const sendToChat = async (asked: string, message: string, api: Api, context: Context): Promise<any> => {
     const exec = hostTool(api);
     // A name is looked up in Roam's own list; an id goes on as it is, and Roam decides whether this chat may write to it.
-    const chat = findChat(asked, isChatId(asked) ? undefined : await chatsOf(api, context));
+    const chat = findChat(asked, isChatId(asked) ? undefined : await chatsOf(1000, api, context));
     if (chat.kind === "refused") return refused(chat.message);
     const query = chat.id;
     if (exec === undefined)

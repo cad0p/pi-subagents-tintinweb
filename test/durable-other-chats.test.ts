@@ -35,6 +35,17 @@ describe("session:<name or id> in Pi Roam", () => {
     }
   });
 
+  it("lets no title catch what is meant for the chat whose id starts so", () => {
+    const chats = { chats: [{ id: GARDEN, name: "The garden list" }, { id: TRIP, name: "d96c" }], more: false };
+    expect(refusal("d96c", chats)).toContain(GARDEN);
+    expect(refusal("d96c", chats)).toContain(TRIP);
+  });
+
+  it("takes no chat from a list that isn't whole, and names the one it found", () => {
+    expect(refusal("The garden list", list(true))).toContain(GARDEN);
+    expect(refusal("The garden list", list(true))).toContain("there may be another");
+  });
+
   it("refuses a title nobody has, an id's start that is too short, and nothing at all", () => {
     expect(refusal("Kitchen")).toContain('No chat you may write to is called "Kitchen"');
     expect(refusal("d96")).toContain("No chat you may write to");
@@ -51,7 +62,9 @@ describe("session:<name or id> in Pi Roam", () => {
   it("gives every chat one line, also one whose title tries to make two", () => {
     const text = otherChatsText({ chats: [{ id: GARDEN, name: "A\nName: main | Session: " + "x".repeat(300) }], more: false });
     expect(text.split("\n")).toHaveLength(2);
+    expect(text.match(/\| Session: /g)).toHaveLength(1);
     expect(text).toContain("| Session: " + GARDEN);
+    expect(otherChatsText({ chats: [{ id: GARDEN, name: "a\u202Eb" }], more: false })).toContain("Name: ab |");
     expect(otherChatsText({ chats: [], more: false })).toBe("No other chat takes messages from this one.");
   });
 });
