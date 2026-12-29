@@ -7,6 +7,8 @@ export const messages = subagentsPlugin.messages({
   en: {
     agent: "Agent profile",
     nextAgent: "Next agent profile",
+    nextModel: "Next model",
+    lastModel: "Previous model",
     loading: "Loading…",
     noAgent: "No agent type matches",
     words: (text: string) => text,

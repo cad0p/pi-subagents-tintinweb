@@ -200,6 +200,37 @@
 	max-inline-size: calc(100% - var(--semantic-dimension-size-icon) - 2 * var(--semantic-dimension-space-control-gap-large));
 }
 
+/* The chat's agent profile on the message box's top line, at its right end, as on the CLI's. A finger gets more than the word. */
+.profile {
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-end: var(--semantic-dimension-space-padding-large);
+	/* Over the row that stands on the box's upper edge (the coding app's dockLine, 3), whose fade reaches down to it. */
+	z-index: 4;
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	max-inline-size: 60%;
+	block-size: var(--semantic-dimension-size-small);
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	cursor: pointer;
+	transform: translateY(-50%);
+}
+
+.profile > span {
+	overflow: hidden;
+	padding-inline: var(--semantic-dimension-space-gap-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-canvas);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 /* Which profile was applied, for a moment (as pc-slash's "Copied"). */
 .said {
 	position: fixed;
