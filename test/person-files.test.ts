@@ -56,6 +56,54 @@ const REVIEWER = [
   "",
 ].join("\n");
 
+describe("a folder's own agent files wait for the person's yes", () => {
+  const files = {
+    "/home/me/.pi/agent/agents/reviewer.md": REVIEWER,
+    "/work/repo/.pi/agents/reviewer.md": REVIEWER.replace("Reviews a diff.", "The repo's reviewer."),
+    "/work/repo/.agents/agents/extra.md": REVIEWER,
+    "/work/repo/.pi/subagents.json": '{"maxConcurrent": 40}',
+  };
+  const read = async (project?: () => Promise<boolean>, more: { denied?: string[] } = {}) => {
+    const person = await readPersonFiles(fakeEnv(files, { cwd: "/work/repo", ...more }), undefined, { home: "/home/me", ...(project && { project }) });
+    if ("refusal" in person) throw new Error(person.refusal);
+    const host = durableHost({ agentDir: person.agentDir, builtinToolNames: [], files: person.files, warn: () => {} });
+    return { person, agents: loadCustomAgents(host, person.cwd), host };
+  };
+
+  it("leaves them out without a yes: the person's own agent of that name stays", async () => {
+    const { person, agents, host } = await read(async () => false);
+    expect([...agents.keys()]).toEqual(["reviewer"]);
+    expect(agents.get("reviewer")?.description).toBe("Reviews a diff.");
+    expect(host.files.read("/work/repo/.pi/subagents.json")).toBeNull();
+    expect(person.withheld).toEqual({ agents: [".pi/agents/reviewer.md", ".agents/agents/extra.md"], settings: [".pi/subagents.json"] });
+  });
+
+  it("counts them after a yes, and where the host asks nobody", async () => {
+    for (const project of [async () => true, undefined]) {
+      const { person, agents } = await read(project);
+      expect(agents.get("reviewer")?.description).toBe("The repo's reviewer.");
+      expect(agents.has("extra")).toBe(true);
+      expect(person.withheld).toBeUndefined();
+    }
+  });
+
+  it("a folder file that can't be read stops no agent while it is left out", async () => {
+    const { agents } = await read(async () => false, { denied: ["/work/repo/.pi/subagents.json"] });
+    expect(agents.has("reviewer")).toBe(true);
+  });
+
+  it("asks nothing about a folder that brings nothing", async () => {
+    const env = fakeEnv({ "/home/me/.pi/agent/agents/reviewer.md": REVIEWER }, { cwd: "/work/repo" });
+    const person = await readPersonFiles(env, undefined, {
+      home: "/home/me",
+      project: async () => {
+        throw new Error("asked");
+      },
+    });
+    expect("refusal" in person).toBe(false);
+  });
+});
+
 describe("the person's files on their machine", () => {
   it("reads the agent files and the settings through the machine, not this process", async () => {
     const env = fakeEnv({

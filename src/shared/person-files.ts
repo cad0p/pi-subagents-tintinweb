@@ -99,18 +99,30 @@ export type PersonFiles = {
   readonly cwd: string;
   /** The view the shared rules take (`Host.files`). */
   readonly files: HostFiles;
+  /** What the folder brings of its own that was left out, because `options.project` said no. */
+  readonly withheld?: ProjectBrings;
+};
+
+/** A folder's own agent files and settings, as paths inside it. */
+export type ProjectBrings = {
+  /** `.pi/agents/*.md` and `.agents/agents/*.md`. */
+  readonly agents: readonly string[];
+  /** `.pi/subagents.json` and `.pi/background-work.json`. */
+  readonly settings: readonly string[];
 };
 
 /**
  * Read the person's files for one call. `env` is the machine's environment (the harness's, at this conversation's
  * location); `home` is the folder the person's `.pi` lives in, when the caller knows it better than the environment
- * does (a session setting, the release's own home). Answers `{ refusal }` when the files could not be read: the tool's
+ * does (a session setting, the release's own home). `project` is asked whether the folder's own agent files and settings
+ * may count, only when it has any: they come with the folder, so a host that asks the person about folders leaves them
+ * out until they said yes. Without it they count, as in the CLI. Answers `{ refusal }` when the files could not be read: the tool's
  * sentence, not an empty registry.
  */
 export async function readPersonFiles(
   env: PersonEnv,
   context: unknown,
-  options: { home?: string } = {},
+  options: { home?: string; project?: (brings: ProjectBrings) => Promise<boolean> } = {},
 ): Promise<PersonFiles | { refusal: string }> {
   const texts = new Map<string, string | null>();
   const lists = new Map<string, string[]>();
@@ -181,18 +193,47 @@ export async function readPersonFiles(
   // THE PATHS THE RULES TOUCH, and nothing else: both agent folders (global and project), the shared `.agents` folder,
   // the two settings files, and the folder itself for the cwd checks. Each list is read before its files, so a file
   // that the machine says is not there is never asked for.
-  for (const dir of [join(agentDir, "agents"), join(cwd, ".pi", "agents"), join(cwd, ".agents", "agents")]) {
-    for (const name of (await listDir(dir)).filter((entry) => entry.endsWith(".md"))) await readText(join(dir, name));
-  }
+  const agentsIn = async (dir: string): Promise<string[]> => {
+    const paths = (await listDir(dir)).filter((entry) => entry.endsWith(".md")).map((name) => join(dir, name));
+    for (const path of paths) await readText(path);
+    return paths;
+  };
+  await agentsIn(join(agentDir, "agents"));
   await readText(join(agentDir, "subagents.json"));
-  await readText(join(cwd, ".pi", "subagents.json"));
   // How often an agent reports: a file that can't be read leaves the default, as in the CLI, and stops no agent.
-  const before = failure;
+  let before = failure;
   await readText(join(agentDir, POLICY_FILE));
-  await readText(join(cwd, ".pi", POLICY_FILE));
   failure = before;
   await isDir(cwd);
   await real(cwd);
+
+  // THE FOLDER'S OWN, after the person's: left out, nothing of it may count, nor stop an agent because it can't be read.
+  const own = failure;
+  const folders = [join(cwd, ".pi", "agents"), join(cwd, ".agents", "agents")];
+  const agents: string[] = [];
+  for (const dir of folders) agents.push(...(await agentsIn(dir)));
+  const settings = join(cwd, ".pi", "subagents.json");
+  await readText(settings);
+  const unread = failure !== own;
+  before = failure;
+  const policy = join(cwd, ".pi", POLICY_FILE);
+  await readText(policy);
+  failure = before;
+  const inside = (path: string) => path.slice(cwd.length).replace(/^\/+/, "");
+  const brings: ProjectBrings = {
+    agents: agents.map(inside),
+    settings: [settings, policy].filter((path) => (texts.get(path) ?? null) !== null).map(inside),
+  };
+  let withheld: ProjectBrings | undefined;
+  if ((unread || brings.agents.length > 0 || brings.settings.length > 0) && options.project !== undefined && !(await options.project(brings))) {
+    withheld = brings;
+    failure = own;
+    for (const path of [...agents, settings, policy]) texts.set(path, null);
+    for (const dir of folders) {
+      lists.set(dir, []);
+      dirs.set(dir, false);
+    }
+  }
 
   if (failure !== undefined) {
     return {
@@ -210,5 +251,5 @@ export async function readPersonFiles(
     isDirectory: (path) => dirs.get(path) === true,
     real: (path) => reals.get(path) ?? path,
   };
-  return { agentDir, cwd, files };
+  return { agentDir, cwd, files, ...(withheld === undefined ? {} : { withheld }) };
 }

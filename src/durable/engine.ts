@@ -2362,7 +2362,7 @@ export function createRoamEngine(
 }
 
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
-export type { AgentProfile, HostModels, PersonEnv, PersonFiles } from "../shared/index.js";
+export type { AgentProfile, HostModels, PersonEnv, PersonFiles, ProjectBrings } from "../shared/index.js";
 export { agentProfiles, durableHost, envOf, homeOf, parseFrontmatter, personRules, readPersonFiles } from "../shared/index.js";
 export { PI_TOOL_NAMES, piTools } from "./pi-tools.js";
 
