@@ -445,6 +445,8 @@ The result is the last text the child produced when its run resolved; a rejected
 
 What ends a run is what ended it before, minus the cap: `max_turns` (with its grace turns), `TaskStop`, the owner's stop, and a parent's end pausing a nested child. A run that never reports is not stopped by the interval: it is interrupted once per interval, and the owner sees the elapsed time and the last report line in `ListAgents`.
 
+**In Pi Roam** the same holds, with the same file, times and words: from the message that starts an agent, or wakes a finished one, until it has reported to its owner, also over a restart. There only the tool in flight is cut, not the run, and the notice takes the place of the first text when that wasn't read yet. A call that waits for your approval is left alone.
+
 Why 30 minutes: pi keeps an idle session's prompt cache warm for 30 minutes after its last real request (`MAX_IDLE_WARMING_AGE_MS`, pi 1.4.0 `dist/core/cache-warmer.js`). The parent's last request is at or after the spawn, so a report by 30:00 reaches the parent while its cache is still warm.
 
 ## Concurrency

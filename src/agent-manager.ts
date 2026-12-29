@@ -72,6 +72,7 @@ import { forkSpawnRefusal } from "./shared/fork-rule.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { assertSpawnCwdExists, normalizeSpawnCwd as normalizeSharedSpawnCwd, type SpawnCwdContext } from "./shared/spawn-cwd.js";
 import { toSingleLine } from "./shared/text-safety.js";
+import { CAP_REPORT_NOTICE, CAP_REPORT_STEER } from "./shared/tool-texts.js";
 import { WORKTREE_REFUSAL, worktreeNote } from "./shared/worktree.js";
 import type { AgentConfig, AgentInvocation, AgentRecord, DeliverOutcome, EffectiveThinkingLevel, IsolationMode, QueuedInput, SubagentType, ThinkingLevel } from "./types.js";
 import type { AgentActivity } from "./ui/agent-display.js";
@@ -147,14 +148,6 @@ export function readPolicy(cwd: string): BackgroundWorkPolicy {
 /** Wake text for a finished subagent that has queued input or background work to pick up. */
 const CONTINUE_NOTICE =
   "Input or background work you were waiting on is ready. Continue your task. When you are done, your final message is your result; restate anything from before the wait that the parent needs.";
-
-/** The cap's first stage: the report it asks for goes to the owner, and the run continues either way. */
-const CAP_REPORT_STEER =
-  "Time cap: send your report to @parent now with SendMessage. Say what is done, what is left and what you are doing next. Your run continues.";
-
-/** The cap's second stage, after the tool in flight was cut: the same report, and the command is not restarted. */
-const CAP_REPORT_NOTICE =
-  "The time cap interrupted the command you had running -- its result is an abort, not the command's own failure. Send your report to @parent now with SendMessage. Do not restart the command: your run continues, and this repeats if no report arrives.";
 
 /**
  * Open run lifecycle of one record. It runs from admission until the finish check settles the record, which
