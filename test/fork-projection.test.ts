@@ -132,6 +132,19 @@ describe("forkPointOf", () => {
     expect(projection.manager.getBranch()).toEqual(parent.getBranch(projection.forkPointId));
   });
 
+  it("takes a reply along that stands right behind a changed system prompt, with its calls closed", () => {
+    readTurn();
+    user("spawn it");
+    parent.appendMessage({ role: "system", content: "", sections: { notes: "new" }, timestamp: Date.now() } as never);
+    const spawnEntry = assistant([{ type: "toolCall", id: "call-spawn", name: "Agent", arguments: {} }], "toolUse");
+    toolResult("call-spawn", "Agent queued");
+    const { manager, forkPointId } = forkProjection(parentFile, childDir, root, { leafId: parent.getLeafId()!, toolCallId: "call-spawn" });
+    expect(forkPointId).toBe(spawnEntry);
+    const roles = manager.buildSessionContext().messages.slice(-3).map(({ role }) => role);
+    expect(roles).toEqual(["system", "assistant", "toolResult"]);
+    expect(JSON.stringify(manager.getBranch().at(-1))).toContain("don't make the call again");
+  });
+
   it("forks at the leaf when the leaf is a settled turn", () => {
     readTurn();
     expect(forkPointOf(parent, { leafId: parent.getLeafId()!, toolCallId: "call-not-in-the-branch" })).toBe(parent.getLeafId());
