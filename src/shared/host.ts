@@ -55,6 +55,8 @@ export interface Host {
   readonly trust: TrustStore;
   /** Report a problem in a file the user wrote. The run goes on. */
   warn(message: string): void;
+  /** Whether `text` is the global agent file `name` exactly as this host came with it. Left out: every file is the user's. */
+  shipped?(name: string, text: string): boolean;
 }
 
 /** The facts behind the folder-trust rule. The order they are asked in is the rule's (`project-trust.ts`). */

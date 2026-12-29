@@ -87,6 +87,8 @@ export interface AgentConfig {
   source?: "default" | "project" | "global";
   /** Path of the .md it was loaded from. Unset for embedded defaults. */
   sourcePath?: string;
+  /** The host shipped this file and nobody changed it (`Host.shipped`). */
+  shipped?: true;
 }
 
 /** What a prompt says about the machine and folder the agent runs in. */

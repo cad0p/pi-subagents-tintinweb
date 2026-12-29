@@ -177,6 +177,8 @@ export type DurableHostOptions = {
   files?: HostFiles;
   /** Report a problem in a file the person wrote. The run goes on. */
   warn?: (message: string) => void;
+  /** Whether `text` is the agent file `name` as the host shipped it (`Host.shipped`). */
+  shipped?: (name: string, text: string) => boolean;
 };
 
 /** The `Host` the shared rules run against on a durable host. */
@@ -190,6 +192,7 @@ export function durableHost(options: DurableHostOptions): Host {
     enabledModels: () => undefined,
     trust: options.trust ?? NO_TRUST,
     warn: (message: string) => options.warn?.(message),
+    ...(options.shipped === undefined ? {} : { shipped: options.shipped }),
   };
 }
 
