@@ -190,11 +190,13 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
         // Pi Roam's own trigger, as the model's and the thinking level's beside it; its list is the command menu's page.
         <Dropdown.Root open={false}>
           <Dropdown.Trigger
+            aria-haspopup="dialog"
             aria-label={`Agent profile: ${label}`}
             className={styles.profile}
             density="compact"
             disabled={!ready || openMenu === undefined}
             onClick={() => openMenu?.({ title: "Agent profile", page: page() })}
+            role="button"
             variant="ghost"
           >
             <span>{label}</span>
