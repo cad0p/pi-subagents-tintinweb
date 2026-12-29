@@ -123,6 +123,7 @@ All notable changes to this project will be documented in this file.
 ### 💼 Other
 
 - One rule for a pattern, for the CLI, Pi Roam and bb (closes #426) ([#427](https://github.com/cad0p/pi-subagents-tintinweb/pull/427))
+- The package works in a Pi Roam a person installed themselves (closes #483)
 
 ### 🚜 Refactor
 
