@@ -76,6 +76,13 @@ describe("the report an agent is asked for", () => {
       },
     ],
   };
+  /** Parks "hold" before it runs, as an approval card does, for that many milliseconds. */
+  let parks = 0;
+  const beforeTool = async (asked: { name: string }, api: any, context: any) => {
+    if (asked.name !== "hold" || parks === 0) return undefined;
+    const until = await api.memo("until", Date.now() + parks, context);
+    return Date.now() < until ? { sleep: { until } } : undefined;
+  };
   /** `answers`: whether the agent sends the report it is asked for. */
   const open = async (task: string | undefined, seconds: number, answers = true) => {
     mkdirSync(join(dir, "agent"), { recursive: true });
@@ -90,7 +97,7 @@ describe("the report an agent is asked for", () => {
     };
     const host = durableHost({ agentDir: join(dir, "agent"), builtinToolNames: ["read"] });
     bench = await openBench(dir, respond, {
-      extension,
+      extension: { ...extension, hooks: [{ task: "pi.tool", handlers: { beforeTool } }] },
       durable: () => bench?.harness,
       gatePollMs: 50,
       rules: { host, person: async () => ({ host, cwd: dir, env: {} }) },
@@ -103,6 +110,7 @@ describe("the report an agent is asked for", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "durable-run-report-"));
     holds = [];
+    parks = 0;
   });
   afterEach(async () => {
     await bench?.close();
@@ -136,6 +144,17 @@ describe("the report an agent is asked for", () => {
     expect(ends[0]).toContain("all done");
     await sleep(2500);
     expect(asked(b, ASK)).toBe(2);
+    expect(b.reports).toEqual([]);
+  }, 25_000);
+
+  it("leaves a call alone that waits for a person", async () => {
+    parks = 4000;
+    const b = await open("hold 100", 4);
+    await b.ask(b.root, "begin");
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    expect(holds).toEqual(["ended"]);
+    expect(asked(b, ASK)).toBe(1);
+    expect(asked(b, NOTICE)).toBe(0);
     expect(b.reports).toEqual([]);
   }, 25_000);
 
