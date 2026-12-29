@@ -33,6 +33,7 @@ import { runAgent } from "../src/agent-runner.js";
 import { getAgentConfig, registerAgents } from "../src/agent-types.js";
 import { loadCustomAgents } from "../src/custom-agents.js";
 import { createFauxModelRuntime } from "./helpers/faux-runtime.js";
+import "./helpers/folder-trusted.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
 // Real pi-mono (loader + dynamic extension import + session construction) — a

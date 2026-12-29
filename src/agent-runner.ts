@@ -1178,7 +1178,7 @@ async function buildChildSession(
     noSkills: fork ? fork.noSkills : noSkills || parentExtensionFlags.noSkills,
     // An agent with `skills: false` or its own preloaded list loads none of the parent's `--skill` paths either;
     // a fork mirrors the parent's flags exactly.
-    additionalSkillPaths: !fork && noSkills ? [] : [...parentExtensionFlags.skillPaths, ...loads.skillPaths],
+    additionalSkillPaths: !fork && noSkills ? [] : loads.skillPaths.length === 0 ? parentExtensionFlags.skillPaths : [...parentExtensionFlags.skillPaths, ...loads.skillPaths],
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: fork ? fork.noContextFiles : replacePrompt || parentExtensionFlags.noContextFiles,

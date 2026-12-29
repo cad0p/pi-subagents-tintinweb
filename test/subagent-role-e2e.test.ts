@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import type { Context } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "./helpers/folder-trusted.js";
 import {
   agentCall,
   type FauxResponder,

@@ -17,6 +17,7 @@ import type { Context } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IMPL_KEY, type ImplV1, type RootRoute } from "../src/impl-route.js";
+import "./helpers/folder-trusted.js";
 import {
   agentCall,
   type FauxReply,

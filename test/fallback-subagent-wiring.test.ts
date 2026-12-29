@@ -72,6 +72,7 @@ function ctx() {
     cwd,
     model: undefined,
     modelRegistry: registry,
+    isProjectTrusted: vi.fn(() => true),
     sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
     getSystemPrompt: vi.fn(() => "parent"),
   } as any;

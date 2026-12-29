@@ -2616,8 +2616,7 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    expect(lastLoaderOpts().noExtensions).toBe(false);
-    expect(lastLoaderOpts().additionalExtensionPaths).toEqual(["/abs/x.ts"]);
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/abs/x.ts", "/installed/disc.ts"] });
     const tools = lastToolsPassed();
     expect(tools).toContain("x_tool");
     expect(tools).toContain("disc_tool");
