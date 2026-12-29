@@ -34,6 +34,7 @@ import {
   validateCronExpression,
 } from "./shared/schedule.js";
 import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.js";
+import { isWorktreeIsolationEnabled } from "./worktree.js";
 
 /** Event emitted on `pi.events` for cross-extension consumers. */
 export type ScheduleChangeEvent =
@@ -369,18 +370,6 @@ export class SubagentScheduler {
         // update() — abort.
         if (!store.update(id, { lastStatus: "running" })) return;
 
-        // A job made before `cwd` was stored has none, and its agent starts in this session's folder — the behaviour it
-        // has always had. It is not refused and not skipped: the session is told once per job, so the job can be made
-        // again with a folder of its own (#472).
-        if (job.cwd === undefined && !this.noFolderTold.has(id)) {
-          this.noFolderTold.add(id);
-          try {
-            this.onNoFolder?.(job, ctx.cwd);
-          } catch {
-            // A sentence that could not be shown must not cost the fire.
-          }
-        }
-
         const agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
           description: job.description,
           bypassQueue: true,
@@ -393,6 +382,24 @@ export class SubagentScheduler {
         });
 
         this.emit({ type: "fired", jobId: id, agentId, name: job.name });
+
+        // A job made before `cwd` was stored has none, and its agent starts in this session's folder — the behaviour such
+        // a job has always had. It is not refused and not skipped: the session is told once per job, so the job can be
+        // made again with a folder of its own (#472). Said AFTER the spawn, so "it started" is true: a spawn that throws
+        // is the failure message's to report, and the job stays unmentioned here until it really starts.
+        //
+        // Two jobs are left out on purpose. One that asks for a worktree does not start in this session's folder at all
+        // (its agent runs in a copy of the repo), and `cwd` cannot even be combined with a worktree — so the advice would
+        // be a refusal. One whose stored `cwd` is `null` (a hand-edited store) is treated as having none, as every other
+        // reader does; only a string names a folder.
+        if (job.cwd == null && !(job.isolation === "worktree" && isWorktreeIsolationEnabled()) && !this.noFolderTold.has(id)) {
+          this.noFolderTold.add(id);
+          try {
+            this.onNoFolder?.(job, ctx.cwd);
+          } catch {
+            // A sentence that could not be shown must not cost the fire.
+          }
+        }
 
         const finalize = (status: "success" | "error") => {
           try {

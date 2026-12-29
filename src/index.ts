@@ -1270,14 +1270,18 @@ export default function (pi: ExtensionAPI) {
           );
         },
         // A job made before a schedule could carry a folder runs in this session's folder, as it always has. It is
-        // said once per job, and it costs no turn: the message joins the transcript and the model reads it at the next
-        // one (#472).
+        // said once per bound session, and it costs no turn: `triggerTurn: false` is what keeps it out of a running
+        // turn (without it pi steers the message into the current one) — it is appended to the transcript, shown, and
+        // read by the model at its next request (#472).
         (job, ranIn) => {
-          pi.sendMessage({
-            customType: "subagent-schedule-no-folder",
-            content: scheduleNoFolderText(job, ranIn),
-            display: true,
-          });
+          pi.sendMessage(
+            {
+              customType: "subagent-schedule-no-folder",
+              content: scheduleNoFolderText(job, ranIn),
+              display: true,
+            },
+            { triggerTurn: false },
+          );
         },
       );
       pi.events.emit("subagents:scheduler_ready", { sessionId, jobCount: store.list().length });

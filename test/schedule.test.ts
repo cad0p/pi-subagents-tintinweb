@@ -20,6 +20,7 @@ import subagentsExtension from "../src/index.js";
 import { SubagentScheduler } from "../src/schedule.js";
 import { ScheduleStore } from "../src/schedule-store.js";
 import type { ScheduledSubagent } from "../src/types.js";
+import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
 import { makePi, spawnCtx, textOf } from "./helpers/subagents-harness.js";
 
@@ -1626,12 +1627,38 @@ describe("SubagentScheduler — a job without a folder (#472)", () => {
     expect(onNoFolder).not.toHaveBeenCalled();
   });
 
+  it("stays quiet for a job that asks for a worktree: it runs in a copy, and cwd is refused with a worktree", () => {
+    setWorktreeIsolationEnabled(true);
+    scheduler.addJob({
+      name: "copy", description: "copy", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "p", isolation: "worktree",
+    });
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(manager.spawn.mock.calls[0][4].isolation).toBe("worktree");
+    expect(onNoFolder).not.toHaveBeenCalled();
+  });
+
+  it("warns for a stored null folder, which every reader takes as unset", () => {
+    scheduler.stop();
+    const file = join(tmp, "s.json");
+    writeFileSync(file, JSON.stringify({ version: 1, jobs: [rawJob({ id: "job-null-cwd", name: "null-cwd", cwd: null as unknown as string })] }));
+    scheduler.start(pi, ctx, manager, new ScheduleStore(file), undefined, onNoFolder);
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(onNoFolder).toHaveBeenCalledWith(expect.objectContaining({ id: "job-null-cwd" }), tmp);
+  });
+
   it("says it again after the scheduler is bound to a new session", () => {
     scheduler.addJob({ name: "walk", description: "walk", schedule: "1s", subagent_type: "general-purpose", prompt: "p" });
     vi.advanceTimersByTime(1_000);
     expect(onNoFolder).toHaveBeenCalledTimes(1);
 
-    // A resumed session is a new listener: the sentence is worth one per session, not one per process.
+    // A bound session is the unit, not the process: a /reload or switching scheduling off and on binds again.
     scheduler.stop();
     scheduler.start(pi, ctx, makeMockManager(), new ScheduleStore(join(tmp, "s.json")), undefined, onNoFolder);
     vi.advanceTimersByTime(1_000);
