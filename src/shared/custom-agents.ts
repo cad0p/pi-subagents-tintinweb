@@ -127,6 +127,7 @@ function loadFromDir(
       enabled: fm.enabled !== false,  // default true; explicitly false disables
       source,
       sourcePath: path,
+      ...(source === "global" && host.shipped?.(file, host.files.read(path) ?? "") === true ? { shipped: true as const } : {}),
       ...ownFields?.(fm),
     });
   }

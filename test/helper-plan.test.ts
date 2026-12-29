@@ -1,7 +1,7 @@
 /**
  * helper-plan.ts — what one `Agent` call starts, read from real agent files and settings in a folder.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -44,6 +44,24 @@ describe("what a call starts", () => {
     const now = rules();
     expect(helperPlan(now, { subagent_type: "gone" }, models)).toEqual({ refusal: expect.stringContaining("nowhere/big") });
     expect(helperPlan(now, { subagent_type: "own" }, models)).toEqual({ refusal: expect.stringContaining("prompt_mode: replace") });
+  });
+
+  it("is on its chat's model, and says why, when the file is the host's own and its account isn't here", () => {
+    file("gone", "description: Gone\nmodel: opencode-go/flash\nthinking: max\nmax_turns: 7");
+    file("here", "description: Here\nmodel: go/flash");
+    const shipped = readFileSync(join(dir, "agents", "gone.md"), "utf8");
+    const now = () =>
+      personRules(durableHost({ agentDir: dir, builtinToolNames: ["read"], shipped: (name, text) => name === "here.md" || (name === "gone.md" && text === shipped) }), dir);
+    const plan = helperPlan(now(), { subagent_type: "gone" }, models);
+    const why = "runs on this chat's model, because OpenCode Go isn't connected here";
+    expect(plan).toMatchObject({ type: "gone", note: "Note: gone " + why + ".\n", onChatModel: why, maxTurns: 7 });
+    if ("refusal" in plan) return;
+    expect([plan.model, plan.config.model, plan.config.thinking]).toEqual([undefined, undefined, undefined]);
+    // Its account is here: as before.
+    expect(helperPlan(now(), { subagent_type: "here" }, models)).toMatchObject({ note: "", model: { named: { provider: "go" } } });
+    // The person changed the file: their word counts.
+    file("gone", "description: Gone\nmodel: opencode-go/other");
+    expect(helperPlan(now(), { subagent_type: "gone" }, models)).toEqual({ refusal: expect.stringContaining("opencode-go/other") });
   });
 
   it("is the general one with a note for an unknown type, unless the person wants that refused", () => {

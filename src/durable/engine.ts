@@ -155,6 +155,8 @@ export type HelperRow = {
   description?: string;
   /** When this host first saw it, in epoch milliseconds. */
   startedAt?: number;
+  /** Why it isn't on the model its shipped file names (helper-plan.ts), for the person's list. */
+  onChatModel?: string;
   /** The only tools it may call (a chat fork's); left out: all it is offered. */
   allow?: string[];
   /** Its own copy of the repo (`isolation: "worktree"`); left out: it works in its parent's folder. */
@@ -2078,7 +2080,14 @@ export function createRoamEngine(
           }, context);
         await change(
           conversation,
-          { parent: me, name, type, description: String(args.description).trim(), startedAt: now() },
+          {
+            parent: me,
+            name,
+            type,
+            description: String(args.description).trim(),
+            startedAt: now(),
+            ...(plan.onChatModel === undefined ? {} : { onChatModel: plan.onChatModel }),
+          },
           undefined,
           context,
         );

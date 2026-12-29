@@ -14,6 +14,8 @@ export type AgentLine = {
   readonly title: string;
   /** Its type, left out where the title is its name already. */
   readonly type: string | undefined;
+  /** Why it isn't on the model its shipped file names; undefined: it is. */
+  readonly onChatModel: string | undefined;
   /** Since when it runs, waits or rests this time, not since it was first started. */
   readonly since: number;
 };
@@ -58,14 +60,14 @@ export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[
     const blocks = (under.get(at) ?? []).map((row): readonly AgentLine[] => {
       const id = String(row.conversation);
       const below = linesUnder(id, depth + 1);
-      const { description, type, waits } = noteOf.get(id) ?? {};
+      const { description, type, waits, onChatModel } = noteOf.get(id) ?? {};
       const kind = ownState(row);
       // A note can be older than the row: it only says more of the state it belongs to.
       const run = kind === "done" && waits === "timer" ? "waiting" : kind === "running" && waits === "place" ? "queued" : kind;
       // The question keeps its turn open, so it reads as running.
       const own = asking.has(id) && (run === "running" || run === "done") ? "asking" : run;
       const state = own === "done" && below.some(isLive) ? "waiting" : own;
-      return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), since: sinceOf(row) }, ...below];
+      return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), onChatModel, since: sinceOf(row) }, ...below];
     });
     const rankOf = (block: readonly AgentLine[]) => Math.min(...block.map(({ state }) => RANK[state]));
     // `toSorted` keeps the order of equals: the newest first.

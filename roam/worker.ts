@@ -175,12 +175,13 @@ export default defineFacet((host, self) => {
         }
       }
       const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
-      const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt }]) => ({
+      const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt, onChatModel }]) => ({
         conversation,
         parent,
         ...(type === undefined ? {} : { type }),
         ...(description === undefined ? {} : { description }),
         ...(startedAt === undefined ? {} : { startedAt }),
+        ...(onChatModel === undefined ? {} : { onChatModel }),
         ...(waiting.has(conversation) ? { waits: waiting.get(conversation) } : {}),
       }));
       await noted.tell(now, BACKGROUND_CONTEXT);
@@ -257,6 +258,7 @@ export default defineFacet((host, self) => {
           agentDir: person.agentDir,
           builtinToolNames: BUILTIN_TOOL_NAMES,
           files: person.files,
+          shipped,
           warn: (message: string) => reportWarning(message),
         }),
         cwd: person.cwd,
@@ -392,6 +394,17 @@ function personSettings() {
     }
   }
   return {};
+}
+
+/** Whether this agent file is the piercloud's own, unchanged. A piercloud names the folder it keeps them in; elsewhere none is. */
+function shipped(name: string, text: string): boolean {
+  const dir = process.env.PC_SHIPPED_AGENTS;
+  if (dir === undefined) return false;
+  try {
+    return readFileSync(join(dir, name), "utf8") === text;
+  } catch {
+    return false;
+  }
 }
 
 /** The person's own agent files, on the machine their Pi runs on. */

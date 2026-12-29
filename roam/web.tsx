@@ -158,6 +158,7 @@ function StripView({ session }: { readonly session: SessionId }) {
               <span className={styles.when}>
                 <When line={line} />
               </span>
+              {line.onChatModel === undefined ? null : <span className={styles.why}>{line.onChatModel}</span>}
             </button>
           </li>
         ))}

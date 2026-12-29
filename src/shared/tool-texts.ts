@@ -111,6 +111,14 @@ export function modelMissingText(type: string, model: { provider: string; model:
   return `Agent "${type}" refused: ${model.provider}/${model.model}, the model its agent file names, isn't available here. Connect an account that serves it, or change the model in the file.`;
 }
 
+/** What a person calls the accounts the shipped agent files name. */
+const ACCOUNTS: Readonly<Record<string, string>> = { anthropic: "Claude", "opencode-go": "OpenCode Go" };
+
+/** Why an agent isn't on the model its shipped file names; its type or its title stands before it. */
+export function onChatModelText(provider: string): string {
+  return `runs on this chat's model, because ${ACCOUNTS[provider] ?? provider} isn't connected here`;
+}
+
 /** The refusal of a type no agent file here describes. */
 export function unknownTypeText(type: string): string {
   return `No agent type "${type}" exists on this host. Nothing was started.`;
