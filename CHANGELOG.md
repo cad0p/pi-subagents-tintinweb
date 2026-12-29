@@ -5,21 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-**What you must change if you come from 0.23.0:** if a project's agents are called where nobody can be asked (print mode, a schedule), trust the folder first, with `/trust` in a pi session there or `--approve`.
-
-### Changed
-
-- **A project's agent file that replaces the instructions or leaves the steering rules out needs your yes in the pi CLI too.** pi asks once per folder, with its own trust question and its own list. In print mode, and for an agent's own calls, schedules and other extensions, the agent doesn't start and the caller is told why. (#485)
-- **So does a project's agent file that names an extension file by path**, because that runs the project's code. (#485)
-- **A folder that brings nothing but agent files no longer counts as trusted**, in the pi CLI and in Pi Roam. (#485)
-- **In Pi Roam, an extension that an agent file leaves out is gone whole**, as in the pi CLI: its tools, what it adds to the instructions and its hooks. Until now only its tools were. (#485)
-
-### Fixed
-
-- **pi CLI: the code of an extension that an agent file leaves out no longer runs for that agent.** It was loaded once and then dropped, so a provider it registered, or what it listened to on `pi.events`, stayed. (#485)
-
 ## [0.23.0] - 2026-12-29
 
 **What you must change if you come from 0.22.0.**
