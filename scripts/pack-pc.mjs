@@ -8,10 +8,15 @@
 // commit get the same bytes.
 //
 //   node scripts/pack-pc.mjs [--version <archive version>] [--out <dir>]
+//   node scripts/pack-pc.mjs --folder <dir>
 //
 // The archive's version defaults to the package's own version and a build stamp (0.22.0-20261223.1).
+//
+// --folder makes the plugin the npm package carries instead, for a Pi Roam a person installed themselves: the same
+// files with those of roam/plain in place of their namesakes, the package's own version, and an engine built from the
+// Pi Roam that package.json calls pi-roam-npm, whose patches are the only versions it runs on.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +28,37 @@ const arg = (name, fallback) => {
   return at === -1 ? fallback : args[at + 1];
 };
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const page = ["web.tsx", "settings.tsx", "profiles.tsx", "web.module.css", "agents.ts", "words.ts", "contract.ts"];
+const files = ["plugin.json", "plugin.ts", "worker.ts", "host.ts", "own-files.ts", ...page];
+const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
+
+const folder = arg("--folder", undefined);
+if (folder !== undefined) {
+  const to = join(root, folder);
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(to, { recursive: true });
+  for (const file of files) copyFileSync(join(root, "roam", file), join(to, file));
+  const plain = join(root, "roam/plain");
+  for (const file of readdirSync(plain)) if (file !== "engine.ts") copyFileSync(join(plain, file), join(to, file));
+
+  // The real path: pnpm keeps what this version brings beside it.
+  const roam = realpathSync(join(root, "node_modules/pi-roam-npm"));
+  const [major, minor] = JSON.parse(readFileSync(join(roam, "package.json"), "utf8")).version.split(".");
+  execFileSync(process.execPath, [join(root, "scripts/build-durable.mjs")], {
+    stdio: "inherit",
+    env: { ...process.env, PC_ROAM_DIR: roam, PC_HOST_PACKAGE: "@earendil-works/pi-roam", PC_ENGINE_ENTRY: "roam/plain/engine.ts", PC_ENGINE_OUT: join(folder, "engine.js") },
+  });
+  writeFileSync(join(to, "made-for.ts"), `// Written by scripts/pack-pc.mjs.\nexport const MADE_FOR = "${major}.${minor}";\n`);
+
+  const range = `~${major}.${minor}.0`;
+  if (pkg.peerDependencies["@earendil-works/pi-roam"] !== range)
+    throw new Error(`package.json's peer range for @earendil-works/pi-roam must be ${range}, the version the engine was built from`);
+  json(join(to, "plugin.json"), { ...JSON.parse(readFileSync(join(plain, "plugin.json"), "utf8")), version: pkg.version });
+  json(join(to, "package.json"), { name: "pc-subagents", private: true, type: "module", peerDependencies: { "@earendil-works/pi-roam": range } });
+  console.log(folder);
+  process.exit(0);
+}
+
 const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "");
 const version = arg("--version", `${pkg.version}-${stamp}.1`);
 const out = arg("--out", join(root, "dist"));
@@ -35,8 +71,7 @@ writeFileSync(join(root, "roam/plugin.json"), JSON.stringify({ ...pluginJson, ve
 
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
-const page = ["web.tsx", "profiles.tsx", "web.module.css", "agents.ts", "words.ts", "contract.ts"];
-for (const file of ["plugin.json", "plugin.ts", "worker.ts", ...page]) copyFileSync(join(root, "roam", file), join(stage, file));
+for (const file of files) copyFileSync(join(root, "roam", file), join(stage, file));
 copyFileSync(join(root, "dist/durable/engine.js"), join(stage, "engine.js"));
 // The host package the plugin imports its API from, as a peer (^ the version it was built against).
 // The host the bundle was built for (scripts/build-durable.mjs) and the version it was built against, read from that

@@ -45,13 +45,31 @@ Releases also land on the `next` tag, the unstable build from `main`: `pi instal
 
 The footer line that counts pending background work is rendered by [`@cad0p/pi-background-work`](https://www.npmjs.com/package/@cad0p/pi-background-work), installed as its own pi package: `pi install npm:@cad0p/pi-background-work`, no tag (`latest` is `0.0.2`, the build that ships the footer extension). The provider that fills the segment comes from this extension, so the two have to match — a subagents build that predates the dependency registers no provider, and then there is no `⏳` footer segment and no pending count, silently, with no error. Everything else works either way. This extension's dependency range stops short of `0.1.0` because the extension imports the package's registration and listing functions at load and swallows their errors: a background-work minor that changed that surface would break the extension or silently drop the provider instead of failing loudly. The pair is meant to move together, so a background-work minor needs a matching release of this extension tested against it. Copies of one version still share the registry on purpose (it lives on `globalThis` under `Symbol.for`), so the cap is about the imported surface, not about duplicates missing each other.
 
+In [Pi Roam](https://www.npmjs.com/package/@earendil-works/pi-roam) 1.12:
+
+```bash
+pi-roam plugin install npm:@cad0p/pi-subagents-tintinweb
+```
+
+Then turn on **Subagents, as in the pi CLI** in Settings, under This Pi: [In Pi Roam](#in-pi-roam) says what that changes.
+
 Or load directly for development:
 
 ```bash
 pi -e ./src/index.ts
 ```
 
-Install only one subagents extension. Running this one alongside another (for example `pi-subagents` or `@tintinweb/pi-subagents`) is unsupported: they can register the same tool names and share process-wide state.
+In the pi CLI, install only one subagents extension. Running this one alongside another (for example `pi-subagents` or `@tintinweb/pi-subagents`) is unsupported: they can register the same tool names and share process-wide state.
+
+## In Pi Roam
+
+The same package gives the agents of a Pi Roam chat the four tools of this page, `Agent`, `SendMessage`, `ListAgents` and `TaskStop`, with the same agent files and `subagents.json`. Each agent is a chat of its own that you can open, write to and stop, in Pi Roam's list of agents.
+
+- **One set at a time.** Pi Roam has subagents of its own, and an agent never gets both. They are on when you install this package, so its tools stay off until you turn on **Subagents, as in the pi CLI** in Settings, under This Pi (the owners see it). A workspace with a Subagents setting of its own keeps it.
+- **Pi Roam 1.12 only.** The plugin holds parts of that version's engine. On another version it does nothing, and the same line in Settings says so; update the package then.
+- **A project's agent files.** One that replaces the instructions agents work by (`prompt_mode: replace`), or leaves pi-steering out, runs once you trust the folder, as you do in the pi CLI with `/trust`. Pi Roam can't ask you, so until then the agent is told why it can't start.
+- **`extensions` and `exclude_extensions`** in an agent file decide which tools the agent may call. What a plugin adds to its instructions, and the rules a plugin like pi-steering applies, stay.
+- `persist_session` and `session_dir` do nothing there: Pi Roam keeps every agent's chat itself.
 
 ## Quick Start
 

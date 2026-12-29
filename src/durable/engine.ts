@@ -489,8 +489,8 @@ export type RulesOptions = {
    * whole folder can be put to them the same way later. Left out: such a type is refused.
    */
   ownInstructions?: {
-    /** Whether the person said yes to exactly this path and fingerprint, for exactly these reasons. */
-    allowed(asked: OwnQuestion, context: Context): Promise<boolean>;
+    /** Whether the person said yes to exactly this path and fingerprint, for exactly these reasons; or the host's own words for a no. */
+    allowed(asked: OwnQuestion, context: Context): Promise<boolean | { refusal: string }>;
     /** Takes what tells, before a call runs, which file it needs a yes for. */
     offer(look: (conversation: string, args: any, context: Context) => Promise<OwnQuestion | undefined>): void;
   };
@@ -1790,6 +1790,7 @@ export function createRoamEngine(
           const heard =
             reached === true ? await options.rules!.ownInstructions!.allowed(needsYes, outer).catch(() => undefined) : undefined;
           if (heard === undefined) return refused(cannotAskText(needsYes));
+          if (typeof heard === "object") return refused(heard.refusal);
           if (!heard) return refused(notAllowedText(needsYes));
         }
         // A task that names a skill this machine does not hold: the words go as typed, and the answer says so — the one case
