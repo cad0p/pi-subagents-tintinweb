@@ -67,6 +67,7 @@ import {
   isForkType,
   loadSettings,
   type ModelChoice,
+  maxBackgroundWait,
   modelMissingText,
   type Nesting,
   nestedMaxDepth,
@@ -112,6 +113,7 @@ import { chatFork } from "./chat-fork.js";
 import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
+import { runReportTask } from "./run-report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, folderToAsk, spawnFolder, type TrustFiles } from "./spawn-folder.js";
 import {
@@ -162,6 +164,10 @@ export type HelperRow = {
   scheduled?: string;
   /** Another agent may have the place it left when its last run ended: its next run asks for one again. */
   leftPlace?: true;
+  /** The life it is in, by the message that began it: the reports it is asked for (run-report.ts) stop with it. */
+  life?: number;
+  /** When it last sent its owner a message, in epoch milliseconds. */
+  reportedAt?: number;
   /** Its turn limit; left out: none. */
   turnLimit?: TurnLimit;
   /** Its file is the person's to allow (own-instructions.ts): its instructions replace the session's, or it runs without
@@ -1084,6 +1090,50 @@ export function createRoamEngine(
     return taken >= limit;
   };
 
+  /**
+   * A message that starts a helper, or wakes one that has reported, begins a life of it: from here on it is asked for a
+   * report every so often. One to a helper that is still at work belongs to the life it is in.
+   */
+  const beginLife = async (helper: string, carrierId: number, runtime: Api, context: Context): Promise<void> => {
+    await runtime.commit(async (tx) => {
+      const row = (await tx.doc(RowsDoc)).rows[helper];
+      if (row === undefined || row.allow !== undefined || row.life === carrierId) return undefined;
+      if (await messageUnderWay(tx, (task, to) => Number(task.id) !== carrierId && to === helper && phaseOf(task) === "settled")) return undefined;
+      row.life = carrierId;
+      await tx.createTask(RunReport as never, { life: carrierId, from: now() } as never, {
+        ownership: { kind: "conversation" },
+        conversationId: idOf(helper),
+        background: true,
+      });
+      return undefined;
+    }, context);
+  };
+  const RunReport = runReportTask({
+    now,
+    capMs: async (helper, runtime, context) => {
+      const person = await enter(runtime as Api, context).then((inside) => personOf(String(helper), inside)).catch(() => undefined);
+      const read = person === undefined || "refusal" in person ? undefined : person;
+      return maxBackgroundWait(read?.host ?? options.rules?.host ?? fallbackHost(), read?.cwd ?? cwdOf()) * 60_000;
+    },
+    life: async (tx, helper, life) => {
+      const row = (await tx.doc(RowsDoc)).rows[String(helper)];
+      if (row?.life !== life || row.stoppedByOwner === true) return "over";
+      if (!(await messageUnderWay(tx, (_task, to) => to === String(helper)))) return "over";
+      const works = goesOn()?.asks(String(helper)) === true || (await busy(tx, helper, undefined));
+      return works || (await wakesIn(tx)).has(String(helper)) ? "on" : "ending";
+    },
+    reportedAt: async (tx, helper) => (await tx.doc(RowsDoc)).rows[String(helper)]?.reportedAt,
+    abortTool: (task, context) => void durableOf()?.abortTask(task, context).catch(() => undefined),
+  });
+  /** An accepted message to its owner is the report a helper is asked for. */
+  const reported = async (helper: string, api: Api, context: Context): Promise<void> => {
+    await api.commit(async (tx) => {
+      const row = (await tx.doc(RowsDoc)).rows[helper];
+      if (row !== undefined) row.reportedAt = now();
+      return undefined;
+    }, context);
+  };
+
   /** The helpers whose spawn never delivered its first message: their carrier is still at its setup phase. */
   const queuedIn = async (tx: Tx): Promise<Set<string>> =>
     new Set([...(await spawnsUnderWay(tx))].filter(([, spawn]) => phaseOf(spawn) === "setup").map(([to]) => to));
@@ -1162,6 +1212,7 @@ export function createRoamEngine(
         }, context);
         if (gone || early) return;
       }
+      if (phase === "deliver") await beginLife(String(task.input.to), Number(runtime.taskId), runtime, context);
       if (phase === "setup") return scopeOf(parent).phases[phase](task, reporting(String(task.input.to), runtime), context);
       if (phase !== "settled") return scopeOf(parent).phases[phase](task, runtime, context);
       // Only its owner hears what an agent answers; another agent that wrote to it hears back when it writes, as in the
@@ -1514,7 +1565,8 @@ export function createRoamEngine(
   /** Roam's own tool for one action, in the scope this conversation uses for it. */
   const inner = (me: string, action: string): ToolRegistration<any, any, any> => {
     const parent = rows[me]?.parent;
-    const scope = action === "list" && parent !== undefined ? viewOf(me, parent) : scopeOf(me);
+    // A host without a session keeps an agent's siblings and its owner in that view alone.
+    const scope = (action === "list" || action === "send") && parent !== undefined ? viewOf(me, parent) : scopeOf(me);
     const found = [...scope.tools.entries()].find(([toolName]) => toolName.endsWith("__" + action))?.[1];
     if (found === undefined) throw new Error("roam-engine: this host has no " + action + " tool");
     return found;
@@ -2063,6 +2115,8 @@ export function createRoamEngine(
         const send = inner(me, "send");
         if (addressed.kind === "main") {
           await send.execute({ to: "main", message } as never, api as never, context as never);
+          const owner = rows[me]?.parent;
+          if (owner !== undefined && rows[owner] === undefined) await reported(me, api, context);
           return answered(SENT_TO_MAIN);
         }
         const deliver = async (record: Record_): Promise<{ outcome: DeliverOutcome; reason?: string }> => {
@@ -2084,6 +2138,7 @@ export function createRoamEngine(
           if (outcome === "resumed" && rows[helper]?.stoppedByOwner !== undefined)
             await change(helper, { stoppedByOwner: undefined }, undefined, context);
           await send.execute({ to: record.name, message } as never, api as never, context as never);
+          if (helper === rows[me]?.parent) await reported(me, api, context);
           return { outcome };
         };
         if (addressed.kind === "wildcard") {
@@ -2247,7 +2302,7 @@ export function createRoamEngine(
   // (the bundle renames Roam's maker), so a stored carrier resumes under this definition and no other.
   return defineExtension({
     name: "pc.subagents.engine",
-    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never, wrapUp.task as never],
+    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never, wrapUp.task as never, RunReport as never],
     tools,
     hooks: [
       { task: "pi.tool", handlers: { beforeTool: guard } },

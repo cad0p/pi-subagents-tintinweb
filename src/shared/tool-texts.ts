@@ -115,3 +115,11 @@ export function modelMissingText(type: string, model: { provider: string; model:
 export function unknownTypeText(type: string): string {
   return `No agent type "${type}" exists on this host. Nothing was started.`;
 }
+
+/** The cap's first stage: the report it asks for goes to the owner, and the run continues either way. */
+export const CAP_REPORT_STEER =
+  "Time cap: send your report to @parent now with SendMessage. Say what is done, what is left and what you are doing next. Your run continues.";
+
+/** The cap's second stage, after the tool in flight was cut: the same report, and the command is not restarted. */
+export const CAP_REPORT_NOTICE =
+  "The time cap interrupted the command you had running -- its result is an abort, not the command's own failure. Send your report to @parent now with SendMessage. Do not restart the command: your run continues, and this repeats if no report arrives.";

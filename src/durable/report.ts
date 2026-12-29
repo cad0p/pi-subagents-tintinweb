@@ -119,6 +119,12 @@ export async function unreadAfterStop(
   return items.flatMap((item) => (item.mode === "write" ? [] : [{ id: item.id, text: textOf(item as Words, "\n") }]));
 }
 
+/** What still waits for `helper` and says exactly `words`. */
+export async function unreadSaying(tx: Tx, helper: ConversationId, words: string): Promise<{ id: SubmissionId }[]> {
+  const { items } = await tx.doc(InboxDoc, helper);
+  return items.flatMap((item) => (item.mode !== "write" && textOf(item as Words, "\n") === words ? [{ id: item.id }] : []));
+}
+
 /** Takes `unread` back out of what waits for `helper`. */
 export async function dropUnread(tx: Tx, helper: ConversationId, unread: readonly { id: SubmissionId }[]): Promise<void> {
   if (unread.length === 0) return;
