@@ -74,6 +74,14 @@ describe("the report an agent is asked for", () => {
           return { output: [{ type: "text", text: "held" }] };
         },
       },
+      {
+        name: "doze",
+        description: "Sleeps by itself.",
+        direct: true,
+        parameters: { type: "object", properties: { ms: { type: "number" } } },
+        execute: async ({ ms }: { ms: number }, api: any) =>
+          api.wake === undefined ? { kind: "sleep", until: api.now() + ms } : { output: [{ type: "text", text: "slept" }] },
+      },
     ],
   };
   /** Parks "hold" before it runs, as an approval card does, for that many milliseconds. */
@@ -89,10 +97,11 @@ describe("the report an agent is asked for", () => {
     writeFileSync(join(dir, "agent", "background-work.json"), JSON.stringify({ maxBackgroundWait: seconds / 60 }));
     const respond: Respond = (text) => {
       if (text === "begin") return call("Agent", { prompt: task, description: "worker", subagent_type: "general-purpose", name: "worker" });
+      if (text === "time is up" && task?.includes("then")) return call("timer", { ms: 60_000 });
       if (text === "wake") return call("SendMessage", { to: "worker", message: "hold 200" });
       if (text.startsWith(ASK) || text.startsWith(NOTICE)) return answers ? call("SendMessage", { to: "@parent", message: "half done" }) : "no report";
-      const [, tool, ms] = /(wait|hold) (\d+)/.exec(text) ?? [];
-      if (tool !== undefined) return call(tool === "wait" ? "timer" : "hold", { ms: Number(ms) });
+      const [, tool, ms] = /(wait|hold|doze) (\d+)/.exec(text) ?? [];
+      if (tool !== undefined) return call(tool === "wait" ? "timer" : tool, { ms: Number(ms) });
       return "all done";
     };
     const host = durableHost({ agentDir: join(dir, "agent"), builtinToolNames: ["read"] });
@@ -144,6 +153,25 @@ describe("the report an agent is asked for", () => {
     expect(ends[0]).toContain("all done");
     await sleep(2500);
     expect(asked(b, ASK)).toBe(2);
+    expect(b.reports).toEqual([]);
+  }, 25_000);
+
+  it("cuts a tool that sleeps by itself too", async () => {
+    const b = await open("doze 60000", 4);
+    await b.ask(b.root, "begin");
+    expect(await b.quiet([b.root], 15_000)).toBe(true);
+    expect(asked(b, NOTICE)).toBe(1);
+    expect(await heard(b, "half done")).toHaveLength(1);
+    expect(b.reports).toEqual([]);
+  }, 25_000);
+
+  it("goes on asking one that sets its next timer each time", async () => {
+    // Its first message is long answered when the second timer goes: what keeps it from being done is the timer.
+    const b = await open("wait 2500 then 60000", 4);
+    await b.ask(b.root, "begin");
+    await sleep(7500);
+    expect(asked(b, ASK)).toBe(2);
+    expect(await heard(b, "outcome=")).toHaveLength(0);
     expect(b.reports).toEqual([]);
   }, 25_000);
 

@@ -36,9 +36,9 @@ export type RunReportEngine = {
 };
 
 const MINUTE = 60_000;
-/** How soon it looks again at a helper that is about to end, and at one whose tool waits for a person. */
+/** How soon it looks again at a helper that is about to end, and at one whose tool waits for a person (as in the CLI). */
 const ENDING_MS = 5_000;
-const PARKED_MS = 30_000;
+const HELD_MS = 30_000;
 
 /** The CLI's: asked two minutes before the end and cut one minute before it; shorter caps by halves and quarters. */
 const leadOf = (capMs: number) => (capMs >= 3 * MINUTE ? 2 * MINUTE : capMs / 2);
@@ -47,24 +47,27 @@ const gapOf = (capMs: number) => (capMs >= 3 * MINUTE ? MINUTE : capMs / 4);
 const DONE = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 const asleep = (until: number, checkpoint: State) => ({ status: "sleeping", until, checkpoint }) as const;
 
-/** The helper's own tool calls that are under way: running, or parked (an approval a person hasn't answered). */
-async function toolsOf(tx: Tx, helper: ConversationId): Promise<{ running: number[]; parked: boolean }> {
-  const running: number[] = [];
-  let parked = false;
+/**
+ * The helper's own tool calls that are under way, and whether one is `held` at a gate, as an approval a person hasn't
+ * answered holds it: that one hasn't begun. A tool that sleeps by itself has, and is cut like any other.
+ */
+async function toolsOf(tx: Tx, helper: ConversationId): Promise<{ calls: number[]; held: boolean }> {
+  const calls: number[] = [];
+  let held = false;
   for (const status of ["running", "pending", "sleeping", "waiting"] as const) {
     let cursor: Parameters<Tx["scanTasks"]>[2];
     do {
       const page = await tx.scanTasks({ kind: "pi.tool", status }, 100, cursor);
-      for (const { id, conversationId, input } of page.items) {
+      for (const { id, conversationId, input, state } of page.items) {
         if (conversationId !== helper) continue;
-        if (status === "sleeping" || status === "waiting") parked = true;
+        if (status !== "pending" && (state as { checkpoint?: { phase?: string } }).checkpoint?.phase === "call") held = true;
         // A script's own calls end with the script.
-        else if ((input as { kind?: string }).kind !== "nested") running.push(Number(id));
+        if ((input as { kind?: string }).kind !== "nested") calls.push(Number(id));
       }
       cursor = page.next;
     } while (cursor !== undefined);
   }
-  return { running, parked };
+  return { calls, held };
 }
 
 export function runReportTask(engine: RunReportEngine) {
@@ -104,14 +107,14 @@ export function runReportTask(engine: RunReportEngine) {
             if (life === "over") return DONE;
             if (((await engine.reportedAt(tx, runtime.conversationId)) ?? 0) >= asked) return next({ capMs, due }, runtime.now());
             if (life === "ending") return asleep(runtime.now() + ENDING_MS, task.state.checkpoint);
-            const { running, parked } = await toolsOf(tx, runtime.conversationId);
-            if (parked) return asleep(runtime.now() + PARKED_MS, task.state.checkpoint);
+            const { calls, held } = await toolsOf(tx, runtime.conversationId);
+            if (held) return asleep(runtime.now() + HELD_MS, task.state.checkpoint);
             // Before the cut, in the commit that names the tools: the next request has the notice behind their results, in
             // place of the first text when that wasn't read yet. Both would get two reports.
             const unread = await unreadSaying(tx, runtime.conversationId, CAP_REPORT_STEER);
             await say(runtime, tx, chat, CAP_REPORT_NOTICE, "notice:" + due);
             await dropUnread(tx, runtime.conversationId, unread);
-            return { status: "running", checkpoint: { phase: "cut", tools: running, capMs, due } };
+            return { status: "running", checkpoint: { phase: "cut", tools: calls, capMs, due } };
           }, context);
         },
         cut: async (task: any, runtime: Runtime, context: Context) => {
