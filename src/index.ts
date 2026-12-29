@@ -65,7 +65,7 @@ import { deliveryStateText, deliveryText } from "./shared/delivery-text.js";
 import { completionReport, headerPreview, isValidFailurePreviewCap } from "./shared/report.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "./shared/text-safety.js";
-import { SCHEDULE_FORK_REFUSAL, SCHEDULING_OFF, scheduledText, scheduleFailedText } from "./shared/tool-texts.js";
+import { SCHEDULE_FORK_REFUSAL, SCHEDULING_OFF, scheduledText, scheduleFailedText, scheduleNoFolderText } from "./shared/tool-texts.js";
 import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
 import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatDuration, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
 import { renderAgentMessage } from "./ui/agent-message.js";
@@ -1254,16 +1254,32 @@ export default function (pi: ExtensionAPI) {
       const path = resolveStorePath(ctx.cwd, sessionId);
       const store = new ScheduleStore(path);
       // A fire that fails to spawn is the main session's to hear about, at the moment it fails (#360).
-      scheduler.start(pi, ctx, manager, store, (job, error) => {
-        pi.sendMessage(
-          {
-            customType: "subagent-schedule-error",
-            content: scheduleFailedText(job, error, "The job is kept; fix or cancel it via /agents → Scheduled jobs."),
+      scheduler.start(
+        pi,
+        ctx,
+        manager,
+        store,
+        (job, error) => {
+          pi.sendMessage(
+            {
+              customType: "subagent-schedule-error",
+              content: scheduleFailedText(job, error, "The job is kept; fix or cancel it via /agents → Scheduled jobs."),
+              display: true,
+            },
+            { deliverAs: "steer", triggerTurn: true },
+          );
+        },
+        // A job made before a schedule could carry a folder runs in this session's folder, as it always has. It is
+        // said once per job, and it costs no turn: the message joins the transcript and the model reads it at the next
+        // one (#472).
+        (job, ranIn) => {
+          pi.sendMessage({
+            customType: "subagent-schedule-no-folder",
+            content: scheduleNoFolderText(job, ranIn),
             display: true,
-          },
-          { deliverAs: "steer", triggerTurn: true },
-        );
-      });
+          });
+        },
+      );
       pi.events.emit("subagents:scheduler_ready", { sessionId, jobCount: store.list().length });
     } catch (err) {
       // Scheduling is non-essential — log and move on so the rest of the

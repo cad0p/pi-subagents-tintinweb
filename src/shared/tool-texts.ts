@@ -101,6 +101,19 @@ function quotedName(name: string): string {
   return JSON.stringify(String(name).replace(/\s+/g, " ").trim());
 }
 
+/**
+ * What the main session hears, once per job, the first time a job made before `cwd` existed fires: it starts in this
+ * session's folder, as every such job always has. Nothing is refused and nothing is skipped — the sentence says so,
+ * names the job, and gives the one way to give it a folder of its own (#472).
+ */
+export function scheduleNoFolderText(job: { name: string; id: string; schedule: string }, ranIn: string): string {
+  return (
+    `Scheduled agent ${quotedName(job.name)} (job ${job.id}, ${job.schedule}) has no folder of its own, so its agent started in ${ranIn}, this session's folder. ` +
+    "It ran as before; nothing was refused. " +
+    "To give it a folder, cancel it in /agents → Scheduled jobs and make it again with the Agent tool's `cwd` set to where it should work: a job made that way starts there every time, and an agent never starts anywhere else instead."
+  );
+}
+
 /** What the main session hears when a job's agent couldn't start; `after` says what becomes of the job. */
 export function scheduleFailedText(job: { name: string; id: string }, error: string, after: string): string {
   return `Scheduled agent "${job.name}" (job ${job.id}) failed to spawn: ${/[.!?]$/.test(error) ? error : `${error}.`} ${after}`;

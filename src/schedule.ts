@@ -61,6 +61,12 @@ export interface NewJobInput {
 /** Told when a fire fails before or while it spawns, so the main session's model hears of it (#360). */
 export type FireErrorHandler = (job: ScheduledSubagent, error: string) => void;
 
+/**
+ * Told once per job when a job made before `cwd` was stored fires: its agent starts in `ranIn`, the session's folder,
+ * exactly as it always has. The fire goes on; the sentence is there so the job can be made again with a folder (#472).
+ */
+export type NoFolderHandler = (job: ScheduledSubagent, ranIn: string) => void;
+
 export class SubagentScheduler {
   private jobs = new Map<string, Cron>();
   private intervals = new Map<string, NodeJS.Timeout>();
@@ -69,14 +75,26 @@ export class SubagentScheduler {
   private ctx: ExtensionContext | undefined;
   private manager: AgentManager | undefined;
   private onFireError: FireErrorHandler | undefined;
+  private onNoFolder: NoFolderHandler | undefined;
+  /** Jobs this activation has already told the session about, so one that runs every 20 minutes says it once (#472). */
+  private noFolderTold = new Set<string>();
 
   /** Start the scheduler: bind to a session's store and arm enabled jobs. */
-  start(pi: ExtensionAPI, ctx: ExtensionContext, manager: AgentManager, store: ScheduleStore, onFireError?: FireErrorHandler): void {
+  start(
+    pi: ExtensionAPI,
+    ctx: ExtensionContext,
+    manager: AgentManager,
+    store: ScheduleStore,
+    onFireError?: FireErrorHandler,
+    onNoFolder?: NoFolderHandler,
+  ): void {
     this.pi = pi;
     this.ctx = ctx;
     this.manager = manager;
     this.store = store;
     this.onFireError = onFireError;
+    this.onNoFolder = onNoFolder;
+    this.noFolderTold.clear();
     store.onReclassified = ids => {
       for (const id of ids) this.unscheduleJob(id);
     };
@@ -102,6 +120,8 @@ export class SubagentScheduler {
     this.ctx = undefined;
     this.manager = undefined;
     this.onFireError = undefined;
+    this.onNoFolder = undefined;
+    this.noFolderTold.clear();
   }
 
   /** True if start() has bound a store and the scheduler is active. */
@@ -348,6 +368,18 @@ export class SubagentScheduler {
         // A missing record means the job vanished (removed elsewhere) between get() and
         // update() — abort.
         if (!store.update(id, { lastStatus: "running" })) return;
+
+        // A job made before `cwd` was stored has none, and its agent starts in this session's folder — the behaviour it
+        // has always had. It is not refused and not skipped: the session is told once per job, so the job can be made
+        // again with a folder of its own (#472).
+        if (job.cwd === undefined && !this.noFolderTold.has(id)) {
+          this.noFolderTold.add(id);
+          try {
+            this.onNoFolder?.(job, ctx.cwd);
+          } catch {
+            // A sentence that could not be shown must not cost the fire.
+          }
+        }
 
         const agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
           description: job.description,
