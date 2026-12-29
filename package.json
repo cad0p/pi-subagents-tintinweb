@@ -1,6 +1,6 @@
 {
   "name": "@cad0p/pi-subagents-tintinweb",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Subagents for pi and Pi Roam, called as in Claude Code: Agent, SendMessage, ListAgents and TaskStop, with your own agent files, several agents at once, and a report when each one finishes.",
   "author": "tintinweb",
   "publishConfig": {
@@ -45,7 +45,7 @@
     }
   },
   "dependencies": {
-    "@cad0p/pi-background-work": ">=0.0.2 <0.1.0",
+    "@cad0p/pi-background-work": "0.0.2-20261229.0",
     "croner": "^10.0.1",
     "nanoid": "^5.0.0"
   },

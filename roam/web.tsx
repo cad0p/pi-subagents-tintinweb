@@ -1,7 +1,6 @@
 // The page half: the open chat's agents above its message box while they work, as in the CLI. Both
-// places are component names that a piercloud's Pi Roam renders (its patch 0046; elsewhere they are never drawn): the rows above the message box, and, folded,
-// one line where Pi Roam's own chip stands.
-import { IconButton, Tooltip } from "@earendil-works/elanor-react";
+// places are component names that a piercloud's Pi Roam renders (its patch 0046; elsewhere they are never drawn): the rows above the message box, and
+// their title line, where Pi Roam's own chip stands.
 import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import { Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { SessionMark, TimeAgo, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -9,7 +8,7 @@ import { composerPart, useOpenConversation, WorkingMark } from "@earendil-works/
 import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import { type AgentLine, countsOf, isLive, linesOf, roundOf } from "./agents.ts";
 import { AgentNotes } from "./contract.ts";
-import { ChooseAgent, ChooseAgentAs, ProfilePart } from "./profiles.tsx";
+import { ChooseAgent, ChooseAgentAs, LastModel, NextAgent, NextModel, ProfilePart } from "./profiles.tsx";
 import { ownSettings } from "./settings.tsx";
 import styles from "./web.module.css";
 import { countWords, messages, SHOWN, stepWords, WORDS } from "./words.ts";
@@ -17,8 +16,8 @@ import { countWords, messages, SHOWN, stepWords, WORDS } from "./words.ts";
 const web = plugin("pc.subagents");
 /** Rendered by patch 0046 between the chip's line and the message box. */
 const Strip = web.component<{ readonly session: SessionId }>("strip");
-/** Rendered by patch 0046 before Pi Roam's own chip, which it stands in for while folded. */
-const Folded = web.component<{ readonly session: SessionId }>("folded");
+/** Rendered by patch 0046 before Pi Roam's own chip, which it stands in for while agents work; "folded" is the patch's name. */
+const Title = web.component<{ readonly session: SessionId }>("folded");
 
 /** Whether the person folded the block: one choice for all their chats, kept in this browser. */
 const Hidden = web.pageSlot<boolean>("hidden", { initial: false, stored: { version: 1, schema: bool() } });
@@ -97,49 +96,10 @@ function When({ line }: { readonly line: AgentLine }) {
   return isLive(line) ? <Elapsed from={line.since} /> : <TimeAgo at={line.row.lastActivityAt} />;
 }
 
-/** A press replaces the button by its counterpart, which takes the focus. */
-let pressed = false;
-const takeFocus = (button: HTMLElement | null) => {
-  if (button === null || !pressed) return;
-  pressed = false;
-  button.focus();
-};
-
-/** The button that folds the block and opens it again. */
-function FoldButton({ hidden, onClick }: { readonly hidden: boolean; readonly onClick: () => void }) {
-  const label = hidden ? WORDS.show : WORDS.hide;
-  return (
-    <Tooltip.Root>
-      <Tooltip.Trigger
-        ref={takeFocus}
-        render={
-          <IconButton
-            aria-expanded={!hidden}
-            aria-label={label}
-            className={styles.foldButton}
-            hierarchy="tertiary"
-            onClick={() => {
-              pressed = true;
-              onClick();
-            }}
-          >
-            <KeyboardArrowDownIcon className={hidden ? styles.up : undefined} />
-          </IconButton>
-        }
-      />
-      <Tooltip.Portal>
-        <Tooltip.Positioner side="top">
-          <Tooltip.Popup>{label}</Tooltip.Popup>
-        </Tooltip.Positioner>
-      </Tooltip.Portal>
-    </Tooltip.Root>
-  );
-}
-
 function StripView({ session }: { readonly session: SessionId }) {
   const open = useOpenConversation();
   const lines = useRound(session);
-  const [hidden, setHidden] = usePageSlot(Hidden);
+  const [hidden] = usePageSlot(Hidden);
   const [all, setAll] = useState(false);
   if (open === undefined || hidden || lines.length === 0) return null;
   const more = lines.length - SHOWN;
@@ -169,29 +129,33 @@ function StripView({ session }: { readonly session: SessionId }) {
           {all ? WORDS.fewer : WORDS.more(more)}
         </button>
       ) : null}
-      <FoldButton hidden={false} onClick={() => setHidden(true)} />
     </div>
   );
 }
 
-/** `data-subagents-bar`: Pi Roam's own line makes room for what carries it (coding.module.css). */
-function FoldedView({ session }: { readonly session: SessionId }) {
+/**
+ * The title line, the same words and place whether the rows are shown or folded; a press anywhere on it does either.
+ * `data-subagents-bar`: Pi Roam's own line makes room for what carries it (coding.module.css).
+ */
+function TitleView({ session }: { readonly session: SessionId }) {
   const open = useOpenConversation();
   const lines = useRound(session);
   const [hidden, setHidden] = usePageSlot(Hidden);
-  if (open === undefined || !hidden || lines.length === 0) return null;
+  if (open === undefined || lines.length === 0) return null;
   const [first, ...rest] = countsOf(lines);
   return (
-    <div className={styles.folded} data-pc-agents="folded" data-subagents-bar="">
-      <span className={styles.counts}>
-        {WORDS.title}:{first === undefined ? null : <Count count={first} />}
-        {rest.map((count) => (
-          <span key={count.state}>
-            ,<Count count={count} />
-          </span>
-        ))}
-      </span>
-      <FoldButton hidden onClick={() => setHidden(false)} />
+    <div className={styles.heading} data-pc-agents="title" data-subagents-bar="">
+      <button aria-expanded={!hidden} className={styles.fold} onClick={() => setHidden(!hidden)} type="button">
+        <KeyboardArrowDownIcon aria-hidden className={hidden ? styles.folded : undefined} />
+        <span className={styles.counts}>
+          {WORDS.title}:{first === undefined ? null : <Count count={first} />}
+          {rest.map((count) => (
+            <span key={count.state}>
+              ,<Count count={count} />
+            </span>
+          ))}
+        </span>
+      </button>
     </div>
   );
 }
@@ -203,10 +167,13 @@ function Count({ count }: { readonly count: ReturnType<typeof countsOf>[number] 
 const indent = (depth: number) => ({ "--agent-depth": depth }) as CSSProperties;
 
 export default defineFacet((_host, self) => {
-  self.contribute(Components, [componentOf(Strip, StripView), componentOf(Folded, FoldedView)]);
+  self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView)]);
   self.contribute(Translations, messages.translations);
   ownSettings(self);
   command(self, ChooseAgent);
   command(self, ChooseAgentAs);
-  composerPart(self, { slot: "below", part: web.id("profile"), component: ProfilePart });
+  command(self, NextAgent);
+  command(self, NextModel);
+  command(self, LastModel);
+  composerPart(self, { slot: "footer", part: web.id("profile"), component: ProfilePart });
 });

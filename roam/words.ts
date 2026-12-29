@@ -6,6 +6,9 @@ import { subagentsPlugin } from "./plugin.ts";
 export const messages = subagentsPlugin.messages({
   en: {
     agent: "Agent profile",
+    nextAgent: "Next agent profile",
+    nextModel: "Next model",
+    lastModel: "Previous model",
     loading: "Loading…",
     noAgent: "No agent type matches",
     words: (text: string) => text,
@@ -17,8 +20,6 @@ export const SHOWN = 4;
 
 export const WORDS = {
   title: "Agents",
-  hide: "Hide agents",
-  show: "Show agents",
   more: (count: number) => `${count} more`,
   fewer: "Show fewer",
   state: { asking: "Waiting for you", running: "Working", waiting: "Waiting", queued: "Queued", failed: "Failed", stopped: "Stopped", done: "Done" } satisfies Record<AgentState, string>,
@@ -26,7 +27,7 @@ export const WORDS = {
     seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s` : `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`,
 };
 
-export const countWords = ({ state, count }: AgentCount): string => `${count} ${state === "asking" ? "waiting for you" : state}`;
+export const countWords = ({ state, count }: AgentCount): string => `${count} ${state === "asking" ? "waiting for you" : state === "running" ? "working" : state}`;
 
 type Step = { readonly kind: "thinking" | "compacting" | "working" } | { readonly kind: "tools"; readonly names: readonly string[] };
 

@@ -216,3 +216,74 @@ export function spawnResultText(args: {
   );
   return lines.join("\n");
 }
+
+/** Another chat of the person's, as the host lists it. */
+export type OtherChat = { readonly id: string; readonly name: string };
+/** The chats this one may write to; `more`: the host has further ones. */
+export type ChatList = { readonly chats: readonly OtherChat[]; readonly more: boolean };
+
+/** Whether `text` is a chat's whole id: the host then decides, without a look in the list. */
+export const isChatId = (text: string): boolean => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(text);
+
+/** How many chats one answer names. */
+export const CHATS_SHOWN = 50;
+/**
+ * A title is written by a person or a model: one line, without the bar between a line's fields and without the marks that
+ * turn the reading direction, so that it can't look like another chat's line.
+ */
+const chatTitle = ({ name }: OtherChat): string => {
+  const line = name
+    .replace(/\p{Bidi_Control}/gu, "")
+    .replace(/\|/g, "/")
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ")
+    .trim();
+  return line.length > 120 ? line.slice(0, 119) + "…" : line;
+};
+const chatLine = (chat: OtherChat): string => "Name: " + (chatTitle(chat) || "-") + " | Session: " + chat.id;
+
+/**
+ * Which chat `session:<name or id>` names: a whole id, or the one chat with that title, whatever its capitals, or with an
+ * id that starts so (four characters at least). A chat whose title is the start of another's id doesn't catch what is
+ * meant for that one: both are named. Nor is a chat taken from a list that isn't whole, where a second one may follow.
+ * `list` is undefined where the host has none; the text then goes on as it was written.
+ */
+export function findChat(
+  asked: string,
+  list: ChatList | undefined,
+): { readonly kind: "chat"; readonly id: string } | { readonly kind: "refused"; readonly message: string } {
+  if (asked === "") return { kind: "refused", message: 'Name the chat after "session:", by its title or its id. Nothing was delivered.' };
+  if (list === undefined) return { kind: "chat", id: asked };
+  const wanted = asked.toLowerCase();
+  const found = list.chats.filter(
+    (chat) =>
+      chat.name.trim().toLowerCase() === wanted ||
+      chatTitle(chat).toLowerCase() === wanted ||
+      (asked.length >= MIN_AGENT_ID_PREFIX && chat.id.toLowerCase().startsWith(wanted)),
+  );
+  if (found.length === 1 && !list.more) return { kind: "chat", id: found[0]!.id };
+  if (found.length > 0)
+    return {
+      kind: "refused",
+      message:
+        `"${asked}" ${found.length === 1 ? "names this chat, and there may be another among those not read" : `names ${found.length} chats`}. ` +
+        'Nothing was delivered. Use "session:<id>" with the one you mean:\n' +
+        found.slice(0, CHATS_SHOWN).map(chatLine).join("\n"),
+    };
+  return {
+    kind: "refused",
+    message:
+      `No chat you may write to is called "${asked}"${list.more ? " among the first " + list.chats.length : ""}. Nothing was delivered. ListAgents names them.`,
+  };
+}
+
+/** The block `ListAgents` ends with: the CLI's other sessions, here the person's other chats. */
+export function otherChatsText({ chats, more }: ChatList): string {
+  if (chats.length === 0) return "No other chat takes messages from this one.";
+  const shown = chats.slice(0, CHATS_SHOWN);
+  const rest = chats.length - shown.length;
+  return [
+    'Other chats (message one: SendMessage({ to: "session:' + shown[0]!.id + '" }), or its name after "session:"):',
+    ...shown.map(chatLine),
+    ...(more ? ["There are more chats than these."] : rest > 0 ? [rest + " more."] : []),
+  ].join("\n");
+}

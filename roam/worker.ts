@@ -10,8 +10,10 @@
  */
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withTicks } from "@earendil-works/pi-roam/v1";
+import { dirname, join } from "node:path";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withCancel, withTicks } from "@earendil-works/pi-roam/v1";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   SessionHarness,
@@ -21,23 +23,33 @@ import {
 import {
   agentProfiles,
   Cell,
+  chatModels,
   createRoamEngine,
+  CUSTOM_PROFILE,
+  DEFAULT_PROFILE,
   durableHost,
   envOf,
   helperPartsNow,
   homeOf,
   type HostModels,
+  keepPick,
   onTimers,
   PI_TOOL_NAMES,
   type PersonEnv,
   type PersonNow,
   personRules,
+  pickedModels,
   piTools,
+  profilePins,
+  readFolderFile,
   readPersonFiles,
+  readPicks,
   readProviderNaming,
   readRows,
+  stepModel,
+  withinProfile,
 } from "./engine.js";
-import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Profile } from "./contract.ts";
+import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Picked, PicksHere, type Profile } from "./contract.ts";
 import { offer, ownFiles, runsHere } from "./host.ts";
 import type { NeedsAYes } from "./own-files.ts";
 import { subagentsPlugin } from "./plugin.ts";
@@ -47,6 +59,9 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
+/** The same for a person's chat with a profile that brings a list. A question of its own: a chat tries each model once
+ *  and stops, a helper goes round until one answers. */
+const CHAT_MODELS = Symbol.for("pi.chat-models");
 /** Between this engine and the plugin that draws the approval cards: which file a call needs a yes for, and whether it has it. */
 const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
 const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
@@ -60,6 +75,32 @@ const THIS_DEVICE = "node:local";
 /** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open, and the folders
  *  of the agents' own machine they said yes to on a card. */
 const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
+/** Answered by the same plugin: whether the person let the folder a chat works in bring agents and settings of its own. */
+const FOLDER_WORD = Symbol.for("pc.approvals.folder-word");
+/** To the same plugin: the folder whose own agents and settings are left out because the person wasn't asked yet. */
+const PROJECT_HELD = Symbol.for("pc.subagents.project-held");
+/** To the plugins that read a setting of the folder a chat works in: its text once the person let that folder bring settings. */
+const PROJECT_FILE = Symbol.for("pc.subagents.project-file");
+/** The files PROJECT_FILE answers for, by their name in the folder's `.pi`. */
+const REWIND_FILE = "tree-navigator.json";
+const FILES_FOR_OTHERS: readonly unknown[] = [REWIND_FILE, "background-work.json"];
+/** How long the session's models are waited for. */
+const MODELS_MS = 10_000;
+/** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
+const HELD_MS = 10_000;
+
+/** What the person said about `folder`. Nobody to ask, or a store that can't be read: "no". */
+async function folderWord(folder: string): Promise<"yes" | "no" | "unknown"> {
+  const ask = (globalThis as Record<symbol, unknown>)[FOLDER_WORD] as
+    | ((home: string, folder: string) => Promise<"yes" | "no" | "unknown">)
+    | undefined;
+  try {
+    return (await ask?.(process.env.HOME ?? "", folder)) ?? "no";
+  } catch (error) {
+    reportWarning("pc.subagents: whether " + folder + " may bring agents of its own could not be asked — " + (error instanceof Error ? error.message : String(error)));
+    return "no";
+  }
+}
 
 /**
  * The list as the slice's own service read it, for the home these files are read in, merged with the cards' answers by
@@ -86,6 +127,14 @@ type Ticked = {
   setTools(change: object, context: unknown): Promise<unknown>;
 };
 
+/** What AgentProfiles answers with, for one conversation at a time. */
+type ChatProfiles = {
+  list(conversation: string, context: unknown): Promise<{ profiles: Profile[]; refusal?: string }>;
+  pick(conversation: string, name: string, context: unknown): Promise<void>;
+  label(conversation: string, now: ModelChoice | undefined, context: unknown): Promise<{ name: string; label: string }>;
+  step(conversation: string, now: ModelChoice | undefined, back: boolean, context: unknown): Promise<{ choice?: ModelChoice; said: string }>;
+};
+
 export default defineFacet((host, self) => {
   host.serve(AgentNotesHere, (_params, self) => {
     const notes = self.writable<readonly AgentNote[]>([]);
@@ -105,18 +154,37 @@ export default defineFacet((host, self) => {
     },
     { admit: admitBySessionAccess(AgentNotes) },
   );
+  host.serve(PicksHere, (_params, self) => {
+    const picks = self.writable<readonly Picked[]>([]);
+    return {
+      picks: self.derive([picks], ([value]) => [...value]),
+      tell: async (now) => {
+        picks.set(now);
+        return null;
+      },
+    };
+  });
   /** Made with the engine below, which reads the person's files. */
-  let profilesOf: ((conversation: string, context: unknown) => Promise<{ profiles: Profile[]; refusal?: string }>) | undefined;
+  let profiles: ChatProfiles | undefined;
   host.serve(
     AgentProfiles,
     (_params, _principal, _admitted, self) => {
       const harness = self.registry(SessionHarness);
+      const { picks } = self.get(PicksHere, {});
+      // The session's files and rows are there once its harness is.
+      const ready = async (context: Parameters<typeof until>[2]) => {
+        await until(harness, (now) => now !== undefined, context);
+        return profiles;
+      };
       return {
-        list: async ({ conversation }, context) => {
-          // The session's files and rows are there once its harness is.
-          await until(harness, (now) => now !== undefined, context);
-          return (await profilesOf?.(conversation, context)) ?? { profiles: [], refusal: "this chat has no agents" };
+        picks: () => self.derive([picks], ([value]) => [...value]),
+        list: async ({ conversation }, context) => (await (await ready(context))?.list(conversation, context)) ?? { profiles: [], refusal: "this chat has no agents" },
+        pick: async ({ conversation, name }, context) => {
+          await (await ready(context))?.pick(conversation, name, context);
+          return null;
         },
+        label: async ({ conversation, now }, context) => (await (await ready(context))?.label(conversation, now, context)) ?? { name: "", label: "" },
+        step: async ({ conversation, now, back }, context) => (await (await ready(context))?.step(conversation, now, back, context)) ?? { said: "" },
       };
     },
     { admit: admitBySessionAccess(AgentProfiles) },
@@ -215,6 +283,41 @@ export default defineFacet((host, self) => {
     // An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives.
     const models: HostModels = { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings };
 
+    /** What the last look at a conversation's files left out for want of an answer, for the card (PROJECT_HELD). */
+    const held = new Map<string, { readonly at: number; readonly folder: { readonly machine: string; readonly folder: string } | undefined }>();
+
+    /**
+     * The folder whose yes counts for the one a conversation works in, by its real path: a helper's own copy of a repo is
+     * judged by the repo it was made from, never by its place in the temporary folder. Undefined: it can't be told.
+     */
+    const judgedBy = async (conversation: string, env: PersonEnv, context: unknown): Promise<string | undefined> => {
+      const real = async (path: string) => {
+        const answer = await env.canonicalPath(path, context);
+        return answer.ok ? answer.value : undefined;
+      };
+      let folder = await real(env.cwd);
+      const durable = harness.value?.durable;
+      if (folder === undefined || durable === undefined) return undefined;
+      const rows = await readRows(durable as never, context as never);
+      for (let row = rows[conversation]; row !== undefined; row = rows[row.parent]) {
+        // A copy that is gone holds no folder that is there.
+        const copy = row.worktree === undefined ? undefined : await real(row.worktree.path);
+        if (row.worktree === undefined || copy === undefined || (folder !== copy && !folder.startsWith(copy + "/"))) continue;
+        // A copy is of the whole repo, and its parent may work in a folder inside it, whose yes doesn't cover the rest.
+        let root = await real(row.worktree.from);
+        while (root !== undefined && !(await env.fileInfo(join(root, ".git"), context)).ok) root = root === dirname(root) ? undefined : dirname(root);
+        if (root === undefined) return undefined;
+        folder = root + folder.slice(copy.length);
+      }
+      return folder;
+    };
+
+    /** The person's home where the agents work on this device as a user who isn't the person; undefined anywhere else. */
+    const personHomeOnSlice = (env: PersonEnv): string | undefined => {
+      const theirs = process.env.PC_PERSON_HOME;
+      return (env as unknown as { id: string }).id === THIS_DEVICE && theirs !== process.env.HOME ? theirs : undefined;
+    };
+
     // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
     // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
     // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
@@ -233,8 +336,8 @@ export default defineFacet((host, self) => {
       // from the agents' user, and it decides whose files are read. Any other is asked, once per conversation (a chat
       // in a project still has the person's global agent files; its folder would give the project's instead).
       const { id } = env as unknown as { id: string };
-      const theirs = process.env.PC_PERSON_HOME;
-      const onSlice = id === THIS_DEVICE && theirs !== undefined && theirs !== process.env.HOME;
+      const theirs = personHomeOnSlice(env);
+      const onSlice = theirs !== undefined;
       const at = String(api.conversationId) + " " + id;
       let home = onSlice ? theirs : homes.get(at);
       if (home === undefined) {
@@ -243,7 +346,24 @@ export default defineFacet((host, self) => {
         home = answer;
         homes.set(at, home);
       }
-      const person = await readPersonFiles(env as PersonEnv, context, { home });
+      // A FOLDER'S OWN AGENTS AND SETTINGS WAIT FOR THE PERSON'S YES, as its skills do (his choice 12, 2026-12-25): one of
+      // them can take the place of his agent of the same name. Only here: for a folder on another machine there is no card.
+      let word: "yes" | "no" | "unknown" | undefined;
+      let folder = env.cwd;
+      const project = async () => {
+        const judged = await judgedBy(String(api.conversationId), env, context);
+        // Which folder it is can't be told: nobody can have said yes to it.
+        if (judged === undefined) {
+          word = "no";
+          return false;
+        }
+        folder = judged;
+        word = await folderWord(folder);
+        return word === "yes";
+      };
+      const person = await readPersonFiles(env as PersonEnv, context, { home, ...(onSlice ? { project, others: [REWIND_FILE] } : {}) });
+      const asks = !("refusal" in person) && person.withheld !== undefined && word === "unknown";
+      held.set(String(api.conversationId), { at: Date.now(), folder: asks ? { machine: id, folder } : undefined });
       if ("refusal" in person) return person;
       ownRule?.seen(person.cwd, { env, agentDir: person.agentDir });
       return {
@@ -257,18 +377,144 @@ export default defineFacet((host, self) => {
         cwd: person.cwd,
         env: await envOf(env as PersonEnv, context),
         ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
+        ...(person.withheld === undefined ? {} : { withheld: true }),
       };
     };
 
-    profilesOf = async (conversation, context) => {
+    const open = globalThis as Record<symbol, unknown>;
+    self.open(
+      async () =>
+        (open[PROJECT_HELD] = async (conversation: unknown, context: unknown) => {
+          const last = held.get(String(conversation));
+          if (last === undefined || Date.now() - last.at > HELD_MS) await person({ conversationId: conversation }, context);
+          return held.get(String(conversation))?.folder;
+        }),
+      (mine) => {
+        if (open[PROJECT_HELD] === mine) delete open[PROJECT_HELD];
+      },
+    );
+
+    /** One of FILES_FOR_OTHERS as the conversation's folder brings it. Undefined, and never a throw: there is none, it can't be read, or nobody said yes. */
+    const projectFile = async (conversation: unknown, name: unknown, context: unknown): Promise<string | undefined> => {
+      if (typeof name !== "string" || !FILES_FOR_OTHERS.includes(name)) return undefined;
+      try {
+        const env = await machine(String(conversation), context);
+        if (env === undefined || personHomeOnSlice(env) === undefined) return undefined;
+        const path = join(env.cwd, ".pi", name);
+        if (!(await env.fileInfo(path, context)).ok) return undefined;
+        const folder = await judgedBy(String(conversation), env, context);
+        if (folder === undefined || (await folderWord(folder)) !== "yes") return undefined;
+        const text = await readFolderFile(env, path, context);
+        if (text.ok) return text.value;
+        reportWarning("pc.subagents: " + path + " doesn't count — " + (text.error.message ?? text.error.code));
+      } catch (error) {
+        reportWarning("pc.subagents: the folder's " + name + " could not be read — " + (error instanceof Error ? error.message : String(error)));
+      }
+      return undefined;
+    };
+    self.open(
+      async () => (open[PROJECT_FILE] = projectFile),
+      (mine) => {
+        if (open[PROJECT_FILE] === mine) delete open[PROJECT_FILE];
+      },
+    );
+
+    // The picks, for the page: read when the harness opens, and after each one.
+    const picked = self.get(PicksHere, {});
+    const tellPicks = async () => {
+      const durable = harness.value?.durable;
+      if (durable === undefined) return;
+      const picks = await readPicks(durable as never, BACKGROUND_CONTEXT);
+      await picked.tell(Object.entries(picks).map(([conversation, { name }]) => ({ conversation, name })), BACKGROUND_CONTEXT);
+    };
+    const tellPicksNow = () => void tellPicks().catch(() => {});
+    tellPicksNow();
+    self.on(harness, tellPicksNow);
+
+    /** What a conversation runs as: its pick, else a subagent's own type, else the person's settings. */
+    const chat = async (conversation: string, context: unknown) => {
       const durable = harness.value?.durable;
       const rows = durable === undefined ? {} : await readRows(durable as never, context as never);
+      const pick = durable === undefined ? undefined : (await readPicks(durable as never, context as never))[conversation];
       // As in the CLI, a subagent is offered the types of the chat it all began in.
       let first = conversation;
       for (let row = rows[first]; row !== undefined; row = rows[first]) first = row.parent;
       const files = await person({ conversationId: first }, context);
-      if ("refusal" in files) return { profiles: [], refusal: files.refusal };
-      return { profiles: agentProfiles(personRules(files.host, files.cwd, files.settings).registry, models, first === conversation) as Profile[] };
+      if ("refusal" in files) return files;
+      const { registry } = personRules(files.host, files.cwd, files.settings);
+      return {
+        registry,
+        reached: files.env !== undefined,
+        main: first === conversation,
+        name: pick?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE,
+        patterns: pickedModels(pick, registry) ?? rows[conversation]?.models ?? models.settings().enabledModels ?? [],
+      };
+    };
+    /** The list of the profile picked in a conversation, if there is one and its type is still offered. */
+    const pickedNow = async (durable: unknown, conversation: string): Promise<readonly string[] | undefined> => {
+      const pick = (await readPicks(durable as never, BACKGROUND_CONTEXT))[conversation];
+      if (pick?.models === undefined) return undefined;
+      const now = await chat(conversation, BACKGROUND_CONTEXT);
+      // While the person's files can't be read the list kept with the pick stands: never the person's own in its place.
+      return "refusal" in now || !now.reached ? pick.models : pickedModels(pick, now.registry);
+    };
+    /** The models `patterns` give a chat, of those its agents may use now. */
+    const modelsOf = async (patterns: readonly string[], asked: unknown) => {
+      const { context, cancel } = withCancel(asked as never);
+      const timer = setTimeout(cancel, MODELS_MS);
+      try {
+        const rows = await runtime.value.host.root(async (as) => {
+          const offered = withTicks(await as.get(SessionModels, { workspace: runtime.value.session, agents: "own" }), "worker");
+          if (offered === undefined) return [];
+          await until(offered.complete, (complete) => complete, as);
+          return offered.list({}, as);
+        }, context);
+        return chatModels(patterns, rows, runtime.value.dir);
+      } finally {
+        clearTimeout(timer);
+        cancel();
+      }
+    };
+    profiles = {
+      list: async (conversation, context) => {
+        const now = await chat(conversation, context);
+        if ("refusal" in now) return { profiles: [], refusal: now.refusal };
+        return { profiles: agentProfiles(now.registry, models, now.main) as Profile[] };
+      },
+      pick: async (conversation, name, context) => {
+        const durable = harness.value?.durable;
+        const now = await chat(conversation, context);
+        if (durable === undefined || "refusal" in now) return;
+        const config = now.registry.get(name);
+        if (name !== DEFAULT_PROFILE && config === undefined) throw new Error(`unknown agent type ${name}`);
+        await keepPick(durable as never, conversation, name, config, context as never);
+        await tellPicks();
+      },
+      label: async (conversation, at, context) => {
+        const now = await chat(conversation, context);
+        if ("refusal" in now) return { name: "", label: "" };
+        const pins = profilePins(now.name, now.registry.get(now.name), models);
+        const { scope, all } = pins.scope ? await modelsOf(now.patterns, context) : { scope: [], all: [] };
+        const inside = withinProfile(
+          pins,
+          {
+            model: at && { provider: at.provider, id: at.model },
+            thinking: at?.thinking ?? "",
+            scope: scope.map(({ model, thinkingLevel }) => ({ model: { provider: model.thing, id: model.id }, thinkingLevel })),
+          },
+          {
+            same: (a, b) => a.provider === b?.provider && a.id === b.id,
+            // Pi Roam keeps the level asked for and lowers it at the request; a model without levels has none to differ in.
+            clamp: (model, level) => (all.some((one) => one.thing === model.provider && one.id === model.id && !one.reasoning) ? (at?.thinking ?? level) : level),
+          },
+        );
+        return { name: now.name, label: inside ? now.name : CUSTOM_PROFILE };
+      },
+      step: async (conversation, at, back, context) => {
+        const now = await chat(conversation, context);
+        if ("refusal" in now) return { said: now.refusal };
+        return stepModel(await modelsOf(now.patterns, context), at ?? null, back, models.settings()) as Awaited<ReturnType<ChatProfiles["step"]>>;
+      },
     };
 
     const engine = createRoamEngine({
@@ -356,10 +602,31 @@ export default defineFacet((host, self) => {
       async () =>
         (asked[HELPER_MODELS] = async (conversation: string) => {
           const durable = harness.value?.durable;
-          return durable === undefined ? undefined : (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation]?.models;
+          if (durable === undefined) return undefined;
+          const row = (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation];
+          if (row === undefined) return undefined;
+          return (await pickedNow(durable, conversation)) ?? row.models;
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
+    self.open(
+      async () =>
+        (asked[CHAT_MODELS] = async (conversation: string) => {
+          const durable = harness.value?.durable;
+          if (durable === undefined || (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation] !== undefined) return undefined;
+          const own = await pickedNow(durable, conversation);
+          // `scoped_models: none` is no list, so the person's own is walked.
+          if (!own?.length) return undefined;
+          // Whoever asks reads "provider/id" and a "*" in the provider. Any wider pattern is worked out here, as for ctrl+p.
+          if (own.every((pattern) => /^[^/]+\/[^*?[\]]+$/.test(pattern))) return own;
+          // Not told in time which models there are: the exact ones of the list still count.
+          const { scope } = await modelsOf(own, BACKGROUND_CONTEXT).catch(() => ({ scope: [] }));
+          return scope.length === 0 ? own : scope.map(({ model, thinkingLevel }) => `${model.provider}/${model.id}${thinkingLevel === undefined ? "" : `:${thinkingLevel}`}`);
+        }),
+      (mine) => {
+        if (asked[CHAT_MODELS] === mine) delete asked[CHAT_MODELS];
       },
     );
 

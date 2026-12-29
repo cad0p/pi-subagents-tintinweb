@@ -5,11 +5,127 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.23.0] - 2026-12-29
+
+**What you must change if you come from 0.22.0.**
+
+1. **Update pi to 1.8.0 or newer**, before this package. After installing, restart pi once: a `/reload` from 0.22.0 loses the agents that are running.
+
+2. **Use `SendMessage` and `ListAgents` where you named the old tools.** This goes for prompts, scripts and the `tools:` lists in agent files. An agent whose list still names `steer_subagent` has no way to send messages.
+
+   | Gone | Now |
+   |---|---|
+   | `steer_subagent` | `SendMessage({ to, message })` |
+   | `Agent` with `resume` | `SendMessage` to the finished agent |
+   | `get_subagent_result` | nothing to call: the result arrives by itself, `ListAgents` shows who is working |
+   | `checkpoint` | the agent reports with `SendMessage` to `@parent` or `main` |
+
+3. **Add `prompt_mode: replace` to agent files whose text is meant to be the whole system prompt.** Without it, the text is now added to pi's own prompt.
+
+4. **Take removed keys out of agent files.** `isolated: true` becomes `extensions: false`, `skills: false` and `scoped_models: false`. `inherit_context` becomes a call with `subagent_type: "fork"`. `output_transcript` goes: the agent's session file is its transcript. pi names a removed key in a warning; with `strictAgentFiles` it skips the file.
+
+5. **Check the models of your agents.**
+   - A `model:` that matches nothing, matches several providers or has no key now stops the agent from starting. Write `provider/model`. One exception: where the host brings agent files of its own, such a file runs on the chat's model while its account isn't connected, and says so, as long as you haven't changed it.
+   - An agent without a `model:` starts on pi's default model and thinking level, no longer on those of the chat that starts it.
+   - `Explore` no longer brings a fast model of its own. Give it one in an `Explore.md` if you want that.
+
+6. **Remove old settings from `subagents.json`:** `widgetMode`, `fleetView`, `reportUsage`, `outputTranscript`, `toolDescriptionMode`. They are ignored without a warning. The list of agents below the editor is always on, and what agents cost always counts for the chat.
+
+7. **If your own extension starts agents with `cwd`:** the agent now runs as if pi had started in that folder, with that folder's tools, settings and agent files, and only in a folder pi trusts.
+
+**What behaves differently, with nothing to change:**
+
+- **An agent is done only when nothing of its own is still running:** no agent it started, no timer, no background job.
+- **Every agent is asked for a report every 30 minutes.** If none comes, the tool it is running is stopped once; the agent goes on.
+- **When an agent ends, the agents it started are paused**, not stopped, until it is woken again.
+- **`maxConcurrent` counts agents that are working**, not all that were started.
+
+**New:**
+
+- **It's also a Pi Roam plugin**, for Pi Roam 1.12: `pi-roam plugin install npm:@cad0p/pi-subagents-tintinweb`, then turn on "Subagents, as in the pi CLI" in Settings, under This Pi. Pi Roam's own subagents go off with it: an agent never gets both.
+- **Agents survive a `/reload`**, and come back after a crash: a message wakes them where they stopped.
+- **Open an agent's chat in place** from the list below the editor, write to it, change its model.
+- **Agents have names and can write to each other**, also to another pi session on the same machine (`peerMessaging: false` turns that off).
+- **`TaskStop`** stops an agent, **`subagent_type: "fork"`** starts a copy of the chat, **`cwd`** starts an agent in another folder.
+- **`/agent`** runs the chat itself on the model and thinking level of an agent file.
+
+### In Pi Roam: what differs from the pi CLI
+
+1. **A project's agent file waits for your trust.** If it replaces the instructions or leaves the steering rules out, it is refused in a folder you haven't trusted with `/trust` in the pi CLI. The CLI runs it without a question.
+2. **`extensions` and `exclude_extensions` only decide the tools.** What other plugins add to the instructions stays, and so do steering rules. In the CLI the whole extension is left out.
+3. **A cloned repository that brings only `.pi/agents` counts as trusted**, so its agent files run without a question. That is what the CLI does today. It isn't a difference but a gap in both, and [#485](https://github.com/cad0p/pi-subagents-tintinweb/issues/485) is to close it in both.
+
+### What breaks, one by one
+
+- **`steer_subagent` is gone, and `Agent` no longer takes `resume`.** Use `SendMessage({ to, message })` to steer a running agent or resume a finished one; update agent files, prompts, scripts and allowlists that name `steer_subagent` or pass `resume`, because an allowlist that still names `steer_subagent` leaves the agent with no messaging tool. (#101)
+- **`get_subagent_result` is gone, on both surfaces.** Results arrive in the completion notification and `ListAgents` shows what is running; resume a finished agent with `SendMessage`, and remove prompts and tool allowlists that call or name `get_subagent_result`. (#302)
+- **The `checkpoint` tool is gone and `.checkpoints.md` is no longer written.** Tell subagents to report progress with `SendMessage` to `@parent` or `main`; `ListAgents` shows each agent's last report. Existing `.checkpoints.md` files are left on disk and never read. (#304)
+- **`isolated` is gone from the `Agent` tool and agent files.** Replace `isolated: true` with `extensions: false`, `skills: false` and `scoped_models: false`, omit `allowed_subagents`, and drop any `ext:` selectors or `exclude_extensions:` that the flag made useless; a file that still sets `isolated:` warns and is refused under `strictAgentFiles`, and a caller that passes it gets a refusal. (#177)
+- **The above-editor agents widget is gone.** FleetView below the editor is the only subagent list and is always on; `widgetMode` and `fleetView` are no longer settings and are ignored in `subagents.json`, and the extension sets no footer status itself. (#143)
+- **Custom agent files now default to `prompt_mode: append` instead of `replace`.** Add `prompt_mode: replace` to any agent file whose body is meant to be the whole system prompt; append agents now get pi's own prompt for their model and tools plus the body as the last section. (#364)
+- **`inherit_context` is replaced by `subagent_type: "fork"`.** Pass `subagent_type: "fork"` to fork the conversation and remove `inherit_context:` from agent files; a leftover key warns and is refused under `strictAgentFiles`, and a caller that passes the parameter gets a refusal. (#366)
+- **`model:` pins resolve like `pi --model` and are refused when they cannot run.** A pin that matches nothing, names an unknown or keyless provider, or matches several providers now refuses the spawn instead of falling back; check existing pins and use an exact `provider/model` that has a key. One exception: an unchanged agent file that the host itself brings runs on the chat's model while its account isn't connected, and says so. (#282, #487)
+- **Unpinned agents no longer inherit the parent's live model, thinking level or scope.** Each spawn resolves pi's settings defaults (`defaultProvider`/`defaultModel`, `defaultThinkingLevel`, `enabledModels`), and parent flags do not reach children except a fork; pin `model` and `thinking` in the agent file or change pi's default settings, or use `subagent_type: "fork"` to keep the parent's selection. (#268)
+- **The built-in `Explore` agent no longer pins `anthropic/claude-haiku-4-5`.** It now uses pi's settings default model; override `Explore.md` with the model you want if you relied on the fast pin. (#282)
+- **`scoped_models` entries are matched by pi's own rules.** Globs, bare ids and `:thinking` suffixes now work, an entry that matches several providers admits all of them, and an entry that names a provider never falls back to another; list exact `provider/model` entries where you need one account. (#199)
+- **The `.output` transcript is gone, with `output_transcript` and `outputTranscript`.** The child's pi session file is the run's transcript and is named `Session:` in the spawn result and completion report; remove the frontmatter key, which now gives a warning, and the setting, which is ignored. (#334)
+- **`reportUsage` is gone; subagent spend is always counted.** Remove the setting from `subagents.json`; a subagent's cost and tokens are always added to the parent session as `kind: "subagent"` usage entries per provider and model. (#272)
+- **`toolDescriptionMode` and custom tool descriptions are gone.** Remove the setting and `.pi/agent-tool-description.md`; the `Agent` tool description is one fixed text now. (#365)
+- **`cwd` now runs a child as if pi started in that directory.** A cross-extension spawn's `options.cwd` used to change only the working directory and keep the parent project's config; now the target's `.pi` extensions, settings, skills and agent files load, the folder must be one pi would trust without asking, and it is refused for the caller's own folder, with worktree isolation and with a fork. (#360)
+- **pi `>=1.8.0` is required.** The peer floor for `@earendil-works/pi-ai`, `pi-coding-agent` and `pi-tui` moved from `>=1.0.4` to `>=1.8.0` (development tracks 1.10.0); update pi before updating the extension. (#261)
+
+### Added
+
+- **Subagents are listed as background work until their result is delivered.** The extension registers a `pi-subagents` provider in the `@cad0p/pi-background-work` registry under the session that spawned the agent, so `bg_wait` and other waits keep a session with live or unread children from looking idle. (#11)
+- **A `/reload` no longer stops running subagents.** The old activation hands running, finished and queued agents to the reloaded session, and completions, spend and slot releases reach the new session; sessions still on 0.22.0 lose their subagents on the reload that installs this version, so restart pi once after updating. (#90)
+- **A subagent finishes only when it is idle with no pending background work.** A running child, an armed timer or a background job keeps the parent unfinished, and a clean settle waits for two quiet observations a second apart; `max_turns` counts across a lifecycle and resets on resume. (#103)
+- **Every agent gets a reporting interval based on `maxBackgroundWait` (default 30 minutes).** Before each boundary the agent is asked to report to its owner with `SendMessage`; if no report arrives, the tool in flight is interrupted once and a notice asks it to report. The interval repeats and never stops the run; `PI_SUBAGENTS_DEBUG=1` emits `subagents:debug` lines for it. (#110, #305, #112)
+- **Subagents interrupted by a crash or by pi shutting down come back resumable.** Each spawn, resume and settle is recorded in the spawner's session file; the next startup or resume rebuilds unsettled runs as `interrupted` and reports them once, and `SendMessage` resumes one from its transcript with a note on what cut it short. `maxCrashRecoveries` caps how many crashes in a row take a turn, `evictAfterMinutes` (default 60) sets how long a settled run stays resumable, a run whose session file is gone is reported without a resume offer, and nested runs keep their ledger in the parent's session file. (#120, #207, #333, #350, #361)
+- **FleetView shows nested subagents as collapsible rows under their parent.** `/agents` → Running agents lists the same tree, oldest first. (#146)
+- **The footer from `@cad0p/pi-background-work` names subagents instead of counting packages.** Install `@cad0p/pi-background-work` as its own pi package in a matching version (`>=0.0.2 <0.1.0`) to get the footer segment, waiting count and progress status. (#149, #180, #186)
+- **Subagents are reported to the terminal's own status display.** A terminal that supports the protocol lists each agent beside pi's session row; `programStatus` (default on) switches it off. (#152)
+- **FleetView opens a subagent's session in place on pi's transcript.** Moving onto a row swaps pi's transcript, editor and footer for the child's; `Ctrl+R` rereads, a child's dialogs appear on pi's dialog stack, headless runs do not wait on an answer, and the view refreshes as messages and tool results land while keeping tool expansions and selections. (#167, #184, #245)
+- **The child view handles slash commands, model and thinking changes, and drafts.** `/model`, `/thinking`, `/session`, `/name`, `/copy` and other commands for the child's session run in its view; `shift+tab`, `ctrl+p` and `ctrl+l` act on the shown child; `fleetKeys` adds navigation keys that work with a draft, and each child keeps its own draft. (#252, #254, #258)
+- **Agents can have readable names, and every agent can message any other.** `Agent` takes an optional `name` (also the child's pi session name), `ListAgents` lists every agent with its name, id, owner, type, status, elapsed time, current tool and last report, and `SendMessage` accepts a name, id, unique prefix of four or more characters, `@parent`, `main` or a wildcard; resuming a settled agent still belongs to its owner. (#302, #205)
+- **Messages between agents carry their sender.** A `SendMessage` delivery is a `<cross-session-message from="…" from-id="…">` frame the model can trust, and the transcript draws it as `[Message from …]` with the body as markdown and the tags hidden. (#301, #354, #356)
+- **`TaskStop` stops an agent by name or id within your subtree.** A nested parent can stop its own children and the main session can stop any agent; a stop outside your subtree is refused with the owner named. (#303)
+- **Other pi sessions on the same machine can message each other.** Each root session opens a private Unix socket, `ListAgents` lists reachable peers, and `SendMessage` accepts `session:<name or id>` or a peer's name; `peerMessaging` (default on) and `peerInbound` (default `accept`) control it. (#306)
+- **`subagent_type: "fork"` copies the conversation into a child that shares the parent's prompt cache.** The child runs with the parent's model, thinking level, tools and system prompt and sees the tool calls and results, not a summary; a fork is refused with worktree isolation, `cwd`, `schedule`, another fork, the depth cap, an in-memory parent or a tool block that would differ, and a cache miss in a child is shown on main when pi's cache-miss notices are on. (#366, #372, #389)
+- **The `Agent` tool takes `cwd`.** The child runs as if pi started in that folder, loading its tools, config, `AGENTS.md` and agent files; the folder must be one pi trusts, and `cwd` is refused for the caller's own folder, with worktree isolation and with a fork. Scheduled jobs keep their `cwd` and report a failed fire to main. (#360)
+- **Agent profiles: `/agent` and `ctrl+space` run the main session on an agent config's model, thinking and scope.** A label on the prompt editor names the active profile, and the pick survives resume; in a child view the same commands act on the shown subagent. (#265, #258)
+- **User-scoped memory can live in a folder you choose, and works in Pi Roam.** Setting `userMemoryDir` in the global `subagents.json` keeps user-scoped memory in that folder, one note per file and never edited in place; memory uses the same files in the pi CLI and Pi Roam. (#452)
+- **A child session records its own role.** A `subagents:role` entry in a subagent's session file gives extensions its id, name, type and depth so they can tell a subagent from a top-level session without parsing prompts. (#310)
+- **Cross-extension spawn replies carry warnings.** `subagents:rpc:spawn` returns any warning the `Agent` tool would have shown, and the `steer` and `stop` verbs reach nested children. (#294, #303)
+- **The package is also a plugin for Pi Roam 1.12.** `pi-roam plugin install npm:@cad0p/pi-subagents-tintinweb`, then turn on "Subagents, as in the pi CLI" in Settings, under This Pi: Pi Roam's own subagents go off, because an agent never gets both. The tools, agent files and `subagents.json` are the CLI's. In Pi Roam a project's agent file that replaces the instructions or leaves pi-steering out waits until you trust the folder with `/trust` in the pi CLI. A cloned repository that brings only `.pi/agents` counts as trusted, so its agent files run without a question, as in the pi CLI. `extensions` and `exclude_extensions` limit an agent's tools there, but other plugins' rules and prompt parts stay on. (#483)
 
 ### Changed
 
-- **A completion report separates its metadata from the body with a `---` rule instead of a `Result:` label.** The report is a markdown document, not a labelled field: the horizontal rule marks where the metadata (`Agent:`, `Transcript:`, `Error:`) ends and the child's own output begins, renders as a rule in pi's custom-message box rather than as prose, and holds its meaning even when the body itself opens with `---`, a heading or an unbalanced fence. Nothing else about the report changed — same header, same metadata lines, body still last.
+- **FleetView navigation follows the selected row.** Moving the selection onto an agent opens its session and moving onto `main` closes it; `Esc` interrupts the shown run and `←` goes back one level; plain arrows stay for an empty prompt, while the configured shift+arrows (`fleetKeys`) work with a draft. (#178, #211, #254)
+- **`maxConcurrent` counts running turns, not spawns.** A woken, resumed or nested child takes a slot when its next request is sent and shows as queued until one is free; a waiting parent holds no slot. (#107, #113)
+- **A parent's end pauses its live nested children instead of killing them.** They stay stopped and undelivered until the parent resumes them with `SendMessage`, and the parent's notification names them; an explicit stop of the parent stops the subtree, and nested results arrive through the normal completion notification, batched when they settle within 200 ms. (#235, #83)
+- **An append-mode child now gets pi's own prompt for its model and tools.** The body is the last section, and the parent's `--system-prompt`, `--append-system-prompt`, `--skill`, `--no-skills` and `--no-context-files` reach the child; replace-mode agents keep their own prompt alone. (#364)
+- **`strictAgentFiles` reports a bad or removed-key file and loads the rest of the folder.** A malformed or removed-key file is skipped and named in the transcript instead of aborting the whole load, and an init step that throws becomes a `subagents:init-error` entry plus a warning instead of losing every tool. (#151, #159)
+- **Completion reports name the agent by its display name and separate metadata from the answer with a `---` rule.** The header no longer says only "Subagent", and the answer body can open with anything without being read as metadata. (#140, #262)
+- **`SendMessage` to a running or continuing agent is steered, and a delivery to an agent that is gone is a failed tool result.** Resuming a finished agent continues on the model and thinking level its session last ran with, including an account the fallback provider rotated to. (#308, #171, #264)
+- **Subagent session files now follow the parent session's directory.** They honour `--session-dir`, `PI_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting; a relative `session_dir` resolves before worktree isolation, and a nested agent resolves from the root project its branch started in. Both `persist_session` and `session_dir` apply only in the pi CLI. (#86, #87, #448)
+- **Subagent spend is booked into the parent session as pi usage entries.** Every read of a child's session total is booked per account in at most one-minute batches and at settle, including compaction, tool-result and cache-warm spend; a fork's copied prefix is not counted, and crash recovery books only the gap. (#272, #247, #335)
+- **`scopeModels` resolves `enabledModels` with pi's own resolver.** Globs, bare ids and `:thinking` suffixes now work there too, and an unmatched pattern is reported by pi at session start. (#289)
+- **Disabling `general-purpose` also removes it as the implicit fallback.** An unknown, disabled or omitted `subagent_type` is refused with the enabled types listed, unless `fallbackSubagent` points to an enabled agent or is `none`. (#142)
+- **`fork` refuses fewer cases before the run and reports a cache miss instead.** The pre-flight comparison of the rebuilt system prompt is gone, so an extension that edits the prompt in `before_agent_start` is no longer refused; the main session shows the child's cache miss when pi's cache-miss notices are on. (#372, #389)
+- **The extension's per-request context is smaller.** The fixed list of tool-use rules is gone from a subagent's prompt, and the Agent tool description carries each parameter's text instead of separate long guidelines. (#365)
+
+### Fixed
+
+- **A resumed worktree agent gets its worktree back, and a copy whose changes git could not save is kept.** The report ends with the reason and the copy's path, and a later resume runs in that copy instead of silently dropping the changes. (#227, #443)
+- **Children follow the parent's `-e` extensions and `--no-extensions`.** A discovered copy of an extension the parent loaded with `-e` is replaced by the parent's copy in the child. (#92)
+- **A `/reload` from an older release no longer drops running subagents, and a run that ends during a reload frees its slot.** (#116, #383)
+- **The reporting interval's message asks what the agent is doing next and its notice is retried after an interrupted tool.** A notice queued behind an ended run settles, and an interval that runs late starts its next one from where it stands. (#352, #321, #328)
+- **A stopped agent's report names who stopped it.** A user stop, another extension's stop and a model's `TaskStop` read differently, and a user stop keeps its label. (#336, #154)
+- **An agent that has answered on its last allowed turn is done.** In the CLI the turn limit also ends an agent that is waiting on a timer or a child. (#410)
+- **A fork started from a codemode script is cut before the script.** The child copies the parent conversation up to the tool call, not the script's own output. (#409)
+- **A broken background-work provider is named in a warning instead of skipped silently.** (#135)
+- **Recovery fixes for nested and paused runs.** A paused nested child is not treated as a crash victim, stays its parent's background work until its new run is delivered, a stop on it ends the pause, and a crashed nested child's resume follows its parent's folder policy. (#298, #358, #341, #371)
+- **Cross-session messaging caps inbound connections and sweeps a stale socket file without removing a successor's socket.** (#329, #347)
 
 ## [0.22.0] - 2026-10-21
 
