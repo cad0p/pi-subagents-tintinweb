@@ -200,40 +200,32 @@
 	max-inline-size: calc(100% - var(--semantic-dimension-size-icon) - 2 * var(--semantic-dimension-space-control-gap-large));
 }
 
-/* Over the row that stands on the box's upper edge (the coding app's dockLine, 3), whose fade reaches down to it. On a
- * touch screen the box has a layer of its own (`scale`), so the box is lifted too, not the name alone. */
-[data-composer-field]:has(.profile) {
-	z-index: 4;
-}
-
-/* The chat's agent profile on the message box's top line, at its right end, as on the CLI's. A finger gets more than the word. */
+/* The chat's agent profile in the row below the message box, before the model and the thinking level, in their type. It
+ * takes the room they and the figures leave and is cut there, so the model's name never is for it. */
 .profile {
-	position: absolute;
-	inset-block-start: 0;
-	inset-inline-end: var(--semantic-dimension-space-padding-large);
-	z-index: 4;
-	display: flex;
-	align-items: center;
-	box-sizing: border-box;
-	max-inline-size: 60%;
-	block-size: var(--semantic-dimension-size-small);
-	margin: 0;
-	padding: 0;
-	border: 0;
-	background: none;
-	color: var(--semantic-color-text-secondary);
+	flex: 1 1 0;
+	min-inline-size: 2.5rem;
+	max-inline-size: max-content;
 	font: var(--semantic-typography-ui-secondary);
-	cursor: pointer;
-	transform: translateY(-50%);
+	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
 }
 
 .profile > span {
-	overflow: hidden;
-	padding-inline: var(--semantic-dimension-space-gap-small);
-	border-radius: var(--semantic-dimension-radius-small);
-	background: var(--semantic-color-background-canvas);
-	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+/* A row with nothing but parts that draw nothing (the start page while there is no model) takes no room, as before. */
+[data-composer-footer]:not(:has(> :not(span:empty))) {
+	display: none;
+}
+
+/* With a phone's keyboard up Pi Roam hides the model and the thinking level but keeps a plugin's part: the profile goes
+ * with them, and so does the row when nothing else is in it (the input is the trigger's own, never seen). */
+@media (pointer: coarse) and (not (any-pointer: fine)) {
+	[data-keyboard-up]:has([data-composer-field]:focus-within) .profile,
+	[data-keyboard-up]:has([data-composer-field]:focus-within) [data-composer-footer]:not(:has(> span > :not(.profile, input))) {
+		display: none;
+	}
 }
 
 /* Which profile was applied, for a moment (as pc-slash's "Copied"). */

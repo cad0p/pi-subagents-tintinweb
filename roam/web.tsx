@@ -175,5 +175,5 @@ export default defineFacet((_host, self) => {
   command(self, NextAgent);
   command(self, NextModel);
   command(self, LastModel);
-  composerPart(self, { slot: "controls", part: web.id("profile"), component: ProfilePart });
+  composerPart(self, { slot: "footer", part: web.id("profile"), component: ProfilePart });
 });

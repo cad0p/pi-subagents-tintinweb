@@ -1,7 +1,7 @@
 // /agent of the pi CLI: puts the chat on an agent type's model and thinking level (AgentProfiles in contract.ts), its name on
-// the message box's top line, and ctrl+p through the type's own models. In a subagent's tab it is the subagent's that
+// the row below the message box, before the model it decides, and ctrl+p through the type's own models. In a subagent's tab it is the subagent's that
 // changes, as in the CLI's child view. What the name and the next model are is the worker's to say, by the CLI's rules.
-import { Notice } from "@earendil-works/elanor-react";
+import { Dropdown, Notice } from "@earendil-works/elanor-react";
 import { type SessionId, str } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
@@ -187,15 +187,20 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
   return (
     <>
       {label ? (
-        <button
-          aria-label={`Agent profile: ${label}`}
-          className={styles.profile}
-          disabled={!ready || openMenu === undefined}
-          onClick={() => openMenu?.({ title: "Agent profile", page: page() })}
-          type="button"
-        >
-          <span>{label}</span>
-        </button>
+        // Pi Roam's own trigger, as the model's and the thinking level's beside it; its list is the command menu's page.
+        <Dropdown.Root open={false}>
+          <Dropdown.Trigger
+            aria-haspopup="dialog"
+            aria-label={`Agent profile: ${label}`}
+            className={styles.profile}
+            density="compact"
+            disabled={!ready || openMenu === undefined}
+            onClick={() => openMenu?.({ title: "Agent profile", page: page() })}
+            variant="ghost"
+          >
+            <span>{label}</span>
+          </Dropdown.Trigger>
+        </Dropdown.Root>
       ) : null}
       {said === undefined
         ? null
