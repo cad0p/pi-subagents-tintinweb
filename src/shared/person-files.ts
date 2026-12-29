@@ -102,7 +102,8 @@ export async function readFolderFile(env: PersonEnv, path: string, context: unkn
   if (!info.ok) return info;
   if (info.value.kind !== "file" || !(info.value.size !== undefined && info.value.size <= MOST))
     return { ok: false, error: { code: "invalid", message: "not a regular file of at most 256 KB" } };
-  return await env.readTextFile(path, context);
+  // The file that was looked at, wherever the link points by now.
+  return await env.readTextFile(at.value, context);
 }
 
 /** The snapshot of the person's files one call reads, and the view the shared rules see. */
