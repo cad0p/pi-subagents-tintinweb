@@ -196,7 +196,6 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
             density="compact"
             disabled={!ready || openMenu === undefined}
             onClick={() => openMenu?.({ title: "Agent profile", page: page() })}
-            role="button"
             variant="ghost"
           >
             <span>{label}</span>
