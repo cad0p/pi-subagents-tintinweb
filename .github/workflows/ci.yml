@@ -24,6 +24,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
       - run: pnpm run typecheck
+      # The Pi Roam plugin the npm package carries: it must build from the version the peer range names.
+      - run: node scripts/pack-pc.mjs --folder dist/pc/subagents
       - run: pnpm run test
 
   # The dev dependencies are pinned at the supported floor (exact dev pin 1.4.0;

@@ -100,8 +100,8 @@ export function notAllowedText({ type, file, why }: OwnQuestion): string {
 /** No store, no answer, a throw: an answer that never came is not a yes, and nothing starts on it (ROW6-DESIGN.md 14). */
 export function cannotAskText({ type, file, why }: OwnQuestion): string {
   return (
-    'Agent type "' + type + '" has a file of its own (' + file + "): " + whyText(why) + ". The owner of this piercloud " +
-    "couldn't be asked about it just now, so no agent was started. Try again, use another type, or do the work yourself."
+    'Agent type "' + type + '" has a file of its own (' + file + "): " + whyText(why) + ". The person whose yes it needs " +
+    "couldn't be asked just now, so no agent was started. Try again, use another type, or do the work yourself."
   );
 }
 

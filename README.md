@@ -45,13 +45,33 @@ Releases also land on the `next` tag, the unstable build from `main`: `pi instal
 
 The footer line that counts pending background work is rendered by [`@cad0p/pi-background-work`](https://www.npmjs.com/package/@cad0p/pi-background-work), installed as its own pi package: `pi install npm:@cad0p/pi-background-work`, no tag (`latest` is `0.0.2`, the build that ships the footer extension). The provider that fills the segment comes from this extension, so the two have to match — a subagents build that predates the dependency registers no provider, and then there is no `⏳` footer segment and no pending count, silently, with no error. Everything else works either way. This extension's dependency range stops short of `0.1.0` because the extension imports the package's registration and listing functions at load and swallows their errors: a background-work minor that changed that surface would break the extension or silently drop the provider instead of failing loudly. The pair is meant to move together, so a background-work minor needs a matching release of this extension tested against it. Copies of one version still share the registry on purpose (it lives on `globalThis` under `Symbol.for`), so the cap is about the imported surface, not about duplicates missing each other.
 
+In [Pi Roam](https://www.npmjs.com/package/@earendil-works/pi-roam) 1.12:
+
+```bash
+pi-roam plugin install npm:@cad0p/pi-subagents-tintinweb
+```
+
+Then turn on **Subagents, as in the pi CLI** in Settings, under This Pi: [In Pi Roam](#in-pi-roam) says what that changes.
+
 Or load directly for development:
 
 ```bash
 pi -e ./src/index.ts
 ```
 
-Install only one subagents extension. Running this one alongside another (for example `pi-subagents` or `@tintinweb/pi-subagents`) is unsupported: they can register the same tool names and share process-wide state.
+In the pi CLI, install only one subagents extension. Running this one alongside another (for example `pi-subagents` or `@tintinweb/pi-subagents`) is unsupported: they can register the same tool names and share process-wide state.
+
+## In Pi Roam
+
+The same package gives the agents of a Pi Roam chat the four tools of this page, `Agent`, `SendMessage`, `ListAgents` and `TaskStop`, with the same agent files and `subagents.json`. Each agent is a chat of its own that you can open, write to and stop, in Pi Roam's list of agents.
+
+- **One set at a time.** Pi Roam has subagents of its own, and an agent gets one or the other, never both, except for a moment while you switch. This package's tools are there only while those are off. They are on in a new Pi Roam: turn on **Subagents, as in the pi CLI** in Settings, under This Pi (the owners see it), and they go off. If you had switched them off already, this package's are on at once; agents may then still see Pi Roam's tools for changing that setting, until you turn off **Agents pick their own tools** on that page too. A workspace with a Subagents setting of its own keeps it. When you switch back, agents that are working finish without these tools and their results still arrive; scheduled jobs go on, so cancel those first.
+- **Pi Roam 1.12 only.** The plugin holds parts of that version's engine. On another version it does nothing, and the same line in Settings says so; update the package then.
+- **A project's agent files.** One that replaces the instructions agents work by (`prompt_mode: replace`), or leaves pi-steering out, runs once you trust the folder, as you do in the pi CLI with `/trust`. Pi Roam can't ask you, so until then the agent is told why it can't start. A folder with nothing in it that the pi CLI asks about, for example one that brings only `.pi/agents`, counts as trusted: the agent files of a repository you cloned then run without a question, as they do in the pi CLI ([#485](https://github.com/cad0p/pi-subagents-tintinweb/issues/485) is to close that in both).
+- **`extensions` and `exclude_extensions`** in an agent file decide which tools the agent may call. What a plugin adds to its instructions, and the rules a plugin like pi-steering applies, stay.
+- `persist_session` and `session_dir` do nothing there: Pi Roam keeps every agent's chat itself.
+
+**bb:** not supported.
 
 ## Quick Start
 
@@ -227,8 +247,8 @@ All fields are optional — sensible defaults for everything.
 | `scoped_models` | pi settings scope | Child session's model scope: `inherit` (or omit; must stand alone) uses pi's merged `enabledModels` settings scope, `none` gives the child no scope, or a comma-separated list of model patterns replaces it with an explicit chain. Patterns mean exactly what they mean in pi's `enabledModels` / `--models`: `provider/modelId`, globs (`opencode-go*/deepseek-v4.1-flash`, `*sonnet*`) and `:thinking` suffixes (`:max`) all work, and each entry keeps its own level. Feeds `ctx.scopedModels` for in-session extensions — e.g. `pi-fallback-provider`'s automatic fallback after exhausted retries. Alias: `inherit_scoped_models`. See [Model Scope](#model-scope) |
 | `thinking` | pi settings default | off, minimal, low, medium, high, xhigh, max — actual availability depends on your pi version and model; pi clamps unsupported levels down |
 | `max_turns` | unlimited | Max agentic turns before graceful shutdown. `0` or omit for unlimited |
-| `persist_session` | `false` | The pi CLI only: Pi Roam and bb keep every agent's chat and ignore this field. Keep this subagent's pi session file after it settles. Every run writes a session file while it runs (so a crashed run stays recoverable); without this flag the file is deleted when the agent record is removed — the `evictAfterMinutes` eviction or a session switch. This file is the run's transcript: the spawn result and the completion notification name it as `Session:`. See [Session Persistence](#session-persistence) |
-| `session_dir` | parent session's dir | The pi CLI only: Pi Roam and bb keep every agent's chat themselves and don't follow this field. Directory for this agent's pi session file (written during the run; retained after it only with `persist_session: true`). Omitted, the file goes in the parent session's directory (honours `--session-dir`, `PI_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting, like the main session; a nested agent's spawner is its parent). Relative paths resolve from the agent's cwd before its own worktree isolation, never from that worktree, so the file survives its cleanup. A nested agent resolves from the root project its branch started in — never from an ancestor's worktree — so its file survives every worktree cleanup above it |
+| `persist_session` | `false` | The pi CLI only: Pi Roam keeps every agent's chat and ignores this field. Keep this subagent's pi session file after it settles. Every run writes a session file while it runs (so a crashed run stays recoverable); without this flag the file is deleted when the agent record is removed — the `evictAfterMinutes` eviction or a session switch. This file is the run's transcript: the spawn result and the completion notification name it as `Session:`. See [Session Persistence](#session-persistence) |
+| `session_dir` | parent session's dir | The pi CLI only: Pi Roam keeps every agent's chat itself and doesn't follow this field. Directory for this agent's pi session file (written during the run; retained after it only with `persist_session: true`). Omitted, the file goes in the parent session's directory (honours `--session-dir`, `PI_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting, like the main session; a nested agent's spawner is its parent). Relative paths resolve from the agent's cwd before its own worktree isolation, never from that worktree, so the file survives its cleanup. A nested agent resolves from the root project its branch started in — never from an ancestor's worktree — so its file survives every worktree cleanup above it |
 | `prompt_mode` | `append` | `append`: pi renders the agent's system prompt as it does the main session's — its own model, tools, rules, AGENTS.md / CLAUDE.md, APPEND_SYSTEM.md and skills, from the parent's prompt flags (`--system-prompt`, `--append-system-prompt`, `--no-context-files`, `--skill`, `--no-skills`) — and the body follows in the prompt's last section, so an agent on the parent's model and tools shares the parent's prompt prefix; the conversation viewer's header says `prompt: inherits parent` for it, when it fits. `replace`: body is the full system prompt (no AGENTS.md / CLAUDE.md, no pi tool list or rules) |
 | `allowed_subagents` | — | Opt this agent into nested delegation: `all`, or a comma-separated list of agent types it may spawn. Omitted = no nested tools at all |
 | `max_subagent_depth` | inherit | Per-agent nesting cap. Can only tighten the project's `maxSubagentDepth`, never raise it |

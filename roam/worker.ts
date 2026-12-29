@@ -5,8 +5,8 @@
  * WHAT IT DOES NOT DRAW: Pi Roam's subagents plugin keeps the bar, the list and each helper's tab, and they read the
  * session's agent thing — so a helper this engine starts IS a chat that page shows, with its own composer and its own
  * Stop. What changes here is who writes the rows and who answers the model: the tool names, fields and sentences are
- * the CLI's, from the shared half, and the built-in subagent tools are switched off in pi.json so a model never sees
- * two sets.
+ * the CLI's, from the shared half, and the engine's tools are there only where the built-in ones are off (host.ts), so
+ * a model never sees two sets.
  */
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withTicks } from "@earendil-works/pi-roam/v1";
 import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
-  HarnessPlugins,
   SessionHarness,
   SessionSettings,
   type SessionObjects,
@@ -39,6 +38,8 @@ import {
   readRows,
 } from "./engine.js";
 import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Profile } from "./contract.ts";
+import { offer, ownFiles, runsHere } from "./host.ts";
+import type { NeedsAYes } from "./own-files.ts";
 import { subagentsPlugin } from "./plugin.ts";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
@@ -51,21 +52,6 @@ const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
 const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
 /** To the same plugin: which folder a call needs the owner's yes for, on a slice. */
 const FOLDER_TO_ASK = Symbol.for("pc.subagents.folder-to-ask");
-
-/**
- * What the engine puts to the person, and what the plugin's method is asked: which agent type, which file, the
- * fingerprint of its bytes as they are now, and why it needs a yes at all. A path with a fingerprint is a record the
- * store can hold for one file or a folder.
- */
-type NeedsAYes = {
-  type: string;
-  file: string;
-  sha256: string;
-  why: readonly ("prompt" | "steering")[];
-  /** The file's own text, from the one read that was hashed: the gate has no files of its own, and a question without
-   *  it cannot become a card at all (escalation-2, 2026-12-25). */
-  text: string;
-};
 
 /** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
 const HELPER_PARTS = Symbol.for("pi.helper-parts");
@@ -136,6 +122,7 @@ export default defineFacet((host, self) => {
     { admit: admitBySessionAccess(AgentProfiles) },
   );
   contribute(host, subagentsPlugin.id("engine"), (self) => {
+    if (!runsHere()) return;
     const settings = self.registry(SessionSettings);
     const harness = self.registry(SessionHarness);
     const runtime = self.registry(WorkerRuntime);
@@ -211,6 +198,7 @@ export default defineFacet((host, self) => {
 
     /** The home each conversation was told by each machine it worked on (asked once, kept: the answer is the person's, not ours). */
     const homes = new Map<string, string>();
+    const ownRule = ownFiles?.();
 
     /** The machine a conversation works on: its files and its commands, as the user the agent's tools run as. */
     const machine = async (conversation: string, context: unknown): Promise<PersonEnv | undefined> => {
@@ -253,6 +241,7 @@ export default defineFacet((host, self) => {
       }
       const person = await readPersonFiles(env as PersonEnv, context, { home });
       if ("refusal" in person) return person;
+      ownRule?.seen(person.cwd, { env, agentDir: person.agentDir });
       return {
         host: durableHost({
           agentDir: person.agentDir,
@@ -318,6 +307,7 @@ export default defineFacet((host, self) => {
         ownInstructions: {
           // THE METHOD IS ASKED, NEVER A FILE READ HERE: whether the person already said yes to these exact bytes.
           allowed: async (asked: NeedsAYes, context: unknown) => {
+            if (ownRule !== undefined) return await ownRule.allowed(asked, context);
             // No plugin that asks: no yes.
             const ask = (globalThis as Record<symbol, unknown>)[HAS_A_YES] as
               | ((question: NeedsAYes, context: unknown) => Promise<boolean>)
@@ -378,7 +368,7 @@ export default defineFacet((host, self) => {
 
     // The engine's own tasks (the anchor and the carrier that resumes after a restart) and its four tools, and Pi's
     // grep, find and ls, in every conversation of the session.
-    self.contribute(HarnessPlugins, [engine, piTools()]);
+    offer(self, engine, [piTools()]);
   });
 });
 
