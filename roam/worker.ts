@@ -38,6 +38,7 @@ import {
   type PersonEnv,
   type PersonNow,
   personRules,
+  pickedModels,
   piTools,
   profilePins,
   readFolderFile,
@@ -58,6 +59,9 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
+/** The same for a person's chat with a profile that brings a list. A question of its own: a chat tries each model once
+ *  and stops, a helper goes round until one answers. */
+const CHAT_MODELS = Symbol.for("pi.chat-models");
 /** Between this engine and the plugin that draws the approval cards: which file a call needs a yes for, and whether it has it. */
 const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
 const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
@@ -127,7 +131,7 @@ type Ticked = {
 type ChatProfiles = {
   list(conversation: string, context: unknown): Promise<{ profiles: Profile[]; refusal?: string }>;
   pick(conversation: string, name: string, context: unknown): Promise<void>;
-  label(conversation: string, now: ModelChoice | undefined, context: unknown): Promise<string>;
+  label(conversation: string, now: ModelChoice | undefined, context: unknown): Promise<{ name: string; label: string }>;
   step(conversation: string, now: ModelChoice | undefined, back: boolean, context: unknown): Promise<{ choice?: ModelChoice; said: string }>;
 };
 
@@ -179,7 +183,7 @@ export default defineFacet((host, self) => {
           await (await ready(context))?.pick(conversation, name, context);
           return null;
         },
-        label: async ({ conversation, now }, context) => (await (await ready(context))?.label(conversation, now, context)) ?? "",
+        label: async ({ conversation, now }, context) => (await (await ready(context))?.label(conversation, now, context)) ?? { name: "", label: "" },
         step: async ({ conversation, now, back }, context) => (await (await ready(context))?.step(conversation, now, back, context)) ?? { said: "" },
       };
     },
@@ -437,12 +441,20 @@ export default defineFacet((host, self) => {
       for (let row = rows[first]; row !== undefined; row = rows[first]) first = row.parent;
       const files = await person({ conversationId: first }, context);
       if ("refusal" in files) return files;
+      const { registry } = personRules(files.host, files.cwd, files.settings);
       return {
-        registry: personRules(files.host, files.cwd, files.settings).registry,
+        registry,
         main: first === conversation,
         name: pick?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE,
-        patterns: pick?.models ?? rows[conversation]?.models ?? models.settings().enabledModels ?? [],
+        patterns: pickedModels(pick, registry) ?? rows[conversation]?.models ?? models.settings().enabledModels ?? [],
       };
+    };
+    /** The list of the profile picked in a conversation, if there is one and its type is still offered. */
+    const pickedNow = async (durable: unknown, conversation: string): Promise<readonly string[] | undefined> => {
+      const pick = (await readPicks(durable as never, BACKGROUND_CONTEXT))[conversation];
+      if (pick?.models === undefined) return undefined;
+      const now = await chat(conversation, BACKGROUND_CONTEXT);
+      return "refusal" in now ? undefined : pickedModels(pick, now.registry);
     };
     /** The models `patterns` give a chat, of those its agents may use now. */
     const modelsOf = async (patterns: readonly string[], asked: unknown) => {
@@ -478,7 +490,7 @@ export default defineFacet((host, self) => {
       },
       label: async (conversation, at, context) => {
         const now = await chat(conversation, context);
-        if ("refusal" in now) return "";
+        if ("refusal" in now) return { name: "", label: "" };
         const pins = profilePins(now.name, now.registry.get(now.name), models);
         const { scope, all } = pins.scope ? await modelsOf(now.patterns, context) : { scope: [], all: [] };
         const inside = withinProfile(
@@ -494,7 +506,7 @@ export default defineFacet((host, self) => {
             clamp: (model, level) => (all.some((one) => one.thing === model.provider && one.id === model.id && !one.reasoning) ? (at?.thinking ?? level) : level),
           },
         );
-        return inside ? now.name : CUSTOM_PROFILE;
+        return { name: now.name, label: inside ? now.name : CUSTOM_PROFILE };
       },
       step: async (conversation, at, back, context) => {
         const now = await chat(conversation, context);
@@ -589,12 +601,25 @@ export default defineFacet((host, self) => {
         (asked[HELPER_MODELS] = async (conversation: string) => {
           const durable = harness.value?.durable;
           if (durable === undefined) return undefined;
-          // A profile's own list counts here too: what the chat goes on with when its model runs out.
-          const pick = (await readPicks(durable as never, BACKGROUND_CONTEXT))[conversation];
-          return pick?.models ?? (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation]?.models;
+          const row = (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation];
+          if (row === undefined) return undefined;
+          return (await pickedNow(durable, conversation)) ?? row.models;
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
+    self.open(
+      async () =>
+        (asked[CHAT_MODELS] = async (conversation: string) => {
+          const durable = harness.value?.durable;
+          if (durable === undefined || (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation] !== undefined) return undefined;
+          const own = await pickedNow(durable, conversation);
+          // `scoped_models: none` is no list, so the person's own is walked.
+          return own?.length ? own : undefined;
+        }),
+      (mine) => {
+        if (asked[CHAT_MODELS] === mine) delete asked[CHAT_MODELS];
       },
     );
 

@@ -72,8 +72,8 @@ export const AgentProfiles = subagentsPlugin.remote("agent-profiles", {
     list: method(obj({ conversation: ConversationKey }), obj({ profiles: arr(Profile), refusal: opt(str()) })),
     /** Keeps the profile the chat was just put on, as the CLI keeps it in the session. */
     pick: method(obj({ conversation: ConversationKey, name: str() })),
-    /** The name at the message box: the profile, or "(custom)" once the chat left what it allows. */
-    label: method(obj(At), str()),
+    /** The profile, and what stands at the message box: its name, or "(custom)" once the chat left what it allows. */
+    label: method(obj(At), obj({ name: str(), label: str() })),
     /** The model ctrl+p moves to (`back`: shift+ctrl+p) and what to say; no `choice`: it stays. */
     step: method(obj({ ...At, back: bool() }), obj({ choice: opt(ModelChoice), said: str() })),
   },

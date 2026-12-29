@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, type Tx } from "@earendil-works/pi-durable";
+import { type ConversationId, defineDoc, type Tx } from "@earendil-works/pi-durable";
 import { accountsFilePath, parseAccountsJson } from "pi-accounts";
 import { defaultModelPerProvider, resolveModelScopeFromModels } from "pi-cli-tools";
 import { type AgentConfig, DEFAULT_PROFILE, type ModelChoice, type ModelSettings, nextModelIndex } from "../shared/index.js";
@@ -16,6 +16,8 @@ export type ProfilePick = {
   /** The models of the last type picked that brings a list (none: every model), in its file's words. As in the CLI a
    *  type without one leaves the list in place, and `default` goes back to the person's own (left out). */
   models?: string[];
+  /** The type that list is from. */
+  from?: string;
 };
 export type Picks = Readonly<Record<string, ProfilePick>>;
 
@@ -31,13 +33,22 @@ export async function readPicks(api: { snapshot(doc: any, context: Context): Pro
   return structuredClone(((await api.snapshot(PicksDoc, context)) as { picks?: Picks } | undefined)?.picks ?? {});
 }
 
+/** The list a pick gives its chat, while the type it is from is still offered: a folder's agents go with the yes to it. */
+export function pickedModels(pick: ProfilePick | undefined, types: { has(name: string): boolean }): string[] | undefined {
+  return pick?.from !== undefined && types.has(pick.from) ? pick.models : undefined;
+}
+
 /** Keeps `name` as the conversation's pick; `config` is its agent file, none for `default`. */
 export async function keepPick(durable: { commit(change: (tx: Tx) => Promise<any>, context: Context): Promise<unknown> }, conversation: string, name: string, config: AgentConfig | undefined, context: Context): Promise<void> {
   await durable.commit(async (tx) => {
+    if ((await tx.conversation(Number(conversation) as ConversationId)) === undefined) throw new Error("no such chat");
     const { picks } = await tx.doc(PicksDoc);
     const own = config?.scopedModels;
-    const models = name === DEFAULT_PROFILE ? undefined : Array.isArray(own) ? own : own === false ? [] : picks[conversation]?.models;
-    picks[conversation] = { name, ...(models === undefined ? {} : { models: [...models] }) };
+    const last = picks[conversation];
+    const list = name === DEFAULT_PROFILE ? undefined
+      : Array.isArray(own) || own === false ? { models: own === false ? [] : [...own], from: name }
+      : last?.models !== undefined && last.from !== undefined ? { models: [...last.models], from: last.from } : undefined;
+    picks[conversation] = { name, ...list };
   }, context);
 }
 

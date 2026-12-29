@@ -102,7 +102,7 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
     queue.current = result.catch(() => {});
     return result;
   };
-  const label = useLabel(reader, conversation, here === undefined ? undefined : here.model, picked);
+  const { name: runsAs, label } = useLabel(reader, conversation, here === undefined ? undefined : here.model, picked) ?? {};
   useEffect(() => {
     if (said === undefined) return;
     const timer = setTimeout(() => setSaid(undefined), SAID_MS);
@@ -145,9 +145,9 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
   const refused = useRef<{ readonly from: string; readonly step: string } | undefined>(undefined);
   const name = useRef(picked ?? "");
   useLayoutEffect(() => {
-    if (picked !== undefined) name.current = picked;
-    else if (label !== undefined && label !== CUSTOM) name.current = label;
-  }, [picked, label]);
+    const now = picked ?? runsAs;
+    if (now !== undefined) name.current = now;
+  }, [picked, runsAs]);
   const step = async () => {
     const answer = await list();
     if (answer.kind !== "done") {
@@ -206,17 +206,14 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
   );
 }
 
-/** What the CLI calls a chat that left what its profile allows. */
-const CUSTOM = "(custom)";
-
 /** The chat's name at the message box: asked again when its model or its pick changes, the last one standing meanwhile. */
 function useLabel(
   reader: Access<typeof AgentProfiles, "configure"> | undefined,
   conversation: ConversationKey,
   now: ModelChoice | null | undefined,
   picked: string | undefined,
-): string | undefined {
-  const [label, setLabel] = useState<string>();
+): { readonly name: string; readonly label: string } | undefined {
+  const [label, setLabel] = useState<{ readonly name: string; readonly label: string }>();
   const { overlap } = useAction(reader);
   const { provider, model, thinking } = now ?? {};
   // biome-ignore lint/correctness/useExhaustiveDependencies: a pick changes the answer, not the question.

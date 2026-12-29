@@ -2420,7 +2420,7 @@ export function createRoamEngine(
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 export type { AgentProfile, HostModels, PersonEnv, PersonFiles, ProjectBrings } from "../shared/index.js";
 export { agentProfiles, CUSTOM_PROFILE, DEFAULT_PROFILE, durableHost, envOf, homeOf, parseFrontmatter, personRules, profilePins, readFolderFile, readPersonFiles, withinProfile } from "../shared/index.js";
-export { chatModels, keepPick, readPicks, stepModel } from "./chat-profile.js";
+export { chatModels, keepPick, pickedModels, readPicks, stepModel } from "./chat-profile.js";
 export { PI_TOOL_NAMES, piTools } from "./pi-tools.js";
 
 function idOf(conversation: string): ConversationId {
