@@ -85,6 +85,7 @@ import {
   resolveAgentInvocationConfig,
   resolveNestedTypeIn,
   SENT_TO_MAIN,
+  SKILLS_WITHHELD,
   SUBAGENT_TOOL_NAMES,
   stopAcceptedText,
   type TurnLimit,
@@ -1831,6 +1832,9 @@ export function createRoamEngine(
             return refused(`Cannot start agent type "${type}" with its skills — the machine this chat works on can't be reached now.`);
           const agentDir = rules.host.agentDir();
           const home = dirname(dirname(agentDir));
+          // The chat's own folder can be one the person hasn't said yes to. Another one was checked above. A list that can't be read is no yes.
+          const trust = { env: files, agentDir, trustFiles: mine?.trustFiles, asks: asksFolders };
+          const withheld = folder === undefined && at !== home && (await folderRefusal(trust, at, context).catch(() => "")) !== undefined;
           try {
             // On a slice one of the places skills lie in (~/.agents) is closed to the agents' user: the others still count.
             const blocks = await readOn(
@@ -1839,16 +1843,19 @@ export function createRoamEngine(
               context,
               (view) => {
                 if (namesSkill) {
-                  task = expandSkillTask(view, agentDir, String(args.prompt), at);
+                  task = expandSkillTask(view, agentDir, String(args.prompt), at, withheld);
                   if (task === String(args.prompt)) {
                     const name = String(args.prompt).slice(7).split(" ")[0] ?? "";
                     skillNote =
                       'Note: no skill named "' + name + '" is on this machine, so the task went as it was typed. The places looked in are ' +
-                      "this folder's .pi/skills and .agents/skills, your agent folder's skills, and your home's .agents/skills and .pi/skills; " +
-                      "a skills folder that is a symbol link is not followed here.\n";
+                      (withheld ? "" : "this folder's .pi/skills and .agents/skills, ") +
+                      "your agent folder's skills, and your home's .agents/skills and .pi/skills; " +
+                      "a skills folder that is a symbol link is not followed here." +
+                      (withheld ? " " + SKILLS_WITHHELD : "") +
+                      "\n";
                   }
                 }
-                return Array.isArray(skills) ? preloadSkills(view, agentDir, skills, at) : [];
+                return Array.isArray(skills) ? preloadSkills(view, agentDir, skills, at, withheld) : [];
               },
               { closedIsAbsent: true },
             );
