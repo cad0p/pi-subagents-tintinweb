@@ -162,13 +162,16 @@ export default defineFacet((host, self) => {
         }
       }
       const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
+      // A person picks another model past the engine, in the session's own settings.
+      const picked = settings.value?.known === true ? settings.value.conversations : undefined;
+      const hasOwnModel = (conversation: string) => picked?.get(conversation as never)?.model != null;
       const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt, onChatModel }]) => ({
         conversation,
         parent,
         ...(type === undefined ? {} : { type }),
         ...(description === undefined ? {} : { description }),
         ...(startedAt === undefined ? {} : { startedAt }),
-        ...(onChatModel === undefined ? {} : { onChatModel }),
+        ...(onChatModel === undefined || hasOwnModel(conversation) ? {} : { onChatModel }),
         ...(waiting.has(conversation) ? { waits: waiting.get(conversation) } : {}),
       }));
       await noted.tell(now, BACKGROUND_CONTEXT);
@@ -177,6 +180,7 @@ export default defineFacet((host, self) => {
     const noteNow = () => void note().catch(() => {});
     noteNow();
     self.on(harness, noteNow);
+    self.on(settings, noteNow);
     // The engine writes a new agent's description only once Pi Roam's own start is through, which can take a while.
     const noteUntilTold = async (conversation: string): Promise<void> => {
       for (const ms of [0, 300, 700, 1000, 2000, 4000, 8000, 16_000, 30_000]) {
