@@ -444,6 +444,7 @@ export default defineFacet((host, self) => {
       const { registry } = personRules(files.host, files.cwd, files.settings);
       return {
         registry,
+        reached: files.env !== undefined,
         main: first === conversation,
         name: pick?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE,
         patterns: pickedModels(pick, registry) ?? rows[conversation]?.models ?? models.settings().enabledModels ?? [],
@@ -454,7 +455,8 @@ export default defineFacet((host, self) => {
       const pick = (await readPicks(durable as never, BACKGROUND_CONTEXT))[conversation];
       if (pick?.models === undefined) return undefined;
       const now = await chat(conversation, BACKGROUND_CONTEXT);
-      return "refusal" in now ? undefined : pickedModels(pick, now.registry);
+      // While the person's files can't be read the list kept with the pick stands: never the person's own in its place.
+      return "refusal" in now || !now.reached ? pick.models : pickedModels(pick, now.registry);
     };
     /** The models `patterns` give a chat, of those its agents may use now. */
     const modelsOf = async (patterns: readonly string[], asked: unknown) => {
@@ -616,7 +618,11 @@ export default defineFacet((host, self) => {
           if (durable === undefined || (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation] !== undefined) return undefined;
           const own = await pickedNow(durable, conversation);
           // `scoped_models: none` is no list, so the person's own is walked.
-          return own?.length ? own : undefined;
+          if (!own?.length) return undefined;
+          // Whoever asks reads "provider/id" and a "*" in the provider. Any wider pattern is worked out here, as for ctrl+p.
+          if (own.every((pattern) => /^[^/]+\/[^*?[\]]+$/.test(pattern))) return own;
+          const { scope } = await modelsOf(own, BACKGROUND_CONTEXT);
+          return scope.length === 0 ? own : scope.map(({ model, thinkingLevel }) => `${model.provider}/${model.id}${thinkingLevel === undefined ? "" : `:${thinkingLevel}`}`);
         }),
       (mine) => {
         if (asked[CHAT_MODELS] === mine) delete asked[CHAT_MODELS];
