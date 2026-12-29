@@ -76,24 +76,18 @@ const THIS_DEVICE = "node:local";
 const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
 
 /**
- * The list as the slice's own service read it, for the home these files are read in. A yes counts only in that home: the
- * agents work in a container that shares it, and another path there (`/tmp/x`) is another folder than the one trusted. A yes on a
- * card is about that container, so it counts wherever the folder is. A no in their list wins over it, also for the folders inside.
+ * The list as the slice's own service read it, for the home these files are read in, merged with the cards' answers by
+ * pc-approvals/folders.ts's one rule (mergeTrustFiles): a second copy here would be a second rule. A yes counts only in
+ * that home; a yes on a card is about the agents' container and counts wherever the folder is; his own no wins over it;
+ * a store that can't be read is no list at all.
  */
 async function trustFilesOf(home: string): Promise<{ list: string | null; settings: string | null }> {
-  const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as (() => Promise<Record<string, unknown>>) | undefined;
-  const { ok, home: theirs, list, settings, here } = (await read?.()) ?? {};
-  const isText = (value: unknown): value is string | null => value === null || typeof value === "string";
-  if (ok !== true || theirs !== home || !isText(list) || !isText(settings))
+  const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as
+    | ((home: string) => Promise<{ list: string | null; settings: string | null }>)
+    | undefined;
+  if (read === undefined)
     throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
-  const cards = Object.entries((here ?? {}) as Record<string, unknown>);
-  if ((list === null || list === "") && cards.length === 0) return { list, settings };
-  const own = Object.entries(JSON.parse(list || "{}")).filter(([folder, yes]) => yes !== null && (yes !== true || (folder + "/").startsWith(home + "/")));
-  /** Their list's word for a folder: the nearest one upward, as pi reads it. */
-  const ownWord = (folder: string) =>
-    own.filter(([above]) => (folder + "/").startsWith(above.replace(/\/$/, "") + "/")).sort(([a], [b]) => b.length - a.length)[0]?.[1];
-  const counting = cards.filter(([folder, yes]) => yes !== true || ownWord(folder) !== false);
-  return { list: JSON.stringify(Object.fromEntries([...counting, ...own])), settings };
+  return read(home);
 }
 
 /** One tick of the session's agent thing, as Roam's own tools take it. */
