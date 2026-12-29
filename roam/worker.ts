@@ -85,9 +85,11 @@ async function trustFilesOf(home: string): Promise<{ list: string | null; settin
   const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as
     | ((home: string) => Promise<{ list: string | null; settings: string | null }>)
     | undefined;
-  if (read === undefined)
+  const files = await read?.(home);
+  // A pc-approvals from before that rule answers with the raw list and an `ok`: his yes to a folder outside the home would count, and a card's no wouldn't.
+  if (files === undefined || "ok" in files)
     throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
-  return read(home);
+  return files;
 }
 
 /** One tick of the session's agent thing, as Roam's own tools take it. */
