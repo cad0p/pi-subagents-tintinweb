@@ -2,18 +2,20 @@
 // gets either those or these. The row says which, and its switch is Pi Roam's own, turned the other way round.
 import { type FacetSelf, idOf, PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
 import { SubagentToolsKind } from "@earendil-works/pi-roam/v1/subagents";
-import { ErrorLine, PiSettings, plugin, SwitchRow, useAction, useHeld, useThing, useThings } from "@earendil-works/pi-roam/v1/web";
+import { ErrorLine, PiSettings, plugin, SwitchRow, useAction, useHeld, useThing, useThings, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { fits } from "./fits.ts";
 import { MADE_FOR } from "./made-for.ts";
 import { RunningPiRoam } from "./running.ts";
 
 const VERSION = ["version"] as const;
 const ENABLED = ["enabled"] as const;
+const INFO = ["info"] as const;
 
 function words(theirs: boolean | undefined, version: string | undefined): string {
   if (version !== undefined && !fits(version))
     return `Off: they are made for Pi Roam ${MADE_FOR}, and this is ${version}. Update the plugin, or use Pi Roam's own subagents until then.`;
   if (theirs === true) return "Off, because Pi Roam's own subagents are on: an agent never gets both. Turn this on to use these instead.";
+  if (theirs === undefined) return "Off: they are used while Pi Roam's own Subagents setting is off, and that setting isn't here.";
   return "On, so Pi Roam's own subagents are off: an agent never gets both. Turn this off to use Pi Roam's. A workspace that has its own Subagents setting keeps it.";
 }
 
@@ -22,7 +24,9 @@ function OwnSwitch() {
   const version = running.kind === "ready" ? running.held.data.version : undefined;
   const things = useThings(PI_WORKSPACE, { kind: SubagentToolsKind });
   const row = things.kind === "ready" ? things.rows[0] : undefined;
-  const hold = useThing(SubagentToolsKind, PI_WORKSPACE, row === undefined ? undefined : idOf(SubagentToolsKind, row), ENABLED);
+  const pi = useWorkspace(PI_WORKSPACE, INFO);
+  const workspace = pi.kind === "ready" ? pi.held.data.info?.workspace : undefined;
+  const hold = useThing(SubagentToolsKind, workspace ?? PI_WORKSPACE, workspace === undefined || row === undefined ? undefined : idOf(SubagentToolsKind, row), ENABLED);
   const held = hold.kind === "ready" ? hold.held : undefined;
   const action = useAction(held);
   // Nothing to say before both are known, except where Pi Roam's own subagents aren't there at all.
@@ -34,7 +38,7 @@ function OwnSwitch() {
   return (
     <>
       <SwitchRow
-        checked={right && theirs !== true}
+        checked={right && theirs === false}
         data={{ "data-pc-subagents-switch": "" }}
         description={words(theirs, version)}
         disabled={action.pending}

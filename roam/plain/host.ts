@@ -48,14 +48,15 @@ const limits = defineExtension({
 /** Gives every conversation of the session the engine, with its tools only while Pi Roam's own subagents are off. */
 export function offer(self: FacetSelf, engine: Extension, beside: readonly Extension[]): void {
   const on = [engine, ...beside, limits];
-  // The tasks and hooks stay: an agent that works when the switch turns goes on, and still reports.
+  // The tasks and hooks stay: an agent that works when the switch turns finishes without these tools, and its result
+  // still arrives. Scheduled jobs go on too.
   const { name, tasks, hooks } = engine;
   const off = [defineExtension({ name, tasks, hooks } as never), limits];
   const held = self.registry(HeldThings);
   /** Pi Roam's own subagents as this session's agents have them: the nearest one, as Pi Roam's own part takes it. */
   const theirs = () => withTicks(held.value?.things.get(SubagentToolsKind.name)?.at(-1)?.ref as never, "use" as never) as { enabled: { value: boolean } } | undefined;
-  // Before the session holds anything Pi Roam gives its agents no tools either.
-  const ours = () => held.value !== undefined && held.value !== null && theirs()?.enabled.value !== true;
+  // Only a switch that says off: hidden, not given to agents or just loading is not a choice for these.
+  const ours = () => theirs()?.enabled.value === false;
   const tools = self.writable(ours());
   let stop: (() => void) | undefined;
   const follow = () => {
@@ -76,21 +77,30 @@ export function offer(self: FacetSelf, engine: Extension, beside: readonly Exten
   );
 }
 
-/** `<folder>` of a project's agent file; undefined for one of the person's own (`~/.pi/agent/agents`). */
-const projectOf = (file: string): string | undefined => /^(.*)\/\.(?:pi|agents)\/agents\/[^/]+$/.exec(file)?.[1];
+/** `<folder>` of a project's agent file. */
+const projectOf = (file: string): string | undefined => /^(.*)\/\.(?:pi|agents)\/agents\/[^/]+$/s.exec(file)?.[1];
 
 export const ownFiles = (): OwnFiles => {
-  const places = new Map<string, { env: unknown; agentDir: string }>();
+  type Place = { env: unknown; agentDir: string };
+  /** By folder, then by machine: a session can work in the same path on two. */
+  const places = new Map<string, Map<string, Place>>();
   return {
-    seen: (folder, place) => void places.set(folder, place),
+    seen: (folder, place) => {
+      const there = places.get(folder) ?? new Map<string, Place>();
+      places.set(folder, there.set(String((place.env as { id: unknown }).id), place));
+    },
     allowed: async ({ type, file }, context) => {
+      const all = [...places.values()].flatMap((there) => [...there.values()]);
+      // One of the person's own.
+      if (all.some(({ agentDir }) => file.startsWith(agentDir + "/agents/"))) return true;
       const folder = projectOf(file);
-      if (folder === undefined) return true;
-      const place = places.get(folder);
-      if (place !== undefined && folder + "/.pi/agent" === place.agentDir) return true;
-      // A folder that can't be asked about is not one the person trusts.
-      const why = place === undefined ? "" : await folderRefusal(place as never, folder, context as never).catch(() => "");
-      if (why === undefined) return true;
+      const there = folder === undefined ? [] : [...(places.get(folder)?.values() ?? [])];
+      /** Whether the CLI would trust the folder on that machine. One that can't be asked about is not trusted. */
+      const trusts = async (place: Place) =>
+        folder + "/.pi/agent" === place.agentDir ||
+        (await folderRefusal(place as never, folder!, context as never).catch(() => "")) === undefined;
+      // The question doesn't say which machine: every one that has this folder must trust it.
+      if (there.length > 0 && (await Promise.all(there.map(trusts))).every(Boolean)) return true;
       return {
         refusal:
           `Agent type "${type}" comes from a file of this project (${file}) that replaces the instructions agents work by, or leaves the person's steering rules out. ` +

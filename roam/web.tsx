@@ -1,5 +1,5 @@
-// The page half: the open chat's agents above its message box while they work, as in the CLI (Pier, 2026-12-24). Both
-// places are component names that pc-tenant's Pi Roam patch 0046 renders: the rows above the message box, and, folded,
+// The page half: the open chat's agents above its message box while they work, as in the CLI. Both
+// places are component names that a piercloud's Pi Roam renders (its patch 0046; elsewhere they are never drawn): the rows above the message box, and, folded,
 // one line where Pi Roam's own chip stands.
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
 import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
