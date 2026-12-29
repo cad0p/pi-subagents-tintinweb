@@ -66,7 +66,7 @@ const mayAsk = (folder: string): boolean =>
 
 /** The end of a refusal: who can say yes, and where. */
 function howToAllow(folder: string, asked: boolean): string {
-  if (asked) return "The user was asked just now and didn't say yes. Don't ask again; they can change that with /trust in a pi session in that folder.";
+  if (asked) return "The user was asked just now and didn't say yes. Call it again only when they ask for that: the question comes back then.";
   if (saidNo(folder)) return "The user said no to it, or to a folder above it. Don't ask again; only they change that, with /trust in a pi session in that folder.";
   return "Nobody can be asked from here. The user allows it with /trust in a pi session in that folder, or by calling this agent from an interactive pi session, which asks.";
 }

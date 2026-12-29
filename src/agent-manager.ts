@@ -22,8 +22,8 @@ import {
   SessionManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { agentFileRefusal, noteCopy } from "./agent-file-trust.js";
 import { canResume, endedParentText, parentEndedResumeText, resumeOwnerText } from "./agent-access.js";
+import { agentFileRefusal, noteCopy } from "./agent-file-trust.js";
 import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
 import { agentRef, assertAgentName } from "./agent-name.js";
 import {

@@ -50,8 +50,8 @@ import { resolveScopedModels as resolveSharedScopedModels, startingModel } from 
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
 import { DEFAULT_SETTINGS, loadSettings } from "./shared/settings.js";
-import { afterTurn, normalizeMaxTurns, WRAP_UP_TEXT } from "./shared/turn-limit.js";
 import { realOrSelf } from "./shared/spawn-cwd.js";
+import { afterTurn, normalizeMaxTurns, WRAP_UP_TEXT } from "./shared/turn-limit.js";
 import { preloadSkills } from "./skill-loader.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
 import { createChildUIProxy, onChildDialogFlag } from "./ui/child-ui.js";

@@ -908,7 +908,16 @@ export function createRoamEngine(
               (await tx.doc(RowsDoc)).rows[row.conversation] = { parent: main, name: row.name, parts: JSON.parse(JSON.stringify(first.parts)) };
           }, context);
         if (session !== undefined)
-          await session.agent.addAgent(first?.location === undefined ? row : { ...row, location: first.location }, context);
+          try {
+            await session.agent.addAgent(first?.location === undefined ? row : { ...row, location: first.location }, context);
+          } catch (error) {
+            // It never began: nothing of it stays.
+            if (first?.parts !== undefined)
+              await apiOf(context).commit(async (tx) => {
+                delete (await tx.doc(RowsDoc)).rows[row.conversation];
+              }, context);
+            throw error;
+          }
         else
           await apiOf(context).commit(async (tx) => {
             await configure(tx, idOf(row.conversation), {
