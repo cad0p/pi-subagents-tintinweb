@@ -89,6 +89,11 @@
 	white-space: nowrap;
 }
 
+/* A line of its own under the title. */
+.why {
+	grid-column: 2 / -1;
+}
+
 .asks {
 	color: var(--semantic-color-icon-information);
 }

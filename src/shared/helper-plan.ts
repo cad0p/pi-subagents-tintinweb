@@ -12,7 +12,7 @@ import type { Host } from "./host.js";
 import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.js";
 import { DEFAULT_SETTINGS, loadSettings, type SubagentsSettings } from "./settings.js";
-import { modelMissingText, unknownTypeText } from "./tool-texts.js";
+import { modelMissingText, onChatModelText, unknownTypeText } from "./tool-texts.js";
 import type { AgentConfig, EnvInfo } from "./types.js";
 
 /** The person's settings and agent types, as their files are now. */
@@ -34,8 +34,10 @@ export function personRules(host: Host, cwd: string, settings = loadSettings(hos
 export type HelperPlan = {
   readonly type: string;
   readonly config: AgentConfig;
-  /** The line before the answer when the type it asked for isn't known; empty otherwise. */
+  /** The lines before the answer: the type it asked for isn't known, or it isn't on its file's model. Empty otherwise. */
   readonly note: string;
+  /** Why it runs on its chat's model although its file names one: for the agent's row. */
+  readonly onChatModel?: string;
   /** What it starts on, in the host's name and in the file's; undefined: its chat's own model. */
   readonly model?: { readonly choice: ModelChoice; readonly named: ModelChoice };
   /**
@@ -67,16 +69,25 @@ export function helperPlan(
         "an agent's instructions to its own, so it cannot run here. Use a type with prompt_mode: append.",
     };
   const model = modelChoice(config, models);
-  // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
-  if (model !== undefined && "missing" in model) return { refusal: modelMissingText(type, model.missing) };
+  const unknown = resolved.fellBackFrom === undefined ? "" : 'Note: Unknown agent type "' + resolved.fellBackFrom + '" — using ' + type + ".\n";
+  const tools = formatToolsSuffix(host, config) === "*" ? null : (config.builtinToolNames ?? null);
   const maxTurns = config.maxTurns ?? (typeof call.max_turns === "number" ? call.max_turns : undefined);
+  const turns = maxTurns === undefined ? {} : { maxTurns };
+  if (model !== undefined && "missing" in model) {
+    // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
+    if (config.shipped !== true) return { refusal: modelMissingText(type, model.missing) };
+    // But nobody here chose the model of a file the host shipped, so a person without that account still gets the agent.
+    const { model: _model, thinking: _thinking, ...rest } = config;
+    const onChatModel = onChatModelText(model.missing.provider);
+    return { type, config: rest, note: unknown + "Note: " + type + " " + onChatModel + ".\n", onChatModel, tools, ...turns };
+  }
   return {
     type,
     config,
-    note: resolved.fellBackFrom === undefined ? "" : 'Note: Unknown agent type "' + resolved.fellBackFrom + '" — using ' + type + ".\n",
+    note: unknown,
     ...(model === undefined ? {} : { model }),
-    tools: formatToolsSuffix(host, config) === "*" ? null : (config.builtinToolNames ?? null),
-    ...(maxTurns === undefined ? {} : { maxTurns }),
+    tools,
+    ...turns,
   };
 }
 
