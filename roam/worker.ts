@@ -33,6 +33,7 @@ import {
   type PersonNow,
   personRules,
   piTools,
+  readFolderFile,
   readPersonFiles,
   readProviderNaming,
   readRows,
@@ -64,6 +65,11 @@ const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
 const FOLDER_WORD = Symbol.for("pc.approvals.folder-word");
 /** To the same plugin: the folder whose own agents and settings are left out because the person wasn't asked yet. */
 const PROJECT_HELD = Symbol.for("pc.subagents.project-held");
+/** To the plugins that read a setting of the folder a chat works in: its text once the person let that folder bring settings. */
+const PROJECT_FILE = Symbol.for("pc.subagents.project-file");
+/** The files PROJECT_FILE answers for, by their name in the folder's `.pi`. */
+const REWIND_FILE = "tree-navigator.json";
+const FILES_FOR_OTHERS: readonly unknown[] = [REWIND_FILE, "background-work.json"];
 /** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
 const HELD_MS = 10_000;
 
@@ -263,6 +269,12 @@ export default defineFacet((host, self) => {
       return folder;
     };
 
+    /** The person's home where the agents work on this device as a user who isn't the person; undefined anywhere else. */
+    const personHomeOnSlice = (env: PersonEnv): string | undefined => {
+      const theirs = process.env.PC_PERSON_HOME;
+      return (env as unknown as { id: string }).id === THIS_DEVICE && theirs !== process.env.HOME ? theirs : undefined;
+    };
+
     // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
     // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
     // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
@@ -281,8 +293,8 @@ export default defineFacet((host, self) => {
       // from the agents' user, and it decides whose files are read. Any other is asked, once per conversation (a chat
       // in a project still has the person's global agent files; its folder would give the project's instead).
       const { id } = env as unknown as { id: string };
-      const theirs = process.env.PC_PERSON_HOME;
-      const onSlice = id === THIS_DEVICE && theirs !== undefined && theirs !== process.env.HOME;
+      const theirs = personHomeOnSlice(env);
+      const onSlice = theirs !== undefined;
       const at = String(api.conversationId) + " " + id;
       let home = onSlice ? theirs : homes.get(at);
       if (home === undefined) {
@@ -306,7 +318,7 @@ export default defineFacet((host, self) => {
         word = await folderWord(folder);
         return word === "yes";
       };
-      const person = await readPersonFiles(env as PersonEnv, context, { home, ...(onSlice ? { project } : {}) });
+      const person = await readPersonFiles(env as PersonEnv, context, { home, ...(onSlice ? { project, others: [REWIND_FILE] } : {}) });
       const asks = !("refusal" in person) && person.withheld !== undefined && word === "unknown";
       held.set(String(api.conversationId), { at: Date.now(), folder: asks ? { machine: id, folder } : undefined });
       if ("refusal" in person) return person;
@@ -336,6 +348,31 @@ export default defineFacet((host, self) => {
         }),
       (mine) => {
         if (open[PROJECT_HELD] === mine) delete open[PROJECT_HELD];
+      },
+    );
+
+    /** One of FILES_FOR_OTHERS as the conversation's folder brings it. Undefined, and never a throw: there is none, it can't be read, or nobody said yes. */
+    const projectFile = async (conversation: unknown, name: unknown, context: unknown): Promise<string | undefined> => {
+      if (typeof name !== "string" || !FILES_FOR_OTHERS.includes(name)) return undefined;
+      try {
+        const env = await machine(String(conversation), context);
+        if (env === undefined || personHomeOnSlice(env) === undefined) return undefined;
+        const path = join(env.cwd, ".pi", name);
+        if (!(await env.fileInfo(path, context)).ok) return undefined;
+        const folder = await judgedBy(String(conversation), env, context);
+        if (folder === undefined || (await folderWord(folder)) !== "yes") return undefined;
+        const text = await readFolderFile(env, path, context);
+        if (text.ok) return text.value;
+        reportWarning("pc.subagents: " + path + " doesn't count — " + (text.error.message ?? text.error.code));
+      } catch (error) {
+        reportWarning("pc.subagents: the folder's " + name + " could not be read — " + (error instanceof Error ? error.message : String(error)));
+      }
+      return undefined;
+    };
+    self.open(
+      async () => (open[PROJECT_FILE] = projectFile),
+      (mine) => {
+        if (open[PROJECT_FILE] === mine) delete open[PROJECT_FILE];
       },
     );
 
