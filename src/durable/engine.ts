@@ -231,12 +231,15 @@ export function depthOf(rows: HelperRows, conversation: ConversationId | string)
  * type. A helper answers with its own agent file; a fork is its caller (#366 in the CLI), so it answers with the file
  * of the caller it copies. A helper whose own type this engine never wrote into its row — one started before rows
  * carried it — keeps every type too, so a chat that was already running is never left unable to delegate.
+ * `withheld`: files of its folder are left out for want of the person's yes. The missing file may then be one that let
+ * it start nobody, so it starts nobody.
  */
 export function ownNestingIn(
   rows: HelperRows,
   conversation: ConversationId | string,
   registry: Map<string, AgentConfig>,
   inheritedMaxDepth: number,
+  withheld = false,
 ): Nesting | undefined {
   const row = rows[String(conversation)];
   if (row === undefined) return undefined;
@@ -253,16 +256,19 @@ export function ownNestingIn(
   let cap = inheritedMaxDepth;
   for (const one of chain)
     cap = nestedMaxDepth(cap, one.type === undefined ? undefined : getAgentConfigIn(registry, one.type)?.maxSubagentDepth);
+  const missing = (one: HelperRow) => one.type !== undefined && !isForkType(one.type) && getAgentConfigIn(registry, one.type) === undefined;
   return {
     depth,
     maxSubagentDepth: cap,
     // No file speaks for it — its row has no type, or the type is gone from the person's files: every type, as the
     // main chat has, so a running chat is never left unable to delegate.
-    ...(file === undefined
-      ? { allowedSubagents: "all" as const }
-      : file.allowedSubagents === undefined
-        ? {}
-        : { allowedSubagents: file.allowedSubagents }),
+    ...(withheld && chain.some(missing)
+      ? {}
+      : file === undefined
+        ? { allowedSubagents: "all" as const }
+        : file.allowedSubagents === undefined
+          ? {}
+          : { allowedSubagents: file.allowedSubagents }),
     ...(isForkType(row.type ?? "") ? { fork: true } : {}),
   };
 }
@@ -466,6 +472,8 @@ export type PersonNow = {
   settings?: ReturnType<typeof loadSettings>;
   /** The person's trust list, where the user the agents' tools run as may not open it. */
   trustFiles?: () => Promise<TrustFiles>;
+  /** Files of the folder's own are left out: the person hasn't said yes to it. */
+  withheld?: boolean;
 };
 
 /** The machine a chat works on, as the host names it, and the real path of the folder there. */
@@ -633,9 +641,9 @@ export function createRoamEngine(
     personRules(personNow?.host ?? options.rules?.host ?? fallbackHost(), personNow?.cwd ?? cwdOf(), personNow?.settings);
 
   /** What a call starts. WHAT A HELPER MAY START IS ITS OWN FILE'S WORD, not the type it names (src/shared/nesting.ts). */
-  const planOf = (me: string, args: any, rules: PersonRules): HelperPlan | { refusal: string } => {
+  const planOf = (me: string, args: any, rules: PersonRules, withheld: boolean | undefined): HelperPlan | { refusal: string } => {
     const plan = (call: object) => helperPlan(rules, call, options.rules?.models, options.rules?.ownInstructions !== undefined);
-    const own = ownNestingIn(rows, me, rules.registry, rules.settings.maxSubagentDepth);
+    const own = ownNestingIn(rows, me, rules.registry, rules.settings.maxSubagentDepth, withheld);
     // The CLI's main Agent tool has no depth rule: 0/1 leaves a helper no room to nest, not the chat none.
     if (own === undefined) return plan(args);
     const requested = typeof args.subagent_type === "string" ? args.subagent_type : "";
@@ -657,7 +665,7 @@ export function createRoamEngine(
     const person = await personOf(conversation, inside);
     if (person === undefined || "refusal" in person || person.env === undefined) return undefined;
     const rules = personRules(person.host, person.cwd, person.settings);
-    const plan = planOf(conversation, args, rules);
+    const plan = planOf(conversation, args, rules, person.withheld);
     if ("refusal" in plan) return undefined;
     const own = ownInstructions(plan.type, plan.config, rules.host);
     // A file that cannot be read is no question to raise: the call is refused in its own words when it reaches the check.
@@ -691,7 +699,7 @@ export function createRoamEngine(
       const person = await personOf(conversation, inside);
       if (person === undefined || "refusal" in person) return undefined;
       const rules = personRules(person.host, person.cwd, person.settings);
-      const plan = planOf(conversation, args, rules);
+      const plan = planOf(conversation, args, rules, person.withheld);
       return "refusal" in plan ? undefined : await about(conversation, person, args.cwd, cwdCall(args, plan, rules.settings, person.cwd));
     }
     if (tool !== SUBAGENT_TOOL_NAMES.SEND_MESSAGE || !said(args.message)) return undefined;
@@ -1657,7 +1665,8 @@ export function createRoamEngine(
   /**
    * The person's files are on the machine, and only an answer from it can say which types they have. They are read once,
    * before the chat's first request, as the CLI reads them when a session starts; its agents read the same text. A read
-   * that failed is tried again at the next request.
+   * that failed is tried again at the next request, and so is one that left the folder's own agents out: after the yes the
+   * model reads their names, and until then the text is the same.
    */
   const drawAgentSpec = (conversation: string, context: Context): Promise<void> => {
     const main = (options.session?.settings.value as { main?: string } | undefined)?.main ?? conversation;
@@ -1666,6 +1675,7 @@ export function createRoamEngine(
       if (person === undefined) return;
       if ("refusal" in person) throw new Error(person.refusal);
       agentSpec = agentSpecOf(personRules(person.host, person.cwd));
+      if (person.withheld === true) drawn = undefined;
     })().catch(() => {
       drawn = undefined;
     });
@@ -1780,8 +1790,8 @@ export function createRoamEngine(
         // A helper answers in the CLI's order: a fork never starts a fork, a file that never set `allowed_subagents`
         // starts no one, then the depth, then the type it named. The main chat has no row: it is no fork and names
         // every type, with the person's fallback. So does a helper this engine started before its row carried its type.
-        const own = ownNestingIn(rows, me, rules.registry, settings.maxSubagentDepth);
-        const plan = planOf(me, args, rules);
+        const own = ownNestingIn(rows, me, rules.registry, settings.maxSubagentDepth, mine?.withheld);
+        const plan = planOf(me, args, rules, mine?.withheld);
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
         const needsYes = ownInstructions(type, config, rules.host);
@@ -2362,7 +2372,7 @@ export function createRoamEngine(
 }
 
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
-export type { AgentProfile, HostModels, PersonEnv, PersonFiles } from "../shared/index.js";
+export type { AgentProfile, HostModels, PersonEnv, PersonFiles, ProjectBrings } from "../shared/index.js";
 export { agentProfiles, durableHost, envOf, homeOf, parseFrontmatter, personRules, readPersonFiles } from "../shared/index.js";
 export { PI_TOOL_NAMES, piTools } from "./pi-tools.js";
 

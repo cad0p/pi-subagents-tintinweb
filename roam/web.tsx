@@ -9,7 +9,7 @@ import { composerPart, useOpenConversation, WorkingMark } from "@earendil-works/
 import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import { type AgentLine, countsOf, isLive, linesOf, roundOf } from "./agents.ts";
 import { AgentNotes } from "./contract.ts";
-import { ChooseAgent, ChooseAgentAs, ProfilePart } from "./profiles.tsx";
+import { ChooseAgent, ChooseAgentAs, NextAgent, ProfilePart } from "./profiles.tsx";
 import { ownSettings } from "./settings.tsx";
 import styles from "./web.module.css";
 import { countWords, messages, SHOWN, stepWords, WORDS } from "./words.ts";
@@ -208,5 +208,6 @@ export default defineFacet((_host, self) => {
   ownSettings(self);
   command(self, ChooseAgent);
   command(self, ChooseAgentAs);
+  command(self, NextAgent);
   composerPart(self, { slot: "below", part: web.id("profile"), component: ProfilePart });
 });
