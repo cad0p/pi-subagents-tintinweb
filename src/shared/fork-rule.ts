@@ -29,10 +29,10 @@ export const NOTHING_TO_FORK = forkRefusal("your session has no message to fork 
  * Whether a fork that starts right before a reply must take that reply along. Asked with the roles of the messages
  * before the reply, newest first, until it answers; no answer at the chat's start is no.
  *
- * A fork starts with its chat's own request, or the provider reads the whole chat again. Anthropic takes a later system
- * message only at the end of a request or right before a reply, so pi sends it behind every message that follows it.
- * When the fork leaves the reply out, its own message is such a one: the system message then stands behind it instead of
- * before it, and the request differs from there on. The first system message always leads and doesn't move.
+ * A fork starts with its chat's own request, or it can't use the cache point that request wrote. Anthropic takes a
+ * later system message only at the end of a request or right before a reply, so pi sends it behind every message that
+ * follows it. When the fork leaves the reply out, its own message is such a one: the system message then stands behind
+ * it instead of before it, and the request differs from there on. The first system message always leads and doesn't move.
  */
 export function replyStays(): (role: string) => boolean | undefined {
   let note = false;
