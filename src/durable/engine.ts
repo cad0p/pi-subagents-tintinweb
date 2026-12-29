@@ -492,7 +492,12 @@ export type RulesOptions = {
    */
   ownInstructions?: {
     /** Whether the person said yes to exactly this path and fingerprint, for exactly these reasons; or the host's own words for a no. */
-    allowed(asked: OwnQuestion, context: Context): Promise<boolean | { refusal: string }>;
+    allowed(
+      asked: OwnQuestion,
+      context: Context,
+      /** Each agent's own copy of the repo, and the folder it was made from. */
+      copies: readonly (readonly [copy: string, from: string])[],
+    ): Promise<boolean | { refusal: string }>;
     /** Takes what tells, before a call runs, which file it needs a yes for. */
     offer(look: (conversation: string, args: any, context: Context) => Promise<OwnQuestion | undefined>): void;
   };
@@ -898,6 +903,9 @@ export function createRoamEngine(
         if (first !== undefined)
           await apiOf(context).commit(async (tx) => {
             await configure(tx, idOf(row.conversation), first.agent);
+            // What its file leaves out is known before its first request, which the rest of its row may not be.
+            if (first.parts !== undefined)
+              (await tx.doc(RowsDoc)).rows[row.conversation] = { parent: main, name: row.name, parts: JSON.parse(JSON.stringify(first.parts)) };
           }, context);
         if (session !== undefined)
           await session.agent.addAgent(first?.location === undefined ? row : { ...row, location: first.location }, context);
@@ -1790,8 +1798,9 @@ export function createRoamEngine(
           if ("refusal" in needsYes) return refused(needsYes.refusal);
           // THE METHOD IS ASKED WITH `outer`: this call runs inside the `enter`ed context at the top of it, and chord()
           // breaks on that one (reader, 2026-12-25, about the line this replaces). A throw is no answer at all.
+          const copies = Object.values(rows).flatMap(({ worktree }) => (worktree === undefined ? [] : [[worktree.path, worktree.from] as const]));
           const heard =
-            reached === true ? await options.rules!.ownInstructions!.allowed(needsYes, outer).catch(() => undefined) : undefined;
+            reached === true ? await options.rules!.ownInstructions!.allowed(needsYes, outer, copies).catch(() => undefined) : undefined;
           if (heard === undefined) return refused(cannotAskText(needsYes));
           if (typeof heard === "object") return refused(heard.refusal);
           if (!heard) return refused(notAllowedText(needsYes));

@@ -22,6 +22,7 @@ import {
   SessionManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
+import { agentFileRefusal, noteCopy } from "./agent-file-trust.js";
 import { canResume, endedParentText, parentEndedResumeText, resumeOwnerText } from "./agent-access.js";
 import { type AgentResolution, resolveAgentRecord } from "./agent-id.js";
 import { agentRef, assertAgentName } from "./agent-name.js";
@@ -676,6 +677,10 @@ export class AgentManager {
       type,
       fork: isForkType(type),
     });
+    // A project's agent file that needs the folder's yes: the Agent tool of the main session has asked by now, and
+    // nobody can be asked for any other caller.
+    const refused = agentFileRefusal(type, requested.agentConfig ?? getAgentConfig(type));
+    if (refused !== undefined) throw new Error(refused);
     const options: SpawnOptions = { ...requested, cwd };
     // The fork gate: before the queue branch, the name reservation and any record, so a
     // refused fork leaves nothing behind and every caller gets one text.
@@ -833,6 +838,7 @@ export class AgentManager {
       }
       record.worktree = wt;
       worktreeCwd = wt.path;
+      noteCopy(wt.path, baseCwd);
       worktreePromptInfo = { path: worktreeCwd, parentCwd: baseCwd };
       // The common dir, not the session's cwd: a repo deleted after the settle would otherwise never be pruned.
       this.worktreeRepos.add(wt.commonDir);
@@ -2502,6 +2508,7 @@ export class AgentManager {
     if (!worktree) return undefined;
     const anchor = worktree.commonDir;
     if (!anchor) return "its repository is not recorded";
+    if (record.cwd !== undefined) noteCopy(worktree.path, record.cwd);
     if (existsSync(worktree.path)) return validateWorktree(worktree, anchor);
     // A settle written before this release recorded no state: the branch is
     // unknown, and re-basing (detached at the base) would hide committed work.

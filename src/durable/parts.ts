@@ -74,13 +74,17 @@ const RULES_FIRST = "pi.harness.rules-first";
 /** Every name a part answers to in an agent file: its own, its plugin's and the CLI's. */
 function namesOf(part: string): string[] {
   const name = part.toLowerCase();
-  const plugin = /^(p[ci]\.[^.:@]+)[.:@]/.exec(name)?.[1];
+  // "acme.notes.tools" is "acme.notes" and "acme" too, but never the bare "pi" or "pc" of Pi Roam's own.
+  const plugins = [...name.matchAll(/[.:@]/g)].map(({ index }) => name.slice(0, index)).filter((one) => one !== "" && one !== "pi" && one !== "pc");
   return [
     name,
-    ...(plugin === undefined ? [] : [plugin]),
+    ...plugins,
     ...Object.entries(CLI_NAMES).flatMap(([cli, parts]) => (parts.some((one) => under(name, one)) ? [cli] : [])),
   ];
 }
+
+/** What the steering rules answer to: the CLI's name for them and Pi Roam's. */
+export const STEERING_NAMES: readonly string[] = namesOf("pc.steering.gate");
 
 /** Whether `file` takes anything away. */
 export function narrows(file: HelperParts): boolean {
@@ -116,7 +120,7 @@ export function partsOf(
   // fails closed when steering cannot load; if it does not, both go. Every file may
   // take steering away, as in the CLI (Pier, 2026-12-24 15:27Z: "No it must be all off"), and Pi Roam refuses such a file
   // in plain words until the person's yes for it exists (engine.ts, right after the plan).
-  const keepsSteering = scope.keeps(namesOf("pc.steering.gate"));
+  const keepsSteering = scope.keeps(STEERING_NAMES);
   const extensions = (installed.installed() as readonly Extension[]).filter(
     ({ name }) => (under(name, RULES_FIRST) ? keepsSteering : PI_ITSELF.some((one) => under(name, one)) || scope.keeps(namesOf(name))),
   );
@@ -132,11 +136,6 @@ export function partsOf(
     extensions: tools.has("codemode") ? extensions : extensions.filter(({ name }) => name !== "codemode"),
     tools: [...tools.values()],
   };
-}
-
-/** Whether `file` takes the steering rules away, by any of the ways a file narrows what it runs with. */
-export function dropsSteering(file: HelperParts): boolean {
-  return !extensionScope(file, "/").keeps(namesOf("pc.steering.gate"));
 }
 
 /** What `file`, an agent of type `type`, names that isn't here, in the CLI's words. */
