@@ -25,6 +25,17 @@ export const AgentNotesHere = subagentsPlugin.local("agent-notes-here", {
   members: { notes: arr(AgentNote), tell: method(arr(AgentNote)) },
 });
 
+/** The profile a person picked in a conversation. */
+const Picked = obj({ conversation: str(), name: str() });
+export type Picked = Static<typeof Picked>;
+
+/** The worker's copy of the picks, as AgentNotesHere. */
+export const PicksHere = subagentsPlugin.local("agent-picks-here", {
+  version: 1,
+  params: {},
+  members: { picks: arr(Picked), tell: method(arr(Picked)) },
+});
+
 /** The same for the page, for whoever may read the session. */
 export const AgentNotes = subagentsPlugin.remote("agent-notes", {
   version: 1,
@@ -46,15 +57,25 @@ const Profile = obj({
 });
 export type Profile = Static<typeof Profile>;
 
-/** What /agent offers a chat, read from the person's files at each call, for whoever may change the chat's model. */
+/** The model a conversation is on, as the page has it. */
+const At = { conversation: ConversationKey, now: opt(ModelChoice) };
+
+/** What /agent and ctrl+p offer a chat, read from the person's files at each call, for whoever may change the chat's model. */
 export const AgentProfiles = subagentsPlugin.remote("agent-profiles", {
   version: 1,
   params: { session: SessionId },
   hostAddress: ({ session }) => Session({ session }),
   admission: obj({}),
+  state: { picks: arr(Picked) },
   methods: {
     /** `refusal`: why the files can't be read. */
     list: method(obj({ conversation: ConversationKey }), obj({ profiles: arr(Profile), refusal: opt(str()) })),
+    /** Keeps the profile the chat was just put on, as the CLI keeps it in the session. */
+    pick: method(obj({ conversation: ConversationKey, name: str() })),
+    /** The profile, and what stands at the message box: its name, or "(custom)" once the chat left what it allows. */
+    label: method(obj(At), obj({ name: str(), label: str() })),
+    /** The model ctrl+p moves to (`back`: shift+ctrl+p) and what to say; no `choice`: it stays. */
+    step: method(obj({ ...At, back: bool() }), obj({ choice: opt(ModelChoice), said: str() })),
   },
-  ticks: { configure: { gives: ["list"] } },
+  ticks: { configure: { gives: ["picks", "list", "pick", "label", "step"] } },
 });

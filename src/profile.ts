@@ -14,15 +14,13 @@ import { clampThinkingLevel, type Model, modelsAreEqual } from "@earendil-works/
 import type { ScopedModel } from "@earendil-works/pi-coding-agent";
 import { resolveScopedModels } from "./agent-runner.js";
 import { type ModelRegistry, noApiKeyMessage, resolveModelPin } from "./model-resolver.js";
+import { CUSTOM_PROFILE, DEFAULT_PROFILE, nextProfile, type ProfilePins as Pins, type ProfileState as State, withinProfile as within } from "./shared/profile-state.js";
 import { toSingleLine } from "./shared/text-safety.js";
 import type { AgentConfig, EffectiveThinkingLevel, ThinkingLevel } from "./types.js";
 
 /** The session entry the main session's pick is persisted as. `{ type: null }` is an explicit return to default. */
 export const PROFILE_ENTRY_TYPE = "subagents:agent";
-/** The profile pi's settings describe: defaultProvider/defaultModel and enabledModels, read when it applies. */
-export const DEFAULT_PROFILE = "default";
-/** The label once the session's model or thinking left what its profile allows. */
-export const CUSTOM_PROFILE = "(custom)";
+export { CUSTOM_PROFILE, DEFAULT_PROFILE, nextProfile };
 /** The picker's row for the settings profile. */
 export const DEFAULT_PROFILE_LABEL = "default (settings.json)";
 
@@ -39,11 +37,7 @@ export interface ProfileSpec {
 }
 
 /** The state a comparison reads: the session's current model, level and scope. */
-export interface ProfileState {
-  model: Model<any> | undefined;
-  thinking: EffectiveThinkingLevel;
-  scope: readonly ScopedModel[];
-}
+export type ProfileState = State<Model<any>, EffectiveThinkingLevel>;
 
 /**
  * The latest `subagents:agent` entry: a type name, `null` for an explicit return to default, or
@@ -58,13 +52,6 @@ export function latestProfileEntry(entries: readonly unknown[]): string | null |
     if (typeof data?.type === "string" && data.type.trim()) return data.type;
   }
   return undefined;
-}
-
-/** The profile after `current` in `order`, wrapping; a name no longer in the order restarts at the first. */
-export function nextProfile(order: readonly string[], current: string): string | undefined {
-  if (order.length === 0) return undefined;
-  const index = order.indexOf(current);
-  return order[(index + 1) % order.length];
 }
 
 /**
@@ -102,32 +89,12 @@ export async function resolveProfileSpec(
   return { spec };
 }
 
-/** What a label compares against. `model: null` is a pinned model that no longer resolves: nothing equals it. */
-export interface ProfilePins {
-  model?: Model<any> | null;
-  thinking?: EffectiveThinkingLevel;
-  /**
-   * The profile owns the session's scope (`scoped_models: false` or a list, and always `default`),
-   * so a model reached through it is inside the profile. False when the profile leaves the scope
-   * alone: the live scope is then someone else's, and cycling onto it leaves the profile.
-   */
-  scope?: boolean;
-}
+/** What a label compares against (shared/profile-state.ts). */
+export type ProfilePins = Pins<Model<any>, EffectiveThinkingLevel>;
 
-/**
- * Whether `state` is inside what the pins allow: the pinned model at the pinned level (each clamped
- * as pi clamps), or — only when the profile owns the scope — any entry of the session's scope, at
- * its `:thinking` suffix when it has one, at any level when it does not. A field the profile does
- * not pin does not constrain.
- */
+/** Whether `state` is inside what the pins allow, by pi's own comparison of models and its own clamping. */
 export function withinProfile(pins: ProfilePins, state: ProfileState): boolean {
-  const { model, thinking, scope } = state;
-  const modelOk = pins.model === undefined || (pins.model !== null && modelsAreEqual(pins.model, model));
-  const thinkingOk = !pins.thinking || !model || clampThinkingLevel(model, pins.thinking) === thinking;
-  if (modelOk && thinkingOk) return true;
-  if (!model || !pins.scope) return false;
-  return scope.some((entry) => modelsAreEqual(entry.model, model)
-    && (!entry.thinkingLevel || clampThinkingLevel(model, entry.thinkingLevel) === thinking));
+  return within(pins, state, { same: modelsAreEqual, clamp: clampThinkingLevel });
 }
 
 /** The pins of an agent config for the label comparison: no scope resolution, no auth, no await. */
