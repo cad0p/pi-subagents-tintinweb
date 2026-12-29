@@ -6,6 +6,7 @@ import { subagentsPlugin } from "./plugin.ts";
 export const messages = subagentsPlugin.messages({
   en: {
     agent: "Agent profile",
+    nextAgent: "Next agent profile",
     loading: "Loading…",
     noAgent: "No agent type matches",
     words: (text: string) => text,

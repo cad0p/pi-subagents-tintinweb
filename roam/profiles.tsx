@@ -25,6 +25,13 @@ export const ChooseAgent: Command = { id: subagentsPlugin.id("agent"), title: me
 /** The same with the type's name after it, done at once. */
 export const ChooseAgentAs: Command<string> = { id: subagentsPlugin.id("agent-as"), title: messages.message("agent"), args: str() };
 
+/**
+ * ctrl+space: the next agent type, as the CLI's shortcut does (pi-subagents' `registerShortcut("ctrl+space")`, whose
+ * cycle order is the enabled types in registry order, wrapping). A command like any other, so a phone and a Mac that
+ * keeps ctrl+space for its own input sources still find it in the command list.
+ */
+export const NextAgent: Command = { id: subagentsPlugin.id("next-agent"), title: messages.message("nextAgent"), keys: ["ctrl+space"] };
+
 const NOTHING = [] as const;
 const CHOICE = ["model", "name"] as const;
 /** How long the notice stands. */
@@ -88,8 +95,25 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
     if (typeof here?.name !== "string") throw new Error(`${unknown}. Available: ${names}`);
     throw new Error(`${unknown}: ${words.trim().toLowerCase() === "default" ? "a subagent has no default profile; " : ""}available: ${names}`);
   };
+  // The type a refused press landed on, while the chat's model is the one it had then: the next press steps past
+  // it rather than trying it again, as the CLI's cycle does.
+  const refused = useRef<{ readonly from: ModelChoice | null; readonly step: string } | undefined>(undefined);
+  const step = async () => {
+    const answer = await list();
+    if (answer.kind !== "done") {
+      if (answer.kind === "failed") setSaid(answer.error);
+      return;
+    }
+    const now = latest.current?.model ?? null;
+    const next = nextOf(answer.value, now, refused.current);
+    if (next === undefined) return;
+    const outcome = await apply(next);
+    refused.current = outcome.kind === "failed" ? { from: now, step: next.name } : undefined;
+    if (outcome.kind === "failed") setSaid(outcome.error);
+  };
   useCommand(ChooseAgent, ready ? () => ({ page: <ProfilesPage list={list} onPick={apply} /> }) : undefined);
   useCommand(ChooseAgentAs, ready ? applyNamed : undefined);
+  useCommand(NextAgent, ready ? step : undefined);
   return said === undefined
     ? null
     : createPortal(
@@ -98,6 +122,24 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
         </Notice.Root>,
         document.body,
       );
+}
+
+/** Whether two model choices are the same model: the provider and its name, the level aside. */
+const sameModel = (a: ModelChoice | null, b: ModelChoice | null) => a?.provider === b?.provider && a?.model === b?.model;
+
+/**
+ * The type ctrl+space moves to: the one after the chat's, wrapping, else the first. `refused` names the type the last
+ * press was refused at and the model the chat had then: while it still has it, the press moves past that one.
+ */
+function nextOf(
+  profiles: readonly Profile[],
+  now: ModelChoice | null,
+  refused: { readonly from: ModelChoice | null; readonly step: string } | undefined,
+): Profile | undefined {
+  if (profiles.length === 0) return undefined;
+  const on = profiles.findIndex(({ choice }) => choice !== undefined && sameModel(choice, now));
+  const stepped = refused !== undefined && sameModel(refused.from, now) ? profiles.findIndex(({ name }) => name === refused.step) : -1;
+  return profiles[((stepped === -1 ? on : stepped) + 1) % profiles.length];
 }
 
 /** What `profile` puts a chat on that is on `now`; the words of a refusal are the CLI's. */
