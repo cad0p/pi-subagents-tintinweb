@@ -116,7 +116,7 @@ const ACCOUNTS: Readonly<Record<string, string>> = { anthropic: "Claude", "openc
 
 /** Why an agent isn't on the model its shipped file names; its type or its title stands before it. */
 export function onChatModelText(provider: string): string {
-  return `runs on this chat's model, because ${ACCOUNTS[provider] ?? provider} isn't connected here`;
+  return `runs on the model of the chat that started it: the ${ACCOUNTS[provider] ?? provider} account its file names isn't available here`;
 }
 
 /** The refusal of a type no agent file here describes. */

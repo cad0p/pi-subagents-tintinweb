@@ -940,7 +940,8 @@ export function createRoamEngine(
         if (session !== undefined) await session.agent.setModel(asked, context);
         await change(
           asked.conversation,
-          { model: asked.model },
+          // Whoever chose the model just now, it isn't its file's: that line is over.
+          { model: asked.model, onChatModel: undefined },
           asked.model === null ? await inherited(main, context) : modelOf(asked.model),
           context,
         );

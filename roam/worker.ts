@@ -399,7 +399,7 @@ function personSettings() {
 /** Whether this agent file is the piercloud's own, unchanged. A piercloud names the folder it keeps them in; elsewhere none is. */
 function shipped(name: string, text: string): boolean {
   const dir = process.env.PC_SHIPPED_AGENTS;
-  if (dir === undefined) return false;
+  if (!dir) return false;
   try {
     return readFileSync(join(dir, name), "utf8") === text;
   } catch {
