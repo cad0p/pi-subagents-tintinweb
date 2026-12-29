@@ -12,7 +12,18 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { type BackgroundWorkPolicy, listBackgroundWorkProviders, readBackgroundWorkPolicy, sessionIdentityForms, sessionKey } from "@cad0p/pi-background-work";
+import {
+  type BackgroundWorkPolicy,
+  firstReportRound,
+  listBackgroundWorkProviders,
+  nextReportRound,
+  type ReportRound,
+  readBackgroundWorkPolicy,
+  reportAskAt,
+  reportCutDelay,
+  sessionIdentityForms,
+  sessionKey,
+} from "@cad0p/pi-background-work";
 import { getCurrentSystemMessage, type Model } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
@@ -111,12 +122,6 @@ function batchOf(details: unknown): string | undefined {
 
 /** Longest a delivered prompt may stay unreported before its preflight stops counting against finish (a deferred re-run that throws never reports). */
 const PREFLIGHT_TIMEOUT_MS = 30_000;
-
-/** A run cap steers two minutes before its boundary and interrupts one minute after that, or, under three
- *  minutes, steers halfway and interrupts a quarter of the way before the boundary. */
-const CAP_STEER_LEAD_MS = 120_000;
-const CAP_INTERRUPT_LEAD_MS = 60_000;
-const CAP_FULL_LEAD_MINUTES = 3;
 
 /** Attempts one interval gets before it gives up on a cap event: report notices sent, and re-checks of a waking slot
  *  another send holds. */
@@ -1228,13 +1233,13 @@ export class AgentManager {
   private armCap(record: AgentRecord, life: Life): void {
     const capMinutes = readPolicy(record.cwd ?? process.cwd()).maxBackgroundWait;
     record.capMinutes = capMinutes;
-    this.armCapInterval(record, life, capMinutes * 60_000, Date.now() + capMinutes * 60_000);
+    this.armCapInterval(record, life, firstReportRound(capMinutes * 60_000, Date.now()));
   }
 
-  /** Arms one interval's steer timer. The leads are derived here, so no caller has to carry them. */
-  private armCapInterval(record: AgentRecord, life: Life, capMs: number, due: number): void {
-    const leadMs = capMs >= CAP_FULL_LEAD_MINUTES * 60_000 ? CAP_STEER_LEAD_MS : capMs / 2;
-    const steer = setTimeout(() => this.capSteer(record, life, capMs, due), Math.max(0, due - leadMs - Date.now()));
+  /** Arms one interval's steer timer. */
+  private armCapInterval(record: AgentRecord, life: Life, round: ReportRound): void {
+    const { capMs, due } = round;
+    const steer = setTimeout(() => this.capSteer(record, life, capMs, due), Math.max(0, reportAskAt(round) - Date.now()));
     steer.unref();
     this.capTimers.set(record.id, { steer, due });
   }
@@ -1260,14 +1265,9 @@ export class AgentManager {
       },
     });
     this.onCapEvent?.({ kind: "headsUp", id: record.id, at: steerAt, startedAt: record.startedAt, capMinutes: record.capMinutes });
-    const interrupt = setTimeout(() => void this.capInterrupt(record, life, capMs, due), this.gapFor(capMs));
+    const interrupt = setTimeout(() => void this.capInterrupt(record, life, capMs, due), reportCutDelay(capMs));
     interrupt.unref();
     this.capTimers.set(record.id, { ...this.capTimers.get(record.id)!, interrupt });
-  }
-
-  /** The steer-to-interrupt gap: a minute at caps of three minutes or more, a quarter of the cap below that. */
-  private gapFor(capMs: number): number {
-    return capMs >= CAP_FULL_LEAD_MINUTES * 60_000 ? CAP_STEER_LEAD_MS - CAP_INTERRUPT_LEAD_MS : capMs / 4;
   }
 
   /**
@@ -1411,8 +1411,7 @@ export class AgentManager {
     life.capNoticeQueued = undefined;
     life.capNoticeAttempts = undefined;
     life.capSlotChecks = undefined;
-    const now = Date.now();
-    this.armCapInterval(record, life, capMs, due + capMs > now ? due + capMs : now + capMs);
+    this.armCapInterval(record, life, nextReportRound({ capMs, due }, Date.now()));
   }
 
   /** How often a cap event this interval skipped re-checks: a parked dialog, a wake in flight, a record with no run. */
