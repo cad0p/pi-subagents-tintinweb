@@ -28,8 +28,9 @@ export interface PreloadedSkill {
   content: string;
 }
 
-export function preloadSkills(files: AgentFiles, agentDir: string, skillNames: string[], cwd: string): PreloadedSkill[] {
-  return skillNames.map((name) => ({ name, content: loadSkillContent(files, agentDir, name, cwd) }));
+/** `withheld`: the person hasn't said yes to `cwd`, so the folder's own two places are left out. */
+export function preloadSkills(files: AgentFiles, agentDir: string, skillNames: string[], cwd: string, withheld = false): PreloadedSkill[] {
+  return skillNames.map((name) => ({ name, content: loadSkillContent(files, agentDir, name, cwd, withheld) }));
 }
 
 /**
@@ -37,23 +38,23 @@ export function preloadSkills(files: AgentFiles, agentDir: string, skillNames: s
  * (pi's AgentSession `_expandSkillCommand`, which a host without its sessions doesn't have). A name that is no skill's
  * leaves the task as it is.
  */
-export function expandSkillTask(files: AgentFiles, agentDir: string, task: string, cwd: string): string {
+export function expandSkillTask(files: AgentFiles, agentDir: string, task: string, cwd: string, withheld = false): string {
   if (!task.startsWith("/skill:")) return task;
   const space = task.indexOf(" ");
   const name = space === -1 ? task.slice(7) : task.slice(7, space);
   const args = space === -1 ? "" : task.slice(space + 1).trim();
-  const skill = isUnsafeName(name) ? undefined : findSkill(files, agentDir, name, cwd);
+  const skill = isUnsafeName(name) ? undefined : findSkill(files, agentDir, name, cwd, withheld);
   if (skill === undefined) return task;
   const body = bodyOf(skill.content);
   const block = `<skill name="${name}" location="${skill.path}">\nReferences are relative to ${dirname(skill.path)}.\n\n${body}\n</skill>`;
   return args ? `${block}\n\n${args}` : block;
 }
 
-function loadSkillContent(files: AgentFiles, agentDir: string, name: string, cwd: string): string {
+function loadSkillContent(files: AgentFiles, agentDir: string, name: string, cwd: string, withheld: boolean): string {
   if (isUnsafeName(name)) {
     return `(Skill "${name}" skipped: name contains path traversal characters)`;
   }
-  return findSkill(files, agentDir, name, cwd)?.content ?? NOT_FOUND(name);
+  return findSkill(files, agentDir, name, cwd, withheld)?.content ?? (withheld ? WITHHELD(name) : NOT_FOUND(name));
 }
 
 /**
@@ -78,12 +79,22 @@ const NOT_FOUND = (name: string) =>
   "the agent folder's skills, or the home's .agents/skills and .pi/skills — a skills folder that is a symbol link is not followed here, " +
   "which the CLI does)";
 
+const WITHHELD = (name: string) =>
+  `(Skill "${name}" not found in the agent folder's skills, or the home's .agents/skills and .pi/skills. ${SKILLS_WITHHELD})`;
+
+/** Why a folder's own skills weren't looked at. */
+export const SKILLS_WITHHELD =
+  "This folder's own .pi/skills and .agents/skills were left out: the person hasn't said yes to the folder, or their answers can't be read now.";
+
 type FoundSkill = { path: string; content: string };
 
-function findSkill(files: AgentFiles, agentDir: string, name: string, cwd: string): FoundSkill | undefined {
-  const roots = [
+function findSkill(files: AgentFiles, agentDir: string, name: string, cwd: string, withheld: boolean): FoundSkill | undefined {
+  const own = [
     join(cwd, ".pi", "skills"), // project — Pi standard
     join(cwd, ".agents", "skills"), // project — Agent Skills spec
+  ];
+  const roots = [
+    ...(withheld ? [] : own),
     join(agentDir, "skills"), // user — Pi standard
     join(files.home, ".agents", "skills"), // user — Agent Skills spec
     join(files.home, ".pi", "skills"), // legacy global, pre-Pi
