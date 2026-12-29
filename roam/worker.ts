@@ -60,6 +60,25 @@ const THIS_DEVICE = "node:local";
 /** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open, and the folders
  *  of the agents' own machine they said yes to on a card. */
 const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
+/** Answered by the same plugin: whether the person let the folder a chat works in bring agents and settings of its own. */
+const FOLDER_WORD = Symbol.for("pc.approvals.folder-word");
+/** To the same plugin: the folder whose own agents and settings are left out because the person wasn't asked yet. */
+const PROJECT_HELD = Symbol.for("pc.subagents.project-held");
+/** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
+const HELD_MS = 10_000;
+
+/** What the person said about `folder`. Nobody to ask, or a store that can't be read: "no". */
+async function folderWord(folder: string): Promise<"yes" | "no" | "unknown"> {
+  const ask = (globalThis as Record<symbol, unknown>)[FOLDER_WORD] as
+    | ((home: string, folder: string) => Promise<"yes" | "no" | "unknown">)
+    | undefined;
+  try {
+    return (await ask?.(process.env.HOME ?? "", folder)) ?? "no";
+  } catch (error) {
+    reportWarning("pc.subagents: whether " + folder + " may bring agents of its own could not be asked — " + (error instanceof Error ? error.message : String(error)));
+    return "no";
+  }
+}
 
 /**
  * The list as the slice's own service read it, for the home these files are read in, merged with the cards' answers by
@@ -215,6 +234,9 @@ export default defineFacet((host, self) => {
     // An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives.
     const models: HostModels = { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings };
 
+    /** What the last look at a conversation's files left out for want of an answer, for the card (PROJECT_HELD). */
+    const held = new Map<string, { readonly at: number; readonly folder: { readonly machine: string; readonly folder: string } | undefined }>();
+
     // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
     // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
     // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
@@ -243,7 +265,19 @@ export default defineFacet((host, self) => {
         home = answer;
         homes.set(at, home);
       }
-      const person = await readPersonFiles(env as PersonEnv, context, { home });
+      // A FOLDER'S OWN AGENTS AND SETTINGS WAIT FOR THE PERSON'S YES, as its skills do (his choice 12, 2026-12-25): one of
+      // them can take the place of his agent of the same name. Only here: for a folder on another machine there is no card.
+      let word: "yes" | "no" | "unknown" | undefined;
+      let folder = env.cwd;
+      const project = async () => {
+        const real = await env.canonicalPath(env.cwd, context);
+        if (real.ok) folder = real.value;
+        word = await folderWord(folder);
+        return word === "yes";
+      };
+      const person = await readPersonFiles(env as PersonEnv, context, { home, ...(onSlice ? { project } : {}) });
+      const asks = !("refusal" in person) && person.withheld !== undefined && word === "unknown";
+      held.set(String(api.conversationId), { at: Date.now(), folder: asks ? { machine: id, folder } : undefined });
       if ("refusal" in person) return person;
       ownRule?.seen(person.cwd, { env, agentDir: person.agentDir });
       return {
@@ -259,6 +293,19 @@ export default defineFacet((host, self) => {
         ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
       };
     };
+
+    const open = globalThis as Record<symbol, unknown>;
+    self.open(
+      async () =>
+        (open[PROJECT_HELD] = async (conversation: unknown, context: unknown) => {
+          const last = held.get(String(conversation));
+          if (last === undefined || Date.now() - last.at > HELD_MS) await person({ conversationId: conversation }, context);
+          return held.get(String(conversation))?.folder;
+        }),
+      (mine) => {
+        if (open[PROJECT_HELD] === mine) delete open[PROJECT_HELD];
+      },
+    );
 
     profilesOf = async (conversation, context) => {
       const durable = harness.value?.durable;
