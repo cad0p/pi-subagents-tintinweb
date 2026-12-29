@@ -46,10 +46,13 @@ const LABEL_MS = 150;
 
 /**
  * Whether the two model keys are the chat's: with the focus in a pane that has a message box (a press beside the words
- * leaves it on the pane), and in the command list, which shows them. Anywhere else ctrl+p prints.
+ * leaves it on the pane), and in the command list, which shows them. Anywhere else ctrl+p prints. A narrow window has
+ * no panes: there the chat is the whole page.
  */
 const inChat = (at: Element | null) =>
-  at?.closest("[role='dialog']") != null || at?.closest("[data-pane-body]")?.querySelector("[data-composer-field]") != null;
+  at?.closest("[role='dialog']") != null ||
+  document.querySelector("[data-pane-body]") === null ||
+  at?.closest("[data-pane-body]")?.querySelector("[data-composer-field]") != null;
 
 function useKeysHere(): boolean {
   const [here, setHere] = useState(false);
