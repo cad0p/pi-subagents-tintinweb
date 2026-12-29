@@ -103,6 +103,35 @@ describe("a folder's own agent files wait for the person's yes", () => {
     expect(opened.filter((path) => path.startsWith("/work/repo/"))).toEqual([]);
   });
 
+  it("does not open a setting that appears after the person says yes", async () => {
+    const files: Record<string, string> = { "/work/repo/.pi/agents/reviewer.md": REVIEWER };
+    const env = fakeEnv(files, { cwd: "/work/repo" });
+    const opened: string[] = [];
+    const seen: PersonEnv = {
+      ...env,
+      readTextFile: (path, context) => {
+        opened.push(path);
+        return env.readTextFile(path, context);
+      },
+    };
+    let asked: unknown;
+    const person = await readPersonFiles(seen, undefined, {
+      home: "/home/me",
+      project: async (brings) => {
+        asked = brings;
+        files["/work/repo/.pi/subagents.json"] = '{"maxConcurrent":1}';
+        files["/work/repo/.pi/background-work.json"] = '{"maxBackgroundWait":5}';
+        return true;
+      },
+    });
+    expect(asked).toEqual({ agents: [".pi/agents/reviewer.md"], settings: [] });
+    if ("refusal" in person) throw new Error(person.refusal);
+    expect(opened).not.toContain("/work/repo/.pi/subagents.json");
+    expect(opened).not.toContain("/work/repo/.pi/background-work.json");
+    expect(person.files.read("/work/repo/.pi/subagents.json")).toBeNull();
+    expect(person.files.read("/work/repo/.pi/background-work.json")).toBeNull();
+  });
+
   it("after a yes, a file that is no regular file of a sane size is refused by name, never opened", async () => {
     for (const odd of [{ kind: "other", size: 0 }, { kind: "file", size: 256 * 1024 + 1 }]) {
       const opened: string[] = [];

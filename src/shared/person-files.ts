@@ -237,12 +237,16 @@ export async function readPersonFiles(
   }
   const settings = join(cwd, ".pi", "subagents.json");
   const policy = join(cwd, ".pi", "background-work.json");
+  const preflightSettings = new Set<string>();
   let withheld: ProjectBrings | undefined;
   if (asks !== undefined) {
     const there: string[] = [];
     for (const path of [settings, policy, ...(options.others ?? []).map((name) => join(cwd, ".pi", name))]) {
       const info = await env.fileInfo(path, context);
-      if (info.ok || (info.error.code !== "not_found" && info.error.code !== "not_directory")) there.push(path);
+      if (info.ok || (info.error.code !== "not_found" && info.error.code !== "not_directory")) {
+        there.push(path);
+        preflightSettings.add(path);
+      }
     }
     const inside = (path: string) => path.slice(cwd.length).replace(/^\/+/, "");
     const brings: ProjectBrings = { agents: [...agents, ...closed].map(inside), settings: there.map(inside) };
@@ -255,9 +259,11 @@ export async function readPersonFiles(
       if (!result.ok) failed(path, result.error);
       texts.set(path, result.ok ? result.value : null);
     };
-    for (const path of [...agents, settings]) await readOwn(path);
+    for (const path of agents) await readOwn(path);
+    // Only open settings that were named before the person said yes; a new file must wait for another question.
+    if (asks === undefined || preflightSettings.has(settings)) await readOwn(settings);
     const known = failure;
-    await readOwn(policy);
+    if (asks === undefined || preflightSettings.has(policy)) await readOwn(policy);
     failure = known;
   } else {
     failure = own;
