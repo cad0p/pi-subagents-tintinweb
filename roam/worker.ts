@@ -11,7 +11,9 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withTicks } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withCancel, withTicks } from "@earendil-works/pi-roam/v1";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   SessionHarness,
@@ -21,24 +23,33 @@ import {
 import {
   agentProfiles,
   Cell,
+  chatModels,
   createRoamEngine,
+  CUSTOM_PROFILE,
+  DEFAULT_PROFILE,
   durableHost,
   envOf,
   helperPartsNow,
   homeOf,
   type HostModels,
+  keepPick,
   onTimers,
   PI_TOOL_NAMES,
   type PersonEnv,
   type PersonNow,
   personRules,
+  pickedModels,
   piTools,
+  profilePins,
   readFolderFile,
   readPersonFiles,
+  readPicks,
   readProviderNaming,
   readRows,
+  stepModel,
+  withinProfile,
 } from "./engine.js";
-import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Profile } from "./contract.ts";
+import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Picked, PicksHere, type Profile } from "./contract.ts";
 import { offer, ownFiles, runsHere } from "./host.ts";
 import type { NeedsAYes } from "./own-files.ts";
 import { subagentsPlugin } from "./plugin.ts";
@@ -48,6 +59,9 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
+/** The same for a person's chat with a profile that brings a list. A question of its own: a chat tries each model once
+ *  and stops, a helper goes round until one answers. */
+const CHAT_MODELS = Symbol.for("pi.chat-models");
 /** Between this engine and the plugin that draws the approval cards: which file a call needs a yes for, and whether it has it. */
 const NEEDS_A_YES = Symbol.for("pc.subagents.own-instructions");
 const HAS_A_YES = Symbol.for("pc.approvals.own-instructions");
@@ -70,6 +84,8 @@ const PROJECT_FILE = Symbol.for("pc.subagents.project-file");
 /** The files PROJECT_FILE answers for, by their name in the folder's `.pi`. */
 const REWIND_FILE = "tree-navigator.json";
 const FILES_FOR_OTHERS: readonly unknown[] = [REWIND_FILE, "background-work.json"];
+/** How long the session's models are waited for. */
+const MODELS_MS = 10_000;
 /** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
 const HELD_MS = 10_000;
 
@@ -111,6 +127,14 @@ type Ticked = {
   setTools(change: object, context: unknown): Promise<unknown>;
 };
 
+/** What AgentProfiles answers with, for one conversation at a time. */
+type ChatProfiles = {
+  list(conversation: string, context: unknown): Promise<{ profiles: Profile[]; refusal?: string }>;
+  pick(conversation: string, name: string, context: unknown): Promise<void>;
+  label(conversation: string, now: ModelChoice | undefined, context: unknown): Promise<{ name: string; label: string }>;
+  step(conversation: string, now: ModelChoice | undefined, back: boolean, context: unknown): Promise<{ choice?: ModelChoice; said: string }>;
+};
+
 export default defineFacet((host, self) => {
   host.serve(AgentNotesHere, (_params, self) => {
     const notes = self.writable<readonly AgentNote[]>([]);
@@ -130,18 +154,37 @@ export default defineFacet((host, self) => {
     },
     { admit: admitBySessionAccess(AgentNotes) },
   );
+  host.serve(PicksHere, (_params, self) => {
+    const picks = self.writable<readonly Picked[]>([]);
+    return {
+      picks: self.derive([picks], ([value]) => [...value]),
+      tell: async (now) => {
+        picks.set(now);
+        return null;
+      },
+    };
+  });
   /** Made with the engine below, which reads the person's files. */
-  let profilesOf: ((conversation: string, context: unknown) => Promise<{ profiles: Profile[]; refusal?: string }>) | undefined;
+  let profiles: ChatProfiles | undefined;
   host.serve(
     AgentProfiles,
     (_params, _principal, _admitted, self) => {
       const harness = self.registry(SessionHarness);
+      const { picks } = self.get(PicksHere, {});
+      // The session's files and rows are there once its harness is.
+      const ready = async (context: Parameters<typeof until>[2]) => {
+        await until(harness, (now) => now !== undefined, context);
+        return profiles;
+      };
       return {
-        list: async ({ conversation }, context) => {
-          // The session's files and rows are there once its harness is.
-          await until(harness, (now) => now !== undefined, context);
-          return (await profilesOf?.(conversation, context)) ?? { profiles: [], refusal: "this chat has no agents" };
+        picks: () => self.derive([picks], ([value]) => [...value]),
+        list: async ({ conversation }, context) => (await (await ready(context))?.list(conversation, context)) ?? { profiles: [], refusal: "this chat has no agents" },
+        pick: async ({ conversation, name }, context) => {
+          await (await ready(context))?.pick(conversation, name, context);
+          return null;
         },
+        label: async ({ conversation, now }, context) => (await (await ready(context))?.label(conversation, now, context)) ?? { name: "", label: "" },
+        step: async ({ conversation, now, back }, context) => (await (await ready(context))?.step(conversation, now, back, context)) ?? { said: "" },
       };
     },
     { admit: admitBySessionAccess(AgentProfiles) },
@@ -376,15 +419,102 @@ export default defineFacet((host, self) => {
       },
     );
 
-    profilesOf = async (conversation, context) => {
+    // The picks, for the page: read when the harness opens, and after each one.
+    const picked = self.get(PicksHere, {});
+    const tellPicks = async () => {
+      const durable = harness.value?.durable;
+      if (durable === undefined) return;
+      const picks = await readPicks(durable as never, BACKGROUND_CONTEXT);
+      await picked.tell(Object.entries(picks).map(([conversation, { name }]) => ({ conversation, name })), BACKGROUND_CONTEXT);
+    };
+    const tellPicksNow = () => void tellPicks().catch(() => {});
+    tellPicksNow();
+    self.on(harness, tellPicksNow);
+
+    /** What a conversation runs as: its pick, else a subagent's own type, else the person's settings. */
+    const chat = async (conversation: string, context: unknown) => {
       const durable = harness.value?.durable;
       const rows = durable === undefined ? {} : await readRows(durable as never, context as never);
+      const pick = durable === undefined ? undefined : (await readPicks(durable as never, context as never))[conversation];
       // As in the CLI, a subagent is offered the types of the chat it all began in.
       let first = conversation;
       for (let row = rows[first]; row !== undefined; row = rows[first]) first = row.parent;
       const files = await person({ conversationId: first }, context);
-      if ("refusal" in files) return { profiles: [], refusal: files.refusal };
-      return { profiles: agentProfiles(personRules(files.host, files.cwd, files.settings).registry, models, first === conversation) as Profile[] };
+      if ("refusal" in files) return files;
+      const { registry } = personRules(files.host, files.cwd, files.settings);
+      return {
+        registry,
+        reached: files.env !== undefined,
+        main: first === conversation,
+        name: pick?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE,
+        patterns: pickedModels(pick, registry) ?? rows[conversation]?.models ?? models.settings().enabledModels ?? [],
+      };
+    };
+    /** The list of the profile picked in a conversation, if there is one and its type is still offered. */
+    const pickedNow = async (durable: unknown, conversation: string): Promise<readonly string[] | undefined> => {
+      const pick = (await readPicks(durable as never, BACKGROUND_CONTEXT))[conversation];
+      if (pick?.models === undefined) return undefined;
+      const now = await chat(conversation, BACKGROUND_CONTEXT);
+      // While the person's files can't be read the list kept with the pick stands: never the person's own in its place.
+      return "refusal" in now || !now.reached ? pick.models : pickedModels(pick, now.registry);
+    };
+    /** The models `patterns` give a chat, of those its agents may use now. */
+    const modelsOf = async (patterns: readonly string[], asked: unknown) => {
+      const { context, cancel } = withCancel(asked as never);
+      const timer = setTimeout(cancel, MODELS_MS);
+      try {
+        const rows = await runtime.value.host.root(async (as) => {
+          const offered = withTicks(await as.get(SessionModels, { workspace: runtime.value.session, agents: "own" }), "worker");
+          if (offered === undefined) return [];
+          await until(offered.complete, (complete) => complete, as);
+          return offered.list({}, as);
+        }, context);
+        return chatModels(patterns, rows, runtime.value.dir);
+      } finally {
+        clearTimeout(timer);
+        cancel();
+      }
+    };
+    profiles = {
+      list: async (conversation, context) => {
+        const now = await chat(conversation, context);
+        if ("refusal" in now) return { profiles: [], refusal: now.refusal };
+        return { profiles: agentProfiles(now.registry, models, now.main) as Profile[] };
+      },
+      pick: async (conversation, name, context) => {
+        const durable = harness.value?.durable;
+        const now = await chat(conversation, context);
+        if (durable === undefined || "refusal" in now) return;
+        const config = now.registry.get(name);
+        if (name !== DEFAULT_PROFILE && config === undefined) throw new Error(`unknown agent type ${name}`);
+        await keepPick(durable as never, conversation, name, config, context as never);
+        await tellPicks();
+      },
+      label: async (conversation, at, context) => {
+        const now = await chat(conversation, context);
+        if ("refusal" in now) return { name: "", label: "" };
+        const pins = profilePins(now.name, now.registry.get(now.name), models);
+        const { scope, all } = pins.scope ? await modelsOf(now.patterns, context) : { scope: [], all: [] };
+        const inside = withinProfile(
+          pins,
+          {
+            model: at && { provider: at.provider, id: at.model },
+            thinking: at?.thinking ?? "",
+            scope: scope.map(({ model, thinkingLevel }) => ({ model: { provider: model.thing, id: model.id }, thinkingLevel })),
+          },
+          {
+            same: (a, b) => a.provider === b?.provider && a.id === b.id,
+            // Pi Roam keeps the level asked for and lowers it at the request; a model without levels has none to differ in.
+            clamp: (model, level) => (all.some((one) => one.thing === model.provider && one.id === model.id && !one.reasoning) ? (at?.thinking ?? level) : level),
+          },
+        );
+        return { name: now.name, label: inside ? now.name : CUSTOM_PROFILE };
+      },
+      step: async (conversation, at, back, context) => {
+        const now = await chat(conversation, context);
+        if ("refusal" in now) return { said: now.refusal };
+        return stepModel(await modelsOf(now.patterns, context), at ?? null, back, models.settings()) as Awaited<ReturnType<ChatProfiles["step"]>>;
+      },
     };
 
     const engine = createRoamEngine({
@@ -472,10 +602,31 @@ export default defineFacet((host, self) => {
       async () =>
         (asked[HELPER_MODELS] = async (conversation: string) => {
           const durable = harness.value?.durable;
-          return durable === undefined ? undefined : (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation]?.models;
+          if (durable === undefined) return undefined;
+          const row = (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation];
+          if (row === undefined) return undefined;
+          return (await pickedNow(durable, conversation)) ?? row.models;
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
+      },
+    );
+    self.open(
+      async () =>
+        (asked[CHAT_MODELS] = async (conversation: string) => {
+          const durable = harness.value?.durable;
+          if (durable === undefined || (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation] !== undefined) return undefined;
+          const own = await pickedNow(durable, conversation);
+          // `scoped_models: none` is no list, so the person's own is walked.
+          if (!own?.length) return undefined;
+          // Whoever asks reads "provider/id" and a "*" in the provider. Any wider pattern is worked out here, as for ctrl+p.
+          if (own.every((pattern) => /^[^/]+\/[^*?[\]]+$/.test(pattern))) return own;
+          // Not told in time which models there are: the exact ones of the list still count.
+          const { scope } = await modelsOf(own, BACKGROUND_CONTEXT).catch(() => ({ scope: [] }));
+          return scope.length === 0 ? own : scope.map(({ model, thinkingLevel }) => `${model.provider}/${model.id}${thinkingLevel === undefined ? "" : `:${thinkingLevel}`}`);
+        }),
+      (mine) => {
+        if (asked[CHAT_MODELS] === mine) delete asked[CHAT_MODELS];
       },
     );
 

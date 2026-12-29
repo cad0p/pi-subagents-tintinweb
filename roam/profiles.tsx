@@ -1,13 +1,14 @@
-// /agent of the pi CLI: puts the chat on an agent type's model and thinking level (AgentProfiles in contract.ts). In a
-// subagent's tab it is the subagent's that changes, as in the CLI's child view.
+// /agent of the pi CLI: puts the chat on an agent type's model and thinking level (AgentProfiles in contract.ts), its name on
+// the message box's top line, and ctrl+p through the type's own models. In a subagent's tab it is the subagent's that
+// changes, as in the CLI's child view. What the name and the next model are is the worker's to say, by the CLI's rules.
 import { Notice } from "@earendil-works/elanor-react";
 import { type SessionId, str } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
-import { type Command, createPortal, type Result, SmartToyIcon, useAction, useCommand, useHeld } from "@earendil-works/pi-roam/v1/web";
-import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
+import { type Access, type Command, createPortal, type Result, SmartToyIcon, useAction, useCommand, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { CommandGroup, CommandItem, useCommandMenuQuery, useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -32,10 +33,43 @@ export const ChooseAgentAs: Command<string> = { id: subagentsPlugin.id("agent-as
  */
 export const NextAgent: Command = { id: subagentsPlugin.id("next-agent"), title: messages.message("nextAgent"), keys: ["ctrl+space"] };
 
+/** ctrl+p and shift+ctrl+p, pi's own keys for the next and the last model of the chat's list. */
+export const NextModel: Command = { id: subagentsPlugin.id("next-model"), title: messages.message("nextModel"), keys: ["ctrl+p"] };
+export const LastModel: Command = { id: subagentsPlugin.id("last-model"), title: messages.message("lastModel"), keys: ["ctrl+shift+p"] };
+
 const NOTHING = [] as const;
 const CHOICE = ["model", "name"] as const;
+const PICKS = ["picks"] as const;
 /** How long the notice stands. */
 const SAID_MS = 3000;
+const LABEL_MS = 150;
+
+/**
+ * Whether the two model keys are the chat's: with the focus in a pane that has a message box (a press beside the words
+ * leaves it on the pane), and in the command list, which shows them. Anywhere else ctrl+p prints. A narrow window has
+ * no panes: there the chat is the whole page.
+ */
+const inChat = (at: Element | null) =>
+  at?.closest("[role='dialog']") != null ||
+  document.querySelector("[data-pane-body]") === null ||
+  at?.closest("[data-pane-body]")?.querySelector("[data-composer-field]") != null;
+
+function useKeysHere(): boolean {
+  const [here, setHere] = useState(false);
+  useEffect(() => {
+    const look = () => setHere(inChat(document.activeElement));
+    // Once the focus has arrived: between two places it is nowhere for a moment.
+    const soon = () => queueMicrotask(look);
+    look();
+    document.addEventListener("focusin", soon);
+    document.addEventListener("focusout", soon);
+    return () => {
+      document.removeEventListener("focusin", soon);
+      document.removeEventListener("focusout", soon);
+    };
+  }, []);
+  return here;
+}
 
 /** Part of the message box, so it changes the chat the box is for. */
 export function ProfilePart({ where: { session, conversation } }: ComposerButtonProps) {
@@ -45,8 +79,9 @@ export function ProfilePart({ where: { session, conversation } }: ComposerButton
 }
 
 function ProfileCommands({ session, conversation }: { readonly session: SessionId; readonly conversation: ConversationKey }) {
-  const profiles = useHeld(AgentProfiles, { session }, NOTHING);
+  const profiles = useHeld(AgentProfiles, { session }, PICKS);
   const reader = profiles.kind === "ready" ? profiles.held.can.configure : undefined;
+  const picked = profiles.kind === "ready" ? profiles.held.data.picks?.find((each) => each.conversation === conversation)?.name : undefined;
   const agent = useSessionAgent(session, NOTHING);
   const configure = agent.kind === "ready" ? agent.held.can.configure : undefined;
   const choice = useHeld(ConversationChoice, { session, conversation }, CHOICE);
@@ -61,6 +96,16 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
   const reading = useAction(reader);
   const changing = useAction(configure);
   const [said, setSaid] = useState<string>();
+  const keysHere = useKeysHere();
+  const openMenu = useOpenCommandMenu();
+  // One press after the other, as in the CLI: each starts from what the last one left.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const inTurn = <T,>(step: () => Promise<T>): Promise<T> => {
+    const result = queue.current.then(step);
+    queue.current = result.catch(() => {});
+    return result;
+  };
+  const { name: runsAs, label } = useLabel(reader, conversation, here === undefined ? undefined : here.model, picked) ?? {};
   useEffect(() => {
     if (said === undefined) return;
     const timer = setTimeout(() => setSaid(undefined), SAID_MS);
@@ -82,6 +127,9 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
       const now = here.model;
       const model = target(profile, now, rows);
       if (model !== null && !same(model, now)) await configure.setModel({ conversation, model }, ctx);
+      latest.current = { ...here, model };
+      // Last, so it never names a profile whose model was refused.
+      await reader?.pick({ conversation, name: profile.name }, ctx);
       // The notice lies across the main chat too, so it says when it is a subagent's.
       setSaid(`${here.name === null ? "" : `${here.name} · `}Profile: ${profile.name} (${summary(model, rows)})`);
     });
@@ -97,49 +145,100 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
   };
   // The type a refused press landed on, while the chat's model is the one it had then: the next press steps past
   // it rather than trying it again, as the CLI's cycle does.
-  const refused = useRef<{ readonly from: ModelChoice | null; readonly step: string } | undefined>(undefined);
+  const refused = useRef<{ readonly from: string; readonly step: string } | undefined>(undefined);
+  const name = useRef(picked ?? "");
+  useLayoutEffect(() => {
+    const now = picked ?? runsAs;
+    if (now !== undefined) name.current = now;
+  }, [picked, runsAs]);
   const step = async () => {
     const answer = await list();
     if (answer.kind !== "done") {
       if (answer.kind === "failed") setSaid(answer.error);
       return;
     }
-    const now = latest.current?.model ?? null;
-    const next = nextOf(answer.value, now, refused.current);
+    const from = name.current;
+    const next = nextOf(answer.value, refused.current?.from === from ? refused.current.step : from);
     if (next === undefined) return;
     const outcome = await apply(next);
-    refused.current = outcome.kind === "failed" ? { from: now, step: next.name } : undefined;
+    if (outcome.kind === "done") name.current = next.name;
+    refused.current = outcome.kind === "failed" ? { from, step: next.name } : undefined;
     if (outcome.kind === "failed") setSaid(outcome.error);
   };
-  useCommand(ChooseAgent, ready ? () => ({ page: <ProfilesPage list={list} onPick={apply} /> }) : undefined);
-  useCommand(ChooseAgentAs, ready ? applyNamed : undefined);
-  useCommand(NextAgent, ready ? step : undefined);
-  return said === undefined
-    ? null
-    : createPortal(
-        <Notice.Root className={styles.said} live semantic="information">
-          <Notice.Title>{said}</Notice.Title>
-        </Notice.Root>,
-        document.body,
-      );
+  const stepModel = async (back: boolean) => {
+    const outcome = await changing.run(async (ctx) => {
+      const here = latest.current;
+      if (configure === undefined || reader === undefined || here === undefined) return;
+      const { choice, said } = await reader.step({ conversation, back, ...(here.model === null ? {} : { now: here.model }) }, ctx);
+      if (choice !== undefined) {
+        await configure.setModel({ conversation, model: choice }, ctx);
+        latest.current = { ...here, model: choice };
+      }
+      setSaid(here.name === null ? said : `${here.name} · ${said}`);
+    });
+    if (outcome.kind === "failed") setSaid(outcome.error);
+  };
+  const page = () => <ProfilesPage list={list} onPick={(profile) => inTurn(() => apply(profile))} />;
+  useCommand(ChooseAgent, ready ? () => ({ page: page() }) : undefined);
+  useCommand(ChooseAgentAs, ready ? (words) => inTurn(() => applyNamed(words)) : undefined);
+  useCommand(NextAgent, ready ? () => inTurn(step) : undefined);
+  useCommand(NextModel, ready && keysHere ? () => inTurn(() => stepModel(false)) : undefined);
+  useCommand(LastModel, ready && keysHere ? () => inTurn(() => stepModel(true)) : undefined);
+  return (
+    <>
+      {label ? (
+        <button
+          aria-label={`Agent profile: ${label}`}
+          className={styles.profile}
+          disabled={!ready || openMenu === undefined}
+          onClick={() => openMenu?.({ title: "Agent profile", page: page() })}
+          type="button"
+        >
+          <span>{label}</span>
+        </button>
+      ) : null}
+      {said === undefined
+        ? null
+        : createPortal(
+            <Notice.Root className={styles.said} live semantic="information">
+              <Notice.Title>{said}</Notice.Title>
+            </Notice.Root>,
+            document.body,
+          )}
+    </>
+  );
 }
 
-/** Whether two model choices are the same model: the provider and its name, the level aside. */
-const sameModel = (a: ModelChoice | null, b: ModelChoice | null) => a?.provider === b?.provider && a?.model === b?.model;
+/** The chat's name at the message box: asked again when its model or its pick changes, the last one standing meanwhile. */
+function useLabel(
+  reader: Access<typeof AgentProfiles, "configure"> | undefined,
+  conversation: ConversationKey,
+  now: ModelChoice | null | undefined,
+  picked: string | undefined,
+): { readonly name: string; readonly label: string } | undefined {
+  const [label, setLabel] = useState<{ readonly name: string; readonly label: string }>();
+  const { overlap } = useAction(reader);
+  const { provider, model, thinking } = now ?? {};
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a pick changes the answer, not the question.
+  useEffect(() => {
+    if (reader === undefined || now === undefined) return;
+    let asking = true;
+    // A profile sets the model, then its name: one answer for both.
+    const timer = setTimeout(async () => {
+      const answer = await overlap((ctx) => reader.label({ conversation, ...(now === null ? {} : { now }) }, ctx));
+      if (asking && answer.kind === "done") setLabel(answer.value);
+    }, LABEL_MS);
+    return () => {
+      asking = false;
+      clearTimeout(timer);
+    };
+  }, [reader, overlap, conversation, provider, model, thinking, picked]);
+  return label;
+}
 
-/**
- * The type ctrl+space moves to: the one after the chat's, wrapping, else the first. `refused` names the type the last
- * press was refused at and the model the chat had then: while it still has it, the press moves past that one.
- */
-function nextOf(
-  profiles: readonly Profile[],
-  now: ModelChoice | null,
-  refused: { readonly from: ModelChoice | null; readonly step: string } | undefined,
-): Profile | undefined {
-  if (profiles.length === 0) return undefined;
-  const on = profiles.findIndex(({ choice }) => choice !== undefined && sameModel(choice, now));
-  const stepped = refused !== undefined && sameModel(refused.from, now) ? profiles.findIndex(({ name }) => name === refused.step) : -1;
-  return profiles[((stepped === -1 ? on : stepped) + 1) % profiles.length];
+/** The type ctrl+space moves to: the one after `name`, wrapping, else the first (`nextProfile` of the CLI). */
+function nextOf(profiles: readonly Profile[], name: string): Profile | undefined {
+  return profiles[(profiles.findIndex((each) => each.name === name) + 1) % Math.max(profiles.length, 1)];
 }
 
 /** What `profile` puts a chat on that is on `now`; the words of a refusal are the CLI's. */
