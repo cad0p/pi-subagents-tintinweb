@@ -14,7 +14,6 @@
  */
 import { join } from "node:path";
 import type { HostFiles } from "./host.js";
-import { POLICY_FILE } from "./run-cap.js";
 import type { EnvInfo } from "./types.js";
 
 /** The few members of pi-env's `ExecutionEnv` this module needs (pi-durable's, as a plugin worker sees it). */
@@ -217,7 +216,7 @@ export async function readPersonFiles(
   await readText(join(agentDir, "subagents.json"));
   // How often an agent reports: a file that can't be read leaves the default, as in the CLI, and stops no agent.
   const before = failure;
-  await readText(join(agentDir, POLICY_FILE));
+  await readText(join(agentDir, "background-work.json"));
   failure = before;
   await isDir(cwd);
   await real(cwd);
@@ -237,13 +236,17 @@ export async function readPersonFiles(
     failure = known ?? failure;
   }
   const settings = join(cwd, ".pi", "subagents.json");
-  const policy = join(cwd, ".pi", POLICY_FILE);
+  const policy = join(cwd, ".pi", "background-work.json");
+  const preflightSettings = new Set<string>();
   let withheld: ProjectBrings | undefined;
   if (asks !== undefined) {
     const there: string[] = [];
     for (const path of [settings, policy, ...(options.others ?? []).map((name) => join(cwd, ".pi", name))]) {
       const info = await env.fileInfo(path, context);
-      if (info.ok || (info.error.code !== "not_found" && info.error.code !== "not_directory")) there.push(path);
+      if (info.ok || (info.error.code !== "not_found" && info.error.code !== "not_directory")) {
+        there.push(path);
+        preflightSettings.add(path);
+      }
     }
     const inside = (path: string) => path.slice(cwd.length).replace(/^\/+/, "");
     const brings: ProjectBrings = { agents: [...agents, ...closed].map(inside), settings: there.map(inside) };
@@ -256,9 +259,11 @@ export async function readPersonFiles(
       if (!result.ok) failed(path, result.error);
       texts.set(path, result.ok ? result.value : null);
     };
-    for (const path of [...agents, settings]) await readOwn(path);
+    for (const path of agents) await readOwn(path);
+    // Only open settings that were named before the person said yes; a new file must wait for another question.
+    if (asks === undefined || preflightSettings.has(settings)) await readOwn(settings);
     const known = failure;
-    await readOwn(policy);
+    if (asks === undefined || preflightSettings.has(policy)) await readOwn(policy);
     failure = known;
   } else {
     failure = own;

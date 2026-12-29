@@ -45,7 +45,7 @@
     }
   },
   "dependencies": {
-    "@cad0p/pi-background-work": ">=0.0.2 <0.1.0",
+    "@cad0p/pi-background-work": "0.0.2-20261229.0",
     "croner": "^10.0.1",
     "nanoid": "^5.0.0"
   },

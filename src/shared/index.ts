@@ -28,7 +28,6 @@ export * from "./profile-state.js";
 export * from "./project-trust.js";
 export * from "./prompts.js";
 export * from "./report.js";
-export * from "./run-cap.js";
 export * from "./settings.js";
 export * from "./skill-loader.js";
 export * from "./spawn-cwd.js";
