@@ -7,5 +7,6 @@ import { RunningPiRoam } from "./running.ts";
 
 export default defineFacet((host) => {
   const { version } = JSON.parse(readFileSync(join(PI_ROAM_CODE.root, "package.json"), "utf8")) as { version: string };
-  host.serve(RunningPiRoam, (_params, _principal, _admitted, self) => ({ version: self.writable(version) }), { admit: admitOwner });
+  // A state member follows a writable, it can't be one.
+  host.serve(RunningPiRoam, (_params, _principal, _admitted, self) => ({ version: self.derive([self.writable(version)], ([now]) => now) }), { admit: admitOwner });
 });

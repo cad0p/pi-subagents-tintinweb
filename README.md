@@ -71,6 +71,8 @@ The same package gives the agents of a Pi Roam chat the four tools of this page,
 - **`extensions` and `exclude_extensions`** in an agent file decide which tools the agent may call. What a plugin adds to its instructions, and the rules a plugin like pi-steering applies, stay.
 - `persist_session` and `session_dir` do nothing there: Pi Roam keeps every agent's chat itself.
 
+**bb:** on a piercloud, bb's agent runs the shared durable core. A plain bb has no FleetView and no .pi/agents format.
+
 ## Quick Start
 
 The parent agent spawns sub-agents using the `Agent` tool:

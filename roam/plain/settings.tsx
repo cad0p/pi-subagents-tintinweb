@@ -44,7 +44,17 @@ function OwnSwitch() {
         disabled={action.pending}
         label="Subagents, as in the pi CLI"
         // Where they can't run, the switch only gives Pi Roam's own back.
-        onChange={edit === undefined || (!right && theirs === true) ? undefined : (on) => action.run((ctx) => edit.set({ enabled: right ? !on : true }, ctx))}
+        onChange={
+          edit === undefined || (!right && theirs === true)
+            ? undefined
+            : (on) =>
+                action.run(async (ctx) => {
+                  const own = right ? !on : true;
+                  // Their second switch goes along: on alone, it leaves agents a set of tools about subagents that can't start any.
+                  await edit.switchTool({ tool: "manage", on: own }, ctx);
+                  await edit.set({ enabled: own }, ctx);
+                })
+        }
       />
       {action.error === undefined ? null : (
         <li>
