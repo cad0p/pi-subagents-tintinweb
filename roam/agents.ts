@@ -14,13 +14,28 @@ export type AgentLine = {
   readonly title: string;
   /** Its type, left out where the title is its name already. */
   readonly type: string | undefined;
-  /** Why it isn't on the model its shipped file names; undefined: it is. */
-  readonly onChatModel: string | undefined;
+  /** The model it runs on; undefined: its chat's, which needs no word. */
+  readonly model: string | undefined;
   /** Since when it runs, waits or rests this time, not since it was first started. */
   readonly since: number;
 };
 
 export type AgentCount = { readonly state: "asking" | "running" | "failed" | "waiting" | "done"; readonly count: number };
+
+type RunsOn = { readonly provider: string; readonly model: string };
+
+/** The model of `conversation` where it isn't its chat's: the one a person picked for it, else the one it started on. */
+export function otherModel(
+  conversation: string,
+  rows: Readonly<Record<string, { readonly parent: string; readonly model?: RunsOn | null }>>,
+  picked: (conversation: string) => RunsOn | null | undefined,
+): { readonly model?: string } {
+  const modelOf = (one: string) => picked(one) ?? rows[one]?.model ?? undefined;
+  let chat = conversation;
+  for (let row = rows[chat]; row !== undefined; row = rows[chat]) chat = row.parent;
+  const [own, chats] = [modelOf(conversation), modelOf(chat)];
+  return own === undefined || (own.provider === chats?.provider && own.model === chats.model) ? {} : { model: own.model };
+}
 
 /** Which stands first. */
 const RANK: Readonly<Record<AgentState, number>> = { asking: 0, running: 1, waiting: 2, queued: 2, failed: 3, stopped: 4, done: 4 };
@@ -60,14 +75,14 @@ export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[
     const blocks = (under.get(at) ?? []).map((row): readonly AgentLine[] => {
       const id = String(row.conversation);
       const below = linesUnder(id, depth + 1);
-      const { description, type, waits, onChatModel } = noteOf.get(id) ?? {};
+      const { description, type, waits, model } = noteOf.get(id) ?? {};
       const kind = ownState(row);
       // A note can be older than the row: it only says more of the state it belongs to.
       const run = kind === "done" && waits === "timer" ? "waiting" : kind === "running" && waits === "place" ? "queued" : kind;
       // The question keeps its turn open, so it reads as running.
       const own = asking.has(id) && (run === "running" || run === "done") ? "asking" : run;
       const state = own === "done" && below.some(isLive) ? "waiting" : own;
-      return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), onChatModel, since: sinceOf(row) }, ...below];
+      return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), model, since: sinceOf(row) }, ...below];
     });
     const rankOf = (block: readonly AgentLine[]) => Math.min(...block.map(({ state }) => RANK[state]));
     // `toSorted` keeps the order of equals: the newest first.

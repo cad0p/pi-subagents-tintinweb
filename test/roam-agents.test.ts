@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countsOf, linesOf, roundOf } from "../roam/agents.ts";
+import { countsOf, linesOf, otherModel, roundOf } from "../roam/agents.ts";
 import type { AgentNote } from "../roam/contract.ts";
 
 type Rows = Parameters<typeof linesOf>[0];
@@ -57,6 +57,13 @@ describe("the agents above Pi Roam's message box", () => {
     const [told, untold] = lines([row("a", "busy", 2), row("b", "busy", 1)], [note("a", 2)]);
     expect([told?.title, told?.type]).toEqual(["does a", "general-purpose"]);
     expect([untold?.title, untold?.type]).toEqual(["name-b", undefined]);
+  });
+
+  it("names an agent's model only where it isn't its chat's", () => {
+    const [big, small] = [{ provider: "a", model: "big" }, { provider: "b", model: "small" }];
+    const rows = { same: { parent: "main", model: big }, none: { parent: "main" }, other: { parent: "main", model: small }, under: { parent: "other", model: big }, moved: { parent: "main" } };
+    const picked = (conversation: string) => ({ main: big, moved: small })[conversation];
+    expect(Object.keys(rows).map((id) => otherModel(id, rows, picked).model)).toEqual([undefined, undefined, "small", undefined, "small"]);
   });
 
   it("keeps the ones that ended in this round, and nothing once all are done", () => {
