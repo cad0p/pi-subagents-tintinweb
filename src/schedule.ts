@@ -34,6 +34,7 @@ import {
   validateCronExpression,
 } from "./shared/schedule.js";
 import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.js";
+import { isWorktreeIsolationEnabled } from "./worktree.js";
 
 /** Event emitted on `pi.events` for cross-extension consumers. */
 export type ScheduleChangeEvent =
@@ -61,6 +62,12 @@ export interface NewJobInput {
 /** Told when a fire fails before or while it spawns, so the main session's model hears of it (#360). */
 export type FireErrorHandler = (job: ScheduledSubagent, error: string) => void;
 
+/**
+ * Told once per job when a job made before `cwd` was stored fires: its agent starts in `ranIn`, the session's folder,
+ * exactly as it always has. The fire goes on; the sentence is there so the job can be made again with a folder (#472).
+ */
+export type NoFolderHandler = (job: ScheduledSubagent, ranIn: string) => void;
+
 export class SubagentScheduler {
   private jobs = new Map<string, Cron>();
   private intervals = new Map<string, NodeJS.Timeout>();
@@ -69,14 +76,26 @@ export class SubagentScheduler {
   private ctx: ExtensionContext | undefined;
   private manager: AgentManager | undefined;
   private onFireError: FireErrorHandler | undefined;
+  private onNoFolder: NoFolderHandler | undefined;
+  /** Jobs this activation has already told the session about, so one that runs every 20 minutes says it once (#472). */
+  private noFolderTold = new Set<string>();
 
   /** Start the scheduler: bind to a session's store and arm enabled jobs. */
-  start(pi: ExtensionAPI, ctx: ExtensionContext, manager: AgentManager, store: ScheduleStore, onFireError?: FireErrorHandler): void {
+  start(
+    pi: ExtensionAPI,
+    ctx: ExtensionContext,
+    manager: AgentManager,
+    store: ScheduleStore,
+    onFireError?: FireErrorHandler,
+    onNoFolder?: NoFolderHandler,
+  ): void {
     this.pi = pi;
     this.ctx = ctx;
     this.manager = manager;
     this.store = store;
     this.onFireError = onFireError;
+    this.onNoFolder = onNoFolder;
+    this.noFolderTold.clear();
     store.onReclassified = ids => {
       for (const id of ids) this.unscheduleJob(id);
     };
@@ -102,6 +121,8 @@ export class SubagentScheduler {
     this.ctx = undefined;
     this.manager = undefined;
     this.onFireError = undefined;
+    this.onNoFolder = undefined;
+    this.noFolderTold.clear();
   }
 
   /** True if start() has bound a store and the scheduler is active. */
@@ -361,6 +382,24 @@ export class SubagentScheduler {
         });
 
         this.emit({ type: "fired", jobId: id, agentId, name: job.name });
+
+        // A job made before `cwd` was stored has none, and its agent starts in this session's folder — the behaviour such
+        // a job has always had. It is not refused and not skipped: the session is told once per job, so the job can be
+        // made again with a folder of its own (#472). Said AFTER the spawn, so "it started" is true: a spawn that throws
+        // is the failure message's to report, and the job stays unmentioned here until it really starts.
+        //
+        // Two jobs are left out on purpose. One that asks for a worktree does not start in this session's folder at all
+        // (its agent runs in a copy of the repo), and `cwd` cannot even be combined with a worktree — so the advice would
+        // be a refusal. One whose stored `cwd` is `null` (a hand-edited store) is treated as having none, as every other
+        // reader does; only a string names a folder.
+        if (job.cwd == null && !(job.isolation === "worktree" && isWorktreeIsolationEnabled()) && !this.noFolderTold.has(id)) {
+          this.noFolderTold.add(id);
+          try {
+            this.onNoFolder?.(job, ctx.cwd);
+          } catch {
+            // A sentence that could not be shown must not cost the fire.
+          }
+        }
 
         const finalize = (status: "success" | "error") => {
           try {

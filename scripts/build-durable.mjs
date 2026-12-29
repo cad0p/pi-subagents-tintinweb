@@ -44,10 +44,10 @@ const entry = [
   `export { namespacesOf, withChordHost } from "${host}/v1/worker";`,
 ].join("\n");
 
-// PI'S OWN grep, find AND ls, AND ITS LIST OF TRUSTED FOLDERS come from the CLI's files, which its package's exports
+// PI'S OWN grep, find AND ls, ITS LIST OF TRUSTED FOLDERS AND WHAT A LIST OF MODELS MEANS come from the CLI's files, which its package's exports
 // don't all name. PC_CLI_DIR is the installed CLI to take them from; left out, this repository's dev dependency.
 const cli = process.env.PC_CLI_DIR ?? join(root, "node_modules/@earendil-works/pi-coding-agent");
-const cliTools = ["tools/grep", "tools/find", "tools/ls", "trust-manager"].map((name) => `export * from "./dist/core/${name}.js";`).join("\n");
+const cliTools = ["tools/grep", "tools/find", "tools/ls", "trust-manager", "model-resolver"].map((name) => `export * from "./dist/core/${name}.js";`).join("\n");
 /** What those files import of Node and of the CLI's program finder: the machine the chat works on. */
 const MACHINE = /^((node:)?(fs(\/promises)?|child_process|os)|.*\/tools-manager\.js)$/;
 /** What they import and never use here: how the terminal draws a result, Windows, and what writes the list of folders. */
@@ -66,6 +66,8 @@ const unused = [
   "export default { lockSync: () => () => {} };",
   "export const CONFIG_DIR_NAME = '.pi';",
 ].join("\n");
+/** The one thing pi's model resolver takes of the CLI's arguments. */
+const levels = `export { isLevel as isValidThinkingLevel } from ${JSON.stringify(join(root, "src/shared/model-choice.ts"))};`;
 /** The schemas they write, as TypeBox makes them: of the package, half the bundle would be code nobody calls. */
 const schema = [
   "const optional = Symbol();",
@@ -173,14 +175,18 @@ const result = await build({
           if (!contents.includes(own)) throw new Error(`${args.path}: the home isn't read as before; look before you build`);
           return { contents: contents.replaceAll(own, "homedir()"), loader: "js" };
         });
+        b.onResolve({ filter: /^pi-accounts$/ }, () => ({ path: join(root, "node_modules/@cad0p/pi-fallback-provider/shared/pi.ts") }));
         b.onResolve({ filter: /^pi-cli-tools$/ }, () => ({ path: "cli-tools", namespace: "pi-cli" }));
         b.onResolve({ filter: /.*/ }, (args) => {
           if (!/[/\\]pi-coding-agent[/\\]dist[/\\]/.test(args.importer)) return undefined;
+          // Only the resolver matches names by itself; the tools' own matching is the machine's.
+          if (args.path === "minimatch" && args.importer.endsWith("/model-resolver.js")) return undefined;
+          if (args.path === "../cli/args.js") return { path: "levels", namespace: "pi-cli", sideEffects: false };
           const path = MACHINE.test(args.path) ? "machine" : UNUSED.test(args.path) ? "unused" : args.path === "typebox" ? "schema" : undefined;
           return path === undefined ? undefined : { path, namespace: "pi-cli", sideEffects: false };
         });
         b.onLoad({ filter: /.*/, namespace: "pi-cli" }, ({ path }) => ({
-          contents: { machine, unused, schema, "cli-tools": cliTools }[path],
+          contents: { machine, unused, schema, levels, "cli-tools": cliTools }[path],
           resolveDir: cli,
         }));
         b.onResolve({ filter: /^@earendil-works\// }, (args) => {

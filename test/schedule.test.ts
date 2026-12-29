@@ -20,6 +20,7 @@ import subagentsExtension from "../src/index.js";
 import { SubagentScheduler } from "../src/schedule.js";
 import { ScheduleStore } from "../src/schedule-store.js";
 import type { ScheduledSubagent } from "../src/types.js";
+import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
 import { makePi, spawnCtx, textOf } from "./helpers/subagents-harness.js";
 
@@ -1557,6 +1558,112 @@ describe("SubagentScheduler — a job's cwd (#360)", () => {
 
     expect(onFireError).toHaveBeenCalledWith(expect.objectContaining({ id: "job-bad" }), "`cwd` must be a path: \"42\"");
     expect(scheduler.list().map(j => j.id)).toEqual(["job-bad"]);
+  });
+});
+
+// #472: a job made before a schedule could carry a folder has none, and its agent starts in the session's folder,
+// exactly as every such job always has. It is not refused and not skipped; the session is told once per job.
+describe("SubagentScheduler — a job without a folder (#472)", () => {
+  let tmp: string;
+  let store: ScheduleStore;
+  let scheduler: SubagentScheduler;
+  let manager: any;
+  let pi: any;
+  let ctx: any;
+  let onNoFolder: ReturnType<typeof vi.fn<(job: ScheduledSubagent, ranIn: string) => void>>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    tmp = mkdtempSync(join(tmpdir(), "scheduler-nofolder-"));
+    store = new ScheduleStore(join(tmp, "s.json"));
+    scheduler = new SubagentScheduler();
+    manager = makeMockManager();
+    pi = makeMockPi();
+    ctx = makeMockCtx();
+    ctx.cwd = tmp;
+    onNoFolder = vi.fn();
+    scheduler.start(pi, ctx, manager, store, undefined, onNoFolder);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    scheduler.stop();
+    vi.useRealTimers();
+    registerAgents(new Map());
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("keeps firing, and says once which job it is and where its agent started", () => {
+    const job = scheduler.addJob({
+      name: "walk", description: "walk", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "p",
+    });
+
+    // Three fires: three agents, one sentence. A job every 20 minutes must not say it 72 times a day.
+    vi.advanceTimersByTime(1_000);
+    vi.advanceTimersByTime(1_000);
+    vi.advanceTimersByTime(1_000);
+
+    expect(manager.spawn).toHaveBeenCalledTimes(3);
+    expect(onNoFolder).toHaveBeenCalledTimes(1);
+    expect(onNoFolder).toHaveBeenCalledWith(expect.objectContaining({ id: job.id, name: "walk" }), tmp);
+    // Nothing was refused and nothing was dropped: it runs exactly as it did before.
+    expect(scheduler.list()[0].enabled).toBe(true);
+    expect(manager.spawn.mock.calls[0][4].cwd).toBeUndefined();
+  });
+
+  it("stays quiet for a job that names its folder", () => {
+    const target = join(tmp, "target");
+    mkdirSync(target);
+    scheduler.addJob({
+      name: "owned", description: "owned", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "p", cwd: target,
+    });
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(manager.spawn.mock.calls[0][4].cwd).toBe(target);
+    expect(onNoFolder).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet for a job that asks for a worktree: it runs in a copy, and cwd is refused with a worktree", () => {
+    setWorktreeIsolationEnabled(true);
+    scheduler.addJob({
+      name: "copy", description: "copy", schedule: "1s",
+      subagent_type: "general-purpose", prompt: "p", isolation: "worktree",
+    });
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(manager.spawn.mock.calls[0][4].isolation).toBe("worktree");
+    expect(onNoFolder).not.toHaveBeenCalled();
+  });
+
+  it("warns for a stored null folder, which every reader takes as unset", () => {
+    scheduler.stop();
+    const file = join(tmp, "s.json");
+    writeFileSync(file, JSON.stringify({ version: 1, jobs: [rawJob({ id: "job-null-cwd", name: "null-cwd", cwd: null as unknown as string })] }));
+    scheduler.start(pi, ctx, manager, new ScheduleStore(file), undefined, onNoFolder);
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(onNoFolder).toHaveBeenCalledWith(expect.objectContaining({ id: "job-null-cwd" }), tmp);
+  });
+
+  it("says it again after the scheduler is bound to a new session", () => {
+    scheduler.addJob({ name: "walk", description: "walk", schedule: "1s", subagent_type: "general-purpose", prompt: "p" });
+    vi.advanceTimersByTime(1_000);
+    expect(onNoFolder).toHaveBeenCalledTimes(1);
+
+    // A bound session is the unit, not the process: a /reload or switching scheduling off and on binds again.
+    scheduler.stop();
+    scheduler.start(pi, ctx, makeMockManager(), new ScheduleStore(join(tmp, "s.json")), undefined, onNoFolder);
+    vi.advanceTimersByTime(1_000);
+
+    expect(onNoFolder).toHaveBeenCalledTimes(2);
   });
 });
 

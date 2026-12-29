@@ -24,6 +24,7 @@ export * from "./nesting.js";
 export * from "./node-files.js";
 export * from "./person-files.js";
 export * from "./plain-host.js";
+export * from "./profile-state.js";
 export * from "./project-trust.js";
 export * from "./prompts.js";
 export * from "./report.js";

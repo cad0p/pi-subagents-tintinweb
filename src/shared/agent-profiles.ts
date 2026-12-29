@@ -6,11 +6,9 @@
 import { getAvailableTypesIn } from "./agent-types.js";
 import { FORK_TYPE } from "./default-agents.js";
 import { type HostModels, isLevel, levelOf, type ModelChoice, modelChoice } from "./model-choice.js";
+import { DEFAULT_PROFILE, type ProfilePins } from "./profile-state.js";
 import { toSingleLine } from "./text-safety.js";
 import type { AgentConfig } from "./types.js";
-
-/** The profile that is pi's own settings, not an agent file. */
-const DEFAULT_PROFILE = "default";
 
 /** One of them, its words fit for one line. What it changes is `choice`, only `thinking`, or nothing. */
 export type AgentProfile = {
@@ -63,4 +61,24 @@ export function agentProfiles(registry: Map<string, AgentConfig>, host: HostMode
     profiles.push(config.model ? pinned(name, config, host) : unpinned(name, config));
   }
   return profiles;
+}
+
+/**
+ * What the label of a chat run as `name` compares against, its models by the host's own ids. As the CLI's: `default` pins
+ * the settings' model at any level, a type only what its file names; a type whose file is gone pins nothing.
+ */
+export function profilePins(name: string, config: AgentConfig | undefined, host: HostModels): ProfilePins<{ provider: string; id: string }> {
+  if (name === DEFAULT_PROFILE) {
+    const { defaultProvider, defaultModel } = host.settings();
+    if (!defaultProvider || !defaultModel) return { scope: true };
+    const provider = host.providerOf(defaultProvider);
+    return { model: provider === undefined ? null : { provider, id: defaultModel }, scope: true };
+  }
+  if (config === undefined) return {};
+  const scope = config.scopedModels === false || Array.isArray(config.scopedModels);
+  if (!config.model) return { thinking: config.thinking, scope };
+  const made = modelChoice(config, host);
+  if (made === undefined || "missing" in made) return { model: null, thinking: config.thinking, scope };
+  const { provider, model } = made.choice;
+  return { model: { provider, id: model }, thinking: config.thinking ?? made.named.thinking, scope };
 }

@@ -2,9 +2,6 @@
 
 /* As wide as the message box, which hangs out of the column in a wide view (Pi Roam's own chip does the same). */
 .strip {
-	--fold-room: var(--semantic-dimension-size-medium);
-
-	position: relative;
 	margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
 }
 
@@ -34,13 +31,12 @@
 	cursor: pointer;
 }
 
-/* Every row leaves the fold button's room at its end, so the times stand in one column. */
 .line {
 	position: relative;
 	grid-template-columns: var(--semantic-dimension-size-icon) minmax(0, 1fr) auto minmax(3.5rem, auto);
 	column-gap: var(--semantic-dimension-space-gap-small);
 	padding-inline-start: calc(var(--semantic-dimension-space-padding-small) + var(--agent-depth, 0) * (var(--semantic-dimension-size-icon) + var(--semantic-dimension-space-gap-small)));
-	padding-inline-end: var(--fold-room);
+	padding-inline-end: var(--semantic-dimension-space-padding-small);
 }
 
 .more {
@@ -48,12 +44,12 @@
 }
 
 @media (hover: hover) {
-	:is(.line, .more):hover {
+	:is(.line, .more, .fold):hover {
 		background: var(--semantic-color-background-fill-ghost-neutral-hover);
 	}
 }
 
-:is(.line, .more):focus-visible {
+:is(.line, .more, .fold):focus-visible {
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
 	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }
@@ -116,40 +112,45 @@
 	white-space: nowrap;
 }
 
-/* The end of the first row. */
-.strip > .foldButton {
-	position: absolute;
-	inset-block-start: 0;
-	inset-inline-end: 0;
-}
-
-.foldButton {
-	flex: none;
-	inline-size: var(--semantic-dimension-size-small);
-	block-size: var(--semantic-dimension-size-small);
+/* The title line stands where Pi Roam's own chip does and says the same, so the chip steps aside. */
+.heading {
+	display: flex;
 	min-inline-size: 0;
-	min-block-size: 0;
-	padding: 0;
+	margin-inline-start: calc(-1 * var(--transcript-composer-hang-inset, 0px));
 }
 
-.up {
-	transform: rotate(180deg);
+.heading + [data-subagents-bar] {
+	display: none;
 }
 
-/* Folded: it stands where Pi Roam's own chip does and says the same, so the chip steps aside. */
-.folded {
+/* The arrow stands over the rows' marks. */
+.fold {
 	display: flex;
 	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	inline-size: fit-content;
+	gap: var(--semantic-dimension-space-gap-small);
+	box-sizing: border-box;
 	max-inline-size: 100%;
 	min-block-size: var(--semantic-dimension-size-small);
+	margin: 0;
+	padding-block: 0;
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: none;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
+	text-align: start;
+	cursor: pointer;
 }
 
-.folded + [data-subagents-bar] {
-	display: none;
+.fold > svg {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+}
+
+.folded {
+	transform: rotate(-90deg);
 }
 
 .counts {
@@ -182,13 +183,9 @@
 	}
 
 	.line,
-	.more {
+	.more,
+	.fold {
 		min-block-size: var(--semantic-dimension-size-medium);
-	}
-
-	.foldButton {
-		inline-size: var(--semantic-dimension-size-medium);
-		block-size: var(--semantic-dimension-size-medium);
 	}
 }
 
@@ -201,6 +198,34 @@
 	flex-shrink: 0;
 	/* A name wider than the row is cut where the row ends: what is left beside the icon and the two gaps. */
 	max-inline-size: calc(100% - var(--semantic-dimension-size-icon) - 2 * var(--semantic-dimension-space-control-gap-large));
+}
+
+/* The chat's agent profile in the row below the message box, before the model and the thinking level, in their type. It
+ * takes the room they and the figures leave and is cut there, so the model's name never is for it. */
+.profile {
+	flex: 1 1 0;
+	min-inline-size: 2.5rem;
+	max-inline-size: max-content;
+	font: var(--semantic-typography-ui-secondary);
+	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+}
+
+.profile > span {
+	white-space: nowrap;
+}
+
+/* A row with nothing but parts that draw nothing (the start page while there is no model) takes no room, as before. */
+[data-composer-footer]:not(:has(> :not(span:empty))) {
+	display: none;
+}
+
+/* With a phone's keyboard up Pi Roam hides the model and the thinking level but keeps a plugin's part: the profile goes
+ * with them, and so does the row when nothing else is in it (the input is the trigger's own, never seen). */
+@media (pointer: coarse) and (not (any-pointer: fine)) {
+	[data-keyboard-up]:has([data-composer-field]:focus-within) .profile,
+	[data-keyboard-up]:has([data-composer-field]:focus-within) [data-composer-footer]:not(:has(> span > :not(.profile, input))) {
+		display: none;
+	}
 }
 
 /* Which profile was applied, for a moment (as pc-slash's "Copied"). */
