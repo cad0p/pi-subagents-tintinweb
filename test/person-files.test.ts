@@ -35,7 +35,7 @@ function fakeEnv(files: Record<string, string>, options: { denied?: string[]; cw
     async fileInfo(path) {
       if (denied.has(path)) return refused;
       if (children(path).length > 0) return { ok: true as const, value: { name: path, kind: "directory" } };
-      return files[path] === undefined ? notFound : { ok: true as const, value: { name: path, kind: "file" } };
+      return files[path] === undefined ? notFound : { ok: true as const, value: { name: path, kind: "file", size: files[path].length } };
     },
     async canonicalPath(path) {
       return { ok: true as const, value: path };
@@ -90,6 +90,39 @@ describe("a folder's own agent files wait for the person's yes", () => {
   it("a folder file that can't be read stops no agent while it is left out", async () => {
     const { agents } = await read(async () => false, { denied: ["/work/repo/.pi/subagents.json"] });
     expect(agents.has("reviewer")).toBe(true);
+  });
+
+  it("opens none of the folder's files before the answer", async () => {
+    const opened: string[] = [];
+    const env = fakeEnv(files, { cwd: "/work/repo" });
+    const seen: PersonEnv = { ...env, readTextFile: (path, context) => {
+        opened.push(path);
+        return env.readTextFile(path, context);
+      } };
+    await readPersonFiles(seen, undefined, { home: "/home/me", project: async () => false });
+    expect(opened.filter((path) => path.startsWith("/work/repo/"))).toEqual([]);
+  });
+
+  it("after a yes, a file that is no regular file of a sane size is refused by name, never opened", async () => {
+    for (const odd of [{ kind: "other", size: 0 }, { kind: "file", size: 256 * 1024 + 1 }]) {
+      const opened: string[] = [];
+      const env = fakeEnv(files, { cwd: "/work/repo" });
+      const bad = "/work/repo/.pi/agents/reviewer.md";
+      const person = await readPersonFiles(
+        {
+          ...env,
+          readTextFile: (path, context) => {
+        opened.push(path);
+        return env.readTextFile(path, context);
+      },
+          fileInfo: async (path, context) => (path === bad ? { ok: true as const, value: odd } : env.fileInfo(path, context)),
+        },
+        undefined,
+        { home: "/home/me", project: async () => true },
+      );
+      expect("refusal" in person && person.refusal).toContain(bad);
+      expect(opened).not.toContain(bad);
+    }
   });
 
   it("asks nothing about a folder that brings nothing", async () => {

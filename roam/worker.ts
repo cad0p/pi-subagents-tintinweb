@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withTicks } from "@earendil-works/pi-roam/v1";
 import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
@@ -237,6 +237,32 @@ export default defineFacet((host, self) => {
     /** What the last look at a conversation's files left out for want of an answer, for the card (PROJECT_HELD). */
     const held = new Map<string, { readonly at: number; readonly folder: { readonly machine: string; readonly folder: string } | undefined }>();
 
+    /**
+     * The folder whose yes counts for the one a conversation works in, by its real path: a helper's own copy of a repo is
+     * judged by the repo it was made from, never by its place in the temporary folder. Undefined: it can't be told.
+     */
+    const judgedBy = async (conversation: string, env: PersonEnv, context: unknown): Promise<string | undefined> => {
+      const real = async (path: string) => {
+        const answer = await env.canonicalPath(path, context);
+        return answer.ok ? answer.value : undefined;
+      };
+      let folder = await real(env.cwd);
+      const durable = harness.value?.durable;
+      if (folder === undefined || durable === undefined) return undefined;
+      const rows = await readRows(durable as never, context as never);
+      for (let row = rows[conversation]; row !== undefined; row = rows[row.parent]) {
+        // A copy that is gone holds no folder that is there.
+        const copy = row.worktree === undefined ? undefined : await real(row.worktree.path);
+        if (row.worktree === undefined || copy === undefined || (folder !== copy && !folder.startsWith(copy + "/"))) continue;
+        // A copy is of the whole repo, and its parent may work in a folder inside it, whose yes doesn't cover the rest.
+        let root = await real(row.worktree.from);
+        while (root !== undefined && !(await env.fileInfo(join(root, ".git"), context)).ok) root = root === dirname(root) ? undefined : dirname(root);
+        if (root === undefined) return undefined;
+        folder = root + folder.slice(copy.length);
+      }
+      return folder;
+    };
+
     // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
     // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
     // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
@@ -270,8 +296,13 @@ export default defineFacet((host, self) => {
       let word: "yes" | "no" | "unknown" | undefined;
       let folder = env.cwd;
       const project = async () => {
-        const real = await env.canonicalPath(env.cwd, context);
-        if (real.ok) folder = real.value;
+        const judged = await judgedBy(String(api.conversationId), env, context);
+        // Which folder it is can't be told: nobody can have said yes to it.
+        if (judged === undefined) {
+          word = "no";
+          return false;
+        }
+        folder = judged;
         word = await folderWord(folder);
         return word === "yes";
       };
@@ -291,6 +322,7 @@ export default defineFacet((host, self) => {
         cwd: person.cwd,
         env: await envOf(env as PersonEnv, context),
         ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
+        ...(person.withheld === undefined ? {} : { withheld: true }),
       };
     };
 

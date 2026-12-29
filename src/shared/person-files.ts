@@ -22,7 +22,7 @@ export type PersonEnv = {
   readonly cwd: string;
   readTextFile(path: string, context: unknown): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message?: string } }>;
   listDir(path: string, context: unknown): Promise<{ ok: true; value: readonly unknown[] } | { ok: false; error: { code: string; message?: string } }>;
-  fileInfo(path: string, context: unknown): Promise<{ ok: true; value: { kind?: string; isDirectory?: boolean; name?: string } } | { ok: false; error: { code: string; message?: string } }>;
+  fileInfo(path: string, context: unknown): Promise<{ ok: true; value: { kind?: string; isDirectory?: boolean; name?: string; size?: number } } | { ok: false; error: { code: string; message?: string } }>;
   canonicalPath(path: string, context: unknown): Promise<{ ok: true; value: string } | { ok: false; error: { code: string; message?: string } }>;
   /** The machine's shell: where its own words are needed (`homeOf` asks it for `$HOME`). `timeout` is in seconds. */
   exec(
@@ -91,6 +91,9 @@ function namesOf(value: readonly unknown[]): string[] {
   return out;
 }
 
+/** The largest file a folder may bring where the host asks the person about folders, as Pi Roam's own reads of a folder's files. */
+const MOST = 256 * 1024;
+
 /** The snapshot of the person's files one call reads, and the view the shared rules see. */
 export type PersonFiles = {
   /** The agent folder the rules read (`<home>/.pi/agent`), chosen from what the machine actually holds. */
@@ -105,7 +108,7 @@ export type PersonFiles = {
 
 /** A folder's own agent files and settings, as paths inside it. */
 export type ProjectBrings = {
-  /** `.pi/agents/*.md` and `.agents/agents/*.md`. */
+  /** `.pi/agents/*.md` and `.agents/agents/*.md`, or the folder itself where it can't be listed. */
   readonly agents: readonly string[];
   /** `.pi/subagents.json` and `.pi/background-work.json`. */
   readonly settings: readonly string[];
@@ -115,8 +118,8 @@ export type ProjectBrings = {
  * Read the person's files for one call. `env` is the machine's environment (the harness's, at this conversation's
  * location); `home` is the folder the person's `.pi` lives in, when the caller knows it better than the environment
  * does (a session setting, the release's own home). `project` is asked whether the folder's own agent files and settings
- * may count, only when it has any: they come with the folder, so a host that asks the person about folders leaves them
- * out until they said yes. Without it they count, as in the CLI. Answers `{ refusal }` when the files could not be read: the tool's
+ * may count, only when it has any and before one of them is opened: they come with the folder, so a host that asks the
+ * person about folders leaves them out until they said yes. Without it they count, as in the CLI. Answers `{ refusal }` when the files could not be read: the tool's
  * sentence, not an empty registry.
  */
 export async function readPersonFiles(
@@ -195,40 +198,62 @@ export async function readPersonFiles(
   // that the machine says is not there is never asked for.
   const agentsIn = async (dir: string): Promise<string[]> => {
     const paths = (await listDir(dir)).filter((entry) => entry.endsWith(".md")).map((name) => join(dir, name));
-    for (const path of paths) await readText(path);
     return paths;
   };
-  await agentsIn(join(agentDir, "agents"));
+  for (const path of await agentsIn(join(agentDir, "agents"))) await readText(path);
   await readText(join(agentDir, "subagents.json"));
   // How often an agent reports: a file that can't be read leaves the default, as in the CLI, and stops no agent.
-  let before = failure;
+  const before = failure;
   await readText(join(agentDir, POLICY_FILE));
   failure = before;
   await isDir(cwd);
   await real(cwd);
 
   // THE FOLDER'S OWN, after the person's: left out, nothing of it may count, nor stop an agent because it can't be read.
+  // What it brings is known from names alone, and nothing of it is opened before the answer.
   const own = failure;
+  const asks = options.project;
   const folders = [join(cwd, ".pi", "agents"), join(cwd, ".agents", "agents")];
   const agents: string[] = [];
-  for (const dir of folders) agents.push(...(await agentsIn(dir)));
+  const closed: string[] = [];
+  for (const dir of folders) {
+    const known = failure;
+    failure = undefined;
+    agents.push(...(await agentsIn(dir)));
+    if (failure !== undefined) closed.push(dir);
+    failure = known ?? failure;
+  }
   const settings = join(cwd, ".pi", "subagents.json");
-  await readText(settings);
-  const unread = failure !== own;
-  before = failure;
   const policy = join(cwd, ".pi", POLICY_FILE);
-  await readText(policy);
-  failure = before;
-  const inside = (path: string) => path.slice(cwd.length).replace(/^\/+/, "");
-  const brings: ProjectBrings = {
-    agents: agents.map(inside),
-    settings: [settings, policy].filter((path) => (texts.get(path) ?? null) !== null).map(inside),
-  };
   let withheld: ProjectBrings | undefined;
-  if ((unread || brings.agents.length > 0 || brings.settings.length > 0) && options.project !== undefined && !(await options.project(brings))) {
-    withheld = brings;
+  if (asks !== undefined) {
+    const there: string[] = [];
+    for (const path of [settings, policy]) {
+      const info = await env.fileInfo(path, context);
+      if (info.ok || (info.error.code !== "not_found" && info.error.code !== "not_directory")) there.push(path);
+    }
+    const inside = (path: string) => path.slice(cwd.length).replace(/^\/+/, "");
+    const brings: ProjectBrings = { agents: [...agents, ...closed].map(inside), settings: there.map(inside) };
+    if ((brings.agents.length > 0 || brings.settings.length > 0) && !(await asks(brings))) withheld = brings;
+  }
+  if (withheld === undefined) {
+    // A link to a device or a pipe never ends: where the person is asked, only a regular file of a sane size is opened.
+    const readOwn = async (path: string): Promise<void> => {
+      if (asks !== undefined) {
+        const at = await env.canonicalPath(path, context);
+        const info = at.ok ? await env.fileInfo(at.value, context) : at;
+        if (!info.ok) return void failed(path, info.error);
+        if (info.value.kind !== "file" || !(info.value.size !== undefined && info.value.size <= MOST))
+          return void failed(path, { code: "invalid", message: "not a regular file of at most 256 KB" });
+      }
+      await readText(path);
+    };
+    for (const path of [...agents, settings]) await readOwn(path);
+    const known = failure;
+    await readOwn(policy);
+    failure = known;
+  } else {
     failure = own;
-    for (const path of [...agents, settings, policy]) texts.set(path, null);
     for (const dir of folders) {
       lists.set(dir, []);
       dirs.set(dir, false);
