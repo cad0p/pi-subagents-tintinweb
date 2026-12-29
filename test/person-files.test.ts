@@ -125,6 +125,32 @@ describe("a folder's own agent files wait for the person's yes", () => {
     }
   });
 
+  it("names a file another plugin reads in the question, and never opens it", async () => {
+    const opened: string[] = [];
+    const env = fakeEnv({ "/work/repo/.pi/tree-navigator.json": "{}" }, { cwd: "/work/repo" });
+    const seen: PersonEnv = {
+      ...env,
+      readTextFile: (path, context) => {
+        opened.push(path);
+        return env.readTextFile(path, context);
+      },
+    };
+    for (const yes of [true, false]) {
+      let asked: unknown;
+      const person = await readPersonFiles(seen, undefined, {
+        home: "/home/me",
+        others: ["tree-navigator.json"],
+        project: async (brings) => {
+          asked = brings;
+          return yes;
+        },
+      });
+      expect(asked).toEqual({ agents: [], settings: [".pi/tree-navigator.json"] });
+      expect("withheld" in person).toBe(!yes);
+    }
+    expect(opened).not.toContain("/work/repo/.pi/tree-navigator.json");
+  });
+
   it("asks nothing about a folder that brings nothing", async () => {
     const env = fakeEnv({ "/home/me/.pi/agent/agents/reviewer.md": REVIEWER }, { cwd: "/work/repo" });
     const person = await readPersonFiles(env, undefined, {
