@@ -54,7 +54,10 @@ export async function cutBefore(tx: Tx, chat: ConversationId, reply: EntryId): P
   return before === undefined ? {} : { at: before };
 }
 
-/** Where the Agent tool's fork starts: before the first reply of its caller's turn. None in the chat's first turn. */
+/**
+ * Where the Agent tool's fork starts: before its caller's turn. None in the chat's first turn. A turn starts with the
+ * message that asks for it, and with a reply when it goes on by itself, as after a rewind: `replyStays` is for that one.
+ */
 export async function forkPoint(tx: Tx, caller: ConversationId): Promise<Cut> {
   const first = (await tx.doc(LiveDoc, caller)).run?.first;
   return first === undefined ? {} : cutBefore(tx, caller, first);

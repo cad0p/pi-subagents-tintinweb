@@ -160,7 +160,12 @@ describe("a fork of a chat that a host's own job asks for", () => {
     end();
     await working;
     notes = "newer";
-    await b.ask(b.root, "start a fork");
+    // The Agent tool's fork starts before its chat's turn, so only a turn without a message of its own starts with a reply:
+    // one that goes on by itself, as after a rewind.
+    await b.quiet();
+    const said = { role: "user", content: "start a fork", timestamp: Date.now() };
+    await b.root.submit({ type: "write", entry: { kind: "test.note", model: [said] } }, b.context);
+    await (await b.root.submit({ type: "continue" }, b.context)).wait(b.context);
     await b.quiet();
     const agent = Object.keys(await b.rows()).find((id) => id !== made.conversation)!;
     expect(await partOf(agent)).toEqual(["system", "assistant", "toolResult", "user"]);
