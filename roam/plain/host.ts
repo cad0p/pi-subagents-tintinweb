@@ -6,7 +6,7 @@
 //   CLI trusts that folder.
 // - Pi Roam's own list of an agent's tools is coarser than an agent file, so each call is checked against the file.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type FacetSelf, withTicks } from "@earendil-works/pi-roam/v1";
 import { SubagentToolsKind } from "@earendil-works/pi-roam/v1/subagents";
 import { defineExtension, type Extension, PI_ROAM_CODE } from "@earendil-works/pi-roam/v1/worker";
@@ -92,7 +92,7 @@ export const ownFiles = (): OwnFiles => {
     allowed: async ({ type, file }, context) => {
       const all = [...places.values()].flatMap((there) => [...there.values()]);
       // One of the person's own.
-      if (all.some(({ agentDir }) => file.startsWith(agentDir + "/agents/"))) return true;
+      if (all.some(({ agentDir }) => dirname(file) === agentDir + "/agents")) return true;
       const folder = projectOf(file);
       const there = folder === undefined ? [] : [...(places.get(folder)?.values() ?? [])];
       /** Whether the CLI would trust the folder on that machine. One that can't be asked about is not trusted. */
@@ -104,7 +104,7 @@ export const ownFiles = (): OwnFiles => {
       return {
         refusal:
           `Agent type "${type}" comes from a file of this project (${file}) that replaces the instructions agents work by, or leaves the person's steering rules out. ` +
-          "It runs only once the person trusts that folder, with /trust in a pi CLI session there, so no agent was started. Use another type, or do the work yourself.",
+          "It runs only once the person trusts that folder, with /trust in a pi CLI session there, on every machine this chat has used it on, so no agent was started. Use another type, or do the work yourself.",
       };
     },
   };
