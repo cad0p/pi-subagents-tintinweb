@@ -76,8 +76,8 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
   createMcpExtension: () => () => {},
   createToolSearchExtension: () => () => {},
   // Mock loader simulates pi-mono's reload(): the additionalExtensionPaths (`-e`) load first, the
-  // discovered set follows unless noExtensions, then extensionsOverride runs over the result, then the
-  // system prompt override is read — the order pi's own reload() uses.
+  // discovered set follows unless noExtensions, then the system prompt override is read — the order pi's own
+  // reload() uses.
   DefaultResourceLoader: class {
     opts: any;
     systemPrompt: string | undefined;
@@ -100,9 +100,6 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
         if (!byPath.has(extension.path)) byPath.set(extension.path, extension);
       }
       loaderExtensionsRef.current = { extensions: [...byPath.values()], errors: [], runtime: {} };
-      if (this.opts.extensionsOverride) {
-        loaderExtensionsRef.current = this.opts.extensionsOverride(loaderExtensionsRef.current);
-      }
       this.systemPrompt = this.opts.systemPromptOverride?.(undefined);
     }
 
@@ -118,6 +115,9 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
   DefaultPackageManager: class {
     async resolveExtensionSources(sources: string[]) {
       return { extensions: resolveSources(sources).map((path) => ({ path, enabled: true })) };
+    }
+    async resolve() {
+      return { extensions: [...extensionFiles.discovered.keys()].map((path) => ({ path, enabled: true })) };
     }
   },
   getAgentDir,
@@ -155,10 +155,10 @@ vi.mock("../src/agent-types.js", () => ({
 }));
 
 // Extension files a source resolves to (#92), keyed by source. The mock package manager and loader resolve
-// through `resolveSources`: a registered source yields these files, an absolute path yields itself, anything else nothing.
+// through `resolveSources`: a registered source yields these files, an absolute path or a `builtin:` one itself, anything else nothing.
 const resolvedSources = vi.hoisted(() => new Map<string, string[]>());
 const resolveSources = vi.hoisted(() => (sources: string[]): string[] =>
-  sources.flatMap((source) => resolvedSources.get(source) ?? (source.startsWith("/") ? [source] : [])),
+  sources.flatMap((source) => resolvedSources.get(source) ?? (/^(\/|builtin:)/.test(source) ? [source] : [])),
 );
 type MockExtension = { path: string; tools: Map<string, unknown> };
 // The extensions the mock loader can load, keyed by path (#92). `cli` holds what pi's CLI hands the loader as
@@ -1575,17 +1575,9 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    const override = lastLoaderOpts().extensionsOverride as (base: unknown) => { extensions: Array<{ path: string }> };
-    const filtered = override({
-      extensions: [
-        { path: "/ext/mcp.ts", tools: new Map() },
-        { path: "/ext/other.ts", tools: new Map() },
-        { path: "<inline:pi-subagents-scope>", tools: new Map() },
-      ],
-      errors: [],
-      runtime: {},
-    });
-    expect(filtered.extensions.map((e) => e.path)).toEqual(["/ext/mcp.ts", "<inline:pi-subagents-scope>"]);
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/ext/mcp.ts"] });
+    const factories = lastLoaderOpts().extensionFactories as Array<{ name?: string }>;
+    expect(factories.some((f) => f.name === "pi-subagents-scope")).toBe(true);
   });
 
   it("a replace child's prompt is its own text, without AGENTS.md or APPEND_SYSTEM.md", async () => {
@@ -1768,9 +1760,8 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 // ─── extensions: string[] as a loader-level extension filter ────────────
 // An array entry is a bare name (filters default-discovered extensions),
 // a path (loads that extension fresh), or "*" (keep all defaults).
-// Filtering happens at the loader via additionalExtensionPaths +
-// extensionsOverride — excluded extensions never bind handlers or register
-// tools.
+// Filtering happens before the loader, which is only handed the kept paths: the
+// code of a left-out extension never runs for the child.
 
 describe("extensionCanonicalName", () => {
   it("strips .ts/.js from a single-file extension basename", () => {
@@ -1916,7 +1907,7 @@ describe("agent-runner extension allowlist", () => {
     vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
   }
 
-  it("['*'] short-circuits — no extensionsOverride, behaves like extensions: true", async () => {
+  it("['*'] short-circuits — pi discovers by itself, as with extensions: true", async () => {
     setupArrayAgent(["*"]);
     withExtensions({ "/ext/a.ts": ["tool_a"] });
     const { session } = createSession("OK");
@@ -1925,7 +1916,7 @@ describe("agent-runner extension allowlist", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     const opts = lastLoaderOpts();
-    expect(opts.extensionsOverride).toBeUndefined();
+    expect(opts.noExtensions).toBe(false);
     expect(opts.additionalExtensionPaths).toBeUndefined();
     expect(lastToolsPassed()).toContain("tool_a");
   });
@@ -2036,9 +2027,8 @@ describe("agent-runner extension allowlist", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     const opts = lastLoaderOpts();
-    expect(opts.additionalExtensionPaths).toEqual(["/abs/foo.ts"]);
-    // No "*" → the loader override is in force (narrowing, not load-all).
-    expect(opts.extensionsOverride).toBeDefined();
+    // No "*": the loader gets those two and discovers nothing itself.
+    expect(opts).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/abs/foo.ts", "/ext/mcp.ts"] });
     const tools = lastToolsPassed();
     expect(tools).toContain("mcp_tool");
     expect(tools).toContain("foo_tool");
@@ -2351,7 +2341,7 @@ describe("agent-runner exclude_extensions", () => {
       .filter((n): n is string => typeof n === "string" && n.startsWith("extension-error:"));
   }
 
-  it("extensions: true + exclude — override installed, excluded tools dropped, others kept", async () => {
+  it("extensions: true + exclude — the excluded extension is never handed to the loader, others are", async () => {
     setupAgent({ extensions: true, excludeExtensions: ["notify"] });
     withExtensions({
       "/ext/notify.ts": ["notify_send"],
@@ -2363,7 +2353,7 @@ describe("agent-runner exclude_extensions", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
 
-    expect(lastLoaderOpts().extensionsOverride).toBeDefined();
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/ext/mcp.ts"] });
     const tools = lastToolsPassed();
     expect(tools).not.toContain("notify_send");
     expect(tools).toContain("mcp_tool");
@@ -2399,7 +2389,7 @@ describe("agent-runner exclude_extensions", () => {
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    expect(lastLoaderOpts().extensionsOverride).toBeDefined();
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/ext/mcp.ts"] });
     const tools = lastToolsPassed();
     expect(tools).not.toContain("notify_send");
     expect(tools).toContain("mcp_tool");
@@ -2440,7 +2430,7 @@ describe("agent-runner exclude_extensions", () => {
     ]);
   });
 
-  it("extensions: false + exclude — orphan warning, no override", async () => {
+  it("extensions: false + exclude — orphan warning, nothing loads", async () => {
     setupAgent({ extensions: false, excludeExtensions: ["notify"] });
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
@@ -2448,7 +2438,8 @@ describe("agent-runner exclude_extensions", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
 
-    expect(lastLoaderOpts().extensionsOverride).toBeUndefined();
+    expect(lastLoaderOpts().noExtensions).toBe(true);
+    expect(lastLoaderOpts().additionalExtensionPaths).toBeUndefined();
     expect(extensionErrors(onToolActivity)).toEqual([
       expect.stringContaining("exclude_extensions has no effect"),
     ]);
@@ -2650,7 +2641,7 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
   it("agent extension paths follow the parent's -e paths, duplicates removed", async () => {
     // /parent/x.ts is in the parent's -e list only: the agent list alone cannot produce the expected result.
     parentFlags.extensionPaths = ["/parent/x.ts", "/abs/dup.ts"];
-    setupAgent({ extensions: ["/abs/dup.ts", "/abs/y.ts"] });
+    setupAgent({ extensions: ["*", "/abs/dup.ts", "/abs/y.ts"] });
     withCliExtensions({ "/parent/x.ts": ["x_tool"], "/abs/dup.ts": ["dup_tool"], "/abs/y.ts": ["y_tool"] });
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
@@ -2658,6 +2649,18 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     expect(lastLoaderOpts().additionalExtensionPaths).toEqual(["/parent/x.ts", "/abs/dup.ts", "/abs/y.ts"]);
+  });
+
+  it("a parent -e path the agent file leaves out is not handed to the loader", async () => {
+    parentFlags.extensionPaths = ["/parent/x.ts"];
+    setupAgent({ extensions: ["/abs/y.ts"] });
+    withCliExtensions({ "/parent/x.ts": ["x_tool"], "/abs/y.ts": ["y_tool"] });
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi });
+
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/abs/y.ts"] });
   });
 
   it("an agent's own path survives when its name matches a parent -e copy", async () => {
@@ -2793,8 +2796,8 @@ describe("agent-runner ext: tool selectors", () => {
     expect(tools).toContain("foo_tool");
     expect(tools).not.toContain("other_tool"); // loaded but muted
     expect(tools).not.toContain("read"); // tools: ext:foo → no built-ins
-    // both extensions still load — no loader override needed under extensions: true
-    expect(lastLoaderOpts().extensionsOverride).toBeUndefined();
+    // both extensions still load under extensions: true
+    expect(lastLoaderOpts().noExtensions).toBe(false);
   });
 
   it("'*' alongside ext: keeps all built-ins while the flip still applies", async () => {
@@ -2878,7 +2881,7 @@ describe("agent-runner ext: tool selectors", () => {
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    expect(lastLoaderOpts().extensionsOverride).toBeUndefined(); // pure-["*"] short-circuit holds
+    expect(lastLoaderOpts().noExtensions).toBe(false); // pure-["*"] short-circuit holds
     const tools = lastToolsPassed();
     expect(tools).toContain("bar");
     expect(tools).not.toContain("baz");
