@@ -84,7 +84,7 @@ const WITHHELD = (name: string) =>
 
 /** Why a folder's own skills weren't looked at. */
 export const SKILLS_WITHHELD =
-  "This folder's own .pi/skills and .agents/skills were left out: the person hasn't said yes to the folder.";
+  "This folder's own .pi/skills and .agents/skills were left out: the person hasn't said yes to the folder, or their answers can't be read now.";
 
 type FoundSkill = { path: string; content: string };
 
