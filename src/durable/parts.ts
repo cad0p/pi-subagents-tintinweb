@@ -51,7 +51,8 @@ const CLI_ONLY = [
 
 /** What isn't an extension in the CLI: Pi itself, the server's own, and this engine. No agent file switches it. */
 const PI_ITSELF = [
-  "fit-images", "memberframe", "pc-chat-full", "pc.cache-miss", "pc.notify", "pc.prompt", "pc.retryhint", "pc.subagents",
+  "fit-images", "memberframe", "pc-chat-full", "pc.cache-miss", "pc.host.left-gate", "pc.notify", "pc.prompt", "pc.retryhint",
+  "pc.subagents",
   "pi.agent-to-agent.receiver", "pi.docs.agent", "pi.environments", "pi.harness.inputs", "pi.harness.replies",
   "pi.harness.things", "pi.mentions", "pi.prompt", "pi.providers", "pi.sessions", "pi.subagents.tasks", "pi.tools.coding",
 ];
