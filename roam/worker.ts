@@ -37,7 +37,7 @@ import { otherModel } from "./agents.ts";
 import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Picked, PicksHere, type Profile } from "./contract.ts";
 import { offer, ownFiles, runsHere } from "./host.ts";
 import type { NeedsAYes } from "./own-files.ts";
-import { filesHere, filesThere, hostModels, personHomeOnSlice } from "./person.ts";
+import { filesHere, filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import { labelOf, listOf, modelsOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
 import { DEFAULT_PROFILE, personRules, pickedModels } from "./profile-rules.js";
@@ -76,13 +76,17 @@ const ASKS_LOAD_MS = 30_000;
 /** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
 const HELD_MS = 10_000;
 
+/** A computer the person added to Pi Roam, by SSH or through Radius. pc-approvals asks about the folders there too. */
+const ADDED = /^pi\.(?:ssh|radius):/;
+
 /** What the person said about `folder`. Nobody to ask, or a store that can't be read: "no". */
-async function folderWord(folder: string): Promise<"yes" | "no" | "unknown"> {
+async function folderWord(folder: string, home: string, env: PersonEnv, context: unknown): Promise<"yes" | "no" | "unknown"> {
   const ask = (globalThis as Record<symbol, unknown>)[FOLDER_WORD] as
-    | ((home: string, folder: string) => Promise<"yes" | "no" | "unknown">)
+    | ((home: string, folder: string, env?: PersonEnv, context?: unknown) => Promise<"yes" | "no" | "unknown">)
     | undefined;
   try {
-    return (await ask?.(process.env.HOME ?? "", folder)) ?? "no";
+    // Another machine's own pi list counts for its folders, so the plugin reads it there.
+    return (await (machineIdOf(env) === THIS_DEVICE ? ask?.(process.env.HOME ?? "", folder) : ask?.(home, folder, env, context))) ?? "no";
   } catch (error) {
     reportWarning("pc.subagents: whether " + folder + " may bring agents of its own could not be asked — " + (error instanceof Error ? error.message : String(error)));
     return "no";
@@ -95,11 +99,11 @@ async function folderWord(folder: string): Promise<"yes" | "no" | "unknown"> {
  * that home; a yes on a card is about the agents' container and counts wherever the folder is; his own no wins over it;
  * a store that can't be read is no list at all.
  */
-async function trustFilesOf(home: string): Promise<{ list: string | null; settings: string | null }> {
+async function trustFilesOf(home: string, env: PersonEnv, context: unknown): Promise<{ list: string | null; settings: string | null }> {
   const read = (globalThis as Record<symbol, unknown>)[TRUSTED_FOLDERS] as
-    | ((home: string) => Promise<{ list: string | null; settings: string | null }>)
+    | ((home: string, env?: PersonEnv, context?: unknown) => Promise<{ list: string | null; settings: string | null }>)
     | undefined;
-  const files = await read?.(home);
+  const files = await (machineIdOf(env) === THIS_DEVICE ? read?.(home) : read?.(home, env, context));
   // A pc-approvals from before that rule answers with the raw list and an `ok`: his yes to a folder outside the home would count, and a card's no wouldn't.
   if (files === undefined || "ok" in files)
     throw new Error("The list of folders the person trusts can't be read on this piercloud now, so no agent can work in another folder.");
@@ -320,6 +324,7 @@ export default defineFacet((host, self) => {
       const { id } = env as unknown as { id: string };
       const theirs = personHomeOnSlice(env);
       const onSlice = theirs !== undefined;
+      const asksHere = onASlice();
       const at = String(api.conversationId) + " " + id;
       let home = onSlice ? theirs : homes.get(at);
       if (home === undefined) {
@@ -329,7 +334,7 @@ export default defineFacet((host, self) => {
         homes.set(at, home);
       }
       // A FOLDER'S OWN AGENTS AND SETTINGS WAIT FOR THE PERSON'S YES, as its skills do (his choice 12, 2026-12-25): one of
-      // them can take the place of his agent of the same name. Only here: for a folder on another machine there is no card.
+      // them can take the place of his agent of the same name. On every machine; a member's own box is always a no.
       let word: "yes" | "no" | "unknown" | undefined;
       let folder = env.cwd;
       const project = async () => {
@@ -340,11 +345,12 @@ export default defineFacet((host, self) => {
           return false;
         }
         folder = judged;
-        word = await folderWord(folder);
+        word = await folderWord(folder, home, env, context);
         return word === "yes";
       };
-      const person = await readPersonFiles(env as PersonEnv, context, { home, ...(onSlice ? { project, others: [REWIND_FILE] } : {}) });
-      const asks = !("refusal" in person) && person.withheld !== undefined && word === "unknown";
+      const person = await readPersonFiles(env as PersonEnv, context, { home, ...(asksHere ? { project, others: [REWIND_FILE] } : {}) });
+      // A member's box is a no nobody gave: their chat says once that the folder's files are left out.
+      const asks = !("refusal" in person) && person.withheld !== undefined && (word === "unknown" || (id !== THIS_DEVICE && !ADDED.test(id)));
       held.set(String(api.conversationId), { at: Date.now(), folder: asks ? { machine: id, folder } : undefined });
       if ("refusal" in person) return person;
       ownRule?.seen(person.cwd, { env, agentDir: person.agentDir });
@@ -352,7 +358,7 @@ export default defineFacet((host, self) => {
         host: filesThere(person),
         cwd: person.cwd,
         env: await envOf(env as PersonEnv, context),
-        ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
+        ...(onSlice || asksHere ? { trustFiles: () => trustFilesOf(home, env, context) } : {}),
         ...(person.withheld === undefined ? {} : { withheld: true }),
       };
     };
@@ -375,11 +381,12 @@ export default defineFacet((host, self) => {
       if (typeof name !== "string" || !FILES_FOR_OTHERS.includes(name)) return undefined;
       try {
         const env = await machine(String(conversation), context);
-        if (env === undefined || personHomeOnSlice(env) === undefined) return undefined;
+        if (env === undefined || !onASlice()) return undefined;
         const path = join(env.cwd, ".pi", name);
         if (!(await env.fileInfo(path, context)).ok) return undefined;
         const folder = await judgedBy(String(conversation), env, context);
-        if (folder === undefined || (await folderWord(folder)) !== "yes") return undefined;
+        const home = personHomeOnSlice(env) ?? (await homeOf(env, context));
+        if (folder === undefined || typeof home !== "string" || (await folderWord(folder, home, env, context)) !== "yes") return undefined;
         const text = await readFolderFile(env, path, context);
         if (text.ok) return text.value;
         reportWarning("pc.subagents: " + path + " doesn't count — " + (text.error.message ?? text.error.code));
