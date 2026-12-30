@@ -529,10 +529,14 @@ export default defineFacet((host, self) => {
       asks: {
         open: openAsks,
         takeBack: async (helper: string, context: object) => {
+          let answered = 0;
           for (const request of await openAsks(helper, context))
             await chord(async (ctx) => {
-              await (await ctx.get(SessionRequestWrites, { session: runtime.value!.session })).withdraw({ request: request as never }, ctx);
-            }, context as never).catch(() => undefined);
+              const { status } = await (await ctx.get(SessionRequestWrites, { session: runtime.value!.session })).withdraw({ request: request as never }, ctx);
+              if (status !== "closed") answered++;
+            }, context as never).catch(() => void answered++);
+          // Answered a moment before: that answer comes, and would start the helper again. TaskStop says so.
+          if (answered > 0) throw new Error("a question could not be taken back");
         },
       },
       waits: (helper, on) => {
