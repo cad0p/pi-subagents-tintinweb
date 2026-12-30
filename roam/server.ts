@@ -57,14 +57,17 @@ export default defineFacet((host) => {
         const theirs = personHomeOnSlice(env);
         const home = theirs ?? there.home;
         let word: Word = "yes";
+        let cwd = folder === "" ? there.home : folder;
+        // The folder the yes is asked for is the one that is read, also when its name is made to lead elsewhere meanwhile.
+        const real = theirs === undefined || folder === "" ? undefined : await env.canonicalPath(folder, context);
+        if (real?.ok) cwd = real.value;
         // As in a chat: on a slice a folder's own agents wait for the person's yes, asked here and never by the page.
         const project = async () => {
           if (folder === "") return false;
-          const real = await env.canonicalPath(folder, context);
-          word = real.ok ? await folderWord((there.env as unknown as { id: string }).id, home, real.value) : "no";
+          word = real?.ok ? await folderWord((there.env as unknown as { id: string }).id, home, real.value) : "no";
           return word === "yes";
         };
-        const files = await readPersonFiles(at(env, folder === "" ? there.home : folder), context, { home, ...(theirs !== undefined || folder === "" ? { project } : {}) });
+        const files = await readPersonFiles(at(env, cwd), context, { home, ...(theirs !== undefined || folder === "" ? { project } : {}) });
         if ("refusal" in files) return files;
         const { registry } = personRules(filesThere(files), files.cwd);
         const last = picks.at(-1);

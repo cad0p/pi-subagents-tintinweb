@@ -443,7 +443,8 @@ export default defineFacet((host, self) => {
       pick: async (conversation, name, context) => {
         const durable = harness.value?.durable;
         const now = await chat(conversation, context);
-        if (durable === undefined || "refusal" in now) return;
+        if ("refusal" in now) throw new Error(now.refusal);
+        if (durable === undefined) throw new Error("this chat is closed");
         const config = now.registry.get(name);
         if (name !== DEFAULT_PROFILE && config === undefined) throw new Error(`unknown agent type ${name}`);
         await keepPick(durable as never, conversation, name, config, context as never);

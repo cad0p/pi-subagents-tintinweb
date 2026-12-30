@@ -21,7 +21,7 @@ import { profileNamed } from "./agents.ts";
 import { AgentProfiles, NewChatProfiles, type Profile } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import styles from "./web.module.css";
-import { goneWords, messages } from "./words.ts";
+import { goneWords, lostWords, messages } from "./words.ts";
 
 /** A page of the agent types. */
 export const ChooseAgent: Command = { id: subagentsPlugin.id("agent"), title: messages.message("agent"), icon: SmartToyIcon };
@@ -81,7 +81,7 @@ type StartChoice = {
   readonly model: ModelChoice | null | undefined;
   readonly chooseModel: (choice: ModelChoice) => void;
   readonly location: LocationChoiceOrNull | undefined;
-  readonly onMade: (listener: (session: SessionId) => void) => () => void;
+  readonly onSend: (listener: () => (session: SessionId) => void) => () => void;
 };
 /** The start page around a message box. A Pi Roam that doesn't say has none, and its new chat shows no profile. */
 const useStartChoice = (transcript as { useStartChoice?: () => StartChoice | undefined }).useStartChoice ?? (() => undefined);
@@ -143,10 +143,15 @@ function useMadeChat(session: SessionId, conversation: ConversationKey): Chat {
   const here = choice.kind === "ready" ? choice.held.data : undefined;
   const offered = useSessionModels(session, "own");
   const rows = offered.kind === "ready" ? offered.rows : undefined;
-  const handing = useHandedPicks(session, conversation, here?.name === null, reader, picked);
+  const { handing, lost } = useHandedPicks(session, conversation, here?.name === null, reader, picked);
   const label = useCallback<NonNullable<Chat["label"]>>(
-    (now, ctx) => reader?.label({ conversation, ...on(now) }, ctx) ?? NEVER(),
-    [reader, conversation],
+    async (now, ctx) => {
+      const answer = await (reader?.label({ conversation, ...on(now) }, ctx) ?? NEVER());
+      const said = lost.current;
+      lost.current = undefined;
+      return said === undefined ? answer : { ...answer, said };
+    },
+    [reader, conversation, lost],
   );
   return {
     key: `${session}/${conversation}`,
@@ -166,29 +171,34 @@ function useMadeChat(session: SessionId, conversation: ConversationKey): Chat {
   };
 }
 
-/** Puts what was picked before the first message into the chat it made, in that order; answers whether it still does. */
+/** Puts what was picked before the first message into the chat it made, in that order; answers whether it still does, and what to say when the last wasn't taken. */
 function useHandedPicks(
   session: SessionId,
   conversation: ConversationKey,
   main: boolean,
   reader: { pick(asked: { conversation: ConversationKey; name: string }, context: Context): Promise<unknown> } & NonNullable<Owned> | undefined,
   picked: string | undefined,
-): boolean {
+): { readonly handing: boolean; readonly lost: { current: string | undefined } } {
   const [handed] = usePageSlot(Handed, session);
   const host = useHost();
   const { overlap } = useAction(reader);
   const some = handed.length > 0;
   const goes = some && main;
+  const lost = useRef<string>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a pick made here is one of these, or the person's own: neither starts them again.
   useEffect(() => {
     if (!goes || reader === undefined) return;
-    void overlap(async (ctx) => {
+    void (async () => {
       // The person was faster, or another tab.
-      if (picked !== undefined) return;
-      for (const name of handed) await reader.pick({ conversation, name }, ctx);
-    }).then(() => slotOf(host, Handed, session).remove());
+      for (const name of picked === undefined ? handed : NOTHING) {
+        // One that is refused (its file went meanwhile) keeps none after it from the chat.
+        const answer = await overlap((ctx) => reader.pick({ conversation, name }, ctx));
+        lost.current = answer.kind === "failed" ? lostWords(name, answer.error) : undefined;
+      }
+      slotOf(host, Handed, session).remove();
+    })();
   }, [goes, reader, overlap, host, session, conversation]);
-  return goes;
+  return { handing: goes, lost };
 }
 
 /** Kept as the start page keeps its own picked model: for this tab, by the place the page is at. */
@@ -202,7 +212,7 @@ function startPicks(place: string): readonly string[] {
   }
 }
 
-function useStartChat({ place, model, chooseModel, location, onMade }: StartChoice, workspace: WorkspaceId): Chat {
+function useStartChat({ place, model, chooseModel, location, onSend }: StartChoice, workspace: WorkspaceId): Chat {
   const devices = useThings(workspace, { kind: ThisDevice });
   const device = devices.kind === "ready" ? (devices.rows[0]?.thing as MachineId | undefined) : undefined;
   const machine = location === null ? device : location?.kind === "folder" ? location.location.machine : location?.machine;
@@ -227,11 +237,14 @@ function useStartChat({ place, model, chooseModel, location, onMade }: StartChoi
   const host = useHost();
   useEffect(
     () =>
-      onMade((session) => {
-        if (latest.current.length > 0) slotOf(host, Handed, session).set(latest.current);
-        put(NOTHING);
+      onSend(() => {
+        const sent = latest.current;
+        return (session) => {
+          if (sent.length > 0) slotOf(host, Handed, session).set(sent);
+          put(NOTHING);
+        };
       }),
-    [onMade, host, put],
+    [onSend, host, put],
   );
   const plain = held?.plain;
   const label = useCallback<NonNullable<Chat["label"]>>(
@@ -252,7 +265,7 @@ function useStartChat({ place, model, chooseModel, location, onMade }: StartChoi
     ready: plain !== undefined && rows !== undefined && model !== undefined,
     here: model === undefined ? undefined : { model, name: null },
     rows,
-    picked: picks.at(-1),
+    picked: picks.at(-1) ?? "default",
     picks: picks.join("\n"),
     reads: held,
     changes: held,
