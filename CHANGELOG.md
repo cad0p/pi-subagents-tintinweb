@@ -100,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A fork keeps to the models of the chat it copies.** It used to go on with your settings' `enabledModels` when its model failed, so another account could read a chat that an agent profile limits to one. Forks are now the exception to #268, because they hold the whole chat; every other agent still uses your settings. In Pi Roam a fork and the summary for sharing also start on the model the chat has now, not on the one that answered last.
 - **FleetView navigation follows the selected row.** Moving the selection onto an agent opens its session and moving onto `main` closes it; `Esc` interrupts the shown run and `←` goes back one level; plain arrows stay for an empty prompt, while the configured shift+arrows (`fleetKeys`) work with a draft. (#178, #211, #254)
 - **`maxConcurrent` counts running turns, not spawns.** A woken, resumed or nested child takes a slot when its next request is sent and shows as queued until one is free; a waiting parent holds no slot. (#107, #113)
 - **A parent's end pauses its live nested children instead of killing them.** They stay stopped and undelivered until the parent resumes them with `SendMessage`, and the parent's notification names them; an explicit stop of the parent stops the subtree, and nested results arrive through the normal completion notification, batched when they settle within 200 ms. (#235, #83)
