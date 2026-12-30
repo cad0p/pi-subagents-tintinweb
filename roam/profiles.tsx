@@ -1,14 +1,14 @@
 // /agent of the pi CLI: puts the chat on an agent type's model and thinking level (AgentProfiles in contract.ts), its name on
 // the row below the message box, before the model it decides, and ctrl+p through the type's own models. In a subagent's tab it is the subagent's that
 // changes, as in the CLI's child view. What the name and the next model are is the worker's to say, by the CLI's rules.
-import { Dropdown, Notice } from "@earendil-works/elanor-react";
+import { Dropdown, type DropdownRootChangeEventReason, Notice } from "@earendil-works/elanor-react";
 import { type SessionId, str } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
-import { type Access, type Command, createPortal, type Result, SmartToyIcon, useAction, useCommand, useHeld } from "@earendil-works/pi-roam/v1/web";
-import { CommandGroup, CommandItem, useCommandMenuQuery, useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
+import { type Access, type Command, createPortal, type Result, SmartToyIcon, useAction, useCommand, useHeld, usePopup } from "@earendil-works/pi-roam/v1/web";
+import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -72,13 +72,15 @@ function useKeysHere(): boolean {
 }
 
 /** Part of the message box, so it changes the chat the box is for. */
-export function ProfilePart({ where: { session, conversation } }: ComposerButtonProps) {
+export function ProfilePart({ where: { session, conversation }, focus }: ComposerButtonProps) {
   // A phone keeps the main chat's box mounted, hidden, behind a subagent's tab.
   const shown = usePaneShown();
-  return !shown || session === undefined || conversation === undefined ? null : <ProfileCommands conversation={conversation} session={session} />;
+  return !shown || session === undefined || conversation === undefined ? null : <ProfileCommands conversation={conversation} focus={focus} session={session} />;
 }
 
-function ProfileCommands({ session, conversation }: { readonly session: SessionId; readonly conversation: ConversationKey }) {
+type ChatProps = { readonly session: SessionId; readonly conversation: ConversationKey; readonly focus: () => void };
+
+function ProfileCommands({ session, conversation, focus }: ChatProps) {
   const profiles = useHeld(AgentProfiles, { session }, PICKS);
   const reader = profiles.kind === "ready" ? profiles.held.can.configure : undefined;
   const picked = profiles.kind === "ready" ? profiles.held.data.picks?.find((each) => each.conversation === conversation)?.name : undefined;
@@ -97,7 +99,6 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
   const changing = useAction(configure);
   const [said, setSaid] = useState<string>();
   const keysHere = useKeysHere();
-  const openMenu = useOpenCommandMenu();
   // One press after the other, as in the CLI: each starts from what the last one left.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const inTurn = <T,>(step: () => Promise<T>): Promise<T> => {
@@ -178,8 +179,8 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
     });
     if (outcome.kind === "failed") setSaid(outcome.error);
   };
-  const page = () => <ProfilesPage list={list} onPick={(profile) => inTurn(() => apply(profile))} />;
-  useCommand(ChooseAgent, ready ? () => ({ page: page() }) : undefined);
+  const pick = (profile: Profile) => inTurn(() => apply(profile));
+  useCommand(ChooseAgent, ready ? () => ({ page: <ProfilesPage list={list} onPick={pick} /> }) : undefined);
   useCommand(ChooseAgentAs, ready ? (words) => inTurn(() => applyNamed(words)) : undefined);
   useCommand(NextAgent, ready ? () => inTurn(step) : undefined);
   useCommand(NextModel, ready && keysHere ? () => inTurn(() => stepModel(false)) : undefined);
@@ -187,20 +188,20 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
   return (
     <>
       {label ? (
-        // Pi Roam's own trigger, as the model's and the thinking level's beside it; its list is the command menu's page.
-        <Dropdown.Root open={false}>
-          <Dropdown.Trigger
-            aria-haspopup="dialog"
-            aria-label={`Agent profile: ${label}`}
-            className={styles.profile}
-            density="compact"
-            disabled={!ready || openMenu === undefined}
-            onClick={() => openMenu?.({ title: "Agent profile", page: page() })}
-            variant="ghost"
-          >
-            <span>{label}</span>
-          </Dropdown.Trigger>
-        </Dropdown.Root>
+        <ProfileMenu
+          current={label === runsAs ? label : null}
+          focus={focus}
+          // Each chat's own, so a list still being read for one never opens in the next.
+          key={`${session}/${conversation}`}
+          label={label}
+          list={ready ? list : undefined}
+          onPick={async (profile) => {
+            const outcome = await pick(profile);
+            if (outcome.kind === "failed") setSaid(outcome.error);
+          }}
+          onRefused={setSaid}
+          rows={rows ?? NOTHING}
+        />
       ) : null}
       {said === undefined
         ? null
@@ -212,6 +213,90 @@ function ProfileCommands({ session, conversation }: { readonly session: SessionI
           )}
     </>
   );
+}
+
+type MenuProps = {
+  readonly label: string;
+  /** The profile to check; none once the chat left what its profile allows, so a pick of that one puts it back. */
+  readonly current: string | null;
+  readonly list: (() => Promise<Result<readonly Profile[]>>) | undefined;
+  readonly rows: readonly ProviderRows[];
+  readonly onPick: (profile: Profile) => void;
+  readonly onRefused: (why: string) => void;
+  readonly focus: () => void;
+};
+
+/** The closes that put the focus back in the message box, as for the model's and the thinking level's lists beside it. */
+const BACK_TO_TEXT: ReadonlySet<DropdownRootChangeEventReason> = new Set<DropdownRootChangeEventReason>(["item-press", "escape-key", "trigger-press"]);
+
+/** The name below the message box and its list: Pi Roam's own dropdown, as the thinking level's beside it. */
+function ProfileMenu({ label, current, list, rows, onPick, onRefused, focus }: MenuProps) {
+  const popup = usePopup();
+  const box = useRef<HTMLDivElement>(null);
+  const [profiles, setProfiles] = useState<readonly Profile[]>(NOTHING);
+  // The files are read at each press, and the list opens with what they say now.
+  const open = async () => {
+    const answer = await list?.();
+    if (answer?.kind === "failed") onRefused(answer.error);
+    if (answer?.kind !== "done") return;
+    setProfiles(answer.value);
+    popup.onOpenChange(true);
+  };
+  // Not on a touch screen, where the focus in the text raises the keyboard: there it goes back to the name.
+  const toText = () => {
+    if (matchMedia("(pointer: coarse)").matches) return false;
+    focus();
+    return true;
+  };
+  return (
+    <Dropdown.Root
+      onOpenChange={(next, { reason }) => {
+        if (next) return void open();
+        popup.onOpenChange(false);
+        // At once, or a key typed while the list fades lands in it; after the list's own focus on the pressed row.
+        if (BACK_TO_TEXT.has(reason)) queueMicrotask(toText);
+      }}
+      onValueChange={(name) => {
+        const profile = profiles.find((each) => each.name === name);
+        // The one it is on, picked again, changes nothing, as in the lists beside it.
+        if (profile !== undefined && name !== current) onPick(profile);
+      }}
+      open={popup.open}
+      value={current}
+    >
+      <Dropdown.Trigger aria-label={`Agent profile: ${label}`} className={styles.profile} density="compact" disabled={list === undefined} variant="ghost">
+        <span>{label}</span>
+      </Dropdown.Trigger>
+      <Dropdown.Portal>
+        <Dropdown.Positioner>
+          <Dropdown.Popup
+            finalFocus={() => {
+              const at = document.activeElement;
+              // Something else has the focus by now, or the person selected text: it stays.
+              const nowhere = (at === null || at === document.body) && getSelection()?.isCollapsed !== false;
+              return nowhere || box.current?.contains(at) ? !toText() : false;
+            }}
+            ref={box}
+          >
+            <Dropdown.List>
+              {profiles.map((profile) => (
+                <Dropdown.Item className={styles.choice} key={profile.name} value={profile.name}>
+                  <Dropdown.ItemText>{profile.name}</Dropdown.ItemText>
+                  <span className={styles.model}>{modelWords(profile, rows)}</span>
+                  <Dropdown.ItemIndicator />
+                </Dropdown.Item>
+              ))}
+            </Dropdown.List>
+          </Dropdown.Popup>
+        </Dropdown.Positioner>
+      </Dropdown.Portal>
+    </Dropdown.Root>
+  );
+}
+
+/** The model as the row below the message box names it, or in the file's words when the chat isn't offered it. */
+function modelWords({ choice, model, thinking }: Profile, rows: readonly ProviderRows[]): string {
+  return (choice && infoOf(choice, rows)?.title) ?? model ?? (thinking === undefined ? "(unchanged)" : `(unchanged), ${thinking}`);
 }
 
 /** The chat's name at the message box: asked again when its model or its pick changes, the last one standing meanwhile. */
@@ -258,7 +343,7 @@ function target({ name, choice, keepsLevel, thinking, refusal }: Profile, now: M
 function infoOf({ provider, model }: ModelChoice, rows: readonly ProviderRows[]) {
   const row = rows.find((each) => each.provider === provider);
   const info = row?.models.find((each) => each.model === model);
-  return row && info && { name: `${row.name}/${model}`, reasoning: info.reasoning };
+  return row && info && { name: `${row.name}/${model}`, title: info.name, reasoning: info.reasoning };
 }
 
 /** "anthropic/opus, high", as the CLI says it. */
@@ -291,7 +376,7 @@ function ProfilesPage({ list, onPick }: PageProps) {
       <div className={styles.profiles}>
         {found.map((profile) => (
           <CommandItem
-            hint={profile.model ?? (profile.thinking === undefined ? "(unchanged)" : `(unchanged), ${profile.thinking}`)}
+            hint={modelWords(profile, NOTHING)}
             key={profile.name}
             onPick={() => onPick(profile)}
             title={profile.name}

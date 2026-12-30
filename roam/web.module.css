@@ -274,6 +274,24 @@
 	white-space: nowrap;
 }
 
+/* A profile's row in the list the name opens: the model in grey, as the model list's provider. One line on a phone too: the
+ * model is cut first, the name only once the model is gone. */
+.choice {
+	white-space: nowrap;
+}
+
+.choice > :is(:first-child, .model) {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.choice > .model {
+	flex-shrink: 1000;
+	color: var(--semantic-color-text-secondary);
+}
+
 /* A row with nothing but parts that draw nothing (the start page while there is no model) takes no room, as before. */
 [data-composer-footer]:not(:has(> :not(span:empty))) {
 	display: none;
