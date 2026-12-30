@@ -26,6 +26,39 @@ export function forkRefusal(difference: string): string {
 export const NOTHING_TO_FORK = forkRefusal("your session has no message to fork from, only the call being made now");
 
 /**
+ * Whether a fork that starts right before a reply must take that reply along. Asked with the roles of the messages
+ * before the reply, newest first, until it answers; no answer at the chat's start is no.
+ *
+ * A fork starts with its chat's own request, or it can't use the cache point that request wrote. Anthropic takes a
+ * later system message only at the end of a request or right before a reply, so pi sends it behind every message that
+ * follows it. When the fork leaves the reply out, its own message is such a one: the system message then stands behind
+ * it instead of before it, and the request differs from there on. The first system message always leads and doesn't move.
+ */
+export function replyStays(): (role: string) => boolean | undefined {
+  let note = false;
+  return (role) => {
+    if (role === "system") note = true;
+    else if (!note) return false;
+    else if (role === "assistant") return true;
+    return undefined;
+  };
+}
+
+/** The result a fork gets for each call of a reply it took along: every request needs one, and the call isn't the fork's. */
+export function closedCall(call: { id: string; name: string }, timestamp: number) {
+  const text =
+    "This call belongs to the chat you are a copy of, and its result goes there. Don't wait for it and don't make the call again.";
+  return {
+    role: "toolResult" as const,
+    toolCallId: call.id,
+    toolName: call.name,
+    content: [{ type: "text" as const, text }],
+    isError: false,
+    timestamp,
+  };
+}
+
+/**
  * Why this fork would not be the caller, or undefined when it would be. A fork always takes the
  * caller's model, tools and prompt (#366), so only the spawn's own shape can make it differ. Every
  * applicable reason is listed, so a call that trips two names both.
