@@ -11,8 +11,8 @@ const AgentNote = obj({
   type: opt(str()),
   description: opt(str()),
   startedAt: opt(int({ min: 0 })),
-  /** Why it isn't on the model its shipped file names. */
-  onChatModel: opt(str()),
+  /** The model it runs on, only where that isn't the model of its chat. */
+  model: opt(str()),
   /** Pi Roam calls the first done and the second busy: only a timer will wake it, or its run waits for a place. */
   waits: opt(oneOf("timer", "place")),
 });
