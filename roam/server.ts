@@ -20,7 +20,8 @@ async function folderWord(env: PersonEnv, home: string, folder: string, context:
   const ask = (globalThis as Record<symbol, unknown>)[FOLDER_TRUST] as ((question: object) => Promise<Word>) | undefined;
   try {
     // Another machine's own pi list counts for its folders, so the plugin reads it there.
-    const word = await ask?.({ machine, home, folder, files: true, ...(machine === THIS_DEVICE ? {} : { env, context }) });
+    // Here it is asked with the agents' home, as a chat's worker does: no card's yes counts for that folder.
+    const word = await ask?.({ machine, folder, files: true, ...(machine === THIS_DEVICE ? { home: process.env.HOME ?? "" } : { home, env, context }) });
     return word === "yes" || word === "unknown" ? word : "no";
   } catch (error) {
     reportWarning("pc.subagents: whether " + folder + " may bring agents of its own could not be asked — " + (error instanceof Error ? error.message : String(error)));
