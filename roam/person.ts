@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { reportWarning } from "@earendil-works/pi-roam/v1";
-import { durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, readProviderNaming } from "./profile-rules.js";
+import { durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, providerName, readProviderNaming } from "./profile-rules.js";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
 const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
@@ -26,7 +26,11 @@ function personSettings() {
 }
 
 /** An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives. `dir`: a worker's. */
-export const hostModels = (dir: () => string): HostModels => ({ providerOf: (name) => readProviderNaming(dir(), [name]).idOf(name), settings: personSettings });
+export const hostModels = (dir: () => string): HostModels => ({
+  providerOf: (name) => readProviderNaming(dir(), [name]).idOf(name),
+  nameOf: (id) => providerName(dir(), id),
+  settings: personSettings,
+});
 
 /** Whether this agent file is the piercloud's own, unchanged. A piercloud names the folder it keeps them in; elsewhere none is. */
 function shipped(name: string, text: string): boolean {

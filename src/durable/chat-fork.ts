@@ -9,7 +9,12 @@
  * as an agent, so its request still offers the tools that are only for the chat itself, as the chat's own request does; a
  * call of one is refused like every other outside `allow`. It runs on the chat's model, since the session checks no other
  * for it: the one the chat has now, also when it was picked after the last answer, and with the chat's list when that
- * fails (chat-profile.ts). One that isn't quiet keeps the model of the entry it starts at, or its own. A quiet one must not be allowed a tool that starts agents: those would be listed under a parent that is not.
+ * fails (chat-profile.ts). A quiet one must not be allowed a tool that starts agents: those would be listed under a
+ * parent that is not.
+ *
+ * ONE THAT ISN'T QUIET goes on with the chat's list too, but starts on the model of the entry it starts at, or on its own.
+ * When the chat has a list and that entry's model isn't on it, it starts on the model the chat has now. A failed model isn't
+ * its end while another one may take over (`onward`): the task waits for what comes of it, for `forMs` at most.
  *
  * ASKED FOR AS A TASK, BY NAME. A host's extension has no reference to this engine (in Pi Roam they are two plugins),
  * but every extension of a conversation shares its registry: `tx.createTask({ definition: { name: CHAT_FORK, version: 1,
@@ -28,9 +33,9 @@
  * row is known, with `allow` on it, before its first message goes.
  */
 import type { Context } from "@earendil-works/chord/context";
-import { AssistantEntry, type ConversationId, type EntryId, type EntryRecord, SubmissionSettled, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+import { AssistantEntry, type ConversationId, type EntryId, type EntryRecord, type SettledSubmissionRecord, SubmissionSettled, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { type CacheAnswer, type CacheEvent, type CacheMiss, findCacheMiss, type ModelPriceSource } from "../shared/cache-miss.js";
-import { back, type Cut, callsOf, cutBefore, cutOff, forkAt, forkNow, messagesOf } from "./fork-cut.js";
+import { back, type Cut, callsOf, cutBefore, cutOff, forkAt, forkNow, messagesOf, moveToNow } from "./fork-cut.js";
 
 /** The task's name in a conversation's registry. */
 export const CHAT_FORK = "pc.subagents.chat-fork";
@@ -45,7 +50,7 @@ export type ChatForkInput = {
   /** In no list of agents, neither the person's nor the model's: where the job was asked for shows it. Not with `model`. */
   readonly quiet?: boolean;
   readonly prompt?: string;
-  /** A model of its own; absent is the chat's, which is what the prompt cache answers for. Not with `quiet`. */
+  /** A model of its own, its provider by the person's name; absent is the chat's, which is what the prompt cache answers for. Not with `quiet`. */
   readonly model?: { provider: string; model: string };
   /** How long (ms) it may take from the moment its message goes; absent is no limit. */
   readonly forMs?: number;
@@ -107,6 +112,19 @@ export type ChatForkEngine = {
   ready(conversation: string, signal: AbortSignal, context: Context): Promise<void>;
   /** Resolves once the session has applied its settings, such as a model the person just picked. */
   applied(context: Context): Promise<void>;
+  /** Whether the chat has a list of models and the fork's own isn't on it. Left out: no chat has one. */
+  offList?(conversation: string, context: Context): Promise<boolean>;
+  /** How a run whose model failed goes on with the next one. Left out: that failure is the end. */
+  onward?: {
+    /** What the message came to; undefined while another model may still take over. */
+    came(tx: Tx, conversation: string, taskId: unknown, settled: SettledSubmissionRecord): Promise<SettledSubmissionRecord | undefined>;
+    /** Why there is no answer, with the account that failed. */
+    why(tx: Tx, conversation: string, settled: SettledSubmissionRecord): Promise<string>;
+    /** Has it not go on. */
+    stop(conversation: string): void;
+    /** How often (ms) `came` is asked. */
+    readonly pollMs: number;
+  };
 };
 
 type Runtime = TaskRuntime<ChatForkInput, ChatForkState, ChatForkResult, object>;
@@ -222,7 +240,13 @@ export function chatFork(engine: ChatForkEngine) {
           const { fork, at, seen } = task.state.checkpoint;
           const { name = "fork", description = "", allow = [], quiet, model } = task.input as ChatForkInput;
           await engine.register({ conversation: fork, parent: String(runtime.conversationId), at, name, description, allow, quiet, model }, context);
-          await runtime.commit(() => ({ status: "running", checkpoint: { phase: "send", fork, at, seen } }), context);
+          const kept = quiet !== true && model === undefined;
+          if (kept) await engine.applied(context);
+          const moves = kept && (await engine.offList?.(fork, context)) === true;
+          await runtime.commit(async (tx) => {
+            if (moves) await moveToNow(tx, runtime.conversationId, idOf(fork));
+            return { status: "running", checkpoint: { phase: "send", fork, at, seen } };
+          }, context);
         },
         send: async (task: any, runtime: Runtime, outer: Context) => {
           const context = await engine.enter(runtime, outer);
@@ -242,12 +266,19 @@ export function chatFork(engine: ChatForkEngine) {
             return { status: "sleeping", ...(forMs === undefined ? {} : { until: sentAt + forMs }), signals: [SubmissionSettled.key(KEY)], checkpoint: { phase: "settled", fork, sentAt, ...(at === undefined ? {} : { at, seen }) } };
           }, context);
         },
-        settled: async (task: any, runtime: Runtime, context: Context) => {
+        settled: async (task: any, runtime: Runtime, outer: Context) => {
+          const context = await engine.enter(runtime, outer);
           const { fork, at, seen, sentAt } = task.state.checkpoint;
           const about: Omit<ChatForkResult, "state" | "text"> = { conversation: fork, ...(at === undefined ? {} : { at }) };
           const { forMs } = task.input as ChatForkInput;
           const worked = (tx: Tx) => workedMs(tx, idOf(fork), Number(sentAt), runtime.now(), forMs);
           let tookMs = 0;
+          // The host's time is over: what it runs ends with it, and its chat stays to be read.
+          const tooLong = async (failed = "") => {
+            engine.onward?.stop(fork);
+            await (await runtime.conversation(idOf(fork), context))?.abort(context);
+            return runtime.commit(() => ended({ ...about, tookMs, state: "stopped", text: TOO_LONG + failed }), context);
+          };
           const signal = await runtime.readSignal(SubmissionSettled, KEY, context);
           let settled = signal?.kind === "value" ? signal.value : undefined;
           if (signal?.kind !== "value") {
@@ -272,17 +303,25 @@ export function chatFork(engine: ChatForkEngine) {
               return { status: "sleeping", until: now + Math.max(LOOK_MS, Math.min(over - now, ASK_MS)), checkpoint: { ...task.state.checkpoint, over } };
             }, context);
             if (waits) return;
-            if (settled === undefined) {
-              // The host's time is over: what it runs ends with it, and its chat stays to be read.
-              await (await runtime.conversation(idOf(fork), context))?.abort(context);
-              return runtime.commit(() => ended({ ...about, tookMs, state: "stopped", text: TOO_LONG }), context);
-            }
+            if (settled === undefined) return tooLong();
           }
+          let late: string | undefined;
           await runtime.commit(async (tx) => {
             tookMs = await worked(tx);
+            const { onward } = engine;
+            if (onward !== undefined && (settled?.status === "done" || settled?.status === "unanswered")) {
+              const came = await onward.came(tx, fork, runtime.taskId, settled);
+              if (came === undefined) {
+                if (tookMs < (forMs ?? Infinity)) return { status: "sleeping", until: runtime.now() + onward.pollMs, checkpoint: task.state.checkpoint };
+                late = " (" + (await onward.why(tx, fork, settled)) + ")";
+                return undefined;
+              }
+              settled = came;
+            }
             if (settled?.type !== "input" || settled.status !== "done") {
               const reason = settled?.status === "unanswered" ? settled.reason : "no answer";
-              return ended({ ...about, tookMs, state: reason === "aborted" ? "stopped" : "failed", text: reason });
+              const text = settled?.status === "unanswered" && onward !== undefined ? await onward.why(tx, fork, settled) : reason;
+              return ended({ ...about, tookMs, state: reason === "aborted" ? "stopped" : "failed", text });
             }
             const message = (await tx.entry(AssistantEntry, settled.answer))?.model?.[0];
             const parts = message?.role === "assistant" ? message.content : [];
@@ -290,6 +329,7 @@ export function chatFork(engine: ChatForkEngine) {
             const miss = at === undefined ? undefined : await firstMiss(tx, runtime.conversationId, seen, idOf(fork), at, runtime.models);
             return ended({ ...about, tookMs, ...(miss === undefined ? {} : { miss }), state: "answered", text });
           }, context);
+          if (late !== undefined) return tooLong(late);
         },
         archive: async (task: any, runtime: Runtime, outer: Context) => {
           const context = await engine.enter(runtime, outer);
@@ -301,7 +341,10 @@ export function chatFork(engine: ChatForkEngine) {
       abort: async (task: any, runtime: Runtime, context: Context) => {
         // The first task owns the fork, which ends with it. A later one only sent a message: what answers it is stopped here.
         const { phase, fork } = (task.state.checkpoint ?? {}) as Partial<{ phase: string; fork: string }>;
-        if (phase === "settled" && fork !== undefined) await (await runtime.conversation(idOf(fork), context))?.abort(context);
+        if (phase === "settled" && fork !== undefined) {
+          engine.onward?.stop(fork);
+          await (await runtime.conversation(idOf(fork), context))?.abort(context);
+        }
         await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
       },
     },

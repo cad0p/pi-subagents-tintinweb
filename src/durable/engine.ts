@@ -580,6 +580,8 @@ export function createRoamEngine(
     /** Called when a helper's own chat doesn't say why it rests: only a timer will wake it, or its run waits for a place.
      *  Undefined: neither any more. After a restart a host asks `onTimers` first. */
     waits?: (helper: string, on: "timer" | "place" | undefined) => void;
+    /** Whether a conversation goes on with a list of models that `model` isn't on. Left out: none has a list. */
+    offList?: (conversation: string, model: { provider: string; modelId: string }, context: Context) => Promise<boolean>;
     /** The questions a helper asked a person and whose answer hasn't reached its chat yet, and how they are taken back.
      *  The answer wakes the helper by itself. Left out: no question outlives a run. */
     asks?: {
@@ -1328,7 +1330,7 @@ export function createRoamEngine(
         if (held) return { status: "sleeping", until: told === undefined ? next : Math.max(next, runtime.now() + wait), checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
         const last = (await tx.doc(LiveDoc, task.input.to)).runFailure;
-        failure = last === undefined ? undefined : { reason: last.reason, detail: last.detail };
+        failure = runFailureOf({ runFailure: last });
         // A script that waits for this answer has it now, and nobody hears a second one.
         const waited = (task.input as { waits?: unknown }).waits !== undefined;
         if (!waited && !stopped && (open === true || (await messageUnderWay(tx, (one, to) => rows[to]?.parent === helper && toldOf(one) !== undefined))))
@@ -1497,6 +1499,9 @@ export function createRoamEngine(
         // The session never hears of it: this row is all there is.
         return change(conversation, { parent, name, type: "fork", description, allow, quiet, startedAt: now() }, undefined, context);
       }
+      // The caller names the provider as the person does. Looked up first: a fork that can't start is in no list.
+      const provider = model === undefined || options.rules?.models === undefined ? model?.provider : options.rules.models.providerOf(model.provider);
+      if (model !== undefined && provider === undefined) throw new Error("no provider here for " + model.provider + "/" + model.model);
       // After a restart the session may have it already: a second registration would be refused as a name in use. Only
       // a session whose settings are known can say so, and which names its helpers have.
       const end = Date.now() + rowWaitMs;
@@ -1509,7 +1514,10 @@ export function createRoamEngine(
         );
       const known = rows[conversation]?.name ?? sessionRow(conversation)?.name ?? name;
       await change(conversation, { parent, name: known, type: "fork", description, allow, startedAt: now() }, undefined, context);
-      if (model !== undefined) await scopeOf(parent).agent.setModel({ conversation, model }, context);
+      if (model === undefined || provider === undefined) return;
+      const { thinkingLevel } = (await apiOf(context).snapshot(AgentDoc, idOf(conversation), context)) as { thinkingLevel?: string };
+      const choice = { provider, model: model.model, thinking: thinkingLevel ?? "medium" };
+      await scopeOf(parent).agent.setModel({ conversation, model: choice }, context);
     },
     archive: async (conversation, parent, context) => {
       if (rows[conversation] === undefined || rows[conversation].archived === true) return;
@@ -1527,6 +1535,30 @@ export function createRoamEngine(
     },
     applied: async (context) => {
       if (options.session !== undefined) await applied(context);
+    },
+    offList: async (conversation, context) => {
+      const { model } = (await apiOf(context).snapshot(AgentDoc, idOf(conversation), context)) as { model?: { provider: string; modelId: string } };
+      return model !== undefined && (await options.offList?.(conversation, model, context)) === true;
+    },
+    onward: {
+      pollMs: heldPollMs,
+      came: async (tx, conversation, taskId, settled) => {
+        // The session can't move a quiet one to another model, so its failure is the end.
+        if (settled.status !== "unanswered" || settled.reason !== "model_error" || rows[conversation]?.quiet === true) return settled;
+        const fork = idOf(conversation);
+        if (goesOn()?.asks(conversation) === true || (await busy(tx, fork, taskId))) return undefined;
+        const newest = await newestAnswer(tx, fork);
+        return cameTo(settled, newest, runFailureOf(await tx.doc(LiveDoc, fork)));
+      },
+      why: async (tx, conversation, settled) => {
+        if (settled.status !== "unanswered") return "no answer";
+        if (settled.reason !== "model_error" || rows[conversation]?.quiet === true) return settled.reason;
+        // The failed message names only the type of its provider; the conversation is still on the account.
+        const { model } = await tx.doc(AgentDoc, idOf(conversation));
+        const account = model === undefined ? undefined : (options.rules?.models?.nameOf?.(model.provider) ?? model.provider);
+        return (account === undefined ? "" : account + " (" + model!.modelId + "): ") + (settled.detail ?? "its model failed");
+      },
+      stop: (conversation) => goesOn()?.stop(conversation),
     },
   });
   /** Resolves once the session has applied its settings, such as a model the person just picked. */
@@ -2728,13 +2760,30 @@ function staying(runtime: any, ms: number, checkpoint: object): any {
 
 /** How a helper's newest run failed. */
 type RunFailure = { readonly reason: string; readonly detail?: string };
+const runFailureOf = ({ runFailure }: { runFailure?: RunFailure }): RunFailure | undefined =>
+  runFailure === undefined ? undefined : { reason: runFailure.reason, detail: runFailure.detail };
 
 /**
- * runtime, whose settled answer is newest when that came later than the one that settled the message, and whose report
- * is what `words` makes of the engine's own, in the commit that sends it. A message whose run failed on its model settles
- * there and then; when the helper went on with another model, what came of it is its newest answer, or how the last run
- * failed (`failure`). `again`: that message was reported before, and only what came after it counts. `after` is done
- * once the report is sent.
+ * What a message that settled as `signal` came to once nobody goes on with it. One whose run failed on its model settles
+ * there and then; when another model took over, what came of it is the `newest` answer, or how the last run failed
+ * (`failure`). `again`: the message was reported before, and only what came after it counts.
+ */
+function cameTo(signal: SettledSubmissionRecord, newest: number | undefined, failure: RunFailure | undefined, again = false): SettledSubmissionRecord {
+  if (again && (failure ?? newest) !== undefined) {
+    const { status: _status, answer: _answer, reason: _reason, detail: _detail, ...message } = signal as any;
+    return (failure !== undefined ? { ...message, status: "unanswered", ...failure } : { ...message, status: "done", answer: newest }) as SettledSubmissionRecord;
+  }
+  if (signal.status === "unanswered" && signal.reason === "model_error") {
+    const { reason: _reason, detail, ...message } = signal as any;
+    if (failure !== undefined) return { ...signal, detail, ...failure } as SettledSubmissionRecord;
+    if (newest !== undefined) return { ...message, status: "done", answer: newest } as SettledSubmissionRecord;
+  }
+  return signal.status === "done" && newest !== undefined && newest > signal.answer! ? ({ ...signal, answer: newest } as SettledSubmissionRecord) : signal;
+}
+
+/**
+ * runtime, whose settled message is what it came to (`cameTo`), and whose report is what `words` makes of the engine's
+ * own, in the commit that sends it. `after` is done once the report is sent.
  */
 function answering(
   runtime: any,
@@ -2772,15 +2821,7 @@ function answering(
         const read = await value.apply(target, args);
         const signal = read?.kind === "value" ? read.value : undefined;
         if (signal?.status !== "done" && signal?.status !== "unanswered") return read;
-        settled = signal;
-        if (again && (failure ?? newest) !== undefined) {
-          const { status: _status, answer: _answer, reason: _reason, detail: _detail, ...message } = signal;
-          settled = (failure !== undefined ? { ...message, status: "unanswered", ...failure } : { ...message, status: "done", answer: newest }) as SettledSubmissionRecord;
-        } else if (signal.status === "unanswered" && signal.reason === "model_error") {
-          const { reason, detail, ...message } = signal;
-          if (failure !== undefined) settled = { ...signal, detail, ...failure };
-          else if (newest !== undefined) settled = { ...message, status: "done", answer: newest };
-        } else if (signal.status === "done" && newest !== undefined && newest > signal.answer) settled = { ...signal, answer: newest };
+        settled = cameTo(signal, newest, failure, again);
         return { ...read, value: settled };
       };
     },

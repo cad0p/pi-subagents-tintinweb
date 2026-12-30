@@ -22,12 +22,8 @@ export async function readPicks(api: { snapshot(doc: any, context: Context): Pro
   return structuredClone(((await api.snapshot(PicksDoc, context)) as { picks?: Picks } | undefined)?.picks ?? {});
 }
 
-/**
- * Whether a conversation goes on as the chat it is a copy of: the Agent tool's fork and a quiet chat fork, which by its
- * contract runs on the chat's own model. A chat fork in the list of agents is a job of the host's own, and which models
- * read the chat for that is the host's to say.
- */
-const keepsChatModels = ({ type, allow, quiet }: HelperRow) => type === "fork" && (allow === undefined || quiet === true);
+/** Whether a conversation goes on as the chat it is a copy of: the Agent tool's fork and every chat fork. */
+const keepsChatModels = ({ type }: HelperRow) => type === "fork";
 
 /**
  * The list of models `conversation` goes on with, as it is now: its own, or for a copy without one that of the chat or
