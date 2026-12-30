@@ -1292,10 +1292,13 @@ export function createRoamEngine(
       // helper by itself, and what it makes of it would reach nobody without one. `told` is what its owner heard last.
       const helper = String(task.input.to);
       const { told } = task.state.checkpoint as { told?: Told };
-      const open = await asksOpen(helper, context);
+      let open: boolean | undefined;
+      let asked = false;
+      let ask = false;
       let stays: Told | undefined;
       let over = false;
-      await runtime.commit(async (tx: Tx) => {
+      const look = async (tx: Tx) => {
+        ask = onTimer = false;
         const asks = goesOn()?.asks(String(task.input.to)) === true;
         held = asks || (await busy(tx, task.input.to, runtime.taskId));
         // Its run is over, so its place is free: its next run asks for one, also when the limit was lowered meanwhile.
@@ -1310,8 +1313,15 @@ export function createRoamEngine(
           if (wake !== undefined) next = Math.max(next, Math.min(wake.at, runtime.now() + heldPollMs * WAKE_LOOKS));
         }
         const stopped = row?.stoppedByOwner === true;
+        // The host is asked only for a helper that is done otherwise: a look at one that works costs it nothing.
+        if (!held && !stopped && !asked) {
+          ask = true;
+          return undefined;
+        }
         if (!held && open === undefined && !stopped) held = true;
-        if (held) return { status: "sleeping", until: told === undefined ? next : Math.max(next, runtime.now() + toldPollMs), checkpoint: task.state.checkpoint };
+        // An owner that was told waits longer for a host that can't say: its plugin may be loaded anew.
+        const wait = asked && open === undefined ? TOLD_POLL_MAX_MS : toldPollMs;
+        if (held) return { status: "sleeping", until: told === undefined ? next : Math.max(next, runtime.now() + wait), checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
         const last = (await tx.doc(LiveDoc, task.input.to)).runFailure;
         failure = last === undefined ? undefined : { reason: last.reason, detail: last.detail };
@@ -1337,7 +1347,13 @@ export function createRoamEngine(
         }
         more = rows[String(task.input.to)]?.worktree !== undefined && (await arriving(tx, String(task.input.to), runtime.taskId));
         return undefined;
-      }, context);
+      };
+      await runtime.commit(look, context);
+      if (ask) {
+        open = await asksOpen(helper, context);
+        asked = true;
+        await runtime.commit(look, context);
+      }
       if (onTimer || !held) options.waits?.(String(task.input.to), onTimer ? "timer" : undefined);
       if (held) return;
       // The copy stays for what the answer brings.

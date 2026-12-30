@@ -89,6 +89,8 @@ const FILES_FOR_OTHERS: readonly unknown[] = [REWIND_FILE, "background-work.json
 const OPEN_ASKS = Symbol.for("pc.approvals.open-asks");
 type OpenAsks = (helper: ConversationId, context: object) => Promise<string[]>;
 
+/** How long the plugin that asks may take to load after this one. */
+const ASKS_LOAD_MS = 30_000;
 /** How long the session's models are waited for. */
 const MODELS_MS = 10_000;
 /** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
@@ -524,9 +526,15 @@ export default defineFacet((host, self) => {
 
     /** Nobody to ask: no question of a helper outlives its run here. */
     let asksFailed = false;
+    let asksSeen = false;
+    const loadedAt = Date.now();
     const openAsks = async (helper: string, context: object): Promise<string[]> => {
       try {
-        return (await ((globalThis as Record<symbol, unknown>)[OPEN_ASKS] as OpenAsks | undefined)?.(conversationId(helper as ConversationKey), context)) ?? [];
+        const ask = (globalThis as Record<symbol, unknown>)[OPEN_ASKS] as OpenAsks | undefined;
+        // Its plugin is still being loaded, or loaded anew: an answer "none" would end the wait for a question that is open.
+        if (ask === undefined && (asksSeen || Date.now() < loadedAt + ASKS_LOAD_MS)) throw new Error("the plugin that asks is not there now");
+        asksSeen ||= ask !== undefined;
+        return (await ask?.(conversationId(helper as ConversationKey), context)) ?? [];
       } catch (error) {
         // Asked again and again: the log has it once.
         if (!asksFailed) reportWarning("pc.subagents: a helper's open questions could not be read — " + (error instanceof Error ? error.message : String(error)));
