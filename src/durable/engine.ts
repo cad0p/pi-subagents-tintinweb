@@ -321,6 +321,9 @@ type Api = {
 /** Chord's `ContextKey`: an identity and a type marker, nothing more. */
 type Key<T> = { readonly token: symbol; readonly valueType?: (value: T) => T };
 const ApiKey: Key<Api> = { token: Symbol("pc.subagent-api") };
+/** The context as the host gave it: the engine's own carries a stand-in for the session's worker, which can get nothing. */
+const HostContextKey: Key<Context> = { token: Symbol("pc.subagent-host-context") };
+const hostContext = (context: Context): Context => context.value(HostContextKey) ?? context;
 
 /** Chord's `withContextValue`, for a plugin that may not import Chord: the same four members, the same delegation. */
 function withContextValue<T>(key: Key<T>, value: T, parent: Context): Context {
@@ -615,7 +618,7 @@ export function createRoamEngine(
       throw error;
     }
     const root = (run: (context: Context) => unknown, inner: Context) => run(inner);
-    return withContextValue(ApiKey, api, withChordHost({ root }, context));
+    return withContextValue(HostContextKey, hostContext(context), withContextValue(ApiKey, api, withChordHost({ root }, context)));
   };
 
 
@@ -1050,7 +1053,7 @@ export function createRoamEngine(
   const asksOpen = async (helper: string, context: Context): Promise<boolean | undefined> => {
     if (options.asks === undefined) return false;
     try {
-      const open = (await options.asks.open(helper, context)).length > 0;
+      const open = (await options.asks.open(helper, hostContext(context))).length > 0;
       asksFailed.delete(helper);
       return open;
     } catch {
@@ -2371,7 +2374,7 @@ export function createRoamEngine(
           for (const wake of wakes.get(conversation)?.tasks ?? []) await durableOf()?.abortTask(wake, context).catch(() => undefined);
           if (wakes.has(conversation)) options.waits?.(conversation, undefined);
           // Its questions too: their answer would.
-          const back = () => options.asks!.takeBack(conversation, context).then(() => true, () => false);
+          const back = () => options.asks!.takeBack(conversation, hostContext(context)).then(() => true, () => false);
           if (options.asks !== undefined && !(await back()) && !(await back())) kept = true;
         }
         for (const victim of victims)

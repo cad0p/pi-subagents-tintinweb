@@ -5,7 +5,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import { chord } from "@earendil-works/pi-roam/v1/worker";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CAP_REPORT_STEER, OPEN_ASK_NOTE } from "../src/shared/tool-texts.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
@@ -21,6 +22,8 @@ describe("an agent with a question open to a person", () => {
   /** The open questions by the helper's conversation. */
   const open = new Map<string, string[]>();
   let failing = false;
+  /** The host was asked with the engine's stand-in for the session's worker, on which it can get nothing. */
+  let standIn = false;
   const respond: Respond = async (text) => {
     if (text === "begin") return { calls: [agent("asker", "ask for it")] };
     if (text === "begin nested") return { calls: [agent("lead", "start the asker")] };
@@ -35,7 +38,9 @@ describe("an agent with a question open to a person", () => {
   const start = async () => {
     bench = await openBench(dir, respond, {
       asks: {
-        open: async (helper: string) => {
+        open: async (helper: string, context: Context) => {
+          // This bench has no worker: only the stand-in answers.
+          standIn ||= await (async () => chord(async () => true, context))().catch(() => false);
           if (failing) throw new Error("not there");
           return open.get(helper) ?? [];
         },
@@ -77,6 +82,7 @@ describe("an agent with a question open to a person", () => {
     dir = mkdtempSync(join(tmpdir(), "durable-open-asks-"));
     open.clear();
     failing = false;
+    standIn = false;
   });
   afterEach(async () => {
     await bench?.close();
@@ -104,6 +110,7 @@ describe("an agent with a question open to a person", () => {
     expect((await heard(b, "asker"))[2]).not.toContain(OPEN_ASK_NOTE);
     await until("no carrier", async () => (await b.messagesUnderWay()) === 0);
     expect(await said(b, "who")).not.toMatch(/asker.*running/s);
+    expect(standIn).toBe(false);
   });
 
   it("hears the answer after a restart", async () => {

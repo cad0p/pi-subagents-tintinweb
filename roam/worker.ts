@@ -522,8 +522,17 @@ export default defineFacet((host, self) => {
     };
 
     /** Nobody to ask: no question of a helper outlives its run here. */
-    const openAsks = async (helper: string, context: object): Promise<string[]> =>
-      (await ((globalThis as Record<symbol, unknown>)[OPEN_ASKS] as OpenAsks | undefined)?.(conversationId(helper as ConversationKey), context)) ?? [];
+    let asksFailed = false;
+    const openAsks = async (helper: string, context: object): Promise<string[]> => {
+      try {
+        return (await ((globalThis as Record<symbol, unknown>)[OPEN_ASKS] as OpenAsks | undefined)?.(conversationId(helper as ConversationKey), context)) ?? [];
+      } catch (error) {
+        // Asked again and again: the log has it once.
+        if (!asksFailed) reportWarning("pc.subagents: a helper's open questions could not be read — " + (error instanceof Error ? error.message : String(error)));
+        asksFailed = true;
+        throw error;
+      }
+    };
 
     const engine = createRoamEngine({
       asks: {
