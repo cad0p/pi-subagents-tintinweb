@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Packs the Pi Roam / bb plugin half as ONE reproducible archive: pc-ext-subagents-<version>.tar.gz.
 //
-// The archive is a plugin folder at its root — plugin.json, plugin.ts, worker.ts, engine.js, Pi Roam's page half
+// The archive is a plugin folder at its root — plugin.json, plugin.ts, worker.ts, server.ts, engine.js, profile-rules.js, Pi Roam's page half
 // (web.tsx and what it imports) and the package.json a Pi Roam plugin folder needs (its peer on the host it runs in) — so both hosts reach it the same way: bb lays the
 // folder, Pi Roam loads it as a plugin. Reproducible on purpose (sorted entries, mtime 0, uid/gid 0, gzip without a
 // name or time): the digest in a slice's .pc-archive-sha256 is the archive's own, and two people packing the same
@@ -29,7 +29,7 @@ const arg = (name, fallback) => {
 };
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const page = ["web.tsx", "settings.tsx", "profiles.tsx", "waits.tsx", "web.module.css", "agents.ts", "words.ts", "contract.ts"];
-const files = ["plugin.json", "plugin.ts", "worker.ts", "host.ts", "own-files.ts", ...page];
+const files = ["plugin.json", "plugin.ts", "worker.ts", "server.ts", "person.ts", "profile-answers.ts", "host.ts", "own-files.ts", ...page];
 const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
 
 const folder = arg("--folder", undefined);
@@ -72,7 +72,7 @@ writeFileSync(join(root, "roam/plugin.json"), JSON.stringify({ ...pluginJson, ve
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
 for (const file of files) copyFileSync(join(root, "roam", file), join(stage, file));
-copyFileSync(join(root, "dist/durable/engine.js"), join(stage, "engine.js"));
+for (const file of ["engine.js", "profile-rules.js"]) copyFileSync(join(root, "dist/durable", file), join(stage, file));
 // The host package the plugin imports its API from, as a peer (^ the version it was built against).
 // The host the bundle was built for (scripts/build-durable.mjs) and the version it was built against, read from that
 // host's own folder: the repository's dev dependency, or PC_ROAM_DIR when a pinned slice's copy was used.

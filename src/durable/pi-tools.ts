@@ -12,9 +12,6 @@ import { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinit
 import { homeOf } from "../shared/index.js";
 import { type Machine, onMachine } from "./pi-tools-machine.js";
 
-/** The names of the tools this adds. */
-export const PI_TOOL_NAMES = ["grep", "find", "ls"];
-
 type CliTool = {
   name: string;
   description: string;
