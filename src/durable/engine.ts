@@ -1946,7 +1946,7 @@ export function createRoamEngine(
           const named = (plan.tools ?? rules.host.builtinToolNames).filter((tool) => offered.has(tool));
           try {
             // The agents' user may not be the person, and napkin on that machine goes by that user's config.
-            const userHome = config.memory === "user" && settings.userMemoryDir !== undefined ? await homeOf(files, context) : undefined;
+            const userHome = config.memory === "user" && settings.userMemoryDir?.startsWith("vault:") ? await homeOf(files, context) : undefined;
             if (typeof userHome === "object") return refused(userHome.refusal);
             const memory = await readOn(
               files,

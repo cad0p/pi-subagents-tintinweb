@@ -98,37 +98,41 @@ function filesBelow(files: AgentFiles, dir: string, under = ""): string[] {
 /**
  * Copies what the agent knew before its notes went to the vault, from `~/.pi/agent-memory`, which stays as it is. The
  * copy's folder is named after what is in it, so it is made once, and two machines never write different text to one
- * file. Answers with a line about the notes that can't be copied; empty when there are none.
+ * file. Answers with how many are there and the names of those that couldn't be copied.
  */
-function takeNotesAlong(files: AgentFiles, agentName: string, vault: string, folder: string): string {
+function takeNotesAlong(files: AgentFiles, agentName: string, vault: string, folder: string): { taken: number; left: string[] } {
   const from = { root: join(files.home, ".pi", "agent-memory"), folder: agentName };
   const old = join(from.root, agentName);
-  if (files.isSymlink(old)) return `\n\n${old} is a symlink, so the notes there were not copied.`;
+  if (files.isSymlink(old)) return { taken: 0, left: ["(the folder itself, a symlink)"] };
   const names = filesBelow(files, old);
   const texts = files.readAll(names.map((name) => join(old, name)));
   // Only text can be copied as text.
   const notes = names.flatMap((name, at) => (texts[at] === undefined || /[\0\uFFFD]/.test(texts[at]) ? [] : [[name, texts[at]] as const]));
+  const left = names.filter((name) => !notes.some(([text]) => text === name));
   if (notes.length > 0) {
     const id = "-" + createHash("sha256").update(JSON.stringify(notes)).digest("hex").slice(0, 12);
     const made = files.folders(join(vault, folder, agentName)).find((name) => name.startsWith("from-") && name.endsWith(id));
-    const to = { root: vault, folder: `${folder}/${agentName}/${made ?? "from-" + new Date().toISOString().slice(0, 10) + id}` };
+    const to = { root: vault, folder: `${folder}/${agentName}/${made ?? "from-" + new Date().toISOString().slice(0, 16).replace(":", "") + id}` };
     const there = new Set(filesBelow(files, inVault(files, vault, to.folder)));
     for (const [name] of notes) {
       if (there.has(name)) continue;
-      inVault(files, vault, to.folder + "/" + name);
-      files.copy(name, from, to);
+      try {
+        inVault(files, vault, to.folder + "/" + name);
+        files.copy(name, from, to);
+      } catch {
+        left.push(name);
+      }
     }
   }
-  const left = names.filter((name) => !notes.some(([copied]) => copied === name));
-  return left.length === 0 ? "" : `\n\nNotes that could not be copied are still in ${old}/: ${left.join(", ")}`;
+  return { taken: names.length - left.length, left };
 }
 
-/** Where an agent's notes in the vault are. `left`: a line for its prompt about earlier ones that aren't there. */
+/** Where an agent's notes in the vault are. `left`: a line for its prompt about notes that aren't there. */
 type InVault = { readonly folder: string; readonly left: string };
 
 /**
  * What `userMemoryDir` names in the person's vault, with the agent's earlier notes taken along. Undefined where the
- * notes stay in `~/.pi/agent-memory`: there is no vault, or nothing can be written in it right now.
+ * notes stay in `~/.pi/agent-memory`: there is no vault, or no folder can be made in it right now.
  */
 function vaultFolder(files: AgentFiles, agentName: string, userMemoryDir: string, writes: boolean): InVault | undefined {
   const folder = userMemoryDir.slice(VAULT.length);
@@ -138,13 +142,19 @@ function vaultFolder(files: AgentFiles, agentName: string, userMemoryDir: string
   const vault = vaultOf(files);
   if (vault === undefined) return undefined;
   const memoryDir = inVault(files, vault, folder + "/" + agentName);
-  try {
-    const left = takeNotesAlong(files, agentName, vault, folder);
-    if (writes && !files.exists(memoryDir)) files.makeFolder(memoryDir);
-    return { folder: dirname(memoryDir), left };
-  } catch {
-    return undefined;
+  const { taken, left: names } = takeNotesAlong(files, agentName, vault, folder);
+  if (!files.exists(memoryDir)) {
+    if (!writes && taken === 0 && names.length > 0) return undefined;
+    try {
+      if (writes) files.makeFolder(memoryDir);
+    } catch {
+      return undefined;
+    }
   }
+  const old = join(files.home, ".pi", "agent-memory", agentName) + "/";
+  const later = writes ? `\n\nIf a note can't be written in the folder above, write it in ${old}: it is copied when that works again.` : "";
+  const left = names.length === 0 ? "" : `\n\nThese earlier notes could not be copied and are still in ${old}: ${names.join(", ")}`;
+  return { folder: dirname(memoryDir), left: left + later };
 }
 
 /**

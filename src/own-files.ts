@@ -15,30 +15,35 @@ import type { AgentFiles, Place } from "./shared/agent-files.js";
  * Runs `use` in the folder of `name` below `place`. Agents of another user may write there too, and trade a folder on
  * the way for a link after it was looked at. So on Linux each folder is opened from the one above it, without following a
  * link, and `use` gets a path that stays the opened folder's.
+ *
+ * `use` also gets the modes of the folders. With such `modes` a folder that is missing is made: the innermost ones get
+ * theirs, so a copy is no more open than what it is made from.
  */
-function inFolder<T>({ root, folder }: Place, name: string, make: boolean, use: (dir: string) => T): T {
-  const below = join(folder, dirname(name));
-  if (process.platform !== "linux") {
-    if (make) mkdirSync(join(root, below), { recursive: true });
-    return use(join(root, below));
-  }
-  let fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
+function inFolder<T>({ root, folder }: Place, name: string, modes: readonly number[] | undefined, use: (dir: string, modes: readonly number[]) => T): T {
+  const parts = join(folder, dirname(name)).split("/");
+  const pinned = process.platform === "linux";
+  const open = (path: string, links = 0) => (pinned ? openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | links) : undefined);
+  const seen: number[] = [];
+  let at = root;
+  let fd = open(root);
   try {
-    for (const part of below.split("/")) {
-      const next = `/proc/self/fd/${fd}/${part}`;
-      if (make)
+    for (const [index, part] of parts.entries()) {
+      const next = join(fd === undefined ? at : `/proc/self/fd/${fd}`, part);
+      if (modes !== undefined)
         try {
-          mkdirSync(next);
+          mkdirSync(next, { mode: modes.at(index - parts.length) ?? 0o777 });
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         }
-      const opened = openSync(next, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      closeSync(fd);
+      const opened = open(next, constants.O_NOFOLLOW);
+      seen.push((opened === undefined ? statSync(next) : fstatSync(opened)).mode & 0o777);
+      if (fd !== undefined) closeSync(fd);
       fd = opened;
+      at = next;
     }
-    return use(`/proc/self/fd/${fd}`);
+    return use(fd === undefined ? at : `/proc/self/fd/${fd}`, seen);
   } finally {
-    closeSync(fd);
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -109,18 +114,18 @@ export const ownFiles: AgentFiles = {
   readAll: (paths) => paths.map((path) => ownFiles.read(path)),
   makeFolder: (path) => void mkdirSync(path, { recursive: true }),
   copy(name, from, to) {
-    const { mode, bytes } = inFolder(from, name, false, (dir) => {
+    const { mode, bytes, modes } = inFolder(from, name, undefined, (dir, modes) => {
       const fd = openSync(join(dir, basename(name)), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       try {
         const file = fstatSync(fd);
         if (!file.isFile()) throw new Error(`Not a file: ${name}`);
-        return { mode: file.mode & 0o777, bytes: readFileSync(fd) };
+        return { mode: file.mode & 0o777, bytes: readFileSync(fd), modes };
       } finally {
         closeSync(fd);
       }
     });
-    inFolder(to, name, true, (dir) => {
-      // Whole or not at all, and no more open than the file it is made from.
+    inFolder(to, name, modes, (dir) => {
+      // Whole or not at all.
       const partial = join(dir, "." + randomUUID() + ".tmp");
       try {
         writeFileSync(partial, bytes, { flag: "wx", mode });

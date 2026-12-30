@@ -395,7 +395,7 @@ describe("memory", () => {
         expect(await start(["read"])).toContain("builds need node 22");
         const text = await start();
         const copies = readdirSync(notes());
-        expect(copies).toEqual([expect.stringMatching(/^from-\d{4}-\d\d-\d\d-[0-9a-f]{12}$/)]);
+        expect(copies).toEqual([expect.stringMatching(/^from-\d{4}-\d\d-\d\dT\d{4}-[0-9a-f]{12}$/)]);
         expect(text).toContain("Earlier notes, in " + join(notes(), copies[0]) + "/");
         expect(readFileSync(join(notes(), copies[0], "more", "node.md"), "utf-8")).toBe("use nvm");
         expect(readdirSync(join(notes(), copies[0]))).toEqual(["MEMORY.md", "more"]);
@@ -404,21 +404,27 @@ describe("memory", () => {
         rmSync(join(notes(), copies[0], "MEMORY.md"));
         expect(await start()).toContain("builds need node 22");
         expect(readdirSync(notes())).toEqual(copies);
-        // A folder in the copy that became a link is not written through, and the agent still starts.
+        // A folder in the copy that became a link is not written through; the rest of the notes is still there.
         mkdirSync(join(tmpDir, "out"));
         rmSync(join(notes(), copies[0], "more"), { recursive: true });
         symlinkSync(join(tmpDir, "out"), join(notes(), copies[0], "more"));
         rmSync(join(tmpDir, ".pi", "agent-memory", "auditor", "link.md"));
-        expect(await start()).toContain(join(tmpDir, ".pi", "agent-memory", "auditor"));
+        const without = await start();
+        expect(without).toContain("builds need node 22");
+        expect(without).toContain("could not be copied and are still in " + join(tmpDir, ".pi", "agent-memory", "auditor") + "/: more/node.md");
         expect(readdirSync(join(tmpDir, "out"))).toEqual([]);
       });
 
       it.skipIf(process.platform === "win32")("copies a note no more open than it was, and names one that is no text", () => {
         old("MEMORY.md", "private");
+        old("closed/open.md", "in a closed folder");
+        chmodSync(join(tmpDir, ".pi", "agent-memory", "auditor", "closed"), 0o700);
         old("picture.png", "\0");
         chmodSync(join(tmpDir, ".pi", "agent-memory", "auditor", "MEMORY.md"), 0o600);
-        expect(inVault()).toContain("could not be copied are still in " + join(tmpDir, ".pi", "agent-memory", "auditor") + "/: picture.png");
-        expect(statSync(join(notes(), readdirSync(notes())[0], "MEMORY.md")).mode & 0o777).toBe(0o600);
+        expect(inVault()).toContain("could not be copied and are still in " + join(tmpDir, ".pi", "agent-memory", "auditor") + "/: picture.png");
+        const mode = (name: string) => statSync(join(notes(), readdirSync(notes())[0], name)).mode & 0o777;
+        expect(mode("MEMORY.md")).toBe(0o600);
+        expect(mode("closed")).toBe(0o700);
       });
 
       it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps the default folder while the vault can't be written", async () => {
@@ -428,6 +434,13 @@ describe("memory", () => {
         const far = await readOn(machine(), tmpDir, undefined, (files) => agentMemory(files, auditor, tools, tmpDir, "vault:agent-memory"));
         expect(far.memoryBlock).toContain(byDefault);
         chmodSync(join(tmpDir, "vault"), 0o700);
+        // Notes it has in the vault are still read when a new one can't be copied there.
+        put("vault/agent-memory/auditor/20261228T100000Z-aaaa-node.md", "---\nname: Node\ndescription: builds need node 22\n---\n");
+        old("later.md", "written while the vault was away");
+        chmodSync(notes(), 0o500);
+        expect(inVault()).toContain("builds need node 22");
+        expect(inVault()).toContain("/: later.md");
+        chmodSync(notes(), 0o700);
       });
 
       it("finds the vault as napkin does: through a linked config, by its root, never the home itself, and by the asking user's config", async () => {
