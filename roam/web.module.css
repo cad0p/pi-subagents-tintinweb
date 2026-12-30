@@ -123,9 +123,15 @@
 	display: none;
 }
 
+/* With no agent at work the chip stays, and a timer's words stand before it on its line. */
+.heading[data-agents="false"]:has(+ [data-subagents-bar]) {
+	float: inline-start;
+	margin-inline-end: var(--semantic-dimension-space-gap-small);
+}
+
 .item {
 	display: flex;
-	align-items: center;
+	align-items: start;
 }
 
 .item > .line {
@@ -137,8 +143,10 @@
 .act {
 	display: inline-flex;
 	flex: none;
+	align-items: center;
 	justify-content: center;
 	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-small);
 }
 
 .act svg {
@@ -231,8 +239,13 @@
 
 	.line,
 	.more,
-	.fold {
+	.fold,
+	.heading[data-agents="false"] + [data-subagents-bar] {
 		min-block-size: var(--semantic-dimension-size-medium);
+	}
+
+	.act {
+		block-size: var(--semantic-dimension-size-medium);
 	}
 }
 
