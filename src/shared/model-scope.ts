@@ -20,6 +20,18 @@ export type ResolveModelPatterns<S extends ScopedModelRef> = (
 ) => Promise<{ scopedModels: S[]; diagnostics: readonly { message: string }[] }>;
 
 /**
+ * Whose list of models an agent goes on with when its own model fails: `own` is the one its file brings, an empty one too.
+ *
+ * A FORK WITHOUT ONE KEEPS ITS CHAT'S. It is the chat, copied whole, so an account the chat may not go to must not read
+ * the copy either. Any other agent starts with its task alone and has the person's settings, whatever its parent is held
+ * to (#268).
+ */
+export function modelListFrom(own: true | readonly string[] | false | undefined, fork: boolean): "own" | "chat" | "settings" {
+  if (Array.isArray(own) || own === false) return "own";
+  return fork ? "chat" : "settings";
+}
+
+/**
  * Resolve an agent's model scope from its `scoped_models`, in the order the author wrote it.
  *
  * undefined/true ("inherit" in frontmatter) → the user's enabled models. false → no scope; string[] → an

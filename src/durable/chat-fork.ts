@@ -8,7 +8,8 @@
  * in no list, for him or for the model, and nobody can write to it. Ending its task stops it. The session doesn't know it
  * as an agent, so its request still offers the tools that are only for the chat itself, as the chat's own request does; a
  * call of one is refused like every other outside `allow`. It runs on the chat's model, since the session checks no other
- * for it, and must not be allowed a tool that starts agents: those would be listed under a parent that is not.
+ * for it: the one the chat has now, also when it was picked after the last answer, and with the chat's list when that
+ * fails (chat-profile.ts). One that isn't quiet keeps the model of the entry it starts at, or its own. A quiet one must not be allowed a tool that starts agents: those would be listed under a parent that is not.
  *
  * ASKED FOR AS A TASK, BY NAME. A host's extension has no reference to this engine (in Pi Roam they are two plugins),
  * but every extension of a conversation shares its registry: `tx.createTask({ definition: { name: CHAT_FORK, version: 1,
@@ -29,7 +30,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { AssistantEntry, type ConversationId, type EntryId, type EntryRecord, SubmissionSettled, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { type CacheAnswer, type CacheEvent, type CacheMiss, findCacheMiss, type ModelPriceSource } from "../shared/cache-miss.js";
-import { back, type Cut, callsOf, cutBefore, cutOff, forkAt, messagesOf } from "./fork-cut.js";
+import { back, type Cut, callsOf, cutBefore, cutOff, forkAt, forkNow, messagesOf } from "./fork-cut.js";
 
 /** The task's name in a conversation's registry. */
 export const CHAT_FORK = "pc.subagents.chat-fork";
@@ -104,6 +105,8 @@ export type ChatForkEngine = {
   archive(conversation: string, parent: string, context: Context): Promise<void>;
   /** Resolves once the session has applied the fork's row; a quiet one has none there. */
   ready(conversation: string, signal: AbortSignal, context: Context): Promise<void>;
+  /** Resolves once the session has applied its settings, such as a model the person just picked. */
+  applied(context: Context): Promise<void>;
 };
 
 type Runtime = TaskRuntime<ChatForkInput, ChatForkState, ChatForkResult, object>;
@@ -200,17 +203,20 @@ export function chatFork(engine: ChatForkEngine) {
       version: 1,
       initial: chatForkInitial,
       phases: {
-        make: (task: any, runtime: Runtime, context: Context) =>
-          runtime.commit(async (tx) => {
-            const { quiet, model } = task.input as ChatForkInput;
+        make: async (task: any, runtime: Runtime, outer: Context) => {
+          const { quiet, model } = task.input as ChatForkInput;
+          const context = quiet === true ? await engine.enter(runtime, outer) : outer;
+          if (quiet === true) await engine.applied(context);
+          await runtime.commit(async (tx) => {
             if (quiet === true && model !== undefined)
               return ended({ conversation: "", state: "failed", text: "A quiet fork runs on the chat's own model." });
             const chat = runtime.conversationId;
             const { at, open, seen } = await newestWhole(tx, chat);
             if (at === undefined) return ended({ conversation: "", state: "failed", text: "The chat is empty." });
-            const made = await forkAt(tx, chat, at, { ownership: { kind: "task", taskId: runtime.taskId } }, open);
+            const made = await (quiet === true ? forkNow : forkAt)(tx, chat, at, { ownership: { kind: "task", taskId: runtime.taskId } }, open);
             return { status: "running", checkpoint: { phase: "row", fork: String(made.id), at: Number(at), seen: Number(seen) } };
-          }, context),
+          }, context);
+        },
         row: async (task: any, runtime: Runtime, outer: Context) => {
           const context = await engine.enter(runtime, outer);
           const { fork, at, seen } = task.state.checkpoint;

@@ -3281,6 +3281,22 @@ describe("agent-runner model scope", () => {
     expect(passed).not.toEqual(parentScoped);
   });
 
+  it("keeps a fork to the parent session's scope, and no other agent", async () => {
+    const models = [{ provider: "acme", id: "m1", name: "m1" }, { provider: "acme", id: "m2", name: "m2" }];
+    settingsManagerGetEnabledModels.mockReturnValue(["acme/m1", "acme/m2"]);
+    const held = {
+      ...ctx,
+      scopedModels: [parentScoped[1]],
+      modelRegistry: { find: vi.fn(), getAll: () => models, getAvailable: () => models },
+      sessionManager: { getSessionFile: () => undefined, buildSessionProjection: () => ({ messages: [] }) },
+    } as any;
+    const scopeOf = async (inheritContext: boolean) =>
+      (await resolveChildSettings(held, "Explore", { pi, inheritContext })).scopedModels?.map(({ model }) => model.id);
+
+    expect(await scopeOf(true)).toEqual(["m2"]);
+    expect(await scopeOf(false)).toEqual(["m1", "m2"]);
+  });
+
   it("passes an explicit scoped_models list instead of the settings scope", async () => {
     const { session } = createSession("EXPLICIT");
     createAgentSession.mockResolvedValue({ session });

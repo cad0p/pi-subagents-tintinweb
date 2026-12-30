@@ -2,7 +2,7 @@
  * Where a fork of a chat starts, and the fork itself: for the Agent tool (scripts/build-durable.mjs puts it in Pi Roam's
  * own source) and for a host's own job (chat-fork.ts). The rule is the CLI's too (shared/fork-rule.ts, src/fork.ts).
  */
-import { type ConversationId, type EntryId, type EntryRecord, LiveDoc, type Tx } from "@earendil-works/pi-durable";
+import { AgentDoc, type ConversationId, configure, type EntryId, type EntryRecord, LiveDoc, type Tx } from "@earendil-works/pi-durable";
 import { closedCall, replyStays } from "../shared/fork-rule.js";
 
 export type Message = {
@@ -68,5 +68,18 @@ export async function forkAt(tx: Tx, chat: ConversationId, at: EntryId, options:
   const made = await tx.forkConversation(chat, at, options);
   for (const { id = "", name = "" } of open === undefined ? [] : callsOf(open))
     await tx.appendEntry(made.id, { kind: "pc.subagents.closed-call", model: [closedCall({ id, name }, open?.timestamp ?? 0)] });
+  return made;
+}
+
+/**
+ * `forkAt` for a copy that goes on as its chat does (chat-profile.ts, `keepsChatModels`). A fork has the model and the
+ * level its chat had at the entry `at`; the person may have picked others since, and the account he left must not read
+ * the chat once more. In the same commit, so the copy is never there on the old one.
+ */
+export async function forkNow(...[tx, chat, at, options, open]: Parameters<typeof forkAt>) {
+  const { model, thinkingLevel } = await tx.doc(AgentDoc, chat);
+  const now = { model: model === undefined ? null : { ...model }, thinkingLevel: thinkingLevel ?? null };
+  const made = await forkAt(tx, chat, at, options, open);
+  await configure(tx, made.id, now);
   return made;
 }
