@@ -255,9 +255,11 @@ function earlierNotes(files: AgentFiles, memoryDir: string): string {
       const index = readMemoryIndex(files, dir);
       // A note that the index doesn't name would be found by nobody.
       const named = new Set(index?.match(/[^\s()[\]<>"'`|]+/g)?.map((word) => word.replace(/^\.\/|[.,:;]+$/g, "")));
-      const notes = filesBelow(files, dir).filter((file) => file !== "MEMORY.md" && !named.has(file));
-      const described = new Map(listNotes(files, dir)?.split("\n").map((line) => [/^- (.+?\.md):/.exec(line)?.[1], line]));
-      const list = [index, notes.slice(0, MAX_MEMORY_LINES).map((file) => described.get(file) ?? "- " + file).join("\n")].filter(Boolean).join("\n\n");
+      const notes = (listNotes(files, dir)?.split("\n") ?? []).filter((line) => !named.has(/^- (.+?\.md):/.exec(line)?.[1] ?? ""));
+      const others = filesBelow(files, dir).filter((file) => (file.includes("/") || !file.endsWith(".md")) && !named.has(file));
+      const shown = others.slice(0, MAX_MEMORY_LINES).map((file) => "- " + file);
+      if (others.length > shown.length) shown.push("... (" + (others.length - shown.length) + " more files are in the folder)");
+      const list = [index, [...notes, ...shown].join("\n")].filter(Boolean).join("\n\n");
       return `\n\n## Earlier notes, in ${dir}/\nFile names in this list are in that folder. Where a note above says something else, that note counts.\n${list}`;
     })
     .join("");

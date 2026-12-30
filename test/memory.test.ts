@@ -484,6 +484,11 @@ describe("memory", () => {
         // Also a note its index doesn't name.
         old("20261229T100000Z-bbbb-disk.md", "---\nname: Disk\ndescription: it was full\n---\n");
         expect(inVault()).toContain("written while the vault was away\n\n- 20261229T100000Z-bbbb-disk.md: Disk — it was full");
+        // One that a newer note replaces stays out.
+        old("20261230T100000Z-cccc-disk.md", "---\nname: Disk\ndescription: it has room\nreplaces: 20261229T100000Z-bbbb-disk.md\n---\n");
+        const [, newest] = inVault().split("## Earlier notes");
+        expect(newest).toContain("it has room");
+        expect(newest).not.toContain("bbbb-disk.md");
       });
 
       it("refuses a path out of the vault, and writes nothing there", () => {
