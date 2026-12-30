@@ -12,6 +12,10 @@ All notable changes to this project will be documented in this file.
 
 - *(fork)* A fork's first request reads its parent's prompt cache (closes #524) ([#525](https://github.com/cad0p/pi-subagents-tintinweb/pull/525))
 
+### ⚙️ Miscellaneous Tasks
+
+- A new build starts pi-config's own-packages run (closes #530)
+
 
 ## [0.23.0] - 2026-12-29
 
