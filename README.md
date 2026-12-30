@@ -484,6 +484,8 @@ What ends a run is what ended it before, minus the cap: `max_turns` (with its gr
 
 **In Pi Roam** the same holds, with the same file, times and words: from the message that starts an agent, or wakes a finished one, until it has reported to its owner, also over a restart. There only the tool in flight is cut, not the run, and the notice takes the place of the first text when that wasn't read yet. A call that waits for your approval is left alone.
 
+**In Pi Roam an agent's question to you doesn't hold it up**, where the host tells the engine which questions are open. An agent with nothing else to do reports to its owner, with a line that a question to you is open, and stays in the list as running. Your answer wakes it, and what it does with the answer is a second report. `TaskStop` takes its open questions back.
+
 Why 30 minutes: pi keeps an idle session's prompt cache warm for 30 minutes after its last real request (`MAX_IDLE_WARMING_AGE_MS`, pi 1.4.0 `dist/core/cache-warmer.js`). The parent's last request is at or after the spawn, so a report by 30:00 reaches the parent while its cache is still warm.
 
 ## Concurrency

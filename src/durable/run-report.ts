@@ -22,15 +22,17 @@ type State =
   | { phase: "begin" }
   | ({ phase: "ask" } & ReportRound)
   | ({ phase: "check"; asked: number } & ReportRound)
-  | ({ phase: "cut"; tools: number[] } & ReportRound);
+  | ({ phase: "cut"; tools: number[] } & ReportRound)
+  | { phase: "rests"; capMs: number; since: number };
 type Runtime = TaskRuntime<Input, State, null, object>;
 
 /** What the engine knows of the helper. */
 export type RunReportEngine = {
   /** The person's `maxBackgroundWait` where the helper works, in milliseconds. */
   capMs(helper: ConversationId, runtime: object, context: Context): Promise<number>;
-  /** "over": this life has ended. "ending": it works on nothing any more, and its report is on its way. */
-  life(tx: Tx, helper: ConversationId, life: number): Promise<"on" | "ending" | "over">;
+  /** "over": this life has ended. "ending": it works on nothing any more, and its report is on its way. "told": it has reported
+   * and rests until a person answers a question of its own, or of a helper of its own. */
+  life(tx: Tx, helper: ConversationId, life: number): Promise<"on" | "ending" | "told" | "over">;
   /** When the helper last sent its owner a message. */
   reportedAt(tx: Tx, helper: ConversationId): Promise<number | undefined>;
   abortTool(task: number, context: Context): void;
@@ -48,10 +50,19 @@ export function maxBackgroundWait(host: Host, cwd: string): number {
 const ENDING_MS = 5_000;
 const HELD_MS = 30_000;
 
+/** How soon it looks whether the answer has woken a helper that rests: at first, and at most after a long rest. */
+const RESTS_MS = 5_000;
+const RESTS_MOST_MS = 60_000;
+
 const DONE = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 const asleep = (until: number, checkpoint: State) => ({ status: "sleeping", until, checkpoint }) as const;
 /** Sleeps until the round's question is due. */
 const askIn = (round: ReportRound) => asleep(reportAskAt(round), { phase: "ask", ...round });
+
+/** Nobody asks a helper that has said what it waits for: every question would be a run that says it again. Its rounds begin
+ * anew when something wakes it. */
+const resting = (capMs: number, since: number, now: number) =>
+  asleep(now + Math.min(RESTS_MOST_MS, Math.max(RESTS_MS, (now - since) / 20)), { phase: "rests", capMs, since });
 
 /**
  * The helper's own tool calls that are under way, and whether one is `held` at a gate, as an approval a person hasn't
@@ -96,6 +107,7 @@ export function runReportTask(engine: RunReportEngine) {
           await runtime.commit(async (tx) => {
             const life = await engine.life(tx, runtime.conversationId, task.input.life);
             if (life === "over") return DONE;
+            if (life === "told") return resting(capMs, runtime.now(), runtime.now());
             if (life === "ending") return asleep(runtime.now() + ENDING_MS, task.state.checkpoint);
             await say(runtime, tx, chat, CAP_REPORT_STEER, "ask:" + due);
             return asleep(runtime.now() + reportCutDelay(capMs), { phase: "check", asked: engine.now(), capMs, due });
@@ -107,6 +119,7 @@ export function runReportTask(engine: RunReportEngine) {
           await runtime.commit(async (tx) => {
             const life = await engine.life(tx, runtime.conversationId, task.input.life);
             if (life === "over") return DONE;
+            if (life === "told") return resting(capMs, runtime.now(), runtime.now());
             if (((await engine.reportedAt(tx, runtime.conversationId)) ?? 0) >= asked) return askIn(nextReportRound({ capMs, due }, runtime.now()));
             if (life === "ending") return asleep(runtime.now() + ENDING_MS, task.state.checkpoint);
             const { calls, held } = await toolsOf(tx, runtime.conversationId);
@@ -117,6 +130,14 @@ export function runReportTask(engine: RunReportEngine) {
             await say(runtime, tx, chat, CAP_REPORT_NOTICE, "notice:" + due);
             await dropUnread(tx, runtime.conversationId, unread);
             return { status: "running", checkpoint: { phase: "cut", tools: calls, capMs, due } };
+          }, context);
+        },
+        rests: async (task: any, runtime: Runtime, context: Context) => {
+          const { capMs, since } = task.state.checkpoint as { capMs: number; since: number };
+          await runtime.commit(async (tx) => {
+            const life = await engine.life(tx, runtime.conversationId, task.input.life);
+            if (life === "over") return DONE;
+            return life === "told" ? resting(capMs, since, runtime.now()) : askIn(firstReportRound(capMs, runtime.now()));
           }, context);
         },
         cut: async (task: any, runtime: Runtime, context: Context) => {

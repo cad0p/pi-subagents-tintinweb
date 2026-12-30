@@ -11,10 +11,10 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, until, withCancel, withTicks } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, SessionRequestWrites, until, withCancel, withTicks } from "@earendil-works/pi-roam/v1";
+import { conversationId, type ConversationKey, type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
-import { admitBySessionAccess, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { admitBySessionAccess, chord, type ConversationId, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   SessionHarness,
   SessionSettings,
@@ -85,6 +85,12 @@ const PROJECT_FILE = Symbol.for("pc.subagents.project-file");
 /** The files PROJECT_FILE answers for, by their name in the folder's `.pi`. */
 const REWIND_FILE = "tree-navigator.json";
 const FILES_FOR_OTHERS: readonly unknown[] = [REWIND_FILE, "background-work.json"];
+/** Asked of pc-approvals: a helper's conversation in, its questions to a person whose answer hasn't reached it yet out. */
+const OPEN_ASKS = Symbol.for("pc.approvals.open-asks");
+type OpenAsks = (helper: ConversationId, context: object) => Promise<string[]>;
+
+/** How long the plugin that asks may take to load after this one. */
+const ASKS_LOAD_MS = 30_000;
 /** How long the session's models are waited for. */
 const MODELS_MS = 10_000;
 /** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
@@ -518,7 +524,39 @@ export default defineFacet((host, self) => {
       },
     };
 
+    /** Nobody to ask: no question of a helper outlives its run here. */
+    let asksFailed = false;
+    let asksSeen = false;
+    const loadedAt = Date.now();
+    const openAsks = async (helper: string, context: object): Promise<string[]> => {
+      try {
+        const ask = (globalThis as Record<symbol, unknown>)[OPEN_ASKS] as OpenAsks | undefined;
+        // Its plugin is still being loaded, or loaded anew: an answer "none" would end the wait for a question that is open.
+        if (ask === undefined && (asksSeen || Date.now() < loadedAt + ASKS_LOAD_MS)) throw new Error("the plugin that asks is not there now");
+        asksSeen ||= ask !== undefined;
+        return (await ask?.(conversationId(helper as ConversationKey), context)) ?? [];
+      } catch (error) {
+        // Asked again and again: the log has it once.
+        if (!asksFailed) reportWarning("pc.subagents: a helper's open questions could not be read — " + (error instanceof Error ? error.message : String(error)));
+        asksFailed = true;
+        throw error;
+      }
+    };
+
     const engine = createRoamEngine({
+      asks: {
+        open: openAsks,
+        takeBack: async (helper: string, context: object) => {
+          let answered = 0;
+          for (const request of await openAsks(helper, context))
+            await chord(async (ctx) => {
+              const { status } = await (await ctx.get(SessionRequestWrites, { session: runtime.value!.session })).withdraw({ request: request as never }, ctx);
+              if (status !== "closed") answered++;
+            }, context as never).catch(() => void answered++);
+          // Answered a moment before: that answer comes, and would start the helper again. TaskStop says so.
+          if (answered > 0) throw new Error("a question could not be taken back");
+        },
+      },
       waits: (helper, on) => {
         if (waiting.get(helper) === on) return;
         if (on === undefined) waiting.delete(helper);

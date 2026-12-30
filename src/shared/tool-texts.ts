@@ -143,6 +143,10 @@ export function unknownTypeText(type: string): string {
 export const CAP_REPORT_STEER =
   "Time cap: send your report to @parent now with SendMessage. Say what is done, what is left and what you are doing next. Your run continues.";
 
+/** What a report ends with while a question to a person is open, the agent's own or one of an agent below it. */
+export const OPEN_ASK_NOTE =
+  "A question to the person is still open here. The answer reaches this agent by itself, and you get another report when it has acted on it. Go on with what doesn't need it, and don't ask for it again.";
+
 /** The cap's second stage, after the tool in flight was cut: the same report, and the command is not restarted. */
 export const CAP_REPORT_NOTICE =
   "The time cap interrupted the command you had running -- its result is an abort, not the command's own failure. Send your report to @parent now with SendMessage. Do not restart the command: your run continues, and this repeats if no report arrives.";
