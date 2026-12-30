@@ -760,7 +760,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit; ownInstructions?: true; parts?: HelperParts; noSkills?: boolean }
+    { type: string; agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit; ownInstructions?: true; parts?: HelperParts; noSkills?: boolean }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -950,6 +950,8 @@ export function createRoamEngine(
             model: row.model ?? null,
             tools: row.tools ?? null,
             startedAt: now(),
+            // Its first request can fail before the Agent tool has its answer, and what it goes on with is by its type.
+            ...(first === undefined ? {} : { type: first.type }),
             ...(first?.models === undefined ? {} : { models: first.models }),
             ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
             ...(first?.folder === undefined ? {} : { folder: first.folder }),
@@ -1521,9 +1523,14 @@ export function createRoamEngine(
         if (Date.now() > end) throw new Error("roam-engine: the session never listed fork " + conversation);
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      await (options.session.harness.value as { ready(context: Context): Promise<void> }).ready(context);
+      await applied(context);
+    },
+    applied: async (context) => {
+      if (options.session !== undefined) await applied(context);
     },
   });
+  /** Resolves once the session has applied its settings, such as a model the person just picked. */
+  const applied = (context: Context) => (options.session!.harness.value as { ready(context: Context): Promise<void> }).ready(context);
   /** The session's own rows of its helpers, once its settings are known. */
   const sessionRows = () =>
     (options.session?.settings.value as { conversations?: Map<string, { name?: string; archived?: boolean }> } | undefined)
@@ -2151,6 +2158,7 @@ export function createRoamEngine(
         const { scopedModels } = config;
         const turnLimit = turnLimitOf(plan.maxTurns, settings);
         firsts.set(starting, {
+          type,
           agent: {
             ...(instructions === undefined ? {} : { instructions }),
             // Its conversation starts as a copy of its owner's, which may have less than this one.
@@ -2539,7 +2547,7 @@ export function createRoamEngine(
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 export type { HostModels, PersonEnv, PersonFiles, ProjectBrings } from "../shared/index.js";
 export { durableHost, envOf, homeOf, parseFrontmatter, personRules, readFolderFile, readPersonFiles } from "../shared/index.js";
-export { keepPick, readPicks } from "./chat-profile.js";
+export { keepPick, modelListOf, readPicks } from "./chat-profile.js";
 export { piTools } from "./pi-tools.js";
 
 function idOf(conversation: string): ConversationId {

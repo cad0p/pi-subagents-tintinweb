@@ -178,13 +178,13 @@ const result = await build({
           for (const [own, ours] of [
             [forkPoint, ""],
             ["const at = fork ? await forkPoint(tx, api.conversationId) : undefined;", "const { at, open } = fork ? await forkPoint(tx, api.conversationId) : {};"],
-            ["tx.forkConversation(api.conversationId, at, ownership)", "forkAt(tx, api.conversationId, at, ownership, open)"],
+            ["tx.forkConversation(api.conversationId, at, ownership)", "forkNow(tx, api.conversationId, at, ownership, open)"],
           ]) {
             if (contents.split(own).length !== 2) throw new Error(`${args.path}: a fork isn't made as before; look before you build`);
             contents = contents.replace(own, ours);
           }
           const from = JSON.stringify(join(root, "src/durable/fork-cut.ts"));
-          return { contents: `import { forkAt, forkPoint } from ${from};\n${contents}`, loader: "ts" };
+          return { contents: `import { forkNow, forkPoint } from ${from};\n${contents}`, loader: "ts" };
         });
         // THE HARNESS'S OWN FILES ARE NOT BUNDLED. `harness/tool-allowlist.ts` reads one constant from
         // `harness/reply.ts` (`REPLY_TOOL`), and that file is the built-in harness plugin's own extension: bundled, it

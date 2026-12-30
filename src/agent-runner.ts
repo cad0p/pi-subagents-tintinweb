@@ -44,7 +44,7 @@ import { DEFAULT_AGENTS } from "./shared/default-agents.js";
 import { extensionCanonicalName, extensionScope, toolNameMatcher } from "./shared/extension-scope.js";
 import { forkRefusal, NOTHING_TO_FORK } from "./shared/fork-rule.js";
 import { agentMemory } from "./shared/memory.js";
-import { resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
+import { modelListFrom, resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
 import { DEFAULT_SETTINGS, loadSettings } from "./shared/settings.js";
@@ -307,6 +307,8 @@ export interface ParentHandles {
   projectTrusted: boolean;
   /** The parent's registry, for model pins and the child's scope. A reference, not a copy: it outlives the session. */
   modelRegistry: ModelRegistry;
+  /** The models the parent session goes through now, by its profile, its flags or the settings: what a fork keeps to. */
+  scopedModels?: readonly ScopedModel[];
   /**
    * The section names of the parent's current system message, i.e. what its own prompt is made of.
    * A fork's loader flags follow them (#267): a parent started with `--no-skills` or with no
@@ -342,6 +344,7 @@ export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOpt
     uiTheme: ctx.ui?.theme,
     projectTrusted: ctx.isProjectTrusted(),
     modelRegistry: ctx.modelRegistry,
+    scopedModels: ctx.scopedModels,
     // The prompt's own sections, read off the branch the parent is about to fork: a fork's loader flags
     // are derived from them, so the child rebuilds the prompt the copied entry carries.
     sections: options.inheritContext
@@ -1452,14 +1455,21 @@ export async function resolveChildSettings(
   // every other setting rather than reusing spawn-time state forever.
   const resolutionSettings = SettingsManager.create(configCwd, getAgentDir(), { projectTrusted });
 
-  // Child-session model scope: agent frontmatter override, else pi's settings
-  // scope (`enabledModels`). The parent session's live scope is never read.
-  const scopedModels = await resolveScopedModels(
-    agentConfig?.scopedModels,
+  // Child-session model scope: agent frontmatter override, else a fork's parent's live scope, else pi's
+  // settings scope (`enabledModels`). Only a fork reads the parent's (shared/model-scope.ts says why).
+  const scopeOf = (configured: AgentConfig["scopedModels"]) => resolveScopedModels(
+    configured,
     resolutionSettings.getEnabledModels(),
     parentModelRegistry,
     (message) => options.onToolActivity?.({ type: "end", toolName: `scoped-models-error:${message}` }),
   );
+  const keepsParents = modelListFrom(agentConfig?.scopedModels, fork || forkReopen) === "chat";
+  const scopedModels = !keepsParents
+    ? await scopeOf(agentConfig?.scopedModels)
+    // A nested fork reopened after a crash: the session at hand is the main one, not the agent it is a copy of.
+    : forkReopen && parentId !== undefined
+      ? parentRecord?.childSettings?.scopedModels ?? await scopeOf(parentRecord && getAgentConfig(parentRecord.type)?.scopedModels)
+      : [...(parent.scopedModels ?? [])];
 
   // Resolve model: explicit option > config.model pin > pi's startup scope
   // pivot > undefined (pi's own settings-default chain inside createAgentSession).

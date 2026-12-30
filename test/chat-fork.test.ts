@@ -4,7 +4,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AgentDoc, configure } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { modelListOf } from "../dist/durable/engine.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 type Bench = Awaited<ReturnType<typeof openBench>>;
@@ -88,6 +90,46 @@ describe("a fork of a chat that a host's own job asks for", () => {
     // The session checks whether a chat may use a model; for a quiet fork it isn't asked.
     const other = { provider: "p", model: "another" };
     expect(await fork(b, { quiet: true, allow: [], model: other, prompt: "hello" })).toMatchObject({ state: "failed", text: "A quiet fork runs on the chat's own model." });
+  });
+
+  it("runs on the model picked since the last answer when it goes on as the chat does", async () => {
+    const b = await open((text) => (text.includes("start a fork") ? call("Agent", { prompt: "agent fork", description: "a b c", subagent_type: "fork" }) : answers(text, "", "")));
+    const modelFor = (text: string) => b.requests.find((one) => one.text.includes(text))!.model;
+    await b.ask(b.root, "my cat is called Miso");
+    await fork(b, { quiet: true, allow: [], prompt: "nothing picked" });
+    expect(modelFor("nothing picked")).toBe("main-model");
+    await b.harness.commit((tx: any) => configure(tx, b.root.id, { model: { provider: "faux", modelId: "helper-model" }, thinkingLevel: "high" } as never), b.context);
+    const quiet = await fork(b, { quiet: true, allow: [], prompt: "a summary" });
+    expect(modelFor("a summary")).toBe("helper-model");
+    expect(await b.harness.snapshot(AgentDoc, Number(quiet.conversation), b.context)).toMatchObject({ thinkingLevel: "high" });
+    // The host's own job in the list of agents (pi-napkin's distill) keeps the model of the entry it starts at.
+    await fork(b, { allow: [], prompt: "the notes" });
+    expect(modelFor("the notes")).toBe("main-model");
+    await b.ask(b.root, "start a fork");
+    await b.quiet();
+    expect(modelFor("agent fork")).toBe("helper-model");
+  });
+
+  it("goes on with the chat's list of models when it is the chat's copy", async () => {
+    const rows = {
+      fork: { parent: "chat", name: "a", type: "fork" },
+      quiet: { parent: "chat", name: "b", type: "fork", allow: [], quiet: true as const },
+      job: { parent: "chat", name: "c", type: "fork", allow: [] },
+      helper: { parent: "chat", name: "d", type: "worker" },
+      own: { parent: "chat", name: "e", type: "worker", models: ["b/m"] },
+      none: { parent: "chat", name: "f", type: "worker", models: [] },
+      ownFork: { parent: "own", name: "g", type: "fork" },
+      noneFork: { parent: "none", name: "h", type: "fork" },
+      circle: { parent: "circle", name: "i", type: "fork" },
+    };
+    const of = (conversation: string, picks: Record<string, string[]> = { chat: ["a/m"] }) => modelListOf(rows, conversation, async (at: string) => picks[at]);
+    for (const copy of ["chat", "fork", "quiet"]) expect(await of(copy)).toEqual({ of: "chat", models: ["a/m"] });
+    for (const other of ["job", "helper"]) expect(await of(other)).toEqual({ of: "helper" });
+    for (const its of ["own", "ownFork"]) expect(await of(its)).toEqual({ of: "helper", models: ["b/m"] });
+    for (const its of ["none", "noneFork"]) expect(await of(its)).toEqual({ of: "helper", models: [] });
+    expect(await of("fork", {})).toEqual({ of: "chat" });
+    expect(await of("fork", { chat: ["a/m"], fork: ["c/m"] })).toEqual({ of: "helper", models: ["c/m"] });
+    await expect(of("circle")).rejects.toThrow("can't be found");
   });
 
   it("asks a session for nothing when it is quiet", async () => {

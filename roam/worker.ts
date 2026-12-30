@@ -24,6 +24,7 @@ import {
   helperPartsNow,
   homeOf,
   keepPick,
+  modelListOf,
   onTimers,
   type PersonEnv,
   type PersonNow,
@@ -418,10 +419,14 @@ export default defineFacet((host, self) => {
     const chat = async (conversation: string, context: unknown): Promise<(RunsAs & { readonly reached: boolean }) | { refusal: string }> => {
       const durable = harness.value?.durable;
       const rows = durable === undefined ? {} : await readRows(durable as never, context as never);
-      const pick = durable === undefined ? undefined : (await readPicks(durable as never, context as never))[conversation];
+      const picks = durable === undefined ? {} : await readPicks(durable as never, context as never);
       // As in the CLI, a subagent is offered the types of the chat it all began in.
       let first = conversation;
-      for (let row = rows[first]; row !== undefined; row = rows[first]) first = row.parent;
+      const seen = new Set<string>();
+      for (let row = rows[first]; row !== undefined && !seen.has(first); row = rows[first]) {
+        seen.add(first);
+        first = row.parent;
+      }
       const files = await person({ conversationId: first }, context);
       if ("refusal" in files) return files;
       const { registry } = personRules(files.host, files.cwd, files.settings);
@@ -429,8 +434,8 @@ export default defineFacet((host, self) => {
         registry,
         reached: files.env !== undefined,
         main: first === conversation,
-        name: pick?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE,
-        patterns: pickedModels(pick, registry) ?? rows[conversation]?.models ?? models.settings().enabledModels ?? [],
+        name: picks[conversation]?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE,
+        patterns: (await modelListOf(rows, conversation, async (at) => pickedModels(picks[at], registry))).models ?? models.settings().enabledModels ?? [],
       };
     };
     /** The list of the profile picked in a conversation, if there is one and its type is still offered. */
@@ -580,16 +585,25 @@ export default defineFacet((host, self) => {
       },
     });
 
-    // Read from the store, not the engine's memory: after a restart a helper can fail before anyone calls a tool.
+    /**
+     * The list a conversation goes on with, and whether it goes round (a helper's) or tries each model once (a chat's, and
+     * a quiet copy's: somebody waits for its answer). Read from the store, not the engine's memory: after a restart a
+     * helper can fail before anyone calls a tool.
+     */
+    const listNow = async (conversation: string): Promise<{ readonly rounds: boolean; readonly models?: readonly string[] }> => {
+      const durable = harness.value?.durable;
+      if (durable === undefined) return { rounds: false };
+      const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
+      const { of, models: list } = await modelListOf(rows, conversation, (at) => pickedNow(durable, at));
+      // `scoped_models: none` is no list for a chat, so the person's own is walked.
+      return { rounds: of === "helper" && rows[conversation]?.quiet !== true, ...(of === "chat" && !list?.length ? {} : { models: list }) };
+    };
     const asked = globalThis as Record<symbol, unknown>;
     self.open(
       async () =>
         (asked[HELPER_MODELS] = async (conversation: string) => {
-          const durable = harness.value?.durable;
-          if (durable === undefined) return undefined;
-          const row = (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation];
-          if (row === undefined) return undefined;
-          return (await pickedNow(durable, conversation)) ?? row.models;
+          const { rounds, models: list } = await listNow(conversation);
+          return rounds ? list : undefined;
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
@@ -598,11 +612,8 @@ export default defineFacet((host, self) => {
     self.open(
       async () =>
         (asked[CHAT_MODELS] = async (conversation: string) => {
-          const durable = harness.value?.durable;
-          if (durable === undefined || (await readRows(durable as never, BACKGROUND_CONTEXT))[conversation] !== undefined) return undefined;
-          const own = await pickedNow(durable, conversation);
-          // `scoped_models: none` is no list, so the person's own is walked.
-          if (!own?.length) return undefined;
+          const { rounds, models: own } = await listNow(conversation);
+          if (rounds || own === undefined) return undefined;
           // Whoever asks reads "provider/id" and a "*" in the provider. Any wider pattern is worked out here, as for ctrl+p.
           if (own.every((pattern) => /^[^/]+\/[^*?[\]]+$/.test(pattern))) return own;
           // Not told in time which models there are: the exact ones of the list still count.
