@@ -77,18 +77,9 @@ export async function forkAt(tx: Tx, chat: ConversationId, at: EntryId, options:
  * the chat once more. In the same commit, so the copy is never there on the old one.
  */
 export async function forkNow(...[tx, chat, at, options, open]: Parameters<typeof forkAt>) {
-  const now = await modelNow(tx, chat);
+  const { model, thinkingLevel } = await tx.doc(AgentDoc, chat);
+  const now = { model: model === undefined ? null : { ...model }, thinkingLevel: thinkingLevel ?? null };
   const made = await forkAt(tx, chat, at, options, open);
   await configure(tx, made.id, now);
   return made;
-}
-
-/** Puts `fork`, made by `forkAt` and not asked anything yet, on the model and the level `chat` has now. */
-export async function moveToNow(tx: Tx, chat: ConversationId, fork: ConversationId): Promise<void> {
-  await configure(tx, fork, await modelNow(tx, chat));
-}
-
-async function modelNow(tx: Tx, chat: ConversationId) {
-  const { model, thinkingLevel } = await tx.doc(AgentDoc, chat);
-  return { model: model === undefined ? null : { ...model }, thinkingLevel: thinkingLevel ?? null };
 }

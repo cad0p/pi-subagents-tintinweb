@@ -13,8 +13,9 @@
  * parent that is not.
  *
  * ONE THAT ISN'T QUIET goes on with the chat's list too, but starts on the model of the entry it starts at, or on its own.
- * When the chat has a list and that entry's model isn't on it, it starts on the model the chat has now. A failed model isn't
- * its end while another one may take over (`onward`): the task waits for what comes of it, for `forMs` at most.
+ * When the chat has a list and the fork's model isn't on it, each message goes to the model the chat has now, unless the
+ * job named that model itself. A failed model isn't its end while another one may take over (`onward`): the task waits for
+ * what comes of it, for `forMs` at most.
  *
  * ASKED FOR AS A TASK, BY NAME. A host's extension has no reference to this engine (in Pi Roam they are two plugins),
  * but every extension of a conversation shares its registry: `tx.createTask({ definition: { name: CHAT_FORK, version: 1,
@@ -35,7 +36,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { AssistantEntry, type ConversationId, type EntryId, type EntryRecord, type SettledSubmissionRecord, SubmissionSettled, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { type CacheAnswer, type CacheEvent, type CacheMiss, findCacheMiss, type ModelPriceSource } from "../shared/cache-miss.js";
-import { back, type Cut, callsOf, cutBefore, cutOff, forkAt, forkNow, messagesOf, moveToNow } from "./fork-cut.js";
+import { back, type Cut, callsOf, cutBefore, cutOff, forkAt, forkNow, messagesOf } from "./fork-cut.js";
 
 /** The task's name in a conversation's registry. */
 export const CHAT_FORK = "pc.subagents.chat-fork";
@@ -73,6 +74,8 @@ export type ChatForkResult = {
   readonly state: "answered" | "stopped" | "failed" | "archived";
   /** Its answer, or why there is none. */
   readonly text: string;
+  /** On "stopped": who ended it: the person, an agent of the chat (TaskStop), or its `forMs`. A restart ends nothing. */
+  readonly by?: "person" | "agent" | "time";
 };
 
 export type ChatForkState =
@@ -112,8 +115,10 @@ export type ChatForkEngine = {
   ready(conversation: string, signal: AbortSignal, context: Context): Promise<void>;
   /** Resolves once the session has applied its settings, such as a model the person just picked. */
   applied(context: Context): Promise<void>;
-  /** Whether the chat has a list of models and the fork's own isn't on it. Left out: no chat has one. */
-  offList?(conversation: string, context: Context): Promise<boolean>;
+  /** Moves a fork whose model isn't on its chat's list to the model the chat has now. Left out: no chat has a list. */
+  keepToList?(conversation: string, context: Context): Promise<void>;
+  /** Who stopped it; asked once per stop. Left out: the result doesn't say. */
+  stoppedBy?(tx: Tx, conversation: string): Promise<"person" | "agent">;
   /** How a run whose model failed goes on with the next one. Left out: that failure is the end. */
   onward?: {
     /** What the message came to; undefined while another model may still take over. */
@@ -136,6 +141,8 @@ const ASK_MS = 5_000;
 const LOOK_MS = 1_000;
 /** The request id of the message a job sends. */
 const requestOf = (taskId: unknown) => CHAT_FORK + ":" + String(taskId);
+/** Why a fork somebody stopped has no answer: whole words, for a host that shows `text` and doesn't know `by`. */
+const STOPPED = { person: "you stopped it", agent: "the chat's agent stopped it" } as const;
 /** Why a fork past its `forMs` has no answer. */
 export const TOO_LONG = "it took longer than it may";
 
@@ -240,13 +247,7 @@ export function chatFork(engine: ChatForkEngine) {
           const { fork, at, seen } = task.state.checkpoint;
           const { name = "fork", description = "", allow = [], quiet, model } = task.input as ChatForkInput;
           await engine.register({ conversation: fork, parent: String(runtime.conversationId), at, name, description, allow, quiet, model }, context);
-          const kept = quiet !== true && model === undefined;
-          if (kept) await engine.applied(context);
-          const moves = kept && (await engine.offList?.(fork, context)) === true;
-          await runtime.commit(async (tx) => {
-            if (moves) await moveToNow(tx, runtime.conversationId, idOf(fork));
-            return { status: "running", checkpoint: { phase: "send", fork, at, seen } };
-          }, context);
+          await runtime.commit(() => ({ status: "running", checkpoint: { phase: "send", fork, at, seen } }), context);
         },
         send: async (task: any, runtime: Runtime, outer: Context) => {
           const context = await engine.enter(runtime, outer);
@@ -255,6 +256,7 @@ export function chatFork(engine: ChatForkEngine) {
           const target = await runtime.conversation(idOf(fork), context);
           if (target === undefined)
             return runtime.commit(() => ended({ conversation: fork, state: "failed", text: "The fork is gone." }), context);
+          await engine.keepToList?.(fork, context);
           const author = { kind: "conversation", conversation: String(runtime.conversationId), name: "main" };
           await runtime.commit(async (tx) => {
             await target.admit(
@@ -274,10 +276,10 @@ export function chatFork(engine: ChatForkEngine) {
           const worked = (tx: Tx) => workedMs(tx, idOf(fork), Number(sentAt), runtime.now(), forMs);
           let tookMs = 0;
           // The host's time is over: what it runs ends with it, and its chat stays to be read.
-          const tooLong = async (failed = "") => {
+          const tooLong = async () => {
             engine.onward?.stop(fork);
             await (await runtime.conversation(idOf(fork), context))?.abort(context);
-            return runtime.commit(() => ended({ ...about, tookMs, state: "stopped", text: TOO_LONG + failed }), context);
+            return runtime.commit(() => ended({ ...about, tookMs, state: "stopped", by: "time", text: TOO_LONG }), context);
           };
           const signal = await runtime.readSignal(SubmissionSettled, KEY, context);
           let settled = signal?.kind === "value" ? signal.value : undefined;
@@ -305,7 +307,7 @@ export function chatFork(engine: ChatForkEngine) {
             if (waits) return;
             if (settled === undefined) return tooLong();
           }
-          let late: string | undefined;
+          let late = false;
           await runtime.commit(async (tx) => {
             tookMs = await worked(tx);
             const { onward } = engine;
@@ -313,15 +315,19 @@ export function chatFork(engine: ChatForkEngine) {
               const came = await onward.came(tx, fork, runtime.taskId, settled);
               if (came === undefined) {
                 if (tookMs < (forMs ?? Infinity)) return { status: "sleeping", until: runtime.now() + onward.pollMs, checkpoint: task.state.checkpoint };
-                late = " (" + (await onward.why(tx, fork, settled)) + ")";
+                late = true;
                 return undefined;
               }
               settled = came;
             }
             if (settled?.type !== "input" || settled.status !== "done") {
               const reason = settled?.status === "unanswered" ? settled.reason : "no answer";
+              if (reason === "aborted") {
+                const by = await engine.stoppedBy?.(tx, fork);
+                return ended({ ...about, tookMs, state: "stopped", ...(by === undefined ? { text: "it was stopped" } : { by, text: STOPPED[by] }) });
+              }
               const text = settled?.status === "unanswered" && onward !== undefined ? await onward.why(tx, fork, settled) : reason;
-              return ended({ ...about, tookMs, state: reason === "aborted" ? "stopped" : "failed", text });
+              return ended({ ...about, tookMs, state: "failed", text });
             }
             const message = (await tx.entry(AssistantEntry, settled.answer))?.model?.[0];
             const parts = message?.role === "assistant" ? message.content : [];
@@ -329,7 +335,7 @@ export function chatFork(engine: ChatForkEngine) {
             const miss = at === undefined ? undefined : await firstMiss(tx, runtime.conversationId, seen, idOf(fork), at, runtime.models);
             return ended({ ...about, tookMs, ...(miss === undefined ? {} : { miss }), state: "answered", text });
           }, context);
-          if (late !== undefined) return tooLong(late);
+          if (late) return tooLong();
         },
         archive: async (task: any, runtime: Runtime, outer: Context) => {
           const context = await engine.enter(runtime, outer);

@@ -6,7 +6,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, type Tx } from "@earendil-works/pi-durable";
 import { type AgentConfig, modelListFrom } from "../shared/index.js";
 import type { HelperRow, HelperRows } from "./engine.js";
-import { nextPick, type ProfilePick } from "./profile-models.js";
+import { type chatModels, nextPick, type ProfilePick } from "./profile-models.js";
 
 export type Picks = Readonly<Record<string, ProfilePick>>;
 
@@ -46,6 +46,28 @@ export async function modelListOf(
       return { of: row === undefined ? "chat" : "helper", ...(models === undefined ? {} : { models }) };
     at = row.parent;
   }
+}
+
+/**
+ * How `conversation` goes on when its model fails: with which list (none: the person's), and whether it goes round (a
+ * helper's) or tries each model once (a chat's, and that of a copy a host's own job made, which has `allow`: somebody
+ * waits for its answer).
+ */
+export async function walkOf(rows: HelperRows, conversation: string, picked: Parameters<typeof modelListOf>[2]): Promise<{ readonly rounds: boolean; readonly models?: readonly string[] }> {
+  const { of, models } = await modelListOf(rows, conversation, picked);
+  // `scoped_models: none` is no list for a chat, so the person's own is walked.
+  return { rounds: of === "helper" && rows[conversation]?.allow === undefined, ...(of === "chat" && !models?.length ? {} : { models }) };
+}
+
+/** Whether there is a `list` and `at` isn't on it. `found` gives the models of a list; one it can't give has none. */
+export async function offList(
+  list: readonly string[] | undefined,
+  at: { readonly provider: string; readonly modelId: string },
+  found: (list: readonly string[]) => Promise<Pick<ReturnType<typeof chatModels>, "scope">>,
+): Promise<boolean> {
+  if (!list?.length) return false;
+  const { scope } = await found(list).catch(() => ({ scope: [] }));
+  return !scope.some(({ model }) => model.thing === at.provider && model.id === at.modelId);
 }
 
 /** Keeps `name` as the conversation's pick; `config` is its agent file, none for `default`. */

@@ -20,6 +20,7 @@
 // through the app's API"), and it never has to here. A Context is an interface of four members, so the one value this
 // file has to carry — the call's api — is carried by the small derivation below, not by chord's own.
 import { dirname } from "node:path";
+import { accountReason, classifyAccountError } from "@cad0p/pi-fallback-provider/classify";
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import {
@@ -88,8 +89,10 @@ import {
   SENT_TO_MAIN,
   SKILLS_WITHHELD,
   SUBAGENT_TOOL_NAMES,
+  safeTruncate,
   stopAcceptedText,
   type TurnLimit,
+  toSingleLine,
   turnLimitOf,
   unreadText,
   validateWorktreeSteps,
@@ -432,6 +435,8 @@ export async function onTimers(durable: Pick<Durable, "commit">, context: Contex
  * of its list (then the failure is no end yet), and a stop for one that waits for its next try. */
 type GoesOn = { asks(conversation: string): boolean; stop(conversation: string): void };
 const goesOn = (): GoesOn | undefined => (globalThis as Record<symbol, unknown>)[Symbol.for("pi.goes-on")] as GoesOn | undefined;
+/** How much of a provider's own words the log has: they can be a whole page. */
+const MAX_WHY = 200;
 /** How often a queued first message looks for a place. */
 const GATE_POLL_MS = 500;
 
@@ -1536,9 +1541,28 @@ export function createRoamEngine(
     applied: async (context) => {
       if (options.session !== undefined) await applied(context);
     },
-    offList: async (conversation, context) => {
-      const { model } = (await apiOf(context).snapshot(AgentDoc, idOf(conversation), context)) as { model?: { provider: string; modelId: string } };
-      return model !== undefined && (await options.offList?.(conversation, model, context)) === true;
+    keepToList: async (conversation, context) => {
+      const row = rows[conversation];
+      if (options.offList === undefined || row === undefined || row.quiet === true) return;
+      const agentOf = async (id: string) =>
+        (await apiOf(context).snapshot(AgentDoc, idOf(id), context)) as { model?: { provider: string; modelId: string }; thinkingLevel?: string };
+      const { model } = await agentOf(conversation);
+      // The model the job named stays: that is the choice of whoever asked for the job.
+      if (model === undefined || (row.model?.provider === model.provider && row.model.model === model.modelId)) return;
+      if (!(await options.offList(conversation, model, context))) return;
+      const now = await agentOf(row.parent);
+      if (now.model === undefined) return;
+      const choice = { provider: now.model.provider, model: now.model.modelId, thinking: now.thinkingLevel ?? "medium" };
+      await options.session?.agent.setModel({ conversation, model: choice }, context);
+      await change(conversation, {}, modelOf(choice), context);
+      if (options.session !== undefined) await applied(context);
+    },
+    stoppedBy: async (tx, conversation) => {
+      const row = (await tx.doc(RowsDoc)).rows[conversation];
+      if (row?.stoppedByOwner !== true) return "person";
+      delete row.stoppedByOwner;
+      forgetStop(conversation);
+      return "agent";
     },
     onward: {
       pollMs: heldPollMs,
@@ -1555,8 +1579,10 @@ export function createRoamEngine(
         if (settled.reason !== "model_error" || rows[conversation]?.quiet === true) return settled.reason;
         // The failed message names only the type of its provider; the conversation is still on the account.
         const { model } = await tx.doc(AgentDoc, idOf(conversation));
-        const account = model === undefined ? undefined : (options.rules?.models?.nameOf?.(model.provider) ?? model.provider);
-        return (account === undefined ? "" : account + " (" + model!.modelId + "): ") + (settled.detail ?? "its model failed");
+        const account = model === undefined ? "its account" : (options.rules?.models?.nameOf?.(model.provider) ?? model.provider);
+        const detail = typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail ?? "");
+        rulesNow().host.warn("the model of " + (rows[conversation]?.name ?? conversation) + " failed: " + safeTruncate(toSingleLine(detail), MAX_WHY));
+        return account + " " + accountReason(classifyAccountError(detail), detail, Date.now());
       },
       stop: (conversation) => goesOn()?.stop(conversation),
     },
@@ -2579,7 +2605,7 @@ export function createRoamEngine(
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 export type { HostModels, PersonEnv, PersonFiles, ProjectBrings } from "../shared/index.js";
 export { durableHost, envOf, homeOf, parseFrontmatter, personRules, readFolderFile, readPersonFiles } from "../shared/index.js";
-export { keepPick, modelListOf, readPicks } from "./chat-profile.js";
+export { keepPick, modelListOf, offList, readPicks, walkOf } from "./chat-profile.js";
 export { piTools } from "./pi-tools.js";
 
 function idOf(conversation: string): ConversationId {
