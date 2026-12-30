@@ -112,15 +112,70 @@
 	white-space: nowrap;
 }
 
-/* The title line stands where Pi Roam's own chip does and says the same, so the chip steps aside. */
+/* The title line stands where Pi Roam's own chip does and says the same of the agents, so the chip steps aside. */
 .heading {
 	display: flex;
 	min-inline-size: 0;
 	margin-inline-start: calc(-1 * var(--transcript-composer-hang-inset, 0px));
 }
 
-.heading + [data-subagents-bar] {
+.heading[data-agents="true"] + [data-subagents-bar] {
 	display: none;
+}
+
+/* With no agent at work the chip stays, and a timer's words stand before it on its line. */
+.heading[data-agents="false"]:has(+ [data-subagents-bar]) {
+	float: inline-start;
+	margin-inline-end: var(--semantic-dimension-space-gap-small);
+}
+
+.item {
+	display: flex;
+	align-items: start;
+}
+
+.item > .line {
+	flex: 1;
+	min-inline-size: 0;
+}
+
+/* Stop or cancel: one place at the end of every row, so the times stand in one column. */
+.act {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-small);
+}
+
+.act svg {
+	color: var(--semantic-color-text-secondary);
+}
+
+.icon {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+}
+
+.clock {
+	font-variant-numeric: tabular-nums;
+}
+
+/* A press on a timer's row shows all it will say. */
+.line[data-whole="true"] .title {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.refused {
+	margin: 0;
+	padding-block-end: var(--semantic-dimension-space-gap-small);
+	padding-inline: calc(var(--semantic-dimension-space-padding-small) + var(--semantic-dimension-size-icon) + var(--semantic-dimension-space-gap-small)) var(--semantic-dimension-space-padding-small);
+	color: var(--semantic-color-text-negative);
+	font: var(--semantic-typography-ui-secondary);
+	overflow-wrap: anywhere;
 }
 
 /* The arrow stands over the rows' marks. */
@@ -166,7 +221,7 @@
 	}
 
 	/* Still read aloud: the mark beside it says nothing to a screen reader. */
-	.line[data-state="running"] .doing {
+	.line:is([data-state="running"], [data-wait]) .doing {
 		position: absolute;
 		inline-size: 1px;
 		block-size: 1px;
@@ -184,8 +239,13 @@
 
 	.line,
 	.more,
-	.fold {
+	.fold,
+	.heading[data-agents="false"] + [data-subagents-bar] {
 		min-block-size: var(--semantic-dimension-size-medium);
+	}
+
+	.act {
+		block-size: var(--semantic-dimension-size-medium);
 	}
 }
 
