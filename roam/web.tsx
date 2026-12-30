@@ -170,7 +170,7 @@ function Stoppable({ line, session, children }: { readonly line: AgentLine; read
     ]);
     clearTimeout(timer);
     if (result === undefined) late.abort();
-    setPress(result?.kind === "done" ? undefined : { why: WORDS.couldNotStop(result?.error) });
+    setPress(result?.kind === "done" ? undefined : { why: result === undefined ? WORDS.noAnswer : WORDS.couldNotStop(result.error) });
   };
   return (
     <li>
