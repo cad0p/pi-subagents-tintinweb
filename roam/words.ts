@@ -22,6 +22,15 @@ export const WORDS = {
   title: "Agents",
   more: (count: number) => `${count} more`,
   fewer: "Show fewer",
+  agents: (count: number) => (count === 1 ? "1 agent" : `${count} agents`),
+  between: " · ",
+  stop: "Stop this agent",
+  in: "in",
+  /** A countdown: "4:39", "1:04:39". */
+  left: (seconds: number) => {
+    const [hours, minutes, rest] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, String(seconds % 60).padStart(2, "0")];
+    return hours === 0 ? `${minutes}:${rest}` : `${hours}:${String(minutes).padStart(2, "0")}:${rest}`;
+  },
   state: { asking: "Waiting for you", running: "Working", waiting: "Waiting", queued: "Queued", failed: "Failed", stopped: "Stopped", done: "Done" } satisfies Record<AgentState, string>,
   elapsed: (seconds: number) =>
     seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s` : `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`,
