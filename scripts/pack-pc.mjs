@@ -10,7 +10,7 @@
 //   node scripts/pack-pc.mjs [--version <archive version>] [--out <dir>]
 //   node scripts/pack-pc.mjs --folder <dir>
 //
-// The archive's version defaults to the package's own version and a build stamp (0.22.0-20261223.1).
+// The archive's version defaults to the package's own version and a build stamp (0.23.0-20261230.13).
 //
 // --folder makes the plugin the npm package carries instead, for a Pi Roam a person installed themselves: the same
 // files with those of roam/plain in place of their namesakes, the package's own version, and an engine built from the
