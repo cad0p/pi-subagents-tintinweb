@@ -36,8 +36,6 @@ export type HelperPlan = {
   readonly config: AgentConfig;
   /** The lines before the answer: the type it asked for isn't known, or it isn't on its file's model. Empty otherwise. */
   readonly note: string;
-  /** Why it runs on its chat's model although its file names one: for the agent's row. */
-  readonly onChatModel?: string;
   /** What it starts on, in the host's name and in the file's; undefined: its chat's own model. */
   readonly model?: { readonly choice: ModelChoice; readonly named: ModelChoice };
   /**
@@ -78,8 +76,7 @@ export function helperPlan(
     if (config.shipped !== true) return { refusal: modelMissingText(type, model.missing) };
     // But nobody here chose the model of a file the host shipped, so a person without that account still gets the agent.
     const { model: _model, thinking: _thinking, ...rest } = config;
-    const onChatModel = onChatModelText(model.missing.provider);
-    return { type, config: rest, note: unknown + "Note: " + type + " " + onChatModel + ".\n", onChatModel, tools, ...turns };
+    return { type, config: rest, note: unknown + "Note: " + type + " " + onChatModelText(model.missing.provider) + ".\n", tools, ...turns };
   }
   return {
     type,
