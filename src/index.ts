@@ -14,8 +14,8 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Model } from "@earendil-works/pi-ai";
-import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
+import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
 import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, normalizeSpawnCwd, readPolicy, type SpawnOptions } from "./agent-manager.js";
@@ -62,20 +62,23 @@ import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
 import { FORK_TYPE } from "./shared/default-agents.js";
 import { deliveryStateText, deliveryText } from "./shared/delivery-text.js";
-import { completionReport, headerPreview, isValidFailurePreviewCap } from "./shared/report.js";
+import { completionReport, isValidFailurePreviewCap } from "./shared/report.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
-import { safeTruncate, stripControlChars, toSingleLine } from "./shared/text-safety.js";
+import { toSingleLine } from "./shared/text-safety.js";
 import { SCHEDULE_FORK_REFUSAL, SCHEDULING_OFF, scheduledText, scheduleFailedText, scheduleNoFolderText } from "./shared/tool-texts.js";
-import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
-import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatDuration, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
+import { type AgentConfig, type AgentInvocation, type AgentRecord, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
+import { type AgentActivity, agentModelLabel, buildInvocationTags, formatDuration, getDisplayName, type Theme } from "./ui/agent-display.js";
 import { renderAgentMessage } from "./ui/agent-message.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
 import { isProfileEditorFactory, markProfileEditorFactory, ProfileEditor, profilePicker } from "./ui/profile-editor.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
+import { agentRenderers, type SendOutcome, sendMessageRenderers } from "./ui/tool-renderers.js";
 import { addUsage, bookedSubagentUsage, excessUsage, formatSessionContext, getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, SUBAGENT_USAGE_KIND, toReportedByModel, toReportedUsage, UNATTRIBUTED_NOTE, UNATTRIBUTED_USAGE_KEY } from "./usage.js";
 import { isLegacyUsageFile, legacySeeds, walkUsageTotals } from "./usage-recovery.js";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
+
+export { formatInstructionHint } from "./ui/tool-renderers.js";
 
 // ---- Shared helpers ----
 
@@ -162,28 +165,6 @@ function dim(theme: Pick<Theme, "fg">, line: string): string {
 }
 
 const DEFAULT_FAILURE_PREVIEW_MAX_CHARS = DEFAULT_SETTINGS.failurePreviewMaxChars;
-const INSTRUCTION_PREVIEW_SCAN_CHARS = 512;   // per-render sanitizer window for the steer preview
-const INSTRUCTION_PREVIEW_COLS = 80;          // column budget for the steer preview
-
-/** Expanded body copy of a parent→child instruction — full text, no caps. */
-function instructionBody(raw: string, theme: Pick<Theme, "fg">): string {
-  const text = stripControlChars(raw).trimEnd();
-  if (!text.trim()) return "";   // whitespace-only → no stray blank line
-  return text
-    .split("\n")
-    .map((l) => theme.fg("dim", `  ${l}`))
-    .join("\n");
-}
-
-/** Pure hint formatter — no global keybinding dependency, exported for tests. */
-export function formatInstructionHint(key: string, theme: Pick<Theme, "fg">): string {
-  return key ? theme.fg("dim", ` (${key} to expand)`) : "";
-}
-
-/** ` (ctrl+o to expand)` for the user's current binding — omitted when unbound/headless. */
-function instructionHint(theme: Pick<Theme, "fg">): string {
-  return formatInstructionHint(keyText("app.tools.expand"), theme);
-}
 
 /**
  * @internal Coerce the in-memory failure preview cap for the send path:
@@ -2122,69 +2103,7 @@ export default function (pi: ExtensionAPI) {
   registerParentTool(defineTool({
     ...agentToolSpec,
 
-    // ---- Custom rendering: Claude Code style ----
-
-    renderCall(args, theme, context) {
-      const displayName = typeof args.subagent_type === "string" ? toSingleLine(getDisplayName(args.subagent_type)) : "Agent";
-      const desc = typeof args.description === "string" ? headerPreview(toSingleLine(args.description)) : "";
-      const marker = context.expanded ? "▾" : "▸";
-      let head = marker + " " + theme.fg("toolTitle", theme.bold(displayName));
-      if (desc) head += "  " + theme.fg("muted", desc);
-
-      if (context.expanded) {
-        const raw = typeof (args as { prompt?: unknown })?.prompt === "string" ? (args as { prompt: string }).prompt : "";
-        const body = instructionBody(raw, theme);
-        if (body) return new Text(head + "\n" + body, 0, 0);
-      }
-      return new Text(head, 0, 0);
-    },
-
-    renderResult(result, { expanded }, theme, context) {
-      const details = result.details as AgentDetails | undefined;
-      // Display copies only: `execute` hands the model the raw child text.
-      if (!details) {
-        const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-        const body = typeof text === "string" ? stripControlChars(text) : "";
-        // A refusal carries no details: paint it with the error colour so the row
-        // matches the failed tool result pi records for it.
-        return new Text(context.isError ? theme.fg("error", body) : body, 0, 0);
-      }
-
-      // Helper: build "haiku · thinking: high · ↻5≤30 · 3 tool uses · 33.8k tokens" stats string
-      const stats = (d: AgentDetails) => {
-        const parts: string[] = [];
-        if (d.modelName) parts.push(toSingleLine(d.modelName));
-        if (d.tags) parts.push(...d.tags.map(t => toSingleLine(t)));
-        if (d.turnCount != null && d.turnCount > 0) {
-          parts.push(formatTurns(d.turnCount, d.maxTurns));
-        }
-        if (d.toolUses > 0) parts.push(`${d.toolUses} tool use${d.toolUses === 1 ? "" : "s"}`);
-        if (d.tokens) parts.push(d.tokens);
-        return parts.map(p => fgPreservingNestedStyles(theme, "dim", p)).join(" " + theme.fg("dim", "·") + " ");
-      };
-
-      // ---- Background agent launched ----
-      if (details.status === "background") {
-        const hint = !expanded && typeof (context.args as { prompt?: unknown })?.prompt === "string"
-          ? instructionHint(theme)
-          : "";
-        return new Text(theme.fg("dim", `  ⎿  Running in background (ID: ${details.agentId})${hint}`), 0, 0);
-      }
-
-      // ---- Error / Aborted (hard max_turns) ----
-      // Legacy fallthrough: a replayed pre-change row carrying a retired inline
-      // status (running/completed/steered/stopped) lands here.
-      const s = stats(details);
-      let line = theme.fg("error", "✗") + (s ? " " + s : "");
-
-      if (details.status === "error") {
-        line += "\n" + theme.fg("error", `  ⎿  Error: ${toSingleLine(String(details.error ?? "")) || "unknown"}`);
-      } else {
-        line += "\n" + theme.fg("warning", "  ⎿  Aborted (max turns exceeded)");
-      }
-
-      return new Text(line, 0, 0);
-    },
+    ...agentRenderers(getDisplayName),
 
     // ---- Execute ----
 
@@ -2452,7 +2371,6 @@ export default function (pi: ExtensionAPI) {
 
   // ---- SendMessage tool ----
 
-  type SendOutcome = Exclude<DeliverOutcome, false> | "not-found" | "failed";
   // A refusal is a failed tool result: inside codemode a non-error result resolves instead of rejecting, so a
   // not-found or refused SendMessage would end the script as a success and the model would never learn. `sendOutcome`
   // stays for the renderer's colour. The nested twin answers its refusals this way too.
@@ -2468,66 +2386,12 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: SEND_MESSAGE_TOOL.snippet,
     parameters: SEND_MESSAGE_TOOL.parameters,
 
-    renderCall(args, theme, context) {
-      const a = (args ?? {}) as { to?: unknown; message?: unknown };
-      const agentId = typeof a.to === "string" ? a.to : "";
-      const raw = typeof a.message === "string" ? a.message : "";
-      const state = context.state as { sendDesc?: string };
-
-      // Freeze the first resolved description so record eviction cannot flip the row.
-      if (!state.sendDesc && agentId) {
-        // Resolve, like every other path that takes a caller's id: a row keyed by the 8
-        // characters the transcript prints must still freeze the agent's description.
-        const resolved = manager.resolveRecord(agentId);
-        const desc = toSingleLine(resolved && "record" in resolved ? resolved.record.description : undefined);
-        if (desc) state.sendDesc = desc;
-      }
-      // Both header parts are display copies: sanitize + cap.
-      const target = headerPreview(state.sendDesc ?? "") || headerPreview(toSingleLine(agentId));
-
-      const marker = context.expanded ? "▾" : "▸";
-      let head = marker + " " + theme.fg("toolTitle", theme.bold("SendMessage"));
-      if (target) head += "  " + theme.fg("muted", target);
-
-      // Expanded: the result renderer owns the body once a result exists; while the
-      // call is still pending (no result applied, e.g. replay after an abort) the
-      // call shows it so the instruction is never invisible. The body is
-      // built only when it can be shown, so collapsed renders stay O(preview window).
-      if (context.expanded) {
-        const body = context.isPartial ? instructionBody(raw, theme) : "";
-        return new Text(body ? head + "\n" + body : head, 0, 0);
-      }
-
-      const plain = toSingleLine(safeTruncate(raw, INSTRUCTION_PREVIEW_SCAN_CHARS));
-      // `plain` carries no escapes, so the full SGR reset pi-tui puts around a cut's ellipsis is dropped: mid-row it
-      // would clear the tool row's background for the ellipsis and the expand hint after it.
-      const shown = truncateToWidth(plain, INSTRUCTION_PREVIEW_COLS, "…").replaceAll("\u001b[0m", "");
-      // A blind 512-unit cut hides content without changing `plain`.
-      const hidden = shown !== plain || raw.length > INSTRUCTION_PREVIEW_SCAN_CHARS || /[\n\r\t]/.test(raw);
-      if (!shown) return new Text(head + (hidden ? instructionHint(theme) : ""), 0, 0);
-      const hint = hidden ? instructionHint(theme) : "";
-      return new Text(head + "  " + theme.fg("muted", shown) + hint, 0, 0);
-    },
-
-    renderResult(result, { expanded }, theme, context) {
-      const outcome = (result.details as { sendOutcome?: SendOutcome } | undefined)?.sendOutcome;
-      const failure = outcome === "not-found" || outcome === "failed";
-      // A synthetic abort/error result carries no details.
-      const color = context.isError || failure ? "error" : "dim";
-      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-      const cleaned = typeof text === "string" ? stripControlChars(text).trimEnd() : "";
-      const status = cleaned.trim()
-        ? cleaned.split("\n").map((l) => theme.fg(color, `  ⎿  ${l}`)).join("\n")
-        : "";
-      const raw = typeof (context.args as { message?: unknown })?.message === "string"
-        ? (context.args as { message: string }).message
-        : "";
-      const body = instructionBody(raw, theme);
-      if (expanded && body) {
-        return new Text(body + (status ? "\n" + status : ""), 0, 0);
-      }
-      return new Text(status, 0, 0);
-    },
+    // Resolved like every other path that takes a caller's id: a row keyed by the 8 characters the transcript prints
+    // must name the agent too.
+    ...sendMessageRenderers((to) => {
+      const found = manager.resolveRecord(to);
+      return found && "record" in found ? found.record.description : undefined;
+    }),
 
     execute: async (_toolCallId, params) => {
       const target = await resolveAddress(params.to, {

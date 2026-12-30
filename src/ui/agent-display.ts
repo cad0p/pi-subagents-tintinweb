@@ -9,8 +9,10 @@ import { formatMs, formatTokens } from "../shared/report.js";
 import { safeTruncate, stripControlChars, toSingleLine } from "../shared/text-safety.js";
 import type { AgentInvocation, AgentRecord, SubagentType } from "../types.js";
 import { getLifetimeTotal, type LifetimeUsage, type SessionLike } from "../usage.js";
+import type { Theme } from "./nested-styles.js";
 
 export { formatCost, formatMs, formatTokens, formatTurns } from "../shared/report.js";
+export { fgPreservingNestedStyles, type Theme } from "./nested-styles.js";
 
 // ---- Constants ----
 
@@ -32,11 +34,6 @@ const TOOL_DISPLAY: Record<string, string> = {
 };
 
 // ---- Types ----
-
-export type Theme = {
-  fg(color: string, text: string): string;
-  bold(text: string): string;
-};
 
 /** Per-agent live activity state. */
 export interface AgentActivity {
@@ -108,13 +105,6 @@ export function blockedLabel(record: Pick<AgentRecord, "dialog">): string | unde
 /** Queued for a slot: a spawn not yet admitted, or a run held at the provider gate. */
 export function isQueued(record: AgentRecord): boolean {
   return record.status === "queued" || (record.status === "running" && record.gated === true);
-}
-
-/** Apply foreground styling while restoring it after nested foreground/full ANSI resets. */
-export function fgPreservingNestedStyles(theme: Theme, color: string, text: string): string {
-  const styledEmpty = theme.fg(color, "");
-  const styleStart = styledEmpty.replace(/\u001b\[(?:0|39)m/g, "");
-  return theme.fg(color, text.replace(/\u001b\[(?:0|39)m/g, reset => `${reset}${styleStart}`));
 }
 
 /** An agent's lifetime token total, or "" when it recorded none. */

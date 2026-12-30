@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@cad0p/pi-background-work':
-        specifier: 0.0.2-20261229.0
-        version: 0.0.2-20261229.0(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))
+        specifier: 0.0.2-20261229.1
+        version: 0.0.2-20261229.1(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))
       '@sinclair/typebox':
         specifier: '*'
         version: 0.34.49
@@ -246,8 +246,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@cad0p/pi-background-work@0.0.2-20261229.0':
-    resolution: {integrity: sha512-owg/NKIS2AOK3bDsr9pWtrrY4WbMd+a+mFc0+kcJozQ/uBIZvNRIgVI8l/zrmsgvED20HzmVx/wCa6zN1GBgYA==}
+  '@cad0p/pi-background-work@0.0.2-20261229.1':
+    resolution: {integrity: sha512-VNn/FXKuphGGyvONX5clBpjHVkX0XF7iK4tk5qhI7+3URjHFUGodsyz3SXZDOyH4l+Na3l8OPMvoJJNk9RYsOg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
       '@earendil-works/pi-coding-agent': '*'
@@ -1994,7 +1994,7 @@ snapshots:
   '@biomejs/cli-win32-x64@2.5.3':
     optional: true
 
-  '@cad0p/pi-background-work@0.0.2-20261229.0(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))':
+  '@cad0p/pi-background-work@0.0.2-20261229.1(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))':
     dependencies:
       '@earendil-works/pi-coding-agent': 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2)
 
