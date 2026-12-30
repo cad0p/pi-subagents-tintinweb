@@ -25,8 +25,8 @@ export type AgentCount = { readonly state: "asking" | "running" | "failed" | "wa
 type RunsOn = { readonly provider: string; readonly model: string };
 
 /**
- * The model of `conversation` where it isn't its chat's: the one a person picked for it, else the one it started on. A
- * chat nobody picked one for is on its session's. Nothing while the chat's isn't known.
+ * The model of `conversation` where it isn't its chat's: the one a person picked for it, else the one it started on, else
+ * that of the agent that started it. A chat nobody picked one for is on its session's. Nothing while that isn't known.
  */
 export function otherModel(
   conversation: string,
@@ -35,9 +35,12 @@ export function otherModel(
   sessions: RunsOn | null | undefined,
 ): { readonly model?: string } {
   const modelOf = (one: string) => picked(one) ?? rows[one]?.model ?? undefined;
-  let chat = conversation;
-  for (let row = rows[chat]; row !== undefined; row = rows[chat]) chat = row.parent;
-  const [own, chats] = [modelOf(conversation), modelOf(chat) ?? sessions];
+  let [chat, own] = [conversation, modelOf(conversation)];
+  for (let row = rows[chat]; row !== undefined; row = rows[chat]) {
+    chat = row.parent;
+    own ??= modelOf(chat);
+  }
+  const chats = modelOf(chat) ?? sessions;
   return own === undefined || chats == null || (own.provider === chats.provider && own.model === chats.model) ? {} : { model: own.model };
 }
 

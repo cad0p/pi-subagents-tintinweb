@@ -61,9 +61,9 @@ describe("the agents above Pi Roam's message box", () => {
 
   it("names an agent's model only where it isn't its chat's", () => {
     const [big, small] = [{ provider: "a", model: "big" }, { provider: "b", model: "small" }];
-    const rows = { same: { parent: "main", model: big }, none: { parent: "main" }, other: { parent: "main", model: small }, under: { parent: "other", model: big }, moved: { parent: "main" } };
+    const rows = { same: { parent: "main", model: big }, none: { parent: "main" }, other: { parent: "main", model: small }, under: { parent: "other", model: big }, moved: { parent: "main" }, inherits: { parent: "other" } };
     const picked = (conversation: string) => ({ main: big, moved: small })[conversation];
-    expect(Object.keys(rows).map((id) => otherModel(id, rows, picked, small).model)).toEqual([undefined, undefined, "small", undefined, "small"]);
+    expect(Object.keys(rows).map((id) => otherModel(id, rows, picked, small).model)).toEqual([undefined, undefined, "small", undefined, "small", "small"]);
     // A chat nobody picked a model for is on its session's; one whose model isn't known says nothing.
     const none = () => undefined;
     expect([otherModel("same", rows, none, big), otherModel("other", rows, none, big), otherModel("other", rows, none, null)]).toEqual([{}, { model: "small" }, {}]);
