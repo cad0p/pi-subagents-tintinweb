@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -334,9 +334,7 @@ describe("memory", () => {
       expect(() => block("~/vault/agent-memory")).toThrow("symlinked");
     });
 
-    it("answers the same on a machine that is asked for each file", async () => {
-      block("~/vault/agent-memory");
-      note("20261228T100000Z-aaaa-node.md", "name: Node\ndescription: builds need node 22");
+    const machine = () => {
       const kindOf = (path: string) => (lstatSync(path).isSymbolicLink() ? "symlink" : lstatSync(path).isDirectory() ? "directory" : "file");
       const on = async <T>(get: () => T) => {
         try {
@@ -345,18 +343,164 @@ describe("memory", () => {
           return { ok: false as const, error: { code: "not_found" } };
         }
       };
-      const env = {
+      return {
         cwd: tmpDir,
         fileInfo: (path: string) => on(() => ({ kind: kindOf(path) })),
         listDir: (path: string) => on(() => readdirSync(path).map((name) => ({ name, kind: kindOf(join(path, name)) }))),
         readTextFile: (path: string) => on(() => readFileSync(path, "utf-8")),
         createDir: (path: string) => on(() => void mkdirSync(path, { recursive: true })),
+        writeFile: (path: string, text: string) => on(() => writeFileSync(path, text)),
+        renameFile: (from: string, to: string) => on(() => renameSync(from, to)),
       } as unknown as PersonEnv;
-      const run = (name: string) => readOn(env, tmpDir, undefined, (files) => agentMemory(files, { ...auditor, name }, tools, tmpDir, "~/vault/agent-memory"));
+    };
+
+    it("answers the same on a machine that is asked for each file", async () => {
+      block("~/vault/agent-memory");
+      note("20261228T100000Z-aaaa-node.md", "name: Node\ndescription: builds need node 22");
+      const run = (name: string) => readOn(machine(), tmpDir, undefined, (files) => agentMemory(files, { ...auditor, name }, tools, tmpDir, "~/vault/agent-memory"));
       const plain = (text = "") => text.replace(/named \S+?-</, "named -<");
       expect(plain((await run("auditor")).memoryBlock)).toBe(plain(block("~/vault/agent-memory")));
       await run("other");
       expect(existsSync(join(tmpDir, "vault", "agent-memory", "other"))).toBe(true);
+    });
+
+    describe("vault:, a folder in the notes vault napkin's config names", () => {
+      const put = (path: string, text: string) => {
+        mkdirSync(join(tmpDir, path, ".."), { recursive: true });
+        writeFileSync(join(tmpDir, path), text);
+      };
+      const inVault = (config = auditor, names = tools, setting = "vault:agent-memory") =>
+        agentMemory({ ...ownFiles, home: tmpDir, configHome: undefined }, config, names, tmpDir, setting).memoryBlock ?? "";
+      const notes = () => join(tmpDir, "vault", "agent-memory", "auditor");
+      const old = (name: string, text: string) => put(".pi/agent-memory/auditor/" + name, text);
+      beforeEach(() => {
+        put(".config/napkin/config.json", '{ "vault": "~/vault" }');
+        put("vault/.napkin/config.json", '{ "vault": { "root": ".." } }');
+      });
+
+      it("makes the folder, a deeper one too", () => {
+        expect(inVault()).toContain(notes() + "/");
+        expect(inVault(auditor, tools, "vault:notes/of/agents")).toContain("There are none yet.");
+        expect(existsSync(join(tmpDir, "vault", "notes", "of", "agents", "auditor"))).toBe(true);
+      });
+
+      it.each(["the CLI's files", "a machine that is asked for each"])("takes the earlier notes along once and keeps them: %s", async (where) => {
+        const start = async (names = tools) =>
+          where === "the CLI's files"
+            ? inVault(auditor, names)
+            : ((await readOn(machine(), tmpDir, undefined, (files) => agentMemory(files, auditor, names, tmpDir, "vault:agent-memory"))).memoryBlock ?? "");
+        old("MEMORY.md", "- [node](more/node.md): builds need node 22");
+        old("more/node.md", "use nvm");
+        symlinkSync("/etc/hostname", join(tmpDir, ".pi", "agent-memory", "auditor", "link.md"));
+        expect(await start(["read"])).toContain("builds need node 22");
+        const text = await start();
+        const copies = readdirSync(notes());
+        expect(copies).toEqual([expect.stringMatching(/^from-\d{4}-\d\d-\d\dT\d{4}-[0-9a-f]{12}$/)]);
+        expect(text).toContain("Earlier notes, in " + join(notes(), copies[0]) + "/");
+        expect(readFileSync(join(notes(), copies[0], "more", "node.md"), "utf-8")).toBe("use nvm");
+        expect(readdirSync(join(notes(), copies[0]))).toEqual(["MEMORY.md", "more"]);
+        expect(readdirSync(join(tmpDir, ".pi", "agent-memory", "auditor")).sort()).toEqual(["MEMORY.md", "link.md", "more"]);
+        // A copy that was cut off is made whole.
+        rmSync(join(notes(), copies[0], "MEMORY.md"));
+        expect(await start()).toContain("builds need node 22");
+        expect(readdirSync(notes())).toEqual(copies);
+        // A folder in the copy that became a link is not written through; the rest of the notes is still there.
+        mkdirSync(join(tmpDir, "out"));
+        rmSync(join(notes(), copies[0], "more"), { recursive: true });
+        symlinkSync(join(tmpDir, "out"), join(notes(), copies[0], "more"));
+        rmSync(join(tmpDir, ".pi", "agent-memory", "auditor", "link.md"));
+        const without = await start();
+        expect(without).toContain("builds need node 22");
+        expect(without).toContain("could not be copied and are still in " + join(tmpDir, ".pi", "agent-memory", "auditor") + "/: more/node.md");
+        expect(readdirSync(join(tmpDir, "out"))).toEqual([]);
+      });
+
+      it.skipIf(process.platform === "win32")("copies a note no more open than it was, and names one that is no text", () => {
+        old("MEMORY.md", "private");
+        old("closed/open.md", "in a closed folder");
+        chmodSync(join(tmpDir, ".pi", "agent-memory", "auditor", "closed"), 0o700);
+        old("picture.png", "\0");
+        chmodSync(join(tmpDir, ".pi", "agent-memory", "auditor", "MEMORY.md"), 0o600);
+        expect(inVault()).toContain("could not be copied and are still in " + join(tmpDir, ".pi", "agent-memory", "auditor") + "/: picture.png");
+        const mode = (name: string) => statSync(join(notes(), readdirSync(notes())[0], name)).mode & 0o777;
+        expect(mode("MEMORY.md")).toBe(0o600);
+        expect(mode("closed")).toBe(0o700);
+        expect(mode("closed/open.md")).toBe(0o600);
+        // The folder of the copy is another one now, open to all.
+        const copy = join(notes(), readdirSync(notes())[0]);
+        rmSync(join(copy, "closed"), { recursive: true });
+        mkdirSync(join(copy, "closed"));
+        chmodSync(join(copy, "closed"), 0o777);
+        inVault();
+        expect(mode("closed/open.md")).toBe(0o600);
+      });
+
+      it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps the default folder while the vault can't be written", async () => {
+        chmodSync(join(tmpDir, "vault"), 0o500);
+        const byDefault = join(tmpDir, ".pi", "agent-memory", "auditor");
+        expect(inVault()).toContain(byDefault);
+        const far = await readOn(machine(), tmpDir, undefined, (files) => agentMemory(files, auditor, tools, tmpDir, "vault:agent-memory"));
+        expect(far.memoryBlock).toContain(byDefault);
+        chmodSync(join(tmpDir, "vault"), 0o700);
+        // Notes it has in the vault are still read when a new one can't be copied there.
+        put("vault/agent-memory/auditor/20261228T100000Z-aaaa-node.md", "---\nname: Node\ndescription: builds need node 22\n---\n");
+        old("later.md", "written while the vault was away");
+        chmodSync(notes(), 0o500);
+        expect(inVault()).toContain("builds need node 22");
+        expect(inVault()).toContain("/: later.md");
+        chmodSync(notes(), 0o700);
+      });
+
+      it("finds the vault as napkin does: through a linked config, by its root, never the home itself, and by the asking user's config", async () => {
+        put("dotfiles/napkin.json", '{ "vault": "~/vault" }');
+        rmSync(join(tmpDir, ".config", "napkin", "config.json"));
+        symlinkSync(join(tmpDir, "dotfiles", "napkin.json"), join(tmpDir, ".config", "napkin", "config.json"));
+        put("vault/.napkin/config.json", '{ "vault": { "root": "../content" } }');
+        expect(inVault()).toContain(join(tmpDir, "vault", "content", "agent-memory", "auditor"));
+        put("agents/.config/napkin/config.json", JSON.stringify({ vault: join(tmpDir, "other") }));
+        put("other/.napkin/config.json", '{ "vault": { "root": ".." } }');
+        const far = await readOn(machine(), tmpDir, undefined, (files) => agentMemory(files, auditor, tools, tmpDir, "vault:agent-memory"), {
+          userHome: join(tmpDir, "agents"),
+        });
+        expect(far.memoryBlock).toContain(join(tmpDir, "other", "agent-memory", "auditor"));
+        put(".napkin/config.json", '{ "vault": { "root": ".." } }');
+        writeFileSync(join(tmpDir, "dotfiles", "napkin.json"), '{ "vault": "~" }');
+        expect(inVault()).toContain(join(tmpDir, ".pi", "agent-memory", "auditor"));
+      });
+
+      it("keeps the default folder without a vault, and copies what was written there once the vault is back", () => {
+        const byDefault = join(tmpDir, ".pi", "agent-memory", "auditor");
+        rmSync(join(tmpDir, "vault"), { recursive: true });
+        expect(inVault()).toContain(byDefault);
+        expect(existsSync(join(tmpDir, "vault"))).toBe(false);
+        for (const config of ["{}", "not json", "null"]) {
+          put(".config/napkin/config.json", config);
+          expect(inVault()).toContain(byDefault);
+        }
+        old("MEMORY.md", "written while the vault was away");
+        put(".config/napkin/config.json", '{ "vault": "../../vault" }');
+        put("vault/.napkin/config.json", '{ "vault": { "root": ".." } }');
+        expect(inVault()).toContain("written while the vault was away");
+        // Also a note its index doesn't name.
+        old("20261229T100000Z-bbbb-disk.md", "---\nname: Disk\ndescription: it was full\n---\n");
+        expect(inVault()).toContain("written while the vault was away\n\n- 20261229T100000Z-bbbb-disk.md: Disk — it was full");
+        // One that a newer note replaces stays out.
+        old("20261230T100000Z-cccc-disk.md", "---\nname: Disk\ndescription: it has room\nreplaces: 20261229T100000Z-bbbb-disk.md\n---\n");
+        const [, newest] = inVault().split("## Earlier notes");
+        expect(newest).toContain("it has room");
+        expect(newest).not.toContain("bbbb-disk.md");
+      });
+
+      it("refuses a path out of the vault, and writes nothing there", () => {
+        for (const folder of ["", "/etc", "../out", "notes/../../out", "notes/"])
+          expect(() => inVault(auditor, tools, "vault:" + folder)).toThrow("must name a folder in the notes vault");
+        old("MEMORY.md", "mine");
+        mkdirSync(join(tmpDir, "out"));
+        symlinkSync(join(tmpDir, "out"), join(tmpDir, "vault", "agent-memory"));
+        expect(() => inVault()).toThrow("symlink");
+        expect(() => inVault(auditor, ["read"])).toThrow("symlink");
+        expect(readdirSync(join(tmpDir, "out"))).toEqual([]);
+      });
     });
   });
 
