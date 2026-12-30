@@ -1,4 +1,5 @@
-// Bundles src/durable/engine.ts, with the parts of Pi Roam's subagent engine it uses, into dist/durable/engine.js.
+// Bundles src/durable/engine.ts, with the parts of Pi Roam's subagent engine it uses, into dist/durable/engine.js, and
+// src/durable/profile-rules.ts, which Pi Roam's server loads too, into profile-rules.js beside it.
 //
 // TWO HOSTS, ONE SOURCE. The bundle is a Pi Roam PLUGIN script (Pi Roam's own worker facet loads it) and, in bb, a
 // Durable extension the server imports. A plugin script may import its own files, node builtins, its declared
@@ -68,6 +69,8 @@ const unused = [
 ].join("\n");
 /** The one thing pi's model resolver takes of the CLI's arguments. */
 const levels = `export { isLevel as isValidThinkingLevel } from ${JSON.stringify(join(root, "src/shared/model-choice.ts"))};`;
+/** And the one thing it takes of pi-ai, which a server script can't reach: every model a chat is offered is a chat model. */
+const models = "export const modelsAreEqual = (a, b) => a !== undefined && b !== undefined && a.id === b.id && a.provider === b.provider;";
 /** The schemas they write, as TypeBox makes them: of the package, half the bundle would be code nobody calls. */
 const schema = [
   "const optional = Symbol();",
@@ -105,6 +108,7 @@ const HOST_OF = [
 /** The npm package's Pi Roam plugin has an entry and a file of its own (scripts/pack-pc.mjs --folder). */
 const entryFile = process.env.PC_ENGINE_ENTRY ?? "src/durable/engine.ts";
 const outfile = join(root, process.env.PC_ENGINE_OUT ?? "dist/durable/engine.js");
+const rulesFile = join(dirname(outfile), "profile-rules.js");
 
 /** The bundle's own names: the app's maker is `pi.subagents` — `pi.` is the app's own and a plugin may not take it. */
 const maker = [
@@ -116,8 +120,11 @@ const maker = [
 const kept = new Set();
 const result = await build({
   absWorkingDir: root,
-  entryPoints: [entryFile],
-  outfile,
+  entryPoints: [
+    { in: entryFile, out: "engine" },
+    { in: "src/durable/profile-rules.ts", out: "profile-rules" },
+  ],
+  outdir: dirname(outfile),
   bundle: true,
   format: "esm",
   platform: "node",
@@ -203,12 +210,13 @@ const result = await build({
           if (!/[/\\]pi-coding-agent[/\\]dist[/\\]/.test(args.importer)) return undefined;
           // Only the resolver matches names by itself; the tools' own matching is the machine's.
           if (args.path === "minimatch" && args.importer.endsWith("/model-resolver.js")) return undefined;
+          if (args.path === "@earendil-works/pi-ai" && args.importer.endsWith("/model-resolver.js")) return { path: "models", namespace: "pi-cli", sideEffects: false };
           if (args.path === "../cli/args.js") return { path: "levels", namespace: "pi-cli", sideEffects: false };
           const path = MACHINE.test(args.path) ? "machine" : UNUSED.test(args.path) ? "unused" : args.path === "typebox" ? "schema" : undefined;
           return path === undefined ? undefined : { path, namespace: "pi-cli", sideEffects: false };
         });
         b.onLoad({ filter: /.*/, namespace: "pi-cli" }, ({ path }) => ({
-          contents: { machine, unused, schema, levels, "cli-tools": cliTools }[path],
+          contents: { machine, unused, schema, levels, models, "cli-tools": cliTools }[path],
           resolveDir: cli,
         }));
         b.onResolve({ filter: /^@earendil-works\// }, (args) => {
@@ -229,10 +237,13 @@ if (kept.size !== 2) throw new Error("the build did not meet the stored tasks (d
 // The same bundle on every machine: a source is named by its package, not by where this machine keeps it. The
 // second form is what a package reached through a pnpm store writes — its path runs through .pnpm/<pkg>@<version>/
 // and would otherwise carry this machine's home directory into a public bundle.
-const built = await readFile(outfile, "utf8");
-const named = built
-  .replace(/^\/\/ .*node_modules\/(@[^/\s]+\/[^/\s]+\/\S+)$/gm, "// $1")
-  .replace(/^\/\/ .*node_modules\/(.pnpm\/\S+)$/gm, "// node_modules/$1");
-await writeFile(outfile, named);
-const { bytes } = Object.values(result.metafile.outputs)[0];
-console.log(`${relative(root, outfile)} ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
+for (const file of [outfile, rulesFile]) {
+  const named = (await readFile(file, "utf8"))
+    .replace(/^\/\/ .*node_modules\/(@[^/\s]+\/[^/\s]+\/\S+)$/gm, "// $1")
+    .replace(/^\/\/ .*node_modules\/(.pnpm\/\S+)$/gm, "// node_modules/$1");
+  // Pi Roam refuses a server script that names the worker's API, and with it the whole plugin.
+  if (file === rulesFile && named.includes(host + "/v1/worker")) throw new Error("profile-rules.js imports the worker's API, which a server script may not");
+  await writeFile(file, named);
+  const { bytes } = result.metafile.outputs[relative(root, file)];
+  console.log(`${relative(root, file)} ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
+}

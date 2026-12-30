@@ -1,6 +1,7 @@
 // What the page draws of a chat's agents that Pi Roam's own list doesn't say: what each was asked (the Agent call's
 // description), its type and who started it. Pi Roam keeps the rest (name, run, step, times) on the session's agent thing.
-import { arr, bool, int, method, obj, oneOf, opt, Session, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, int, method, obj, oneOf, opt, Server, Session, SessionId, type Static, str, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { ConversationKey, ModelChoice, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import { subagentsPlugin } from "./plugin.ts";
 
@@ -60,6 +61,9 @@ export type Profile = Static<typeof Profile>;
 /** The model a conversation is on, as the page has it. */
 const At = { conversation: ConversationKey, now: opt(ModelChoice) };
 
+const Listed = obj({ profiles: arr(Profile), refusal: opt(str()) });
+const Stepped = obj({ choice: opt(ModelChoice), said: str() });
+
 /** What /agent and ctrl+p offer a chat, read from the person's files at each call, for whoever may change the chat's model. */
 export const AgentProfiles = subagentsPlugin.remote("agent-profiles", {
   version: 1,
@@ -69,13 +73,35 @@ export const AgentProfiles = subagentsPlugin.remote("agent-profiles", {
   state: { picks: arr(Picked) },
   methods: {
     /** `refusal`: why the files can't be read. */
-    list: method(obj({ conversation: ConversationKey }), obj({ profiles: arr(Profile), refusal: opt(str()) })),
+    list: method(obj({ conversation: ConversationKey }), Listed),
     /** Keeps the profile the chat was just put on, as the CLI keeps it in the session. */
     pick: method(obj({ conversation: ConversationKey, name: str() })),
     /** The profile, and what stands at the message box: its name, or "(custom)" once the chat left what it allows. */
     label: method(obj(At), obj({ name: str(), label: str() })),
     /** The model ctrl+p moves to (`back`: shift+ctrl+p) and what to say; no `choice`: it stays. */
-    step: method(obj({ ...At, back: bool() }), obj({ choice: opt(ModelChoice), said: str() })),
+    step: method(obj({ ...At, back: bool() }), Stepped),
   },
   ticks: { configure: { gives: ["picks", "list", "pick", "label", "step"] } },
+});
+
+/** The model a chat not made yet will start on, and the profiles picked for it so far, the last one last. */
+const Will = { picks: arr(str({ max: 200 }), { max: 100 }), now: opt(ModelChoice) };
+
+/**
+ * The same for a chat that isn't made yet: it has no worker to ask and nothing to keep a pick in, so the server answers,
+ * for the folder it will work in on `machine` ("": a scratch folder, which brings nothing of its own), and the page
+ * says what was picked. For whoever may use that machine there.
+ */
+export const NewChatProfiles = subagentsPlugin.remote("new-chat-profiles", {
+  version: 1,
+  params: { workspace: WorkspaceId, machine: MachineId, folder: str() },
+  hostAddress: () => Server(),
+  /** The machine's kind, from the server's own answer. */
+  admission: obj({ kind: str() }),
+  methods: {
+    list: method(obj({}), Listed),
+    /** `gone`: the last pick isn't offered in this folder, or ("asks") may be once the person let the folder bring agents. */
+    label: method(obj(Will), obj({ name: str(), label: str(), gone: opt(oneOf("no", "asks")) })),
+    step: method(obj({ ...Will, back: bool() }), Stepped),
+  },
 });

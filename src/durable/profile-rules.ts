@@ -1,0 +1,9 @@
+/**
+ * profile-rules.ts — the agent profiles for Pi Roam's worker AND its server, bundled as profile-rules.js: a server script
+ * may not import what the engine does (`/v1/worker`), and a chat that isn't made yet has no worker to ask.
+ */
+export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
+export type { AgentConfig, HostModels, PersonEnv, PersonFiles } from "../shared/index.js";
+export { agentProfiles, CUSTOM_PROFILE, DEFAULT_PROFILE, durableHost, personRules, profilePins, readPersonFiles, withinProfile } from "../shared/index.js";
+export { PI_TOOL_NAMES } from "./pi-tool-names.js";
+export { chatModels, nextPick, type OfferedRow, pickedModels, type ProfilePick, stepModel } from "./profile-models.js";

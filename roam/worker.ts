@@ -8,12 +8,9 @@
  * the CLI's, from the shared half, and the engine's tools are there only where the built-in ones are off (host.ts), so
  * a model never sees two sets.
  */
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, SessionRequestWrites, until, withCancel, withTicks } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, SessionRequestWrites, until, withTicks } from "@earendil-works/pi-roam/v1";
 import { conversationId, type ConversationKey, type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { admitBySessionAccess, chord, type ConversationId, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
   SessionHarness,
@@ -21,42 +18,29 @@ import {
   type SessionObjects,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
-  agentProfiles,
   Cell,
-  chatModels,
   createRoamEngine,
-  CUSTOM_PROFILE,
-  DEFAULT_PROFILE,
-  durableHost,
   envOf,
   helperPartsNow,
   homeOf,
-  type HostModels,
   keepPick,
   onTimers,
-  PI_TOOL_NAMES,
   type PersonEnv,
   type PersonNow,
-  personRules,
-  pickedModels,
   piTools,
-  profilePins,
   readFolderFile,
   readPersonFiles,
   readPicks,
-  readProviderNaming,
   readRows,
-  stepModel,
-  withinProfile,
 } from "./engine.js";
 import { otherModel } from "./agents.ts";
 import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Picked, PicksHere, type Profile } from "./contract.ts";
 import { offer, ownFiles, runsHere } from "./host.ts";
 import type { NeedsAYes } from "./own-files.ts";
+import { filesHere, filesThere, hostModels, personHomeOnSlice } from "./person.ts";
 import { subagentsPlugin } from "./plugin.ts";
-
-/** The built-in tools a helper may inherit, as pi names them on this host. */
-const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
+import { labelOf, listOf, modelsOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
+import { DEFAULT_PROFILE, personRules, pickedModels } from "./profile-rules.js";
 
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
@@ -71,8 +55,6 @@ const FOLDER_TO_ASK = Symbol.for("pc.subagents.folder-to-ask");
 
 /** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
 const HELPER_PARTS = Symbol.for("pi.helper-parts");
-/** This device's environments, by the id Pi Roam gives them. */
-const THIS_DEVICE = "node:local";
 /** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open, and the folders
  *  of the agents' own machine they said yes to on a card. */
 const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
@@ -91,8 +73,6 @@ type OpenAsks = (helper: ConversationId, context: object) => Promise<string[]>;
 
 /** How long the plugin that asks may take to load after this one. */
 const ASKS_LOAD_MS = 30_000;
-/** How long the session's models are waited for. */
-const MODELS_MS = 10_000;
 /** How long an answer to PROJECT_HELD stands: it is asked before each request to the model. */
 const HELD_MS = 10_000;
 
@@ -288,8 +268,8 @@ export default defineFacet((host, self) => {
       return at === undefined ? undefined : ((await open.env(at as never, context as never)) as PersonEnv);
     };
 
-    // An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives.
-    const models: HostModels = { providerOf: (name) => readProviderNaming(runtime.value.dir, [name]).idOf(name), settings: personSettings };
+    const models = hostModels(() => runtime.value.dir);
+    const offers = (): Offers => ({ host: runtime.value.host, dir: runtime.value.dir, of: { workspace: runtime.value.session, agents: "own" } });
 
     /** What the last look at a conversation's files left out for want of an answer, for the card (PROJECT_HELD). */
     const held = new Map<string, { readonly at: number; readonly folder: { readonly machine: string; readonly folder: string } | undefined }>();
@@ -320,24 +300,18 @@ export default defineFacet((host, self) => {
       return folder;
     };
 
-    /** The person's home where the agents work on this device as a user who isn't the person; undefined anywhere else. */
-    const personHomeOnSlice = (env: PersonEnv): string | undefined => {
-      const theirs = process.env.PC_PERSON_HOME;
-      return (env as unknown as { id: string }).id === THIS_DEVICE && theirs !== process.env.HOME ? theirs : undefined;
-    };
-
     // THE PERSON'S FILES, ON THE MACHINE (2026-12-23). Pi Roam's server leaves the agent's user, so `node:fs` here
     // would read the Roam account's empty home and the person's own agent types would vanish without a word. The
     // harness gives the worker an `ExecutionEnv` for the conversation's location: this reads `<home>/.pi/agent`,
     // the project's `.pi` and `subagents.json` through it, and a read that FAILED is the Agent tool's sentence.
     const person = async (api: { readonly conversationId: unknown }, context: unknown): Promise<PersonNow | { refusal: string }> => {
-      if (harness.value === undefined) return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+      if (harness.value === undefined) return { host: filesHere(), cwd: process.env.HOME ?? "/" };
       const env = await machine(String(api.conversationId), context).catch(() => undefined);
       if (env === undefined) {
         // No environment for this conversation (the machine is not held with Work right now): the files this
         // process can open are the ones we have, and the answer says so rather than pretending.
         reportWarning("pc.subagents: the machine's files are not reachable from this chat; reading this Pi's own files instead");
-        return { host: durableHostFor(), cwd: process.env.HOME ?? "/" };
+        return { host: filesHere(), cwd: process.env.HOME ?? "/" };
       }
       // WHERE THE PERSON'S HOME IS. On a slice the agents' user isn't the person: it works in a home of its own, the one
       // this server is given too, and the release names the person's. That machine isn't asked: the answer would come
@@ -375,13 +349,7 @@ export default defineFacet((host, self) => {
       if ("refusal" in person) return person;
       ownRule?.seen(person.cwd, { env, agentDir: person.agentDir });
       return {
-        host: durableHost({
-          agentDir: person.agentDir,
-          builtinToolNames: BUILTIN_TOOL_NAMES,
-          files: person.files,
-          shipped,
-          warn: (message: string) => reportWarning(message),
-        }),
+        host: filesThere(person),
         cwd: person.cwd,
         env: await envOf(env as PersonEnv, context),
         ...(onSlice ? { trustFiles: () => trustFilesOf(home) } : {}),
@@ -440,7 +408,7 @@ export default defineFacet((host, self) => {
     self.on(harness, tellPicksNow);
 
     /** What a conversation runs as: its pick, else a subagent's own type, else the person's settings. */
-    const chat = async (conversation: string, context: unknown) => {
+    const chat = async (conversation: string, context: unknown): Promise<(RunsAs & { readonly reached: boolean }) | { refusal: string }> => {
       const durable = harness.value?.durable;
       const rows = durable === undefined ? {} : await readRows(durable as never, context as never);
       const pick = durable === undefined ? undefined : (await readPicks(durable as never, context as never))[conversation];
@@ -466,28 +434,11 @@ export default defineFacet((host, self) => {
       // While the person's files can't be read the list kept with the pick stands: never the person's own in its place.
       return "refusal" in now || !now.reached ? pick.models : pickedModels(pick, now.registry);
     };
-    /** The models `patterns` give a chat, of those its agents may use now. */
-    const modelsOf = async (patterns: readonly string[], asked: unknown) => {
-      const { context, cancel } = withCancel(asked as never);
-      const timer = setTimeout(cancel, MODELS_MS);
-      try {
-        const rows = await runtime.value.host.root(async (as) => {
-          const offered = withTicks(await as.get(SessionModels, { workspace: runtime.value.session, agents: "own" }), "worker");
-          if (offered === undefined) return [];
-          await until(offered.complete, (complete) => complete, as);
-          return offered.list({}, as);
-        }, context);
-        return chatModels(patterns, rows, runtime.value.dir);
-      } finally {
-        clearTimeout(timer);
-        cancel();
-      }
-    };
     profiles = {
       list: async (conversation, context) => {
         const now = await chat(conversation, context);
         if ("refusal" in now) return { profiles: [], refusal: now.refusal };
-        return { profiles: agentProfiles(now.registry, models, now.main) as Profile[] };
+        return { profiles: listOf(now, models) };
       },
       pick: async (conversation, name, context) => {
         const durable = harness.value?.durable;
@@ -501,27 +452,12 @@ export default defineFacet((host, self) => {
       label: async (conversation, at, context) => {
         const now = await chat(conversation, context);
         if ("refusal" in now) return { name: "", label: "" };
-        const pins = profilePins(now.name, now.registry.get(now.name), models);
-        const { scope, all } = pins.scope ? await modelsOf(now.patterns, context) : { scope: [], all: [] };
-        const inside = withinProfile(
-          pins,
-          {
-            model: at && { provider: at.provider, id: at.model },
-            thinking: at?.thinking ?? "",
-            scope: scope.map(({ model, thinkingLevel }) => ({ model: { provider: model.thing, id: model.id }, thinkingLevel })),
-          },
-          {
-            same: (a, b) => a.provider === b?.provider && a.id === b.id,
-            // Pi Roam keeps the level asked for and lowers it at the request; a model without levels has none to differ in.
-            clamp: (model, level) => (all.some((one) => one.thing === model.provider && one.id === model.id && !one.reasoning) ? (at?.thinking ?? level) : level),
-          },
-        );
-        return { name: now.name, label: inside ? now.name : CUSTOM_PROFILE };
+        return labelOf(now, at, models, offers(), context);
       },
       step: async (conversation, at, back, context) => {
         const now = await chat(conversation, context);
         if ("refusal" in now) return { said: now.refusal };
-        return stepModel(await modelsOf(now.patterns, context), at ?? null, back, models.settings()) as Awaited<ReturnType<ChatProfiles["step"]>>;
+        return stepOf(now, at, back, models, offers(), context);
       },
     };
 
@@ -591,7 +527,7 @@ export default defineFacet((host, self) => {
       },
       rules: {
         models,
-        host: durableHostFor(),
+        host: filesHere(),
         cwd: () => process.env.HOME ?? "/",
         machine,
         ownInstructions: {
@@ -662,7 +598,7 @@ export default defineFacet((host, self) => {
           // Whoever asks reads "provider/id" and a "*" in the provider. Any wider pattern is worked out here, as for ctrl+p.
           if (own.every((pattern) => /^[^/]+\/[^*?[\]]+$/.test(pattern))) return own;
           // Not told in time which models there are: the exact ones of the list still count.
-          const { scope } = await modelsOf(own, BACKGROUND_CONTEXT).catch(() => ({ scope: [] }));
+          const { scope } = await modelsOf(own, offers(), BACKGROUND_CONTEXT).catch(() => ({ scope: [] }));
           return scope.length === 0 ? own : scope.map(({ model, thinkingLevel }) => `${model.provider}/${model.id}${thinkingLevel === undefined ? "" : `:${thinkingLevel}`}`);
         }),
       (mine) => {
@@ -682,37 +618,3 @@ export default defineFacet((host, self) => {
     offer(self, engine, [piTools()]);
   });
 });
-
-/** The person's pi settings: they say what a helper starts on when its file doesn't. A slice keeps a copy for Pi Roam
- * in ~/.config/pi; on a person's own computer they are pi's own file. */
-function personSettings() {
-  const own = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
-  for (const dir of [join(homedir(), ".config", "pi"), own]) {
-    try {
-      return JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) ?? {};
-    } catch {
-      // none kept here, or one being written
-    }
-  }
-  return {};
-}
-
-/** Whether this agent file is the piercloud's own, unchanged. A piercloud names the folder it keeps them in; elsewhere none is. */
-function shipped(name: string, text: string): boolean {
-  const dir = process.env.PC_SHIPPED_AGENTS;
-  if (!dir) return false;
-  try {
-    return readFileSync(join(dir, name), "utf8") === text;
-  } catch {
-    return false;
-  }
-}
-
-/** The person's own agent files, on the machine their Pi runs on. */
-function durableHostFor() {
-  return durableHost({
-    agentDir: (process.env.HOME ?? "") + "/.pi/agent",
-    builtinToolNames: BUILTIN_TOOL_NAMES,
-    warn: (message: string) => reportWarning(message),
-  });
-}

@@ -1,0 +1,54 @@
+// The person whose agent types a chat is offered, for the worker (a chat's) and the server (a chat not made yet): their
+// pi settings, their agent files as the shared rules take them, and whose home these are read in.
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { reportWarning } from "@earendil-works/pi-roam/v1";
+import { durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, readProviderNaming } from "./profile-rules.js";
+
+/** The built-in tools a helper may inherit, as pi names them on this host. */
+const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
+/** This device's environments, by the id Pi Roam gives them. */
+const THIS_DEVICE = "node:local";
+
+/** The person's pi settings: they say what a helper starts on when its file doesn't. A slice keeps a copy for Pi Roam
+ * in ~/.config/pi; on a person's own computer they are pi's own file. */
+function personSettings() {
+  const own = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+  for (const dir of [join(homedir(), ".config", "pi"), own]) {
+    try {
+      return JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) ?? {};
+    } catch {
+      // none kept here, or one being written
+    }
+  }
+  return {};
+}
+
+/** An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives. `dir`: a worker's. */
+export const hostModels = (dir: () => string): HostModels => ({ providerOf: (name) => readProviderNaming(dir(), [name]).idOf(name), settings: personSettings });
+
+/** Whether this agent file is the piercloud's own, unchanged. A piercloud names the folder it keeps them in; elsewhere none is. */
+function shipped(name: string, text: string): boolean {
+  const dir = process.env.PC_SHIPPED_AGENTS;
+  if (!dir) return false;
+  try {
+    return readFileSync(join(dir, name), "utf8") === text;
+  } catch {
+    return false;
+  }
+}
+
+const warn = (message: string) => reportWarning(message);
+
+/** The person's own agent files, on the machine their Pi runs on. */
+export const filesHere = () => durableHost({ agentDir: (process.env.HOME ?? "") + "/.pi/agent", builtinToolNames: BUILTIN_TOOL_NAMES, warn });
+
+/** The same, as they were read on another machine. */
+export const filesThere = ({ agentDir, files }: PersonFiles) => durableHost({ agentDir, builtinToolNames: BUILTIN_TOOL_NAMES, files, shipped, warn });
+
+/** The person's home where the agents work on this device as a user who isn't the person; undefined anywhere else. */
+export function personHomeOnSlice(env: PersonEnv): string | undefined {
+  const theirs = process.env.PC_PERSON_HOME;
+  return (env as unknown as { id: string }).id === THIS_DEVICE && theirs !== process.env.HOME ? theirs : undefined;
+}
