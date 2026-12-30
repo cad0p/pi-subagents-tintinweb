@@ -15,6 +15,15 @@ export const messages = subagentsPlugin.messages({
   },
 });
 
+/** The new chat's folder was changed to one that hasn't the profile picked; its model stays. */
+export const goneWords = (name: string, why: "no" | "asks") =>
+  why === "no"
+    ? `This folder has no profile ${name}. The model stays.`
+    : `This folder's own agents wait for your yes, which the chat asks for, and there is no other profile ${name}. The model stays.`;
+
+/** The chat the first message made refused the profile picked before it; its model came with the message. */
+export const lostWords = (name: string, why: string) => `This chat didn't take the profile ${name}: ${why}`;
+
 /** How many rows stand above the message box before "more". */
 export const SHOWN = 4;
 

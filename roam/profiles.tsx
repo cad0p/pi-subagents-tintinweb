@@ -1,24 +1,27 @@
 // /agent of the pi CLI: puts the chat on an agent type's model and thinking level (AgentProfiles in contract.ts), its name on
 // the row below the message box, before the model it decides, and ctrl+p through the type's own models. In a subagent's tab it is the subagent's that
 // changes, as in the CLI's child view. What the name and the next model are is the worker's to say, by the CLI's rules.
+// A chat not made yet has all of it too: the server answers there (NewChatProfiles), the model is the start page's, and
+// the picks go into the chat the first message makes.
 import { Dropdown, type DropdownRootChangeEventReason, Notice } from "@earendil-works/elanor-react";
-import { type SessionId, str } from "@earendil-works/pi-roam/v1";
+import { arr, type SessionId, str, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
-import { type Access, type Command, createPortal, type Result, SmartToyIcon, useAction, useCommand, useHeld, usePopup } from "@earendil-works/pi-roam/v1/web";
+import { ConversationChoice, type LocationChoiceOrNull } from "@earendil-works/pi-roam/v1/sessions";
+import { type Command, createPortal, plugin, type Result, SmartToyIcon, slotOf, useAction, useCommand, useHeld, useHost, usePageSlot, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
-import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import * as transcript from "@earendil-works/pi-roam/v1/web/transcript";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { profileNamed } from "./agents.ts";
-import { AgentProfiles, type Profile } from "./contract.ts";
+import { AgentProfiles, NewChatProfiles, type Profile } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import styles from "./web.module.css";
-import { messages } from "./words.ts";
+import { goneWords, lostWords, messages } from "./words.ts";
 
 /** A page of the agent types. */
 export const ChooseAgent: Command = { id: subagentsPlugin.id("agent"), title: messages.message("agent"), icon: SmartToyIcon };
@@ -40,8 +43,9 @@ export const LastModel: Command = { id: subagentsPlugin.id("last-model"), title:
 const NOTHING = [] as const;
 const CHOICE = ["model", "name"] as const;
 const PICKS = ["picks"] as const;
-/** How long the notice stands. */
+/** How long the notice stands, and one that nobody's press brought. */
 const SAID_MS = 3000;
+const TOLD_MS = 8000;
 const LABEL_MS = 150;
 
 /**
@@ -71,16 +75,65 @@ function useKeysHere(): boolean {
   return here;
 }
 
+/** What a start page's own pickers show and set (Pi Roam's `StartChoice`, pc-tenant's patch 0149). */
+type StartChoice = {
+  readonly place: WorkspaceId;
+  readonly model: ModelChoice | null | undefined;
+  readonly chooseModel: (choice: ModelChoice) => void;
+  readonly location: LocationChoiceOrNull | undefined;
+  readonly onSend: (listener: () => (session: SessionId) => void) => () => void;
+};
+/** The start page around a message box. A Pi Roam that doesn't say has none, and its new chat shows no profile. */
+const useStartChoice = (transcript as { useStartChoice?: () => StartChoice | undefined }).useStartChoice ?? (() => undefined);
+
+/** What was picked in a new chat, by the chat its first message made, until that chat keeps it. */
+const Handed = plugin("pc.subagents").pageSlot<readonly string[]>("start-picks", { initial: [], stored: { version: 1, schema: arr(str()) } });
+
+type Said = { readonly name: string; readonly label: string; readonly said?: string };
+
+/** The chat a message box is for, made or not yet: what it is on, what is offered there, and how a pick gets into it. */
+type Chat = {
+  readonly key: string;
+  /** Its calls may start: all of it is known, and the person may change it. */
+  readonly ready: boolean;
+  readonly here: { readonly model: ModelChoice | null; readonly name: string | null } | undefined;
+  readonly rows: readonly ProviderRows[] | undefined;
+  /** The profile picked last, and what changes with each pick. */
+  readonly picked: string | undefined;
+  readonly picks: string;
+  readonly reads: Owned;
+  readonly changes: Owned;
+  list(context: Context): Promise<{ readonly profiles: readonly Profile[]; readonly refusal?: string }>;
+  /** One function until its answer may be another; none while it can't be asked. */
+  readonly label: ((now: ModelChoice | null, context: Context) => Promise<Said>) | undefined;
+  step(now: ModelChoice | null, back: boolean, context: Context): Promise<{ readonly choice?: ModelChoice; readonly said: string }>;
+  setModel(model: ModelChoice, context: Context): Promise<unknown>;
+  pick(name: string, context: Context): Promise<unknown>;
+};
+type Owned = Parameters<typeof useAction>[0];
+type Context = Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0];
+
+const on = (now: ModelChoice | null) => (now === null ? {} : { now });
+const NEVER = () => Promise.reject(new Error("not ready"));
+
+type PartProps = { readonly focus: () => void };
+type MadeProps = PartProps & { readonly session: SessionId; readonly conversation: ConversationKey };
+type StartProps = PartProps & { readonly start: StartChoice; readonly workspace: WorkspaceId };
+
 /** Part of the message box, so it changes the chat the box is for. */
-export function ProfilePart({ where: { session, conversation }, focus }: ComposerButtonProps) {
+export function ProfilePart({ where: { workspace, session, conversation }, focus }: transcript.ComposerButtonProps) {
   // A phone keeps the main chat's box mounted, hidden, behind a subagent's tab.
   const shown = usePaneShown();
-  return !shown || session === undefined || conversation === undefined ? null : <ProfileCommands conversation={conversation} focus={focus} session={session} />;
+  const start = useStartChoice();
+  if (!shown) return null;
+  if (session !== undefined && conversation !== undefined) return <MadeChat conversation={conversation} focus={focus} key={`${session}/${conversation}`} session={session} />;
+  return start === undefined ? null : <StartChat focus={focus} key={start.place} start={start} workspace={workspace} />;
 }
 
-type ChatProps = { readonly session: SessionId; readonly conversation: ConversationKey; readonly focus: () => void };
+const MadeChat = ({ session, conversation, focus }: MadeProps) => <ProfileCommands chat={useMadeChat(session, conversation)} focus={focus} />;
+const StartChat = ({ start, workspace, focus }: StartProps) => <ProfileCommands chat={useStartChat(start, workspace)} focus={focus} />;
 
-function ProfileCommands({ session, conversation, focus }: ChatProps) {
+function useMadeChat(session: SessionId, conversation: ConversationKey): Chat {
   const profiles = useHeld(AgentProfiles, { session }, PICKS);
   const reader = profiles.kind === "ready" ? profiles.held.can.configure : undefined;
   const picked = profiles.kind === "ready" ? profiles.held.data.picks?.find((each) => each.conversation === conversation)?.name : undefined;
@@ -88,16 +141,155 @@ function ProfileCommands({ session, conversation, focus }: ChatProps) {
   const configure = agent.kind === "ready" ? agent.held.can.configure : undefined;
   const choice = useHeld(ConversationChoice, { session, conversation }, CHOICE);
   const here = choice.kind === "ready" ? choice.held.data : undefined;
+  const offered = useSessionModels(session, "own");
+  const rows = offered.kind === "ready" ? offered.rows : undefined;
+  const { handing, lost } = useHandedPicks(session, conversation, here?.name === null, reader, picked);
+  const label = useCallback<NonNullable<Chat["label"]>>(
+    async (now, ctx) => {
+      const answer = await (reader?.label({ conversation, ...on(now) }, ctx) ?? NEVER());
+      const said = lost.current;
+      lost.current = undefined;
+      return said === undefined ? answer : { ...answer, said };
+    },
+    [reader, conversation, lost],
+  );
+  return {
+    key: `${session}/${conversation}`,
+    ready: reader !== undefined && configure !== undefined && rows !== undefined && here !== undefined && !handing,
+    here,
+    rows,
+    // A chat nobody picked for is on "default", also while its model is another ("(custom)"): the CLI steps on from there.
+    picked: picked ?? (here?.name === null ? "default" : undefined),
+    picks: picked ?? "",
+    reads: reader,
+    changes: configure,
+    list: (ctx) => reader?.list({ conversation }, ctx) ?? NEVER(),
+    // Not before the new chat's picks are in: its name would be another for a moment.
+    label: reader === undefined || handing ? undefined : label,
+    step: (now, back, ctx) => reader?.step({ conversation, back, ...on(now) }, ctx) ?? NEVER(),
+    setModel: (model, ctx) => configure?.setModel({ conversation, model }, ctx) ?? NEVER(),
+    pick: (name, ctx) => reader?.pick({ conversation, name }, ctx) ?? NEVER(),
+  };
+}
+
+/** Puts what was picked before the first message into the chat it made, in that order; answers whether it still does, and what to say when the last wasn't taken. */
+function useHandedPicks(
+  session: SessionId,
+  conversation: ConversationKey,
+  main: boolean,
+  reader: { pick(asked: { conversation: ConversationKey; name: string }, context: Context): Promise<unknown> } & NonNullable<Owned> | undefined,
+  picked: string | undefined,
+): { readonly handing: boolean; readonly lost: { current: string | undefined } } {
+  const [handed] = usePageSlot(Handed, session);
+  const host = useHost();
+  const { overlap } = useAction(reader);
+  const some = handed.length > 0;
+  const goes = some && main;
+  const lost = useRef<string>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a pick made here is one of these, or the person's own: neither starts them again.
+  useEffect(() => {
+    if (!goes || reader === undefined) return;
+    void (async () => {
+      // The person was faster, or another tab.
+      for (const name of picked === undefined ? handed : NOTHING) {
+        // One that is refused (its file went meanwhile) keeps none after it from the chat.
+        const answer = await overlap((ctx) => reader.pick({ conversation, name }, ctx));
+        lost.current = answer.kind === "failed" ? lostWords(name, answer.error) : undefined;
+      }
+      slotOf(host, Handed, session).remove();
+    })();
+  }, [goes, reader, overlap, host, session, conversation]);
+  return { handing: goes, lost };
+}
+
+/** Kept as the start page keeps its own picked model: for this tab, by the place the page is at. */
+const START_PICKS = "pc.subagents.start-picks.";
+function startPicks(place: string): readonly string[] {
+  try {
+    const picks: unknown = JSON.parse(sessionStorage.getItem(START_PICKS + place) ?? "[]");
+    return Array.isArray(picks) && picks.every((each) => typeof each === "string") ? picks : NOTHING;
+  } catch {
+    return NOTHING;
+  }
+}
+
+function useStartChat({ place, model, chooseModel, location, onSend }: StartChoice, workspace: WorkspaceId): Chat {
+  const devices = useThings(workspace, { kind: ThisDevice });
+  const device = devices.kind === "ready" ? (devices.rows[0]?.thing as MachineId | undefined) : undefined;
+  const machine = location === null ? device : location?.kind === "folder" ? location.location.machine : location?.machine;
+  // A scratch folder is made with the chat, and empty.
+  const folder = location?.kind === "folder" ? location.location.folder : "";
+  const hold = useHeld(NewChatProfiles, machine === undefined || location === undefined ? undefined : { workspace, machine, folder }, NOTHING);
+  const held = hold.kind === "ready" ? hold.held : undefined;
+  const offered = useSessionModels(workspace, "new");
+  const rows = offered.kind === "ready" ? offered.rows : undefined;
+  const [picks, setPicks] = useState(() => startPicks(place));
+  // A press asks with what the last one left, before the page is drawn again.
+  const latest = useRef(picks);
+  const put = useCallback(
+    (next: readonly string[]) => {
+      latest.current = next;
+      setPicks(next);
+      if (next.length === 0) sessionStorage.removeItem(START_PICKS + place);
+      else sessionStorage.setItem(START_PICKS + place, JSON.stringify(next));
+    },
+    [place],
+  );
+  const host = useHost();
+  useEffect(
+    () =>
+      onSend(() => {
+        const sent = latest.current;
+        return (session) => {
+          if (sent.length > 0) slotOf(host, Handed, session).set(sent);
+          put(NOTHING);
+        };
+      }),
+    [onSend, host, put],
+  );
+  const plain = held?.plain;
+  const label = useCallback<NonNullable<Chat["label"]>>(
+    async (now, ctx) => {
+      if (plain === undefined) return NEVER();
+      const asked = latest.current;
+      const { name, label, gone } = await plain.label({ picks: [...asked], ...on(now) }, ctx);
+      const last = asked.at(-1);
+      if (gone === undefined || last === undefined || latest.current !== asked) return { name, label };
+      // The folder was changed to one that hasn't it.
+      put(NOTHING);
+      return { name, label, said: goneWords(last, gone) };
+    },
+    [plain, put],
+  );
+  return {
+    key: place,
+    ready: plain !== undefined && rows !== undefined && model !== undefined,
+    here: model === undefined ? undefined : { model, name: null },
+    rows,
+    picked: picks.at(-1) ?? "default",
+    picks: picks.join("\n"),
+    reads: held,
+    changes: held,
+    list: (ctx) => plain?.list({}, ctx) ?? NEVER(),
+    label: plain === undefined ? undefined : label,
+    step: (now, back, ctx) => plain?.step({ picks: [...latest.current], back, ...on(now) }, ctx) ?? NEVER(),
+    setModel: async (choice) => chooseModel(choice),
+    // The last pick decides, and of the ones before only what a type without a list of models leaves in place.
+    pick: async (name) => put(name === "default" ? NOTHING : [...latest.current.filter((each) => each !== name), name]),
+  };
+}
+
+function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
+  const { here, rows, picked, ready } = chat;
   // The list may stay open while the model is changed elsewhere: a pick starts from the one in use then.
   const latest = useRef(here);
   useLayoutEffect(() => {
     latest.current = here;
   }, [here]);
-  const offered = useSessionModels(session, "own");
-  const rows = offered.kind === "ready" ? offered.rows : undefined;
-  const reading = useAction(reader);
-  const changing = useAction(configure);
-  const [said, setSaid] = useState<string>();
+  const reading = useAction(chat.reads);
+  const changing = useAction(chat.changes);
+  const [notice, setNotice] = useState<{ readonly said: string; readonly ms: number }>();
+  const setSaid = (said: string) => setNotice({ said, ms: SAID_MS });
   const keysHere = useKeysHere();
   // One press after the other, as in the CLI: each starts from what the last one left.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -106,31 +298,29 @@ function ProfileCommands({ session, conversation, focus }: ChatProps) {
     queue.current = result.catch(() => {});
     return result;
   };
-  const { name: runsAs, label } = useLabel(reader, conversation, here === undefined ? undefined : here.model, picked) ?? {};
+  const { name: runsAs, label } = useLabel(chat, setNotice) ?? {};
   useEffect(() => {
-    if (said === undefined) return;
-    const timer = setTimeout(() => setSaid(undefined), SAID_MS);
+    if (notice === undefined) return;
+    const timer = setTimeout(() => setNotice(undefined), notice.ms);
     return () => clearTimeout(timer);
-  }, [said]);
+  }, [notice]);
 
-  const ready = reader !== undefined && configure !== undefined && rows !== undefined && here !== undefined;
   const list = () =>
     reading.overlap(async (ctx) => {
-      if (reader === undefined) return [];
-      const { profiles, refusal } = await reader.list({ conversation }, ctx);
+      const { profiles, refusal } = await chat.list(ctx);
       if (refusal !== undefined) throw new Error(refusal);
       return profiles;
     });
   const apply = (profile: Profile) =>
     changing.run(async (ctx) => {
       const here = latest.current;
-      if (configure === undefined || rows === undefined || here === undefined) return;
+      if (rows === undefined || here === undefined) return;
       const now = here.model;
       const model = target(profile, now, rows);
-      if (model !== null && !same(model, now)) await configure.setModel({ conversation, model }, ctx);
+      if (model !== null && !same(model, now)) await chat.setModel(model, ctx);
       latest.current = { ...here, model };
       // Last, so it never names a profile whose model was refused.
-      await reader?.pick({ conversation, name: profile.name }, ctx);
+      await chat.pick(profile.name, ctx);
       // The notice lies across the main chat too, so it says when it is a subagent's.
       setSaid(`${here.name === null ? "" : `${here.name} · `}Profile: ${profile.name} (${summary(model, rows)})`);
     });
@@ -169,10 +359,10 @@ function ProfileCommands({ session, conversation, focus }: ChatProps) {
   const stepModel = async (back: boolean) => {
     const outcome = await changing.run(async (ctx) => {
       const here = latest.current;
-      if (configure === undefined || reader === undefined || here === undefined) return;
-      const { choice, said } = await reader.step({ conversation, back, ...(here.model === null ? {} : { now: here.model }) }, ctx);
+      if (here === undefined) return;
+      const { choice, said } = await chat.step(here.model, back, ctx);
       if (choice !== undefined) {
-        await configure.setModel({ conversation, model: choice }, ctx);
+        await chat.setModel(choice, ctx);
         latest.current = { ...here, model: choice };
       }
       setSaid(here.name === null ? said : `${here.name} · ${said}`);
@@ -192,7 +382,7 @@ function ProfileCommands({ session, conversation, focus }: ChatProps) {
           current={label === runsAs ? label : null}
           focus={focus}
           // Each chat's own, so a list still being read for one never opens in the next.
-          key={`${session}/${conversation}`}
+          key={chat.key}
           label={label}
           list={ready ? list : undefined}
           onPick={async (profile) => {
@@ -203,11 +393,11 @@ function ProfileCommands({ session, conversation, focus }: ChatProps) {
           rows={rows ?? NOTHING}
         />
       ) : null}
-      {said === undefined
+      {notice === undefined
         ? null
         : createPortal(
             <Notice.Root className={styles.said} live semantic="information">
-              <Notice.Title>{said}</Notice.Title>
+              <Notice.Title>{notice.said}</Notice.Title>
             </Notice.Root>,
             document.body,
           )}
@@ -300,29 +490,27 @@ function modelWords({ choice, model, thinking }: Profile, rows: readonly Provide
 }
 
 /** The chat's name at the message box: asked again when its model or its pick changes, the last one standing meanwhile. */
-function useLabel(
-  reader: Access<typeof AgentProfiles, "configure"> | undefined,
-  conversation: ConversationKey,
-  now: ModelChoice | null | undefined,
-  picked: string | undefined,
-): { readonly name: string; readonly label: string } | undefined {
-  const [label, setLabel] = useState<{ readonly name: string; readonly label: string }>();
-  const { overlap } = useAction(reader);
+function useLabel({ label: ask, here, reads, picks }: Chat, tell: (notice: { said: string; ms: number }) => void): Said | undefined {
+  const [label, setLabel] = useState<Said>();
+  const { overlap } = useAction(reads);
+  const now = here?.model;
   const { provider, model, thinking } = now ?? {};
   // biome-ignore lint/correctness/useExhaustiveDependencies: a pick changes the answer, not the question.
   useEffect(() => {
-    if (reader === undefined || now === undefined) return;
+    if (ask === undefined || now === undefined) return;
     let asking = true;
     // A profile sets the model, then its name: one answer for both.
     const timer = setTimeout(async () => {
-      const answer = await overlap((ctx) => reader.label({ conversation, ...(now === null ? {} : { now }) }, ctx));
-      if (asking && answer.kind === "done") setLabel(answer.value);
+      const answer = await overlap((ctx) => ask(now, ctx));
+      if (answer.kind !== "done") return;
+      if (answer.value.said !== undefined) tell({ said: answer.value.said, ms: TOLD_MS });
+      if (asking) setLabel(answer.value);
     }, LABEL_MS);
     return () => {
       asking = false;
       clearTimeout(timer);
     };
-  }, [reader, overlap, conversation, provider, model, thinking, picked]);
+  }, [ask, overlap, provider, model, thinking, picks]);
   return label;
 }
 
