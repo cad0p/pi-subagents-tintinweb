@@ -2176,6 +2176,7 @@ describe("agent-runner fork spawn (#267, #366)", () => {
     vi.mocked(forkProjection).mockReturnValueOnce({
       manager: {
         buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        buildSessionProjection: () => ({ messages: [] }),
         getEntries: () => [],
         appendCustomEntry: vi.fn(),
         getSessionFile: () => undefined,
@@ -2224,6 +2225,7 @@ describe("agent-runner fork spawn (#267, #366)", () => {
     vi.mocked(forkProjection).mockReturnValueOnce({
       manager: {
         buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        buildSessionProjection: () => ({ messages: [] }),
         getEntries: () => [],
         appendCustomEntry: vi.fn(),
         getSessionFile: () => copy,
@@ -2298,6 +2300,7 @@ describe("agent-runner fork child session (#267)", () => {
 
   const manager = () => ({
     buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+    buildSessionProjection: () => ({ messages: [] }),
     getEntries: () => [],
     appendCustomEntry: vi.fn(),
   }) as any;
@@ -2335,6 +2338,69 @@ describe("agent-runner fork child session (#267)", () => {
     expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("tools");
     expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("thinkingLevel");
     expect(resumed.fork).toEqual({ noSkills: true, noContextFiles: false });
+  });
+
+  /** A copied transcript whose prompt carries `codemode`, recorded as pi renders a section. */
+  const managerWithCodemode = (codemode: string) => ({
+    ...manager(),
+    buildSessionProjection: () => ({
+      messages: [{ role: "system", content: "P", sections: { preamble: "P", codemode }, timestamp: 0 }],
+    }),
+  }) as any;
+
+  it("keeps the copied codemode section on its first run only, so its own MCP timing cannot change the prefix", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+
+    await createChildSession(
+      settings({ fork: forkSettings, extensions: ["mcp"] }),
+      managerWithCodemode("<codemode>\nPARENT TOOLS\n</codemode>"),
+      {},
+    );
+
+    const opts = lastLoaderOpts() as {
+      extensionFactories: { name: string; factory: (ext: unknown) => void }[];
+      extensionsOverride: (base: unknown) => { extensions: Array<{ path: string }> };
+    };
+    const last = opts.extensionFactories.at(-1);
+    expect(last?.name).toBe("pi-subagents-fork-codemode");
+    const handlers = new Map<string, (event: unknown) => void>();
+    last?.factory({ on: (name: string, handler: (event: unknown) => void) => handlers.set(name, handler) });
+    const run = (codemode: string | undefined) => {
+      const event = { systemPromptOptions: { sections: { ...(codemode === undefined ? {} : { codemode }) } as Record<string, string> } };
+      handlers.get("before_agent_start")?.(event);
+      return event.systemPromptOptions.sections.codemode;
+    };
+    // The first run reads as the parent's; later runs write the fork's own.
+    expect(run("CHILD TOOLS, mcp connecting")).toBe("PARENT TOOLS");
+    expect(run("CHILD TOOLS")).toBe("CHILD TOOLS");
+
+    // Ours, so an `extensions:` allowlist never drops it.
+    const filtered = opts.extensionsOverride({
+      extensions: [
+        { path: "/ext/other.ts", tools: new Map() },
+        { path: "<inline:pi-subagents-fork-codemode>", tools: new Map() },
+      ],
+      errors: [],
+      runtime: {},
+    });
+    expect(filtered.extensions.map((e) => e.path)).toEqual(["<inline:pi-subagents-fork-codemode>"]);
+  });
+
+  it("adds no codemode section when the copied prompt has none, or is not a fork", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+    await createChildSession(settings({ fork: forkSettings }), manager(), {});
+    const forkFactories = (lastLoaderOpts() as { extensionFactories: { name: string }[] }).extensionFactories;
+    expect(forkFactories.map((f) => f.name)).not.toContain("pi-subagents-fork-codemode");
+
+    const second = createSession("PLAIN");
+    createAgentSession.mockResolvedValue({ session: second.session });
+    await createChildSession(settings(), managerWithCodemode("<codemode>\nPARENT TOOLS\n</codemode>"), {});
+    const plainOpts = defaultResourceLoaderCtor.mock.calls.at(-1)?.[0] as { extensionFactories: { name: string }[] } | undefined;
+    const plainFactories = plainOpts?.extensionFactories ?? [];
+    expect(plainFactories.length).toBeGreaterThan(0);
+    expect(plainFactories.map((f) => f.name)).not.toContain("pi-subagents-fork-codemode");
   });
 });
 
@@ -3450,6 +3516,7 @@ describe("nested tool set split (#304)", () => {
     expect(settings.nestedTools.map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
     await createChildSession(settings, {
       buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+      buildSessionProjection: () => ({ messages: [] }),
       getEntries: () => [],
       appendCustomEntry: vi.fn(),
     } as never, {});

@@ -4,8 +4,9 @@
  * only when the agent opts into nesting (`allowed_subagents`) and the branch
  * still has depth left.
  *
- * These are injected as the child session's `customTools`, so the main session's
- * tool spec cost stays zero. The split is structural, not a refusal: a leaf, or
+ * They are the child session's SDK `customTools`, and its own pi-subagents activation
+ * also registers them (`childSessionTools`) to place them in its tool list, so
+ * the main session's tool spec cost stays zero. The split is structural, not a refusal: a leaf, or
  * an agent that never opted in, is given the messaging pair and no spawn tool
  * (which is what makes `maxSubagentDepth` 0/1 mean "nesting off" rather than
  * "nesting always fails").
