@@ -77,7 +77,7 @@ What behaves differently with nothing to change, and what is new, is at the top 
 
 ## In Pi Roam
 
-The same package gives the agents of a Pi Roam chat the four tools of this page, `Agent`, `SendMessage`, `ListAgents` and `TaskStop`, with the same agent files and `subagents.json`. Each agent is a chat of its own that you can open, write to and stop, in Pi Roam's list of agents.
+The same package gives the agents of a Pi Roam chat the four tools of this page, `Agent`, `SendMessage`, `ListAgents` and `TaskStop`, with the same agent files and `subagents.json`. Each agent is a chat of its own that you can open, write to and stop, in Pi Roam's list of agents. While agents work, they stand above the chat's message box, each with a button that stops it; what else the chat waits for (a timer or a heartbeat of [pi-heartbeat](https://github.com/cad0p/pi-heartbeat)) stands there too.
 
 - **One set at a time.** Pi Roam has subagents of its own, and an agent gets one or the other, never both, except for a moment while you switch. This package's tools are there only while those are off. They are on in a new Pi Roam: turn on **Subagents, as in the pi CLI** in Settings, under This Pi (the owners see it), and they go off. If you had switched them off already, this package's are on at once; agents may then still see Pi Roam's tools for changing that setting, until you turn off **Agents pick their own tools** on that page too. A workspace with a Subagents setting of its own keeps it. When you switch back, agents that are working finish without these tools and their results still arrive; scheduled jobs go on, so cancel those first.
 - **Pi Roam 1.12 only.** The plugin holds parts of that version's engine. On another version it does nothing, and the same line in Settings says so; update the package then.
@@ -483,6 +483,8 @@ The result is the last text the child produced when its run resolved; a rejected
 What ends a run is what ended it before, minus the cap: `max_turns` (with its grace turns), `TaskStop`, the owner's stop, and a parent's end pausing a nested child. A run that never reports is not stopped by the interval: it is interrupted once per interval, and the owner sees the elapsed time and the last report line in `ListAgents`.
 
 **In Pi Roam** the same holds, with the same file, times and words: from the message that starts an agent, or wakes a finished one, until it has reported to its owner, also over a restart. There only the tool in flight is cut, not the run, and the notice takes the place of the first text when that wasn't read yet. A call that waits for your approval is left alone.
+
+**In Pi Roam an agent's question to you doesn't hold it up**, where the host tells the engine which questions are open. An agent with nothing else to do reports to its owner, with a line that a question to you is open, and stays in the list as running. Your answer wakes it, and what it does with the answer is a second report. `TaskStop` takes its open questions back.
 
 Why 30 minutes: pi keeps an idle session's prompt cache warm for 30 minutes after its last real request (`MAX_IDLE_WARMING_AGE_MS`, pi 1.4.0 `dist/core/cache-warmer.js`). The parent's last request is at or after the spawn, so a report by 30:00 reaches the parent while its cache is still warm.
 

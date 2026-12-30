@@ -5,7 +5,10 @@
  * IT IS ONE OF THE CHAT'S HELPERS. It gets a row and a name like one the Agent tool started, so a person sees it in
  * the same list, opens it and stops it there, and the engine counts it like any other. A `quiet` one is not: a job a
  * person started by a press somewhere else (a text he waits for in a sheet) shows him its progress there, so its fork is
- * in no list, for him or for the model, and nobody can write to it. Ending its task stops it.
+ * in no list, for him or for the model, and nobody can write to it. Ending its task stops it. The session doesn't know it
+ * as an agent, so its request still offers the tools that are only for the chat itself, as the chat's own request does; a
+ * call of one is refused like every other outside `allow`. It runs on the chat's model, since the session checks no other
+ * for it, and must not be allowed a tool that starts agents: those would be listed under a parent that is not.
  *
  * ASKED FOR AS A TASK, BY NAME. A host's extension has no reference to this engine (in Pi Roam they are two plugins),
  * but every extension of a conversation shares its registry: `tx.createTask({ definition: { name: CHAT_FORK, version: 1,
@@ -38,10 +41,10 @@ export type ChatForkInput = {
   readonly description?: string;
   /** The tools it may call, by name. */
   readonly allow?: string[];
-  /** In no list of agents, neither the person's nor the model's: where the job was asked for shows it. */
+  /** In no list of agents, neither the person's nor the model's: where the job was asked for shows it. Not with `model`. */
   readonly quiet?: boolean;
   readonly prompt?: string;
-  /** A model of its own; absent is the chat's, which is what the prompt cache answers for. */
+  /** A model of its own; absent is the chat's, which is what the prompt cache answers for. Not with `quiet`. */
   readonly model?: { provider: string; model: string };
   /** How long (ms) it may take from the moment its message goes; absent is no limit. */
   readonly forMs?: number;
@@ -197,8 +200,11 @@ export function chatFork(engine: ChatForkEngine) {
       version: 1,
       initial: chatForkInitial,
       phases: {
-        make: (_task: unknown, runtime: Runtime, context: Context) =>
+        make: (task: any, runtime: Runtime, context: Context) =>
           runtime.commit(async (tx) => {
+            const { quiet, model } = task.input as ChatForkInput;
+            if (quiet === true && model !== undefined)
+              return ended({ conversation: "", state: "failed", text: "A quiet fork runs on the chat's own model." });
             const chat = runtime.conversationId;
             const { at, open, seen } = await newestWhole(tx, chat);
             if (at === undefined) return ended({ conversation: "", state: "failed", text: "The chat is empty." });

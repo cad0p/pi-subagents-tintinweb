@@ -85,6 +85,9 @@ describe("a fork of a chat that a host's own job asks for", () => {
     const listed = await fork(b, { name: "word-maker", allow: [], prompt: "what is new?" });
     expect((await b.rows())[listed.conversation].name).toBe("word-maker");
     expect(await fork(b, { to: made.conversation, archive: true })).toMatchObject({ state: "archived" });
+    // The session checks whether a chat may use a model; for a quiet fork it isn't asked.
+    const other = { provider: "p", model: "another" };
+    expect(await fork(b, { quiet: true, allow: [], model: other, prompt: "hello" })).toMatchObject({ state: "failed", text: "A quiet fork runs on the chat's own model." });
   });
 
   it("asks a session for nothing when it is quiet", async () => {
