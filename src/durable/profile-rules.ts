@@ -6,4 +6,4 @@ export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 export type { AgentConfig, HostModels, PersonEnv, PersonFiles } from "../shared/index.js";
 export { agentProfiles, CUSTOM_PROFILE, DEFAULT_PROFILE, durableHost, personRules, profilePins, readPersonFiles, withinProfile } from "../shared/index.js";
 export { PI_TOOL_NAMES } from "./pi-tool-names.js";
-export { chatModels, nextPick, type OfferedRow, pickedModels, type ProfilePick, stepModel } from "./profile-models.js";
+export { chatModels, nextPick, type OfferedRow, type ProfilePick, pickedModels, stepModel } from "./profile-models.js";
