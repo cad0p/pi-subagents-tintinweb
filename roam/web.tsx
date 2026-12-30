@@ -1,7 +1,7 @@
 // The page half: the open chat's agents above its message box while they work, as in the CLI. Both
 // places are component names that a piercloud's Pi Roam renders (its patch 0046; elsewhere they are never drawn): the rows above the message box, and
 // their title line, where Pi Roam's own chip stands.
-import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
+import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import { Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, StopCircleIcon, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { SessionMark, TimeAgo, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -147,21 +147,40 @@ function Block({ session }: { readonly session: SessionId }) {
   );
 }
 
+/** A Stop with no answer after this long is called off and says so: while its worker is replaced a call can wait for good. */
+const ANSWER_MS = 10_000;
+
 /** An agent's row with the Stop of its own message box, while it runs and this person may. */
 function Stoppable({ line, session, children }: { readonly line: AgentLine; readonly session: SessionId; readonly children: ReactNode }) {
   const { conversation, run } = line.row;
   const hold = useHeld(AgentConversation, run.kind === "busy" ? { session, conversation } : undefined, NOTHING);
   const stop = hold.kind === "ready" ? hold.held.can.stop : undefined;
-  const { overlap, pending, error } = useAction(stop);
+  const { overlap } = useAction(stop);
+  const [press, setPress] = useState<{ readonly why?: string }>();
+  const onStop = async () => {
+    if (stop === undefined) return;
+    setPress({});
+    const late = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+      overlap((ctx) => stop.abort(withAbortSignal(late.signal, ctx))),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ANSWER_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (result === undefined) late.abort();
+    setPress(result?.kind === "done" ? undefined : { why: WORDS.couldNotStop(result?.error) });
+  };
   return (
     <li>
       <div className={styles.item}>
         {children}
-        <Act label={stop === undefined ? undefined : WORDS.stop} pending={pending} onClick={() => stop && void overlap((ctx) => stop.abort(ctx))}>
+        <Act label={stop === undefined ? undefined : WORDS.stop} pending={press !== undefined && press.why === undefined} onClick={() => void onStop()}>
           <StopCircleIcon />
         </Act>
       </div>
-      <Refused why={error} />
+      <Refused why={stop === undefined ? undefined : press?.why} />
     </li>
   );
 }

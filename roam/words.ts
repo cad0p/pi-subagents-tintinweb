@@ -25,6 +25,8 @@ export const WORDS = {
   agents: (count: number) => (count === 1 ? "1 agent" : `${count} agents`),
   between: " · ",
   stop: "Stop this agent",
+  couldNotStop: (why: string | undefined) => `Couldn't stop. ${why || "Reload the page."}`,
+  couldNotCancel: "Couldn't cancel. Reload the page.",
   in: "in",
   /** A countdown: "4:39", "1:04:39". */
   left: (seconds: number) => {

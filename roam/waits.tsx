@@ -39,6 +39,9 @@ const Drawn = background.pageSlot<boolean>("drawn", { initial: false });
 
 export type OwnedWait = Wait & { readonly owner: string };
 
+/** A cross whose owner didn't take it by then says so: its plugin is gone from the page, or was just replaced. */
+const TAKEN_MS = 2_000;
+
 const MAIN = ["main"] as const;
 const NONE: readonly OwnedWait[] = [];
 
@@ -97,9 +100,23 @@ const ICONS: Readonly<Record<Wait["icon"], ReactNode>> = {
 };
 
 function Row({ wait, session }: { readonly wait: OwnedWait; readonly session: SessionId }) {
-  const [, setPressed] = usePageSlot(Pressed, usePlace(session));
+  const [pressed, setPressed] = usePageSlot(Pressed, usePlace(session));
   const [whole, setWhole] = useState(false);
+  const [lost, setLost] = useState(false);
   const { owner, id, cancel, pending, refused } = wait;
+  const waiting = pressed?.owner === owner && pressed.id === id;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => {
+      setPressed(null);
+      setLost(true);
+    }, TAKEN_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, setPressed]);
+  const press = () => {
+    setLost(false);
+    setPressed({ owner, id });
+  };
   return (
     <li>
       <div className={styles.item}>
@@ -118,11 +135,11 @@ function Row({ wait, session }: { readonly wait: OwnedWait; readonly session: Se
             </span>
           </span>
         </button>
-        <Act label={cancel ?? undefined} pending={pending} onClick={() => setPressed({ owner, id })}>
+        <Act label={cancel ?? undefined} pending={pending || waiting} onClick={press}>
           <CloseIcon />
         </Act>
       </div>
-      <Refused why={refused ?? undefined} />
+      <Refused why={refused ?? (lost ? WORDS.couldNotCancel : undefined)} />
     </li>
   );
 }
