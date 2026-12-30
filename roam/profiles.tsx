@@ -126,7 +126,7 @@ export function ProfilePart({ where: { workspace, session, conversation }, focus
   const shown = usePaneShown();
   const start = useStartChoice();
   if (!shown) return null;
-  if (session !== undefined && conversation !== undefined) return <MadeChat conversation={conversation} focus={focus} session={session} />;
+  if (session !== undefined && conversation !== undefined) return <MadeChat conversation={conversation} focus={focus} key={`${session}/${conversation}`} session={session} />;
   return start === undefined ? null : <StartChat focus={focus} key={start.place} start={start} workspace={workspace} />;
 }
 
