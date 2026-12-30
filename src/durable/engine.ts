@@ -2370,11 +2370,14 @@ export function createRoamEngine(
       return refused(
         'Nothing was delivered to chat "' + query + '": ' + (text ?? "the host did not say why") + " Nothing was delivered.",
       );
+    const delivered = text ?? "Message delivered to chat " + query + ".";
+    // An agent has neither: the answer comes to its chat, and Roam gives the reading tool to a chat's main conversation only.
+    if (rows[String(api.conversationId)] !== undefined) return answered(delivered);
     // How an answer comes back, or a chat asked to wait for one looks for it elsewhere and reports that as the answer.
     return answered(
-      (text ?? "Message delivered to chat " + query + ".") +
+      delivered +
         " An answer it sends you comes as a message of its own: end your turn to wait for it. What it said last: await " +
-        'tools.pi__agent_to_agent__messages__answer({ session: "' + query + '" }).',
+        "tools.pi__agent_to_agent__messages__answer({ session: " + JSON.stringify(query) + " }).",
     );
   };
 
