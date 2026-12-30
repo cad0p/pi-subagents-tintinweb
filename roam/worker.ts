@@ -232,15 +232,15 @@ export default defineFacet((host, self) => {
       }
       const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
       // A person picks another model past the engine, in the session's own settings.
-      const picked = settings.value?.known === true ? settings.value.conversations : undefined;
-      const pickedModel = (conversation: string) => picked?.get(conversation as never)?.model as ModelChoice | null | undefined;
+      const chosen = settings.value?.known === true ? settings.value : undefined;
+      const pickedModel = (conversation: string) => chosen?.conversations.get(conversation as never)?.model as ModelChoice | null | undefined;
       const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt }]) => ({
         conversation,
         parent,
         ...(type === undefined ? {} : { type }),
         ...(description === undefined ? {} : { description }),
         ...(startedAt === undefined ? {} : { startedAt }),
-        ...otherModel(conversation, rows, pickedModel),
+        ...otherModel(conversation, rows, pickedModel, chosen?.model),
         ...(waiting.has(conversation) ? { waits: waiting.get(conversation) } : {}),
       }));
       await noted.tell(now, BACKGROUND_CONTEXT);
