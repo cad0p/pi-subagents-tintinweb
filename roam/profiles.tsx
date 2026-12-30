@@ -158,7 +158,8 @@ function useMadeChat(session: SessionId, conversation: ConversationKey): Chat {
     ready: reader !== undefined && configure !== undefined && rows !== undefined && here !== undefined && !handing,
     here,
     rows,
-    picked,
+    // A chat nobody picked for is on "default", also while its model is another ("(custom)"): the CLI steps on from there.
+    picked: picked ?? (here?.name === null ? "default" : undefined),
     picks: picked ?? "",
     reads: reader,
     changes: configure,
