@@ -36,7 +36,7 @@ import {
 } from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, getSelectableTypes, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
-import { inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
+import { childSessionTools, inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
 import { isChildSession } from "./child-sessions.js";
 import { type RpcHandle, registerRpcHandlers, type SpawnOutcome } from "./cross-extension-rpc.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from "./custom-agents.js";
@@ -243,6 +243,10 @@ export default function (pi: ExtensionAPI) {
   // Read once, while the factory runs: only a child session's construction sets the context, and it ends before
   // this activation's later callbacks run.
   const isRoot = !inChildSessionContext();
+  // A child activation registers the child's nested tools, so they hold this extension's place in the child's tool
+  // registry, where the parent-facing tools sit in the main session. pi's codemode section lists tools in registry
+  // order, and a fork's has to read as its parent's.
+  for (const tool of childSessionTools()) pi.registerTool(tool);
   // Root only, and at factory time so it runs before pi's first `renderInitialMessages`: the probe
   // captures the live InteractiveMode and restores the original method on that first call. If it
   // never fires, the view stays unavailable and FleetView keeps opening the overlay.
@@ -1197,9 +1201,9 @@ export default function (pi: ExtensionAPI) {
    *
    * A subagent session re-activates this extension in the same process, and its
    * local manager is empty: an `Agent` registered there could only spawn into a
-   * manager nobody reads. Worse, an opted-in child receives the nested `Agent`
-   * as an SDK custom tool, so registering ours too would put two definitions of
-   * the same name in one registry and leave the survivor to pi's precedence.
+   * manager nobody reads. Worse, the child activation registers the child's nested
+   * `Agent` (`childSessionTools`), so ours would be a second definition of the same
+   * name in one registry, leaving the survivor to pi's precedence.
    * Skipping the child activation makes the child's single `Agent` a
    * construction-time guarantee. Every other child has these names stripped from
    * its allowlist (EXCLUDED_TOOL_NAMES), so nothing changes for them.

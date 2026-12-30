@@ -32,6 +32,7 @@ import { registerFauxProvider } from "./helpers/pi-ai.js";
 vi.setConfig({ testTimeout: 30_000 });
 
 const FIXTURE = resolve(fileURLToPath(new URL("./fixtures/e2e-agent-ext.mjs", import.meta.url)));
+const SUBAGENTS = resolve(fileURLToPath(new URL("../src/index.ts", import.meta.url)));
 /** The description the fixture's `Agent` carries — the survivor must never show it. */
 const EXTENSION_AGENT_SENTINEL = "EXTENSION-REGISTERED-AGENT-SENTINEL";
 const BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -161,6 +162,22 @@ describe("nested tool injection into a real child session", () => {
     expect(agents).toHaveLength(1);
     // SDK custom tools are registered last and win the name: the surviving
     // definition is ours, not the extension's.
+    expect(agents[0].sourceInfo.path).toBe("<sdk:Agent>");
+    expect(agents[0].description).not.toBe(EXTENSION_AGENT_SENTINEL);
+  });
+
+  it("lists the nested tools in pi-subagents' place when the child loads it, as the main session lists its own", async () => {
+    // pi lists tools in registry order (codemode's section too), and a fork's has to read as its parent's: the
+    // child's pi-subagents activation registers the nested tools where the main session's parent-facing ones sit.
+    const { session } = await childSession({ extensions: [SUBAGENTS, FIXTURE] }, { depth: 1, maxSubagentDepth: 2 });
+
+    const names = session.getAllTools().map((t) => t.name);
+    expect(names).toContain("e2e_probe");
+    expect(names.indexOf("Agent")).toBeLessThan(names.indexOf("e2e_probe"));
+    expect(names.indexOf("SendMessage")).toBeLessThan(names.indexOf("e2e_probe"));
+    // Still one definition per name, and it is the SDK's: the place is the extension's, the definition ours.
+    const agents = definitionsNamed(session, "Agent");
+    expect(agents).toHaveLength(1);
     expect(agents[0].sourceInfo.path).toBe("<sdk:Agent>");
     expect(agents[0].description).not.toBe(EXTENSION_AGENT_SENTINEL);
   });
