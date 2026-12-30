@@ -256,7 +256,8 @@ function ProfileMenu({ label, current, list, rows, onPick, onRefused, focus }: M
       }}
       onValueChange={(name) => {
         const profile = profiles.find((each) => each.name === name);
-        if (profile !== undefined) onPick(profile);
+        // The one it is on, picked again, changes nothing, as in the lists beside it.
+        if (profile !== undefined && name !== current) onPick(profile);
       }}
       open={popup.open}
       value={current}
