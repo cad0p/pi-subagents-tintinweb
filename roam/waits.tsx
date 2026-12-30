@@ -22,6 +22,8 @@ export type Wait = {
   readonly dueAt: number;
   /** What the cross does, in words; null: this person may not. */
   readonly cancel: string | null;
+  /** A press on the cross is on its way. */
+  readonly pending: boolean;
   /** Why the last press on the cross changed nothing. */
   readonly refused: string | null;
 };
@@ -97,7 +99,7 @@ const ICONS: Readonly<Record<Wait["icon"], ReactNode>> = {
 function Row({ wait, session }: { readonly wait: OwnedWait; readonly session: SessionId }) {
   const [, setPressed] = usePageSlot(Pressed, usePlace(session));
   const [whole, setWhole] = useState(false);
-  const { owner, id, cancel, refused } = wait;
+  const { owner, id, cancel, pending, refused } = wait;
   return (
     <li>
       <div className={styles.item}>
@@ -116,7 +118,7 @@ function Row({ wait, session }: { readonly wait: OwnedWait; readonly session: Se
             </span>
           </span>
         </button>
-        <Act label={cancel ?? undefined} onClick={() => setPressed({ owner, id })}>
+        <Act label={cancel ?? undefined} pending={pending} onClick={() => setPressed({ owner, id })}>
           <CloseIcon />
         </Act>
       </div>
@@ -145,11 +147,11 @@ export function WaitCounts({ waits }: { readonly waits: readonly OwnedWait[] }) 
 }
 
 /** The button at the end of a row; without a label its place stays, so the times stand in one column. */
-export function Act({ label, onClick, children }: { readonly label: string | undefined; readonly onClick: () => void; readonly children: ReactNode }) {
+export function Act({ label, pending, onClick, children }: { readonly label: string | undefined; readonly pending: boolean; readonly onClick: () => void; readonly children: ReactNode }) {
   return (
     <span className={styles.act}>
       {label === undefined ? null : (
-        <IconButton aria-label={label} density="compact" hierarchy="tertiary" onClick={onClick} title={label}>
+        <IconButton aria-label={label} density="compact" disabled={pending} hierarchy="tertiary" onClick={onClick} title={label}>
           {children}
         </IconButton>
       )}

@@ -152,12 +152,12 @@ function Stoppable({ line, session, children }: { readonly line: AgentLine; read
   const { conversation, run } = line.row;
   const hold = useHeld(AgentConversation, run.kind === "busy" ? { session, conversation } : undefined, NOTHING);
   const stop = hold.kind === "ready" ? hold.held.can.stop : undefined;
-  const { overlap, error } = useAction(stop);
+  const { overlap, pending, error } = useAction(stop);
   return (
     <li>
       <div className={styles.item}>
         {children}
-        <Act label={stop === undefined ? undefined : WORDS.stop} onClick={() => stop && void overlap((ctx) => stop.abort(ctx))}>
+        <Act label={stop === undefined ? undefined : WORDS.stop} pending={pending} onClick={() => stop && void overlap((ctx) => stop.abort(ctx))}>
           <StopCircleIcon />
         </Act>
       </div>
