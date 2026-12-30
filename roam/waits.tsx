@@ -103,8 +103,10 @@ function Row({ wait, session }: { readonly wait: OwnedWait; readonly session: Se
   const [pressed, setPressed] = usePageSlot(Pressed, usePlace(session));
   const [whole, setWhole] = useState(false);
   const [lost, setLost] = useState(false);
+  /** The press made here: with the same chat on the page twice, the other view's is another one. */
+  const [own, setOwn] = useState<{ readonly owner: string; readonly id: string }>();
   const { owner, id, cancel, pending, refused } = wait;
-  const waiting = pressed?.owner === owner && pressed.id === id;
+  const waiting = own !== undefined && pressed === own;
   useEffect(() => {
     if (!waiting) return;
     const timer = setTimeout(() => {
@@ -114,12 +116,14 @@ function Row({ wait, session }: { readonly wait: OwnedWait; readonly session: Se
     return () => {
       clearTimeout(timer);
       // Never left behind for a row that comes later.
-      setPressed((now) => (now?.owner === owner && now.id === id ? null : now));
+      setPressed((now) => (now === own ? null : now));
     };
-  }, [waiting, setPressed, owner, id]);
+  }, [waiting, setPressed, own]);
   const press = () => {
     setLost(false);
-    setPressed((now) => now ?? { owner, id });
+    const made = { owner, id };
+    setOwn(made);
+    setPressed((now) => now ?? made);
   };
   return (
     <li>
