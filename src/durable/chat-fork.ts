@@ -3,7 +3,12 @@
  * continuing a copy of it, on the same model with the same tools, so the provider answers from its prompt cache.
  *
  * IT IS ONE OF THE CHAT'S HELPERS. It gets a row and a name like one the Agent tool started, so a person sees it in
- * the same list, opens it and stops it there, and the engine counts it like any other.
+ * the same list, opens it and stops it there, and the engine counts it like any other. A `quiet` one is not: a job a
+ * person started by a press somewhere else (a text he waits for in a sheet) shows him its progress there, so its fork is
+ * in no list, for him or for the model, and nobody can write to it. Ending its task stops it. The session doesn't know it
+ * as an agent, so its request still offers the tools that are only for the chat itself, as the chat's own request does; a
+ * call of one is refused like every other outside `allow`. It runs on the chat's model, since the session checks no other
+ * for it, and must not be allowed a tool that starts agents: those would be listed under a parent that is not.
  *
  * ASKED FOR AS A TASK, BY NAME. A host's extension has no reference to this engine (in Pi Roam they are two plugins),
  * but every extension of a conversation shares its registry: `tx.createTask({ definition: { name: CHAT_FORK, version: 1,
@@ -36,8 +41,10 @@ export type ChatForkInput = {
   readonly description?: string;
   /** The tools it may call, by name. */
   readonly allow?: string[];
+  /** In no list of agents, neither the person's nor the model's: where the job was asked for shows it. Not with `model`. */
+  readonly quiet?: boolean;
   readonly prompt?: string;
-  /** A model of its own; absent is the chat's, which is what the prompt cache answers for. */
+  /** A model of its own; absent is the chat's, which is what the prompt cache answers for. Not with `quiet`. */
   readonly model?: { provider: string; model: string };
   /** How long (ms) it may take from the moment its message goes; absent is no limit. */
   readonly forMs?: number;
@@ -80,7 +87,7 @@ export type ChatForkEngine = {
   enter(runtime: object, context: Context): Promise<Context>;
   /** The host's own message from an agent, whose end wakes the task `notify` under the key "settled-1". */
   draft(text: string, author: object, requestId: string, notify: unknown): object;
-  /** Registers the fork with the session and writes its row; safe to repeat. */
+  /** Registers the fork with the session, unless it is quiet, and writes its row; safe to repeat. */
   register(
     fork: {
       conversation: string;
@@ -89,12 +96,13 @@ export type ChatForkEngine = {
       name: string;
       description: string;
       allow: string[];
+      quiet?: boolean;
       model?: { provider: string; model: string };
     },
     context: Context,
   ): Promise<void>;
   archive(conversation: string, parent: string, context: Context): Promise<void>;
-  /** Resolves once the session has applied the fork's row. */
+  /** Resolves once the session has applied the fork's row; a quiet one has none there. */
   ready(conversation: string, signal: AbortSignal, context: Context): Promise<void>;
 };
 
@@ -192,8 +200,11 @@ export function chatFork(engine: ChatForkEngine) {
       version: 1,
       initial: chatForkInitial,
       phases: {
-        make: (_task: unknown, runtime: Runtime, context: Context) =>
+        make: (task: any, runtime: Runtime, context: Context) =>
           runtime.commit(async (tx) => {
+            const { quiet, model } = task.input as ChatForkInput;
+            if (quiet === true && model !== undefined)
+              return ended({ conversation: "", state: "failed", text: "A quiet fork runs on the chat's own model." });
             const chat = runtime.conversationId;
             const { at, open, seen } = await newestWhole(tx, chat);
             if (at === undefined) return ended({ conversation: "", state: "failed", text: "The chat is empty." });
@@ -203,8 +214,8 @@ export function chatFork(engine: ChatForkEngine) {
         row: async (task: any, runtime: Runtime, outer: Context) => {
           const context = await engine.enter(runtime, outer);
           const { fork, at, seen } = task.state.checkpoint;
-          const { name = "fork", description = "", allow = [], model } = task.input as ChatForkInput;
-          await engine.register({ conversation: fork, parent: String(runtime.conversationId), at, name, description, allow, model }, context);
+          const { name = "fork", description = "", allow = [], quiet, model } = task.input as ChatForkInput;
+          await engine.register({ conversation: fork, parent: String(runtime.conversationId), at, name, description, allow, quiet, model }, context);
           await runtime.commit(() => ({ status: "running", checkpoint: { phase: "send", fork, at, seen } }), context);
         },
         send: async (task: any, runtime: Runtime, outer: Context) => {
