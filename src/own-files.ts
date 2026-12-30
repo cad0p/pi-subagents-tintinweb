@@ -5,13 +5,18 @@
  * stand a fake `src/memory.js` in front of the memory helpers — a value imported from that module would be theirs, and
  * absent, not this. Here it is the real filesystem in every host that runs the CLI.
  */
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { dirname } from "node:path";
 import type { AgentFiles } from "./shared/agent-files.js";
 
 export const ownFiles: AgentFiles = {
   get home() {
     return homedir();
+  },
+  get configHome() {
+    return process.env.XDG_CONFIG_HOME || undefined;
   },
   exists: existsSync,
   isSymlink(path) {
@@ -65,4 +70,11 @@ export const ownFiles: AgentFiles = {
   },
   readAll: (paths) => paths.map((path) => ownFiles.read(path)),
   makeFolder: (path) => void mkdirSync(path, { recursive: true }),
+  write(path, text) {
+    mkdirSync(dirname(path), { recursive: true });
+    // Whole or not at all, and never through a link someone puts at `path`.
+    const partial = path + "." + randomUUID().slice(0, 8) + ".tmp";
+    writeFileSync(partial, text, { flag: "wx" });
+    renameSync(partial, path);
+  },
 };

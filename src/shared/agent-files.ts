@@ -3,11 +3,14 @@
  * rules (`memory.ts`, `skill-loader.ts`) are sync and follow no link; a host whose files are on another machine runs
  * them with `readOn`.
  */
+import { dirname } from "node:path";
 import type { PersonEnv } from "./person-files.js";
 
 export interface AgentFiles {
   /** The person's home. */
   readonly home: string;
+  /** Where the person's programs keep their settings; left out: `~/.config`. */
+  readonly configHome?: string;
   /** Whether there is anything at `path`, a link included. */
   exists(path: string): boolean;
   isSymlink(path: string): boolean;
@@ -22,6 +25,8 @@ export interface AgentFiles {
   /** `read` for many at once: one wait on a machine that is asked for each. */
   readAll(paths: readonly string[]): (string | undefined)[];
   makeFolder(path: string): void;
+  /** Writes a file, with the folders above it. */
+  write(path: string, text: string): void;
 }
 
 /** What `readOn` answers besides: `path` with its links followed; undefined when it leads nowhere. */
@@ -46,11 +51,13 @@ function absent(path: string, error: { code: string; message?: string }, closedT
 
 type MachineEnv = PersonEnv & {
   createDir(path: string, options: { recursive?: boolean }, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
+  writeFile(path: string, text: string, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
 };
 
 /**
- * What `rule` makes of the files on the machine of `env`: it is run again after each answer it lacked. The folders it
- * makes are made once it is done; one that can't be made throws, as it does in the rule on a host's own files.
+ * What `rule` makes of the files on the machine of `env`: it is run again after each answer it lacked. The folders and
+ * files it makes are made once it is done; one that can't be made throws, as it does in the rule on a host's own files.
+ * After it wrote a file it is run once more, so its answer is made of what is there now.
  * `closedIsAbsent`: what the machine's user may not open counts as not there, as for `existsSync`. Only for a rule that
  * looks for something in many places; never for one that decides what is allowed.
  */
@@ -63,6 +70,8 @@ export async function readOn<T>(
 ): Promise<T> {
   const answers = new Map<string, unknown>();
   const toMake = new Set<string>();
+  const toWrite = new Map<string, string>();
+  let wrote = false;
   // Kept here too: a rule may catch what it is thrown and go on without the answer.
   let missing: NotRead | undefined;
   const ask = <A>(what: string, path: string, get: () => Promise<A>): A => {
@@ -126,10 +135,12 @@ export async function readOn<T>(
         ),
       ),
     makeFolder: (path) => void toMake.add(path),
+    write: (path, text) => void toWrite.set(path, text),
   };
   for (;;) {
     missing = undefined;
     toMake.clear();
+    toWrite.clear();
     let made: T | undefined;
     let thrown: { error: unknown } | undefined;
     try {
@@ -140,11 +151,18 @@ export async function readOn<T>(
     if (missing !== undefined) await (missing as NotRead).fetch();
     else if (thrown !== undefined) throw thrown.error;
     else {
+      if (!wrote) for (const path of toWrite.keys()) toMake.add(dirname(path));
       for (const path of toMake) {
         const done = await (env as MachineEnv).createDir(path, { recursive: true }, context);
         if (!done.ok) throw new Error("Cannot create " + path + ": " + (done.error.message ?? done.error.code));
       }
-      return made as T;
+      if (wrote || toWrite.size === 0) return made as T;
+      for (const [path, text] of toWrite) {
+        const done = await (env as MachineEnv).writeFile(path, text, context);
+        if (!done.ok) throw new Error("Cannot write " + path + ": " + (done.error.message ?? done.error.code));
+      }
+      wrote = true;
+      answers.clear();
     }
   }
 }

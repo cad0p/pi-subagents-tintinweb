@@ -9,9 +9,11 @@
  * `userMemoryDir` in the global `subagents.json` moves the "user" scope to a folder that several machines keep the same.
  * There two agents of one name may write at the same moment and only meet later, in a sync that can't join two versions
  * of one file. So a note there is a file of its own, never changed, and the list MEMORY.md would hold is made from them.
+ * `vault:<folder>` names one in the person's own notes vault, whichever that is on this machine.
  */
 
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
 import type { AgentFiles } from "./agent-files.js";
 import { getMemoryToolNames, getReadOnlyMemoryToolNames } from "./agent-types.js";
 import type { AgentConfig, MemoryScope } from "./types.js";
@@ -42,7 +44,81 @@ export function safeReadFile(files: AgentFiles, filePath: string): string | unde
 function sharedMemoryDir(files: Pick<AgentFiles, "home">, userMemoryDir: string): string {
   if (userMemoryDir.startsWith("~/") && userMemoryDir.length > 2) return join(files.home, userMemoryDir.slice(2));
   if (userMemoryDir.startsWith("/")) return join(userMemoryDir);
-  throw new Error(`userMemoryDir in subagents.json must start with "~/" or "/", and it is "${userMemoryDir}"`);
+  throw new Error(`userMemoryDir in subagents.json must start with "vault:", "~/" or "/", and it is "${userMemoryDir}"`);
+}
+
+const VAULT = "vault:";
+
+/**
+ * The notes vault of the person on this machine: the one napkin's own config names, read by napkin's rule. Undefined
+ * without one, and for one that isn't there now: what is made in the place of an unplugged disk would hide its notes.
+ */
+function vaultOf(files: AgentFiles): string | undefined {
+  const config = join(files.configHome ?? join(files.home, ".config"), "napkin", "config.json");
+  let named: unknown;
+  try {
+    named = (JSON.parse((files.read(config) ?? "{}").replace(/^\uFEFF/, "")) as { vault?: unknown } | null)?.vault;
+  } catch {
+    return undefined;
+  }
+  if (typeof named !== "string" || named.trim() === "") return undefined;
+  const vault = named === "~" || named.startsWith("~/") ? join(files.home, named.slice(1)) : resolve(dirname(config), named);
+  return [".napkin", join(".obsidian", ".napkin")].some((marker) => files.exists(join(vault, marker, "config.json"))) ? vault : undefined;
+}
+
+/** `path` in the vault. A link on the way would lead the notes out of it. */
+function inVault(files: AgentFiles, vault: string, path: string): string {
+  let at = vault;
+  for (const part of path.split("/")) {
+    at = join(at, part);
+    if (files.isSymlink(at)) throw new Error(`Refusing to keep notes behind a symlink: ${at}`);
+  }
+  return at;
+}
+
+/** The plain files below `dir`, by their path in it, without links and hidden ones. */
+function filesBelow(files: AgentFiles, dir: string, under = ""): string[] {
+  const shown = (name: string) => !name.startsWith(".");
+  return [
+    ...files.files(join(dir, under)).filter(shown).map((name) => under + name),
+    ...files.folders(join(dir, under)).filter(shown).flatMap((name) => filesBelow(files, dir, under + name + "/")),
+  ].sort();
+}
+
+/**
+ * Copies what the agent knew before its notes went to the vault, from `~/.pi/agent-memory`, which stays as it is. The
+ * copy's folder is named after what is in it: it is made once, and two machines never write different text to one file.
+ */
+function takeNotesAlong(files: AgentFiles, agentName: string, vault: string, folder: string): void {
+  const old = join(files.home, ".pi", "agent-memory", agentName);
+  if (files.isSymlink(old)) return;
+  const names = filesBelow(files, old);
+  const texts = files.readAll(names.map((name) => join(old, name)));
+  // Only text can be copied as text.
+  const notes = names.flatMap((name, at) => (texts[at] === undefined || /[\0\uFFFD]/.test(texts[at]) ? [] : [[name, texts[at]] as const]));
+  if (notes.length === 0) return;
+  const copy = folder + "/" + agentName + "/from-" + createHash("sha256").update(JSON.stringify(notes)).digest("hex").slice(0, 12);
+  const paths = notes.map(([name]) => inVault(files, vault, copy + "/" + name));
+  // Written in this order, so the last one is there when all are.
+  if (files.exists(paths[paths.length - 1])) return;
+  for (const [at, [, text]] of notes.entries()) files.write(paths[at], text);
+}
+
+/**
+ * Where agents with `memory: user` keep their notes for this setting: an absolute folder, or undefined for
+ * `~/.pi/agent-memory`. In a vault, `agentName`'s notes from there are taken along.
+ */
+function userMemoryFolder(files: AgentFiles, agentName: string, userMemoryDir: string | undefined): string | undefined {
+  if (!userMemoryDir?.startsWith(VAULT)) return userMemoryDir;
+  const folder = userMemoryDir.slice(VAULT.length);
+  if (folder.split("/").some((part) => part === "" || part === "." || part === ".."))
+    throw new Error(`userMemoryDir in subagents.json must name a folder in the notes vault, as in "vault:agent-memory", and it is "${userMemoryDir}"`);
+  if (isUnsafeName(agentName)) throw new Error(`Unsafe agent name for memory directory: "${agentName}"`);
+  const vault = vaultOf(files);
+  if (vault === undefined) return undefined;
+  const memoryDir = inVault(files, vault, folder + "/" + agentName);
+  takeNotesAlong(files, agentName, vault, folder);
+  return dirname(memoryDir);
 }
 
 /**
@@ -133,11 +209,24 @@ export function listNotes(files: AgentFiles, memoryDir: string): string | undefi
   return lines.length === 0 ? undefined : lines.join("\n");
 }
 
+/** What the copies of `takeNotesAlong` say, each with the folder its file names are in; empty without one. */
+function earlierNotes(files: AgentFiles, memoryDir: string): string {
+  if (files.isSymlink(memoryDir)) return "";
+  const copies = files.folders(memoryDir).filter((name) => name.startsWith("from-")).sort();
+  return copies
+    .map((name) => {
+      const dir = join(memoryDir, name);
+      const list = readMemoryIndex(files, dir) ?? listNotes(files, dir) ?? filesBelow(files, dir).map((file) => "- " + file).join("\n");
+      return `\n\n## Earlier notes, in ${dir}/\nFile names in this list are in that folder. Where a note outside it says something else, that note counts.\n${list}`;
+    })
+    .join("");
+}
+
 /** The block for a folder several machines keep the same: a file for each note, and no index to write. */
-function buildSharedMemoryBlock(files: AgentFiles, memoryDir: string): string {
+function buildSharedMemoryBlock(files: AgentFiles, memoryDir: string, vault: boolean): string {
   const folder = dirname(memoryDir);
-  // Made here, it would look like the shared folder on a machine that doesn't have it.
-  if (!files.exists(dirname(folder)))
+  // Made here, it would look like the shared folder on a machine that doesn't have it. A vault was found to be there.
+  if (!vault && !files.exists(dirname(folder)))
     throw new Error(`userMemoryDir in subagents.json is ${folder}, and there is no ${dirname(folder)} on this machine`);
   if (files.isSymlink(folder)) throw new Error(`Refusing to use symlinked memory directory: ${folder}`);
   ensureMemoryDir(files, memoryDir);
@@ -155,7 +244,7 @@ Memory scope: user
 This memory persists across sessions, and agents of your name on the person's other machines share it. Use it to build up knowledge over time.
 
 ## Your notes
-${notes ?? "There are none yet."}${index === undefined ? "" : `\n\n## Current MEMORY.md\n${index}`}
+${notes ?? "There are none yet."}${index === undefined ? "" : `\n\n## Current MEMORY.md\n${index}`}${earlierNotes(files, memoryDir)}
 
 ## Memory Instructions
 - The list above is made from the notes' own name and description. Read a note's file when it matters to your task.
@@ -177,9 +266,9 @@ ${notes ?? "There are none yet."}${index === undefined ? "" : `\n\n## Current ME
  * Build the memory block to inject into the agent's system prompt.
  * Also ensures the memory directory exists (creates it if needed).
  */
-export function buildMemoryBlock(files: AgentFiles, agentName: string, scope: MemoryScope, cwd: string, userMemoryDir?: string): string {
+export function buildMemoryBlock(files: AgentFiles, agentName: string, scope: MemoryScope, cwd: string, userMemoryDir?: string, vault = false): string {
   const memoryDir = resolveMemoryDir(files, agentName, scope, cwd, userMemoryDir);
-  if (scope === "user" && userMemoryDir !== undefined) return buildSharedMemoryBlock(files, memoryDir);
+  if (scope === "user" && userMemoryDir !== undefined) return buildSharedMemoryBlock(files, memoryDir, vault);
   // Create the memory directory so the agent can immediately write to it
   ensureMemoryDir(files, memoryDir);
   // Told that there is none yet, the agent would write one, through the link and wherever it leads.
@@ -231,6 +320,7 @@ export function buildReadOnlyMemoryBlock(files: AgentFiles, agentName: string, s
   const memoryDir = resolveMemoryDir(files, agentName, scope, cwd, userMemoryDir);
   if (scope === "user" && userMemoryDir === undefined && !files.isSymlink(memoryDir)) refuseLinks(files, memoryDir);
   const notes = scope === "user" && userMemoryDir !== undefined ? listNotes(files, memoryDir) : undefined;
+  const earlier = scope === "user" && userMemoryDir !== undefined ? earlierNotes(files, memoryDir) : "";
   const existingMemory = readMemoryIndex(files, memoryDir);
 
   const header = `# Agent Memory (read-only)
@@ -240,11 +330,11 @@ You have read-only access to memory. You can reference existing memories but can
 
   const memoryContent = existingMemory
     ? `\n\n## Current MEMORY.md\n${existingMemory}`
-    : notes !== undefined
+    : notes !== undefined || earlier !== ""
     ? ""
     : `\n\nNo memory is available yet. Other agents or sessions with write access can create memories for you to consume.`;
 
-  return header + memoryContent;
+  return header + memoryContent + earlier;
 }
 
 /**
@@ -260,16 +350,17 @@ export function agentMemory(
   userMemoryDir?: string,
 ): { toolNames: string[]; memoryBlock?: string } {
   if (!config.memory) return { toolNames: [...toolNames] };
+  const folder = config.memory === "user" ? userMemoryFolder(files, config.name, userMemoryDir) : undefined;
   const existingNames = new Set(toolNames);
   const denied = new Set(config.disallowedTools);
   const effectivelyHas = (name: string) => existingNames.has(name) && !denied.has(name);
   return effectivelyHas("write") || effectivelyHas("edit")
     ? {
         toolNames: [...toolNames, ...getMemoryToolNames(existingNames)],
-        memoryBlock: buildMemoryBlock(files, config.name, config.memory, cwd, userMemoryDir),
+        memoryBlock: buildMemoryBlock(files, config.name, config.memory, cwd, folder, folder !== userMemoryDir),
       }
     : {
         toolNames: [...toolNames, ...getReadOnlyMemoryToolNames(existingNames)],
-        memoryBlock: buildReadOnlyMemoryBlock(files, config.name, config.memory, cwd, userMemoryDir),
+        memoryBlock: buildReadOnlyMemoryBlock(files, config.name, config.memory, cwd, folder),
       };
 }
