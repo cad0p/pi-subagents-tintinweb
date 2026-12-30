@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 <!-- Add your curated release notes here. -->
 <!-- USER-EDITABLE SECTION END -->
 
+### 🐛 Bug Fixes
+
+- *(fork)* A fork's first request reads its parent's prompt cache (closes #524) ([#525](https://github.com/cad0p/pi-subagents-tintinweb/pull/525))
+
 
 ## [0.23.0] - 2026-12-29
 
