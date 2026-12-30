@@ -9,7 +9,7 @@ import { durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type Perso
 /** The built-in tools a helper may inherit, as pi names them on this host. */
 const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
 /** This device's environments, by the id Pi Roam gives them. */
-const THIS_DEVICE = "node:local";
+export const THIS_DEVICE = "node:local";
 
 /** The person's pi settings: they say what a helper starts on when its file doesn't. A slice keeps a copy for Pi Roam
  * in ~/.config/pi; on a person's own computer they are pi's own file. */
@@ -47,8 +47,13 @@ export const filesHere = () => durableHost({ agentDir: (process.env.HOME ?? "") 
 /** The same, as they were read on another machine. */
 export const filesThere = ({ agentDir, files }: PersonFiles) => durableHost({ agentDir, builtinToolNames: BUILTIN_TOOL_NAMES, files, shipped, warn });
 
+export const machineIdOf = (env: PersonEnv): string => (env as unknown as { id: string }).id;
+
+/** A slice: the agents work as a user who isn't the person, and a plugin asks the person about folders. */
+export const onASlice = (): boolean => process.env.PC_PERSON_HOME !== undefined && process.env.PC_PERSON_HOME !== process.env.HOME;
+
 /** The person's home where the agents work on this device as a user who isn't the person; undefined anywhere else. */
 export function personHomeOnSlice(env: PersonEnv): string | undefined {
   const theirs = process.env.PC_PERSON_HOME;
-  return (env as unknown as { id: string }).id === THIS_DEVICE && theirs !== process.env.HOME ? theirs : undefined;
+  return machineIdOf(env) === THIS_DEVICE && theirs !== process.env.HOME ? theirs : undefined;
 }

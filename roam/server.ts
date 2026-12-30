@@ -6,7 +6,7 @@ import { callerOfPrincipal, givesTo, ServerRuntime } from "@earendil-works/pi-ro
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { NewChatProfiles } from "./contract.ts";
-import { filesThere, hostModels, personHomeOnSlice } from "./person.ts";
+import { filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
 import { labelOf, listOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
 import { DEFAULT_PROFILE, nextPick, type PersonEnv, personRules, pickedModels, type ProfilePick, readPersonFiles } from "./profile-rules.js";
 
@@ -15,10 +15,13 @@ type Word = "yes" | "no" | "unknown";
 const FOLDER_TRUST = Symbol.for("pc.approvals.folder-trust");
 
 /** What the person said about `folder` (its real path). Nobody to ask, or a store that can't be read: "no". */
-async function folderWord(machine: string, home: string, folder: string): Promise<Word> {
+async function folderWord(env: PersonEnv, home: string, folder: string, context: unknown): Promise<Word> {
+  const machine = machineIdOf(env);
   const ask = (globalThis as Record<symbol, unknown>)[FOLDER_TRUST] as ((question: object) => Promise<Word>) | undefined;
   try {
-    const word = await ask?.({ machine, home, folder, files: true });
+    // Another machine's own pi list counts for its folders, so the plugin reads it there.
+    // Here it is asked with the agents' home, as a chat's worker does: no card's yes counts for that folder.
+    const word = await ask?.({ machine, folder, files: true, ...(machine === THIS_DEVICE ? { home: process.env.HOME ?? "" } : { home, env, context }) });
     return word === "yes" || word === "unknown" ? word : "no";
   } catch (error) {
     reportWarning("pc.subagents: whether " + folder + " may bring agents of its own could not be asked — " + (error instanceof Error ? error.message : String(error)));
@@ -59,15 +62,16 @@ export default defineFacet((host) => {
         let word: Word = "yes";
         let cwd = folder === "" ? there.home : folder;
         // The folder the yes is asked for is the one that is read, also when its name is made to lead elsewhere meanwhile.
-        const real = theirs === undefined || folder === "" ? undefined : await env.canonicalPath(folder, context);
+        const asksHere = onASlice();
+        const real = !asksHere || folder === "" ? undefined : await env.canonicalPath(folder, context);
         if (real?.ok) cwd = real.value;
         // As in a chat: on a slice a folder's own agents wait for the person's yes, asked here and never by the page.
         const project = async () => {
           if (folder === "") return false;
-          word = real?.ok ? await folderWord((there.env as unknown as { id: string }).id, home, real.value) : "no";
+          word = real?.ok ? await folderWord(env, home, real.value, context) : "no";
           return word === "yes";
         };
-        const files = await readPersonFiles(at(env, cwd), context, { home, ...(theirs !== undefined || folder === "" ? { project } : {}) });
+        const files = await readPersonFiles(at(env, cwd), context, { home, ...(asksHere || folder === "" ? { project } : {}) });
         if ("refusal" in files) return files;
         const { registry } = personRules(filesThere(files), files.cwd);
         const last = picks.at(-1);
