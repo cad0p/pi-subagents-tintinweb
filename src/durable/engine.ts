@@ -2469,7 +2469,9 @@ export function createRoamEngine(
       return refused(
         'No chat on this machine matches "' + query + '": this host has no way to reach another chat from inside a tool. Nothing was delivered.',
       );
-    const result = (await exec("pi__agent_to_agent__messages__send", { session: query, message }, context)) as {
+    // `steer`: into the run under way, as the CLI delivers it. Without it an answer waits until this chat's run is over,
+    // and a model that keeps working for the answer never reads it.
+    const result = (await exec("pi__agent_to_agent__messages__send", { session: query, message, steer: true }, context)) as {
       isError?: boolean;
       output?: { text?: string }[];
       structuredOutput?: unknown;
