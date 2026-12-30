@@ -124,9 +124,10 @@ export interface SubagentsSettings {
    */
   fallbackSubagent?: string;
   /**
-   * The folder that holds the notes of agents with `memory: user`, one folder per agent in it: "~/…" or an absolute
-   * path. Left out: `~/.pi/agent-memory`. For a folder that is kept the same on several machines (a notes vault), so
-   * in it every note is a file of its own that is never changed (`memory.ts`).
+   * The folder that holds the notes of agents with `memory: user`, one folder per agent in it: "~/…", an
+   * absolute path, or "vault:…" for a folder in the person's notes vault. Left out: `~/.pi/agent-memory`. For a folder
+   * that is kept the same on several machines, so in it every note is a file of its own that is never changed
+   * (`memory.ts`).
    *
    * Global file only: a project's file that could name it would have the person's notes written where the project likes.
    */

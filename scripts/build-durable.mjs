@@ -157,6 +157,28 @@ const result = await build({
           }
           return { contents, loader: "ts" };
         });
+        // WHERE THE AGENT TOOL'S FORK STARTS is ours (src/durable/fork-cut.ts): Pi Roam's own cut can stand right behind a
+        // changed system prompt, and the fork's request then isn't the chat's. A source this doesn't match stops the build.
+        b.onLoad({ filter: /\/plugins\/subagents\/tool\.ts$/ }, async (args) => {
+          let contents = await readFile(args.path, "utf8");
+          const forkPoint = [
+            "async function forkPoint(tx: Tx, caller: ConversationId): Promise<EntryId | undefined> {",
+            "\tconst first = (await tx.doc(LiveDoc, caller)).run?.first;",
+            "\tif (first === undefined) return undefined;",
+            "\treturn (await tx.scanEntries({ conversationId: caller, maxEntryId: (first - 1) as EntryId }, 1)).items[0]?.id;",
+            "}\n",
+          ].join("\n");
+          for (const [own, ours] of [
+            [forkPoint, ""],
+            ["const at = fork ? await forkPoint(tx, api.conversationId) : undefined;", "const { at, open } = fork ? await forkPoint(tx, api.conversationId) : {};"],
+            ["tx.forkConversation(api.conversationId, at, ownership)", "forkAt(tx, api.conversationId, at, ownership, open)"],
+          ]) {
+            if (contents.split(own).length !== 2) throw new Error(`${args.path}: a fork isn't made as before; look before you build`);
+            contents = contents.replace(own, ours);
+          }
+          const from = JSON.stringify(join(root, "src/durable/fork-cut.ts"));
+          return { contents: `import { forkAt, forkPoint } from ${from};\n${contents}`, loader: "ts" };
+        });
         // THE HARNESS'S OWN FILES ARE NOT BUNDLED. `harness/tool-allowlist.ts` reads one constant from
         // `harness/reply.ts` (`REPLY_TOOL`), and that file is the built-in harness plugin's own extension: bundled, it
         // would contribute `pi.harness.replies` a second time. The constant is all that is used.

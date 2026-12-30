@@ -12,7 +12,8 @@
  *
  * WHERE IT STARTS: at the chat's newest entry, also while the chat works: then behind the last round whose tool calls
  * all have their results, which is where the chat's own request under way starts, so its prompt is in the cache. (The
- * Agent tool's fork starts before the turn that asks for it, because that turn is still open.)
+ * Agent tool's fork starts before the turn that asks for it, because that turn is still open.) A round that started
+ * right behind a changed system prompt comes along with its calls closed: shared/fork-rule.ts, `replyStays`, says why.
  *
  * WHAT IT MAY DO: the tools in `allow`. The others stay in the request, since leaving one out would make the provider
  * read the whole chat again; a call of one is refused when it is made, also from inside a script.
@@ -23,6 +24,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { AssistantEntry, type ConversationId, type EntryId, type EntryRecord, SubmissionSettled, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { type CacheAnswer, type CacheEvent, type CacheMiss, findCacheMiss, type ModelPriceSource } from "../shared/cache-miss.js";
+import { back, type Cut, callsOf, cutBefore, cutOff, forkAt, messagesOf } from "./fork-cut.js";
 
 /** The task's name in a conversation's registry. */
 export const CHAT_FORK = "pc.subagents.chat-fork";
@@ -98,7 +100,6 @@ export type ChatForkEngine = {
 
 type Runtime = TaskRuntime<ChatForkInput, ChatForkState, ChatForkResult, object>;
 
-const PAGE = 50;
 const KEY = "settled-1";
 /** How often a job past its first deadline looks for its answer. */
 const ASK_MS = 5_000;
@@ -109,46 +110,25 @@ const requestOf = (taskId: unknown) => CHAT_FORK + ":" + String(taskId);
 /** Why a fork past its `forMs` has no answer. */
 export const TOO_LONG = "it took longer than it may";
 
-type Message = {
-  role: string;
-  toolCallId?: string;
-  stopReason?: string;
-  timestamp?: number;
-  content?: string | { type: string; id?: string }[];
-};
-const messagesOf = (entry: EntryRecord) => (entry.model ?? []) as unknown as Message[];
-
-/** A conversation's entries up to `from`, newest first. */
-async function* back(tx: Tx, conversationId: ConversationId, from?: EntryId): AsyncGenerator<EntryRecord> {
-  let cursor: Parameters<Tx["scanEntries"]>[2];
-  do {
-    const page = await tx.scanEntries({ conversationId, ...(from === undefined ? {} : { maxEntryId: from }) }, PAGE, cursor);
-    yield* page.items;
-    cursor = page.next;
-  } while (cursor !== undefined);
-}
-
 /**
  * The newest entry a chat can go on from: no tool call up to it waits for its result. Only the last round can. Called
  * while an Agent call runs, it is the entry before the message that makes the call, where the CLI's fork starts too.
+ * When that message must stay (`replyStays`), it is that message, and `forkAt` closes its calls.
  */
-export async function newestWhole(tx: Tx, chat: ConversationId): Promise<{ at?: EntryId; seen?: EntryId }> {
+export async function newestWhole(tx: Tx, chat: ConversationId): Promise<Cut & { seen?: EntryId }> {
   const results = new Set<string | undefined>();
   let seen: EntryId | undefined;
-  let open = false;
   for await (const entry of back(tx, chat)) {
-    if (open) return { at: entry.id, seen };
     seen ??= entry.id;
     for (const message of messagesOf(entry)) {
       if (message.role === "toolResult") results.add(message.toolCallId);
-      // A request cut off half-way is left out of every later one, with its calls.
-      if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") continue;
-      const calls = Array.isArray(message.content) ? message.content.filter((part) => part.type === "toolCall") : [];
-      if (calls.every((call) => results.has(call.id))) return { at: seen, seen };
-      open = true;
+      if (message.role !== "assistant" || cutOff(message)) continue;
+      if (callsOf(message).every((call) => results.has(call.id))) return { at: seen, seen };
+      const cut = await cutBefore(tx, chat, entry.id);
+      return cut.at === undefined ? {} : { ...cut, seen };
     }
   }
-  return open ? {} : { at: seen, seen };
+  return { at: seen, seen };
 }
 
 /** What the fork's first request paid again, against the chat's last one up to `seen`: pi's own rule. */
@@ -215,9 +195,9 @@ export function chatFork(engine: ChatForkEngine) {
         make: (_task: unknown, runtime: Runtime, context: Context) =>
           runtime.commit(async (tx) => {
             const chat = runtime.conversationId;
-            const { at, seen } = await newestWhole(tx, chat);
+            const { at, open, seen } = await newestWhole(tx, chat);
             if (at === undefined) return ended({ conversation: "", state: "failed", text: "The chat is empty." });
-            const made = await tx.forkConversation(chat, at, { ownership: { kind: "task", taskId: runtime.taskId } });
+            const made = await forkAt(tx, chat, at, { ownership: { kind: "task", taskId: runtime.taskId } }, open);
             return { status: "running", checkpoint: { phase: "row", fork: String(made.id), at: Number(at), seen: Number(seen) } };
           }, context),
         row: async (task: any, runtime: Runtime, outer: Context) => {

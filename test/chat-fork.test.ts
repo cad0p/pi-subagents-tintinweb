@@ -118,6 +118,59 @@ describe("a fork of a chat that a host's own job asks for", () => {
     expect(b.requests.find(({ text }) => text.includes("and now?"))!.given).toContain("held");
   });
 
+  it("takes the open reply along behind a changed system prompt, with its calls closed", async () => {
+    let notes = "old";
+    let held = () => {};
+    const holding = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    let end = () => {};
+    const over = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    const hold = {
+      name: "hold",
+      description: "Waits.",
+      parameters: { type: "object", properties: {} },
+      direct: true,
+      execute: async () => {
+        held();
+        await over;
+        return { output: [{ type: "text", text: "held" }] };
+      },
+    };
+    const b = await open((text, ...rest) => {
+      if (text.includes("wait in a tool")) return call("hold", {});
+      if (text.includes("start a fork")) return call("Agent", { prompt: "what is new?", description: "a b c", subagent_type: "fork" });
+      return answers(text, ...rest);
+    }, { extension: { name: "test.notes", tools: [hold], sections: [{ key: "notes", render: () => notes }] } });
+    /** The roles a fork's first request starts its own part with, and the result that closes the chat's call. */
+    const partOf = async (conversation: string) => {
+      const { messages } = await (await b.harness.conversation(Number(conversation), b.context)).context(b.context);
+      const closed = messages.findIndex((message: any) => JSON.stringify(message).includes("don't make the call again"));
+      return messages.slice(closed - 2, closed + 2).map(({ role }: any) => role);
+    };
+    await b.ask(b.root, "hello");
+    notes = "new";
+    const working = b.ask(b.root, "wait in a tool");
+    await holding;
+    const made = await fork(b, { name: "notes", allow: [], prompt: "what is new?" });
+    expect(made).toMatchObject({ state: "answered", text: "answer to: what is new?" });
+    expect(await partOf(made.conversation)).toEqual(["system", "assistant", "toolResult", "user"]);
+    end();
+    await working;
+    notes = "newer";
+    // The Agent tool's fork starts before its chat's turn, so only a turn without a message of its own starts with a reply:
+    // one that goes on by itself, as after a rewind.
+    await b.quiet();
+    const said = { role: "user", content: "start a fork", timestamp: Date.now() };
+    await b.root.submit({ type: "write", entry: { kind: "test.note", model: [said] } }, b.context);
+    await (await b.root.submit({ type: "continue" }, b.context)).wait(b.context);
+    await b.quiet();
+    const agent = Object.keys(await b.rows()).find((id) => id !== made.conversation)!;
+    expect(await partOf(agent)).toEqual(["system", "assistant", "toolResult", "user"]);
+  });
+
   it("is stopped when its host's time is over, and the chat goes on", async () => {
     const b = await open(async (text, ...rest) => {
       if (text.includes("slow one")) await sleep(2_000);
