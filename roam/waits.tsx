@@ -70,12 +70,12 @@ export function useWaits(session: SessionId): readonly OwnedWait[] {
 /** Says that the rows are drawn, for as long as the block stands on the page. */
 export function DrawsWaits({ session }: { readonly session: SessionId }) {
   const place = usePlace(session);
-  const [, setDrawn] = usePageSlot(Drawn, place);
+  const [drawn, setDrawn] = usePageSlot(Drawn, place);
+  // With the same chat on the page twice, the one that stays says it again.
   useEffect(() => {
-    if (place === undefined) return;
-    setDrawn(true);
-    return () => setDrawn(false);
-  }, [place, setDrawn]);
+    if (place !== undefined && !drawn) setDrawn(true);
+  }, [place, drawn, setDrawn]);
+  useEffect(() => (place === undefined ? undefined : () => setDrawn(false)), [place, setDrawn]);
   return null;
 }
 
@@ -111,11 +111,15 @@ function Row({ wait, session }: { readonly wait: OwnedWait; readonly session: Se
       setPressed(null);
       setLost(true);
     }, TAKEN_MS);
-    return () => clearTimeout(timer);
-  }, [waiting, setPressed]);
+    return () => {
+      clearTimeout(timer);
+      // Never left behind for a row that comes later.
+      setPressed((now) => (now?.owner === owner && now.id === id ? null : now));
+    };
+  }, [waiting, setPressed, owner, id]);
   const press = () => {
     setLost(false);
-    setPressed({ owner, id });
+    setPressed((now) => now ?? { owner, id });
   };
   return (
     <li>
@@ -135,7 +139,7 @@ function Row({ wait, session }: { readonly wait: OwnedWait; readonly session: Se
             </span>
           </span>
         </button>
-        <Act label={cancel ?? undefined} pending={pending || waiting} onClick={press}>
+        <Act label={cancel ?? undefined} pending={pending || pressed !== null} onClick={press}>
           <CloseIcon />
         </Act>
       </div>
