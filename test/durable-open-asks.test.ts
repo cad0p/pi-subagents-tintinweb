@@ -2,19 +2,22 @@
  * An agent with a question open to a person reports when it has nothing left to do, and again when the answer has woken it.
  * On the built bundle a slice loads, with a list in place of the host's questions.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { chord } from "@earendil-works/pi-roam/v1/worker";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { durableHost } from "../src/shared/plain-host.js";
 import { CAP_REPORT_STEER, OPEN_ASK_NOTE } from "../src/shared/tool-texts.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
-const agent = (name: string, prompt: string) => ({
+const agent = (name: string, prompt: string, type = "general-purpose") => ({
   call: "Agent",
-  args: { prompt, description: name, subagent_type: "general-purpose", name },
+  args: { prompt, description: name, subagent_type: type, name },
 });
+/** Only an agent whose file says so may start others. */
+const LEAD = ["---", 'description: "Starts others."', "prompt_mode: append", "extensions: true", "allowed_subagents: all", "---", "Do the task."].join("\n") + "\n";
 
 describe("an agent with a question open to a person", () => {
   let dir: string;
@@ -26,8 +29,8 @@ describe("an agent with a question open to a person", () => {
   let standIn = false;
   const respond: Respond = async (text) => {
     if (text === "begin") return { calls: [agent("asker", "ask for it")] };
-    if (text === "begin nested") return { calls: [agent("lead", "start the asker")] };
-    if (text === "start the asker") return { calls: [agent("asker", "ask for it")] };
+    if (text === "begin nested") return { calls: [agent("lead", "start the asker", "lead")] };
+    if (text.endsWith("start the asker")) return { calls: [agent("asker", "ask for it")] };
     if (text === "who") return call("ListAgents", {});
     if (text === "halt") return call("TaskStop", { task_id: "asker" });
     if (text === CAP_REPORT_STEER) return call("SendMessage", { to: "@parent", message: "still waiting" });
@@ -36,7 +39,13 @@ describe("an agent with a question open to a person", () => {
     return "noted";
   };
   const start = async () => {
+    const agentDir = join(dir, "agent");
+    mkdirSync(join(agentDir, "agents"), { recursive: true });
+    mkdirSync(join(dir, "project"), { recursive: true });
+    writeFileSync(join(agentDir, "subagents.json"), JSON.stringify({ maxSubagentDepth: 2 }));
+    writeFileSync(join(agentDir, "agents", "lead.md"), LEAD);
     bench = await openBench(dir, respond, {
+      rules: { host: durableHost({ agentDir, builtinToolNames: ["read", "bash", "codemode"] }), cwd: join(dir, "project") },
       asks: {
         open: async (helper: string, context: Context) => {
           // This bench has no worker: only the stand-in answers.
