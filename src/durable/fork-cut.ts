@@ -42,7 +42,7 @@ export async function cutBefore(tx: Tx, chat: ConversationId, reply: EntryId): P
   let before: EntryId | undefined;
   for await (const entry of back(tx, chat, reply)) {
     if (entry.id === reply) {
-      open = messagesOf(entry).find(({ role }) => role === "assistant");
+      open = messagesOf(entry).find((message) => message.role === "assistant" && !cutOff(message));
       continue;
     }
     before ??= entry.id;

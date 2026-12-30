@@ -161,8 +161,15 @@ const result = await build({
         // changed system prompt, and the fork's request then isn't the chat's. A source this doesn't match stops the build.
         b.onLoad({ filter: /\/plugins\/subagents\/tool\.ts$/ }, async (args) => {
           let contents = await readFile(args.path, "utf8");
+          const forkPoint = [
+            "async function forkPoint(tx: Tx, caller: ConversationId): Promise<EntryId | undefined> {",
+            "\tconst first = (await tx.doc(LiveDoc, caller)).run?.first;",
+            "\tif (first === undefined) return undefined;",
+            "\treturn (await tx.scanEntries({ conversationId: caller, maxEntryId: (first - 1) as EntryId }, 1)).items[0]?.id;",
+            "}\n",
+          ].join("\n");
           for (const [own, ours] of [
-            [/^async function forkPoint\(tx: Tx, caller: ConversationId\): Promise<EntryId \| undefined> \{\n[\s\S]*?\n\}\n/m, ""],
+            [forkPoint, ""],
             ["const at = fork ? await forkPoint(tx, api.conversationId) : undefined;", "const { at, open } = fork ? await forkPoint(tx, api.conversationId) : {};"],
             ["tx.forkConversation(api.conversationId, at, ownership)", "forkAt(tx, api.conversationId, at, ownership, open)"],
           ]) {
