@@ -1177,8 +1177,9 @@ export function createRoamEngine(
       const row = (await tx.doc(RowsDoc)).rows[String(helper)];
       if (row?.life !== life || row.stoppedByOwner === true) return "over";
       if (!(await messageUnderWay(tx, (_task, to) => to === String(helper)))) return "over";
-      const works = goesOn()?.asks(String(helper)) === true || (await busy(tx, helper, undefined)) || (await toldIn(tx)).has(String(helper));
-      return works || (await wakesIn(tx)).has(String(helper)) ? "on" : "ending";
+      const works = goesOn()?.asks(String(helper)) === true || (await busy(tx, helper, undefined));
+      if (works || (await wakesIn(tx)).has(String(helper))) return "on";
+      return (await toldIn(tx)).has(String(helper)) ? "told" : "ending";
     },
     reportedAt: async (tx, helper) => (await tx.doc(RowsDoc)).rows[String(helper)]?.reportedAt,
     abortTool: (task, context) => void durableOf()?.abortTask(task, context).catch(() => undefined),
@@ -2357,11 +2358,13 @@ export function createRoamEngine(
           wakes = await wakesIn(tx);
         }, context);
         // A stopped agent's timers go with it, or the first one would start it again.
+        let kept = false;
         for (const { conversation } of victims) {
           for (const wake of wakes.get(conversation)?.tasks ?? []) await durableOf()?.abortTask(wake, context).catch(() => undefined);
           if (wakes.has(conversation)) options.waits?.(conversation, undefined);
           // Its questions too: their answer would.
-          await options.asks?.takeBack(conversation, context).catch(() => undefined);
+          const back = () => options.asks!.takeBack(conversation, context).then(() => true, () => false);
+          if (options.asks !== undefined && !(await back()) && !(await back())) kept = true;
         }
         for (const victim of victims)
           if (waiting.has(victim.conversation)) await change(victim.conversation, { stopped: true }, undefined, context);
@@ -2381,7 +2384,8 @@ export function createRoamEngine(
         });
         return answered(
           stopAcceptedText(target) +
-            (branches.length === 0 ? "" : " Changes in its own copy of the repo, if any, are saved to branch " + branches.join(", ") + "."),
+            (branches.length === 0 ? "" : " Changes in its own copy of the repo, if any, are saved to branch " + branches.join(", ") + ".") +
+            (kept ? " A question it had asked the person could not be taken back: the answer to it would start the agent again." : ""),
         );
       },
     },
