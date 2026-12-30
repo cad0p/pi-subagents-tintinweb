@@ -191,6 +191,8 @@ function ProfileCommands({ session, conversation, focus }: ChatProps) {
         <ProfileMenu
           current={label === runsAs ? label : null}
           focus={focus}
+          // Each chat's own, so a list still being read for one never opens in the next.
+          key={`${session}/${conversation}`}
           label={label}
           list={ready ? list : undefined}
           onPick={async (profile) => {
