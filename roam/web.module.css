@@ -214,6 +214,16 @@
 	white-space: nowrap;
 }
 
+/* A profile's row in the list the name opens, as the model list's: the model in grey, the check in the middle of a name that
+ * wraps. */
+.model {
+	color: var(--semantic-color-text-secondary);
+}
+
+.choice > :last-child {
+	align-self: center;
+}
+
 /* A row with nothing but parts that draw nothing (the start page while there is no model) takes no room, as before. */
 [data-composer-footer]:not(:has(> :not(span:empty))) {
 	display: none;
