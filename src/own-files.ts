@@ -6,10 +6,41 @@
  * absent, not this. Here it is the real filesystem in every host that runs the CLI.
  */
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname } from "node:path";
-import type { AgentFiles } from "./shared/agent-files.js";
+import { basename, dirname, join } from "node:path";
+import type { AgentFiles, Place } from "./shared/agent-files.js";
+
+/**
+ * Runs `use` in the folder of `name` below `place`. Agents of another user may write there too, and trade a folder on
+ * the way for a link after it was looked at. So on Linux each folder is opened from the one above it, without following a
+ * link, and `use` gets a path that stays the opened folder's.
+ */
+function inFolder<T>({ root, folder }: Place, name: string, make: boolean, use: (dir: string) => T): T {
+  const below = join(folder, dirname(name));
+  if (process.platform !== "linux") {
+    if (make) mkdirSync(join(root, below), { recursive: true });
+    return use(join(root, below));
+  }
+  let fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    for (const part of below.split("/")) {
+      const next = `/proc/self/fd/${fd}/${part}`;
+      if (make)
+        try {
+          mkdirSync(next);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      const opened = openSync(next, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      closeSync(fd);
+      fd = opened;
+    }
+    return use(`/proc/self/fd/${fd}`);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export const ownFiles: AgentFiles = {
   get home() {
@@ -36,6 +67,13 @@ export const ownFiles: AgentFiles = {
       return undefined;
     } finally {
       if (fd !== undefined) closeSync(fd);
+    }
+  },
+  setting(path) {
+    try {
+      return statSync(path).isFile() ? readFileSync(path, "utf-8") : undefined;
+    } catch {
+      return undefined;
     }
   },
   folders(path) {
@@ -70,11 +108,27 @@ export const ownFiles: AgentFiles = {
   },
   readAll: (paths) => paths.map((path) => ownFiles.read(path)),
   makeFolder: (path) => void mkdirSync(path, { recursive: true }),
-  write(path, text) {
-    mkdirSync(dirname(path), { recursive: true });
-    // Whole or not at all, and never through a link someone puts at `path`.
-    const partial = path + "." + randomUUID().slice(0, 8) + ".tmp";
-    writeFileSync(partial, text, { flag: "wx" });
-    renameSync(partial, path);
+  copy(name, from, to) {
+    const { mode, bytes } = inFolder(from, name, false, (dir) => {
+      const fd = openSync(join(dir, basename(name)), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      try {
+        const file = fstatSync(fd);
+        if (!file.isFile()) throw new Error(`Not a file: ${name}`);
+        return { mode: file.mode & 0o777, bytes: readFileSync(fd) };
+      } finally {
+        closeSync(fd);
+      }
+    });
+    inFolder(to, name, true, (dir) => {
+      // Whole or not at all, and no more open than the file it is made from.
+      const partial = join(dir, "." + randomUUID() + ".tmp");
+      try {
+        writeFileSync(partial, bytes, { flag: "wx", mode });
+        renameSync(partial, join(dir, basename(name)));
+      } catch (error) {
+        rmSync(partial, { force: true });
+        throw error;
+      }
+    });
   },
 };

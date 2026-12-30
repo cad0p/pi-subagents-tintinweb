@@ -63,6 +63,7 @@ import {
   type HostModels,
   helperInstructions,
   helperPlan,
+  homeOf,
   IMPLICIT_FALLBACK,
   isForkType,
   loadSettings,
@@ -1944,8 +1945,15 @@ export function createRoamEngine(
           const offered = offeredHere(api.registry);
           const named = (plan.tools ?? rules.host.builtinToolNames).filter((tool) => offered.has(tool));
           try {
-            const memory = await readOn(files, dirname(dirname(rules.host.agentDir())), context, (view) =>
-              agentMemory(view, config, named, at, settings.userMemoryDir),
+            // The agents' user may not be the person, and napkin on that machine goes by that user's config.
+            const userHome = config.memory === "user" && settings.userMemoryDir !== undefined ? await homeOf(files, context) : undefined;
+            if (typeof userHome === "object") return refused(userHome.refusal);
+            const memory = await readOn(
+              files,
+              dirname(dirname(rules.host.agentDir())),
+              context,
+              (view) => agentMemory(view, config, named, at, settings.userMemoryDir),
+              userHome === undefined ? {} : { userHome },
             );
             if (plan.tools !== null) withMemory = [...new Set([...plan.tools, ...memory.toolNames])];
             if (memory.memoryBlock !== undefined) extras = { ...extras, memoryBlock: memory.memoryBlock };
