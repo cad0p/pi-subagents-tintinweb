@@ -252,7 +252,12 @@ function earlierNotes(files: AgentFiles, memoryDir: string): string {
   return copies
     .map((name) => {
       const dir = join(memoryDir, name);
-      const list = readMemoryIndex(files, dir) ?? listNotes(files, dir) ?? filesBelow(files, dir).map((file) => "- " + file).join("\n");
+      const index = readMemoryIndex(files, dir);
+      // A note that the index doesn't name would be found by nobody.
+      const named = new Set(index?.match(/[^\s()[\]<>"'`|]+/g)?.map((word) => word.replace(/^\.\/|[.,:;]+$/g, "")));
+      const notes = filesBelow(files, dir).filter((file) => file !== "MEMORY.md" && !named.has(file));
+      const described = new Map(listNotes(files, dir)?.split("\n").map((line) => [/^- (.+?\.md):/.exec(line)?.[1], line]));
+      const list = [index, notes.slice(0, MAX_MEMORY_LINES).map((file) => described.get(file) ?? "- " + file).join("\n")].filter(Boolean).join("\n\n");
       return `\n\n## Earlier notes, in ${dir}/\nFile names in this list are in that folder. Where a note above says something else, that note counts.\n${list}`;
     })
     .join("");

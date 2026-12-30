@@ -425,6 +425,14 @@ describe("memory", () => {
         const mode = (name: string) => statSync(join(notes(), readdirSync(notes())[0], name)).mode & 0o777;
         expect(mode("MEMORY.md")).toBe(0o600);
         expect(mode("closed")).toBe(0o700);
+        expect(mode("closed/open.md")).toBe(0o600);
+        // The folder of the copy is another one now, open to all.
+        const copy = join(notes(), readdirSync(notes())[0]);
+        rmSync(join(copy, "closed"), { recursive: true });
+        mkdirSync(join(copy, "closed"));
+        chmodSync(join(copy, "closed"), 0o777);
+        inVault();
+        expect(mode("closed/open.md")).toBe(0o600);
       });
 
       it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps the default folder while the vault can't be written", async () => {
@@ -473,6 +481,9 @@ describe("memory", () => {
         put(".config/napkin/config.json", '{ "vault": "../../vault" }');
         put("vault/.napkin/config.json", '{ "vault": { "root": ".." } }');
         expect(inVault()).toContain("written while the vault was away");
+        // Also a note its index doesn't name.
+        old("20261229T100000Z-bbbb-disk.md", "---\nname: Disk\ndescription: it was full\n---\n");
+        expect(inVault()).toContain("written while the vault was away\n\n- 20261229T100000Z-bbbb-disk.md: Disk — it was full");
       });
 
       it("refuses a path out of the vault, and writes nothing there", () => {

@@ -119,7 +119,9 @@ export const ownFiles: AgentFiles = {
       try {
         const file = fstatSync(fd);
         if (!file.isFile()) throw new Error(`Not a file: ${name}`);
-        return { mode: file.mode & 0o777, bytes: readFileSync(fd), modes };
+        // Whom a folder on the way keeps out, the copy keeps out by itself: its folder may be there already, and open.
+        const closed = modes.reduce((bits, folder) => bits | (folder & 0o010 ? 0 : 0o070) | (folder & 0o001 ? 0 : 0o007), 0);
+        return { mode: file.mode & 0o777 & ~closed, bytes: readFileSync(fd), modes };
       } finally {
         closeSync(fd);
       }
