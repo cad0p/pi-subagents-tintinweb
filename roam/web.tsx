@@ -132,7 +132,7 @@ function Block({ session }: { readonly session: SessionId }) {
               <span className={styles.when}>
                 <When line={line} />
               </span>
-              {line.onChatModel === undefined ? null : <span className={styles.why}>{line.onChatModel}</span>}
+              {line.model === undefined ? null : <span className={styles.why}>{WORDS.runsOn(line.model)}</span>}
             </button>
           </Stoppable>
         ))}

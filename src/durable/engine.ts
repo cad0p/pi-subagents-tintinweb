@@ -161,8 +161,6 @@ export type HelperRow = {
   description?: string;
   /** When this host first saw it, in epoch milliseconds. */
   startedAt?: number;
-  /** Why it isn't on the model its shipped file names (helper-plan.ts), for the person's list. */
-  onChatModel?: string;
   /** The only tools it may call (a chat fork's); left out: all it is offered. */
   allow?: string[];
   /** Its own copy of the repo (`isolation: "worktree"`); left out: it works in its parent's folder. */
@@ -954,8 +952,7 @@ export function createRoamEngine(
         if (session !== undefined) await session.agent.setModel(asked, context);
         await change(
           asked.conversation,
-          // Whoever chose the model just now, it isn't its file's: that line is over.
-          { model: asked.model, onChatModel: undefined },
+          { model: asked.model },
           asked.model === null ? await inherited(main, context) : modelOf(asked.model),
           context,
         );
@@ -2111,7 +2108,6 @@ export function createRoamEngine(
             type,
             description: String(args.description).trim(),
             startedAt: now(),
-            ...(plan.onChatModel === undefined ? {} : { onChatModel: plan.onChatModel }),
           },
           undefined,
           context,
@@ -2374,7 +2370,12 @@ export function createRoamEngine(
       return refused(
         'Nothing was delivered to chat "' + query + '": ' + (text ?? "the host did not say why") + " Nothing was delivered.",
       );
-    return answered(text ?? "Message delivered to chat " + query + ".");
+    // How an answer comes back, or a chat asked to wait for one looks for it elsewhere and reports that as the answer.
+    return answered(
+      (text ?? "Message delivered to chat " + query + ".") +
+        " An answer it sends you comes as a message of its own: end your turn to wait for it. What it said last: await " +
+        "tools.pi__agent_to_agent__messages__answer({ session: " + JSON.stringify(query) + " }).",
+    );
   };
 
   // THE EXTENSION'S NAME IS THIS PACKAGE'S. Roam's own subagents plugin is on in Pi Roam (its bar, its list and each
