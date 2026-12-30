@@ -165,6 +165,8 @@ export type HelperRow = {
   onChatModel?: string;
   /** The only tools it may call (a chat fork's); left out: all it is offered. */
   allow?: string[];
+  /** A chat fork in no list of agents (chat-fork.ts): its row only holds what it may do. */
+  quiet?: true;
   /** Its own copy of the repo (`isolation: "worktree"`); left out: it works in its parent's folder. */
   worktree?: HelperWorktree;
   /** The other folder its call named (`cwd`); left out: it works in its parent's folder. */
@@ -1003,7 +1005,7 @@ export function createRoamEngine(
     }
     return made;
   };
-  const childrenOf = (parent: string) => Object.entries(rows).filter(([, row]) => row.parent === parent);
+  const childrenOf = (parent: string) => Object.entries(rows).filter(([, row]) => row.parent === parent && row.quiet !== true);
   const scopeOf = (parent: string) => scoped(parent, () => makeScope(parent, () => childrenOf(parent)));
   /** What a helper lists: its own helpers, and its siblings. */
   const viewOf = (me: string, parent: string) =>
@@ -1398,7 +1400,12 @@ export function createRoamEngine(
   const ChatFork = chatFork({
     enter: (runtime, context) => enter(runtime as Api, context),
     draft: messageDraft,
-    register: async ({ conversation, parent, at, name, description, allow, model }, context) => {
+    register: async ({ conversation, parent, at, name, description, allow, quiet, model }, context) => {
+      if (quiet === true) {
+        // The session never hears of it, so its model is written here and its row is all there is.
+        const row = { parent, name, type: "fork", description, allow, quiet, startedAt: now() } as const;
+        return change(conversation, row, model === undefined ? undefined : modelOf(model), context);
+      }
       // After a restart the session may have it already: a second registration would be refused as a name in use. Only
       // a session whose settings are known can say so, and which names its helpers have.
       const end = Date.now() + rowWaitMs;
@@ -1415,12 +1422,13 @@ export function createRoamEngine(
     },
     archive: async (conversation, parent, context) => {
       if (rows[conversation] === undefined || rows[conversation].archived === true) return;
+      if (rows[conversation].quiet === true) return change(conversation, { archived: true }, undefined, context);
       await scopeOf(parent).agent.archiveAgent({ conversation, archived: true }, context);
     },
     ready: async (conversation, signal, context) => {
       if (options.session === undefined) return;
       const end = Date.now() + rowWaitMs;
-      while (sessionRow(conversation) === undefined && !signal.aborted) {
+      while (rows[conversation]?.quiet !== true && sessionRow(conversation) === undefined && !signal.aborted) {
         if (Date.now() > end) throw new Error("roam-engine: the session never listed fork " + conversation);
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
@@ -1593,7 +1601,9 @@ export function createRoamEngine(
   /** Every agent of this conversation's chat, at any depth, with what each one is doing, for ListAgents and for addressing. */
   const recordsOf = async (api: Api, me: string, context: Context): Promise<Record_[]> => {
     const chat = above(rows, me).at(-1) ?? me;
-    const visible = below(rows, chat).map((id) => [id, rows[id]!] as const);
+    const visible = below(rows, chat)
+      .map((id) => [id, rows[id]!] as const)
+      .filter(([, row]) => row.quiet !== true);
     // Who of them is still waiting for a place: their carrier has not delivered a first message yet. One read for the
     // whole roster, not one per helper.
     let waiting = new Set<string>();
@@ -1829,7 +1839,7 @@ export function createRoamEngine(
           const chat = above(rows, me).at(-1) ?? me;
           const taken = below(rows, chat)
             .map((id) => [id, rows[id]!] as const)
-            .find(([id, row]) => row.name === named && !(sessionRow(id)?.archived ?? row.archived === true));
+            .find(([id, row]) => row.name === named && row.quiet !== true && !(sessionRow(id)?.archived ?? row.archived === true));
           if (taken !== undefined)
             return refused(
               'Agent name "' + named + '" is already used by agent "' + taken[1].name + '" — id ' + taken[0] + ". Pick another name, or stop that agent first.",
@@ -2545,7 +2555,7 @@ function autoName(type: string, rows: HelperRows, parent: string, starting: (nam
   const base = type.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 40) || "agent";
   const taken = new Set(
     Object.values(rows)
-      .filter((row) => row.parent === parent && row.archived !== true)
+      .filter((row) => row.parent === parent && row.archived !== true && row.quiet !== true)
       .map((row) => row.name),
   );
   const free = (name: string) => !taken.has(name) && !starting(name);

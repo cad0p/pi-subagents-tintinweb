@@ -3,7 +3,9 @@
  * continuing a copy of it, on the same model with the same tools, so the provider answers from its prompt cache.
  *
  * IT IS ONE OF THE CHAT'S HELPERS. It gets a row and a name like one the Agent tool started, so a person sees it in
- * the same list, opens it and stops it there, and the engine counts it like any other.
+ * the same list, opens it and stops it there, and the engine counts it like any other. A `quiet` one is not: a job a
+ * person started by a press somewhere else (a text he waits for in a sheet) shows him its progress there, so its fork is
+ * in no list, for him or for the model, and nobody can write to it. Ending its task stops it.
  *
  * ASKED FOR AS A TASK, BY NAME. A host's extension has no reference to this engine (in Pi Roam they are two plugins),
  * but every extension of a conversation shares its registry: `tx.createTask({ definition: { name: CHAT_FORK, version: 1,
@@ -36,6 +38,8 @@ export type ChatForkInput = {
   readonly description?: string;
   /** The tools it may call, by name. */
   readonly allow?: string[];
+  /** In no list of agents, neither the person's nor the model's: where the job was asked for shows it. */
+  readonly quiet?: boolean;
   readonly prompt?: string;
   /** A model of its own; absent is the chat's, which is what the prompt cache answers for. */
   readonly model?: { provider: string; model: string };
@@ -80,7 +84,7 @@ export type ChatForkEngine = {
   enter(runtime: object, context: Context): Promise<Context>;
   /** The host's own message from an agent, whose end wakes the task `notify` under the key "settled-1". */
   draft(text: string, author: object, requestId: string, notify: unknown): object;
-  /** Registers the fork with the session and writes its row; safe to repeat. */
+  /** Registers the fork with the session, unless it is quiet, and writes its row; safe to repeat. */
   register(
     fork: {
       conversation: string;
@@ -89,12 +93,13 @@ export type ChatForkEngine = {
       name: string;
       description: string;
       allow: string[];
+      quiet?: boolean;
       model?: { provider: string; model: string };
     },
     context: Context,
   ): Promise<void>;
   archive(conversation: string, parent: string, context: Context): Promise<void>;
-  /** Resolves once the session has applied the fork's row. */
+  /** Resolves once the session has applied the fork's row; a quiet one has none there. */
   ready(conversation: string, signal: AbortSignal, context: Context): Promise<void>;
 };
 
@@ -203,8 +208,8 @@ export function chatFork(engine: ChatForkEngine) {
         row: async (task: any, runtime: Runtime, outer: Context) => {
           const context = await engine.enter(runtime, outer);
           const { fork, at, seen } = task.state.checkpoint;
-          const { name = "fork", description = "", allow = [], model } = task.input as ChatForkInput;
-          await engine.register({ conversation: fork, parent: String(runtime.conversationId), at, name, description, allow, model }, context);
+          const { name = "fork", description = "", allow = [], quiet, model } = task.input as ChatForkInput;
+          await engine.register({ conversation: fork, parent: String(runtime.conversationId), at, name, description, allow, quiet, model }, context);
           await runtime.commit(() => ({ status: "running", checkpoint: { phase: "send", fork, at, seen } }), context);
         },
         send: async (task: any, runtime: Runtime, outer: Context) => {

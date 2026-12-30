@@ -74,6 +74,33 @@ describe("a fork of a chat that a host's own job asks for", () => {
     expect((await b.rows())[next.conversation].name).toBe("your-notes");
   });
 
+  it("is in no list when it is quiet, and takes nobody's name", async () => {
+    const b = await open(answers);
+    await b.ask(b.root, "my cat is called Miso");
+    const made = await fork(b, { name: "word-maker", quiet: true, allow: [], prompt: "try to start one" });
+    expect(made.state).toBe("answered");
+    expect(b.requests.some(({ text }) => text.includes("Not in this copy of the chat"))).toBe(true);
+    await b.ask(b.root, "try the script");
+    expect(b.requests.at(-1)!.given + b.requests.at(-1)!.text).not.toContain("word-maker");
+    const listed = await fork(b, { name: "word-maker", allow: [], prompt: "what is new?" });
+    expect((await b.rows())[listed.conversation].name).toBe("word-maker");
+    expect(await fork(b, { to: made.conversation, archive: true })).toMatchObject({ state: "archived" });
+  });
+
+  it("asks a session for nothing when it is quiet", async () => {
+    const cell = (value: unknown) => ({ value, watch: async () => ({ value, closed: new Promise(() => {}), start() {}, stop: async () => {} }) });
+    const refuses = async () => {
+      throw new Error("the session was told");
+    };
+    const agent = { granted: new Set(["spawn", "archive", "configure"]), addAgent: refuses, archiveAgent: refuses, setModel: refuses, setTools: refuses, subagents: [], archivedSubagents: [] };
+    const settings = cell({ known: true, ended: false, main: "1", conversations: new Map() });
+    const b = await open(answers, { session: { agent, settings, harness: cell({ ready: async () => {}, objects: { agent }, closing: false }), given: cell({ agent }) } });
+    await b.ask(b.root, "hello");
+    const made = await fork(b, { name: "word-maker", quiet: true, allow: [], prompt: "what is new?" });
+    expect(made).toMatchObject({ state: "answered", text: "answer to: what is new?" });
+    expect(await fork(b, { to: made.conversation, archive: true })).toMatchObject({ state: "archived" });
+  });
+
   it("starts while the chat works, behind the last round that has all its results", async () => {
     let end = () => {};
     const over = new Promise<void>((resolve) => {

@@ -233,7 +233,8 @@ export default defineFacet((host, self) => {
       // A person picks another model past the engine, in the session's own settings.
       const picked = settings.value?.known === true ? settings.value.conversations : undefined;
       const hasOwnModel = (conversation: string) => picked?.get(conversation as never)?.model != null;
-      const now = Object.entries(rows).map(([conversation, { parent, type, description, startedAt, onChatModel }]) => ({
+      const listed = Object.entries(rows).filter(([, { quiet }]) => quiet !== true);
+      const now = listed.map(([conversation, { parent, type, description, startedAt, onChatModel }]) => ({
         conversation,
         parent,
         ...(type === undefined ? {} : { type }),
