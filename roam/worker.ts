@@ -25,6 +25,7 @@ import {
   homeOf,
   keepPick,
   modelListOf,
+  offList,
   onTimers,
   type PersonEnv,
   type PersonNow,
@@ -33,6 +34,7 @@ import {
   readPersonFiles,
   readPicks,
   readRows,
+  walkOf,
 } from "./engine.js";
 import { otherModel } from "./agents.ts";
 import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Picked, PicksHere, type Profile } from "./contract.ts";
@@ -513,6 +515,7 @@ export default defineFacet((host, self) => {
         else waiting.set(helper, on);
         noteNow();
       },
+      offList: async (conversation, model, context) => offList((await listNow(conversation)).models, model, (list) => modelsOf(list, offers(), context)),
       session: {
         settings,
         harness,
@@ -586,17 +589,14 @@ export default defineFacet((host, self) => {
     });
 
     /**
-     * The list a conversation goes on with, and whether it goes round (a helper's) or tries each model once (a chat's, and
-     * a quiet copy's: somebody waits for its answer). Read from the store, not the engine's memory: after a restart a
-     * helper can fail before anyone calls a tool.
+     * How a conversation goes on when its model fails (`walkOf`). Read from the store, not the engine's memory: after a
+     * restart a helper can fail before anyone calls a tool.
      */
-    const listNow = async (conversation: string): Promise<{ readonly rounds: boolean; readonly models?: readonly string[] }> => {
+    const listNow = async (conversation: string): ReturnType<typeof walkOf> => {
       const durable = harness.value?.durable;
       if (durable === undefined) return { rounds: false };
       const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
-      const { of, models: list } = await modelListOf(rows, conversation, (at) => pickedNow(durable, at));
-      // `scoped_models: none` is no list for a chat, so the person's own is walked.
-      return { rounds: of === "helper" && rows[conversation]?.quiet !== true, ...(of === "chat" && !list?.length ? {} : { models: list }) };
+      return walkOf(rows, conversation, (at) => pickedNow(durable, at));
     };
     const asked = globalThis as Record<symbol, unknown>;
     self.open(

@@ -53,6 +53,7 @@ export async function openBench(
     heldPollMs?: number;
     helperStarted?: (helper: any, runtime: any, context: any) => Promise<void> | void;
     trust?: any;
+    offList?: (conversation: string, model: any) => Promise<boolean>;
     /** Pi Roam's own session things, for what only they refuse. */
     session?: any;
     /** What the model says after a tool's result, from all the words it was given; left out: "ok". */

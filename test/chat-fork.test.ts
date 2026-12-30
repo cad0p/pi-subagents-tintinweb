@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { modelListOf } from "../dist/durable/engine.js";
+import { modelListOf, offList, walkOf } from "../dist/durable/engine.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 type Bench = Awaited<ReturnType<typeof openBench>>;
@@ -102,7 +102,7 @@ describe("a fork of a chat that a host's own job asks for", () => {
     const quiet = await fork(b, { quiet: true, allow: [], prompt: "a summary" });
     expect(modelFor("a summary")).toBe("helper-model");
     expect(await b.harness.snapshot(AgentDoc, Number(quiet.conversation), b.context)).toMatchObject({ thinkingLevel: "high" });
-    // The host's own job in the list of agents (pi-napkin's distill) keeps the model of the entry it starts at.
+    // The host's own job in the list of agents (pi-napkin's distill) keeps the model of the entry it starts at, in a chat without a list.
     await fork(b, { allow: [], prompt: "the notes" });
     expect(modelFor("the notes")).toBe("main-model");
     await b.ask(b.root, "start a fork");
@@ -123,13 +123,130 @@ describe("a fork of a chat that a host's own job asks for", () => {
       circle: { parent: "circle", name: "i", type: "fork" },
     };
     const of = (conversation: string, picks: Record<string, string[]> = { chat: ["a/m"] }) => modelListOf(rows, conversation, async (at: string) => picks[at]);
-    for (const copy of ["chat", "fork", "quiet"]) expect(await of(copy)).toEqual({ of: "chat", models: ["a/m"] });
-    for (const other of ["job", "helper"]) expect(await of(other)).toEqual({ of: "helper" });
+    for (const copy of ["chat", "fork", "quiet", "job"]) expect(await of(copy)).toEqual({ of: "chat", models: ["a/m"] });
+    expect(await of("helper")).toEqual({ of: "helper" });
     for (const its of ["own", "ownFork"]) expect(await of(its)).toEqual({ of: "helper", models: ["b/m"] });
     for (const its of ["none", "noneFork"]) expect(await of(its)).toEqual({ of: "helper", models: [] });
     expect(await of("fork", {})).toEqual({ of: "chat" });
     expect(await of("fork", { chat: ["a/m"], fork: ["c/m"] })).toEqual({ of: "helper", models: ["c/m"] });
     await expect(of("circle")).rejects.toThrow("can't be found");
+    const walk = (conversation: string, picks: Record<string, string[]> = { chat: ["a/m"] }) => walkOf(rows, conversation, async (at: string) => picks[at]);
+    // Somebody waits for a job's answer, so it tries each model once, also on a helper's list.
+    for (const once of ["chat", "fork", "job"]) expect(await walk(once)).toEqual({ rounds: false, models: ["a/m"] });
+    expect(await walk("own")).toEqual({ rounds: true, models: ["b/m"] });
+    expect(await walk("none")).toEqual({ rounds: true, models: [] });
+    expect(await walk("job", { chat: [] })).toEqual({ rounds: false });
+  });
+
+  it("is off its chat's list only when there is one without its model", async () => {
+    const found = async (list: readonly string[]) => ({ scope: list.map((one) => ({ model: { thing: one.split("/")[0], id: one.split("/")[1] } })) }) as any;
+    const at = { provider: "a", modelId: "m" };
+    expect(await offList(["b/m", "a/m"], at, found)).toBe(false);
+    expect(await offList(["b/m", "a/other"], at, found)).toBe(true);
+    for (const none of [undefined, []]) expect(await offList(none, at, found)).toBe(false);
+    const fails = async () => {
+      throw new Error("no store");
+    };
+    expect(await offList(["a/m"], at, fails)).toBe(true);
+  });
+
+  it("goes to the chat's present model when its own isn't on the chat's list, on a later message too", async () => {
+    const asked: unknown[] = [];
+    let off = "main-model";
+    const b = await open(answers, {
+      offList: async (_conversation: string, model: { modelId: string }) => {
+        asked.push(model.modelId);
+        return model.modelId === off;
+      },
+    });
+    const modelFor = (text: string) => b.requests.find((one) => one.text.includes(text))!.model;
+    await b.ask(b.root, "my cat is called Miso");
+    await b.harness.commit((tx: any) => configure(tx, b.root.id, { model: { provider: "faux", modelId: "helper-model" }, thinkingLevel: "high" } as never), b.context);
+    await fork(b, { allow: [], prompt: "the notes" });
+    expect(modelFor("the notes")).toBe("helper-model");
+    await b.ask(b.root, "and my dog Rex");
+    await b.harness.commit((tx: any) => configure(tx, b.root.id, { model: { provider: "faux", modelId: "main-model" } } as never), b.context);
+    const { conversation: to } = await fork(b, { allow: [], prompt: "more notes" });
+    expect(modelFor("more notes")).toBe("helper-model");
+    expect(asked).toEqual(["main-model", "helper-model"]);
+    off = "helper-model";
+    await fork(b, { to, prompt: "the last notes" });
+    expect(modelFor("the last notes")).toBe("main-model");
+    // A model the job named itself is its asker's choice.
+    await fork(b, { allow: [], model: { provider: "faux", model: "helper-model" }, prompt: "notes by name" });
+    expect(modelFor("notes by name")).toBe("helper-model");
+  });
+
+  describe("whose model fails", () => {
+    const GOES_ON = Symbol.for("pi.goes-on");
+    const world = globalThis as unknown as Record<symbol, unknown>;
+    let goesOn = true;
+    const stopped: string[] = [];
+    beforeEach(() => {
+      goesOn = true;
+      stopped.length = 0;
+      world[GOES_ON] = {
+        asks: () => goesOn,
+        stop: (conversation: string) => {
+          stopped.push(conversation);
+          goesOn = false;
+        },
+      };
+    });
+    afterEach(() => {
+      delete world[GOES_ON];
+    });
+    const failsFirst = (times: number): Respond => {
+      let failed = 0;
+      return (text, ...rest) => {
+        if ((text.includes("the notes") || text.includes("go on")) && failed++ < times) throw new Error('402: {"type":"insufficient_quota","message":"usage limit reached · resets 5pm (UTC)"}');
+        return answers(text, ...rest);
+      };
+    };
+    const forkOf = async (b: Bench) => {
+      for (;;) {
+        const id = Object.keys(await b.rows())[0];
+        const found = id === undefined ? undefined : await b.harness.conversation(Number(id), b.context);
+        if (found !== undefined && b.requests.some(({ text }) => text.includes("the notes"))) return found;
+        await sleep(20);
+      }
+    };
+
+    it("waits for the next model, and ends with its answer", async () => {
+      const b = await open(failsFirst(1));
+      await b.ask(b.root, "hello");
+      const made = fork(b, { allow: [], prompt: "the notes" });
+      const copy = await forkOf(b);
+      await copy.waitForIdle(b.context);
+      await sleep(200);
+      await copy.submit({ type: "continue", requestId: "go-on" }, b.context);
+      await copy.waitForIdle(b.context);
+      goesOn = false;
+      expect(await made).toMatchObject({ state: "answered", text: "answer to: the notes" });
+    }, 12_000);
+
+    it("says which account failed once none is left", async () => {
+      const b = await open(failsFirst(9));
+      await b.ask(b.root, "hello");
+      setTimeout(() => {
+        goesOn = false;
+      }, 700);
+      expect(await fork(b, { allow: [], prompt: "the notes" })).toMatchObject({ state: "failed", text: expect.stringMatching(/^faux reached its usage limit \(resets [^)]*UTC\)$/) });
+    }, 12_000);
+
+    it("stops waiting when its host's time is over", async () => {
+      const b = await open(failsFirst(9));
+      await b.ask(b.root, "hello");
+      const made = await fork(b, { allow: [], prompt: "the notes", forMs: 400 });
+      expect(made).toMatchObject({ state: "stopped", by: "time", text: "it took longer than it may" });
+      expect(stopped).toEqual([made.conversation]);
+    }, 12_000);
+
+    it("doesn't wait when it is quiet: its session can't move it to another model", async () => {
+      const b = await open(failsFirst(9));
+      await b.ask(b.root, "hello");
+      expect(await fork(b, { quiet: true, allow: [], prompt: "the notes" })).toMatchObject({ state: "failed", text: "model_error" });
+    }, 12_000);
   });
 
   it("asks a session for nothing when it is quiet", async () => {
@@ -250,10 +367,31 @@ describe("a fork of a chat that a host's own job asks for", () => {
     });
     await b.ask(b.root, "hello");
     const made = await fork(b, { name: "slow", allow: [], prompt: "slow one", forMs: 300 });
-    expect(made).toMatchObject({ state: "stopped", text: "it took longer than it may" });
+    expect(made).toMatchObject({ state: "stopped", by: "time", text: "it took longer than it may" });
     await b.ask(b.root, "still there?");
     expect((await b.transcript(b.root)).at(-1)).toContain("answer to: still there?");
   });
+
+  it("says who stopped it", async () => {
+    const b = await open(async (text, ...rest) => {
+      if (text.includes("slow")) await sleep(3_000);
+      return text.includes("stop the helper") ? call("TaskStop", { task_id: "notes" }) : answers(text, ...rest);
+    });
+    await b.ask(b.root, "hello");
+    const asked = async (text: string) => {
+      while (!b.requests.some((one) => one.text.includes(text))) await sleep(20);
+    };
+    const first = fork(b, { name: "notes", allow: [], prompt: "slow one" });
+    await asked("slow one");
+    await b.ask(b.root, "stop the helper");
+    const { conversation: to, ...said } = await first;
+    expect(said).toMatchObject({ state: "stopped", by: "agent", text: "the chat's agent stopped it" });
+    // What the agent did then isn't said of a later stop, which is the person's.
+    const second = fork(b, { to, prompt: "slow two" });
+    await asked("slow two");
+    await (await b.harness.conversation(Number(to), b.context))!.abort(b.context);
+    expect(await second).toMatchObject({ state: "stopped", by: "person", text: "you stopped it" });
+  }, 15_000);
 
   it("does not count the time in which its model can't be reached", async () => {
     let failed = 0;
@@ -279,6 +417,7 @@ describe("a fork of a chat that a host's own job asks for", () => {
     const known = () => ({ known: true, ended: false, main: "1", conversations: new Map(names) });
     const cell = (value: unknown) => ({ value, watch: async () => ({ value, closed: new Promise(() => {}), start() {}, stop: async () => {} }) });
     const settings = cell({ known: false });
+    const choices: unknown[] = [];
     const agent = {
       granted: new Set(["spawn", "archive", "configure"]),
       addAgent: async (row: { conversation: string; name: string }) => {
@@ -287,7 +426,7 @@ describe("a fork of a chat that a host's own job asks for", () => {
         settings.value = known();
       },
       archiveAgent: async () => {},
-      setModel: async () => {},
+      setModel: async (choice: unknown) => void choices.push(choice),
       setTools: async () => {},
       subagents: [],
       archivedSubagents: [],
@@ -306,6 +445,9 @@ describe("a fork of a chat that a host's own job asks for", () => {
     settings.value = known();
     const next = await fork(b, { name: "notes", allow: [], prompt: "two" });
     expect(names.get(next.conversation)).toEqual({ name: "notes" });
+    // The session takes a model of the fork's own only with a level.
+    const own = await fork(b, { name: "own", allow: [], prompt: "three", model: { provider: "p", model: "m" } });
+    expect(choices).toEqual([{ conversation: own.conversation, model: { provider: "p", model: "m", thinking: expect.any(String) } }]);
   });
 
   it("refuses every tool its host did not allow, also inside a script", async () => {

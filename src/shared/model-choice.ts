@@ -24,6 +24,8 @@ export type ModelSettings = {
 export type HostModels = {
   /** The host's own id of the provider a person calls `name`; undefined when there is none here. */
   providerOf(name: string): string | undefined;
+  /** What a person calls the provider of the host's own `id`; undefined when nothing says it. */
+  nameOf?(id: string): string | undefined;
   /** The person's settings, as they are now. */
   settings(): ModelSettings;
 };

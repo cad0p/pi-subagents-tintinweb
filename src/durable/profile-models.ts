@@ -48,6 +48,13 @@ function accountNames(): string[] {
   }
 }
 
+/** What the person reads for the provider this Pi keeps under its own id `thing`: its name in the picker, else its account's. */
+export const providerName = (workerDir: string, thing: string): string | undefined => {
+  const naming = readProviderNaming(workerDir, [...accountNames(), ...Object.keys(defaultModelPerProvider)]);
+  const account = naming.nameOf(thing);
+  return account === undefined ? undefined : (naming.labelOf(account) ?? account);
+};
+
 /** `rows` in the CLI's order: its built-in providers by name, then the person's further accounts. */
 function modelsHere(rows: readonly OfferedRow[], patterns: readonly string[], workerDir: string): Here[] {
   const builtIn = (name: string) => Object.hasOwn(defaultModelPerProvider, name);
