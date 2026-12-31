@@ -34,6 +34,7 @@ export function InstructionsPart({ files, place, workspace, focus = false }: Par
   /** Somebody else's text is in the file, and the person hasn't said yet which one stays. */
   const [conflict, setConflict] = useState(false);
   const part = useRef<HTMLDivElement>(null);
+  const told = useRef<HTMLDivElement>(null);
   const line = useId();
   const key = place === "global" ? place : [files.machine, files.folder].join("\n");
   const [draft, setDraft] = useState(() => drafts.get(key));
@@ -59,6 +60,11 @@ export function InstructionsPart({ files, place, workspace, focus = false }: Par
     field?.scrollIntoView({ block: "center" });
     field?.focus({ preventScroll: true });
   }, [focus, shown === undefined]);
+
+  // What came of a save may be below the sheet's edge.
+  useEffect(() => {
+    if (conflict || refusal !== undefined) told.current?.scrollIntoView({ block: "nearest" });
+  }, [conflict, refusal]);
 
   if (shown === undefined) return reading.error === undefined ? null : <ErrorLine text={reading.error} />;
   const text = draft?.text ?? shown.text ?? "";
@@ -108,9 +114,11 @@ export function InstructionsPart({ files, place, workspace, focus = false }: Par
       {shown.late && !dirty ? <RowNote data={{ "data-instructions-late": "" }}>{say("late")}</RowNote> : null}
       <TurnedOff place={place} workspace={workspace} />
       {tooLong ? <ErrorLine text={say("tooLong", MOST.toLocaleString(locale))} /> : null}
-      <ErrorLine text={refusal ?? saving.error} />
+      <div ref={conflict ? undefined : told}>
+        <ErrorLine text={refusal ?? saving.error} />
+      </div>
       {conflict ? (
-        <div className={styles.changed} data-instructions-conflict="" role="alert">
+        <div className={styles.changed} data-instructions-conflict="" ref={told} role="alert">
           <p>{say("changed")}</p>
           <pre className={styles.theirs}>{shown.text ? shown.text : say("nothing")}</pre>
           <div className={styles.buttons}>
