@@ -154,6 +154,8 @@ export async function openAgent(there: Reached | undefined, folder: string, name
   };
 }
 
+const below = (folder: string, path: string) => path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+
 /** A project's file from the project, any other from the person's home, as the CLI shows them. */
 function shortOf(path: string, { files, home }: Types): string {
   const { personal } = agentFolders(files.agentDir, files.cwd);
