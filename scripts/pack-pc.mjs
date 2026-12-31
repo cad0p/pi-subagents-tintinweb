@@ -28,8 +28,8 @@ const arg = (name, fallback) => {
   return at === -1 ? fallback : args[at + 1];
 };
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const page = ["web.tsx", "settings.tsx", "profiles.tsx", "profile-editor.tsx", "profile-editor.module.css", "profile-fields-words.ts", "model-list.tsx", "ordered-rows.tsx", "ordered-rows.module.css", "settings-tabs.tsx", "ask-page.tsx", "settings-tabs-words.ts", "settings-tabs.module.css", "waits.tsx", "cost-figure.tsx", "message-row.tsx", "message-row.module.css", "old-sends.ts", "refusals.ts", "sent-words.ts", "web.module.css", "agent-settings-page.tsx", "agent-settings-words.ts", "agent-settings.ts", "default-settings-page.tsx", "default-settings-words.ts", "default-settings.ts", "agents.ts", "words.ts", "contract.ts"];
-const files = ["plugin.json", "plugin.ts", "worker.ts", "server.ts", "person.ts", "profile-answers.ts", "profile-files.ts", "host.ts", "own-files.ts", "project-file.ts", "cost.ts", "cost-worker.ts", ...page];
+const page = ["web.tsx", "settings.tsx", "profiles.tsx", "profile-editor.tsx", "profile-editor.module.css", "profile-fields-words.ts", "model-list.tsx", "ordered-rows.tsx", "ordered-rows.module.css", "settings-tabs.tsx", "ask-page.tsx", "explain-settings.ts", "settings-tabs-words.ts", "settings-tabs.module.css", "waits.tsx", "cost-figure.tsx", "message-row.tsx", "message-row.module.css", "old-sends.ts", "refusals.ts", "sent-words.ts", "web.module.css", "agent-settings-page.tsx", "agent-settings-words.ts", "agent-settings.ts", "default-settings-page.tsx", "default-settings-words.ts", "default-settings.ts", "agents.ts", "words.ts", "contract.ts"];
+const files = ["plugin.json", "plugin.ts", "worker.ts", "server.ts", "person.ts", "profile-answers.ts", "profile-files.ts", "host.ts", "own-files.ts", "project-file.ts", "cost.ts", "cost-worker.ts", "explain-settings.md", ...page];
 const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
 
 const folder = arg("--folder", undefined);

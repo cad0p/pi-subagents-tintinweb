@@ -508,7 +508,7 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   const { plain } = held;
   const defaults = { read: (ctx: Context) => plain.defaults({}, ctx), set: (asked: Parameters<typeof plain.setDefault>[0], ctx: Context) => plain.setDefault(asked, ctx) };
   if (machine === undefined) return undefined;
-  return { owned: held, workspace, machine, own: (skill, ctx) => plain.own({ skill }, ctx), ...(rules.defaults ? { defaults } : {}), readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  return { owned: held, workspace, machine, own: (ctx) => plain.own({}, ctx), ...(rules.defaults ? { defaults } : {}), readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
 }
 
 type Off = Awaited<ReturnType<FilesHere["off"]>>[number];

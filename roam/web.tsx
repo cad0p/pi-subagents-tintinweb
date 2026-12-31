@@ -3,13 +3,15 @@
 // their title line, where Pi Roam's own chip stands.
 import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
-import { Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, StopCircleIcon, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { BuildIcon, Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, StopCircleIcon, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { mentionType } from "@earendil-works/pi-roam/v1/web/mentions";
 import { SessionMark, TimeAgo, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { composerPart, useOpenConversation, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from "react";
 import { type AgentLine, countsOf, isLive, linesOf, roundOf } from "./agents.ts";
 import { AgentNotes } from "./contract.ts";
 import { costFigure } from "./cost-figure.tsx";
+import { ExplainSettings } from "./explain-settings.ts";
 import { ChooseAgent, ChooseAgentAs, LastModel, NextAgent, NextModel, ProfilePart } from "./profiles.tsx";
 import { messageRows } from "./message-row.tsx";
 import { ownSettings } from "./settings.tsx";
@@ -244,6 +246,7 @@ export default defineFacet((_host, self) => {
   self.contribute(Translations, [...messages.translations, ...settingsTabs.translations, ...fieldWords.translations, ...settingWords.translations, ...defaultWords.translations, ...sentWords.translations]);
   messageRows(self);
   ownSettings(self);
+  mentionType(self, ExplainSettings, { title: settingsTabs.message("ask"), icon: BuildIcon });
   command(self, ChooseAgent);
   command(self, ChooseAgentAs);
   command(self, NextAgent);
