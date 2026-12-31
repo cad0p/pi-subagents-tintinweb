@@ -479,17 +479,19 @@ export interface PeerLookup {
 
 /**
  * `ref` against the peers: a session, else `<session>/<agent>`, an agent of one. A session's name may contain "/", so
- * the whole is asked first, and then each place it can be cut at.
+ * the whole is asked first, and then each place it can be cut at; two cuts that name a session are ambiguous.
  */
 function matchAddress(peers: readonly PeerRef[], ref: string, self?: string): (PeerMatch & { agent?: string }) | undefined {
   const whole = matchPeer(peers, ref, self);
   if (whole !== undefined) return whole;
+  const found: (PeerMatch & { agent: string })[] = [];
   for (let at = ref.indexOf("/"); at !== -1; at = ref.indexOf("/", at + 1)) {
     const agent = ref.slice(at + 1).trim();
     const match = agent.length === 0 ? undefined : matchPeer(peers, ref.slice(0, at), self);
-    if (match !== undefined) return { ...match, agent };
+    if (match !== undefined) found.push({ ...match, agent });
   }
-  return undefined;
+  const named = found.flatMap((match) => ("peer" in match ? [match.peer] : []));
+  return named.length > 1 ? { ambiguous: named } : found[0];
 }
 
 /** The address one peer match answers, or the refusal that replaces it. */
