@@ -41,7 +41,6 @@ import {
 import { Anchor, allowedTools, carrier, messageDraft, namespacesOf, report, subagentTools, withChordHost } from "roam-engine";
 import {
   type AgentConfig,
-  agentMemory,
   agentToolSchema,
   broadcastAnswer,
   buildAgentToolDescription,
@@ -64,7 +63,6 @@ import {
   type HostModels,
   helperInstructions,
   helperPlan,
-  homeOf,
   IMPLICIT_FALLBACK,
   isForkType,
   loadSettings,
@@ -2382,31 +2380,6 @@ export function createRoamEngine(
             return refused(error instanceof Error ? error.message : String(error));
           }
         }
-        // ITS NOTES, the CLI's own files by the CLI's own code, read and made as the agents' user on their machine.
-        let withMemory: string[] | undefined;
-        if (config.memory !== undefined && config.name !== "fork") {
-          const files = await machineOf(me, context);
-          if (files === undefined)
-            return refused(`Cannot start agent type "${type}" with its memory — the machine this chat works on can't be reached now.`);
-          const offered = offeredHere(api.registry);
-          const named = (plan.tools ?? rules.host.builtinToolNames).filter((tool) => offered.has(tool));
-          try {
-            // The agents' user may not be the person, and napkin on that machine goes by that user's config.
-            const userHome = config.memory === "user" && settings.userMemoryDir?.startsWith("vault:") ? await homeOf(files, context) : undefined;
-            if (typeof userHome === "object") return refused(userHome.refusal);
-            const memory = await readOn(
-              files,
-              dirname(dirname(rules.host.agentDir())),
-              context,
-              (view) => agentMemory(view, config, named, at, settings.userMemoryDir),
-              userHome === undefined ? {} : { userHome },
-            );
-            if (plan.tools !== null) withMemory = [...new Set([...plan.tools, ...memory.toolNames])];
-            if (memory.memoryBlock !== undefined) extras = { ...extras, memoryBlock: memory.memoryBlock };
-          } catch (error) {
-            return refused(`Cannot start agent type "${type}" with its memory — ${error instanceof Error ? error.message : String(error)}`);
-          }
-        }
         // A RUN THAT STOOD FOR MISSED ONES says so at the head of its task — and says it only here, after the
         // expansion above: a scheduled task that names a skill is expanded while it still starts with "/skill:", so a
         // line put in front of it any earlier would silently cost the job its skill. The job's own prompt is untouched.
@@ -2457,7 +2430,7 @@ export function createRoamEngine(
                 ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }),
                 ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }),
                 ...(config.disallowedTools === undefined ? {} : { disallowedTools: config.disallowedTools }),
-                tools: withMemory ?? plan.tools,
+                tools: plan.tools,
                 spawns: maySpawn,
               };
         const parts = file !== undefined && narrows(file) ? file : undefined;

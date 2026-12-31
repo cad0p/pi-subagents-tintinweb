@@ -23,7 +23,6 @@ https://github.com/user-attachments/assets/8685261b-9338-4fea-8dfe-1c590d5df543
 - **Case-insensitive agent types** — `"explore"`, `"Explore"`, `"EXPLORE"` all work. Unknown types fall back to general-purpose with a note
 - **Model pins resolve like `pi --model`** — partial ids and names, a `:thinking` suffix, gateway ids; a pin that cannot run is refused with pi's message instead of falling back
 - **Forks** — `subagent_type: "fork"` forks the conversation into a sub-agent that knows what's been discussed and shares the parent's prompt cache (unless its rebuilt system prompt differs; see the fork paragraph under the `Agent` tool table)
-- **Persistent agent memory** — three scopes (project, local, user) with automatic read-only fallback for agents without write tools
 - **Git worktree isolation** — run agents in isolated repo copies; changes auto-committed to branches on completion
 - **Skill preloading** — inject named skills into agent system prompts, discovered from `.pi/skills/`, `.agents/skills/`, and global locations (Pi-standard `<name>/SKILL.md` directory layout supported)
 - **Tool denylist** — block specific tools via `disallowed_tools` frontmatter
@@ -258,7 +257,6 @@ All fields are optional — sensible defaults for everything.
 | `extensions` | `true` | Which extensions to load for the agent. `true` (all defaults), `false` (none), or an explicit list: `[mcp, "/abs/path.ts", "*"]`. See [Tool & extension scoping](#tool--extension-scoping) below |
 | `exclude_extensions` | — | Extension denylist applied after `extensions:` — exclude wins. Plain names only (case-insensitive), no paths or `*`. Useful with `extensions: true` to drop one extension (e.g. `pi-notify`) |
 | `skills` | `true` | Inherit skills from parent. Can be a comma-separated list of skill names to preload (see [Skill Preloading](#skill-preloading) for discovery locations) |
-| `memory` | — | Persistent agent memory scope: `project`, `local`, or `user`. Auto-detects read-only agents |
 | `disallowed_tools` | — | Comma-separated tools to deny even if extensions provide them |
 | `isolation` | — | `worktree` runs the agent in an isolated git worktree. `off` (also `none` / `no` / `false`) refuses one even when the caller asks — frontmatter outranks tool-call params |
 | `model` | pi settings default | `provider/modelId`, a bare id, or a partial name, resolved exactly like `pi --model` (fuzzy matching, `:thinking` suffix; an unknown id under a known provider runs as a custom id with pi's warning). Refused when it matches nothing, names an unknown provider, is ambiguous across providers, or its provider has no API key. Omit it to resolve pi's settings defaults as a fresh pi session would |
@@ -725,34 +723,6 @@ pi.events.emit("subagents:rpc:stop", { requestId, agentId: "agent-id-here" });
 
 Reply channels are scoped per `requestId`, so concurrent requests don't interfere.
 
-## Persistent Agent Memory
-
-Agents can have persistent memory across sessions. Set `memory` in frontmatter to enable:
-
-```yaml
----
-memory: project   # project | local | user
----
-```
-
-| Scope | Location | Use case |
-|-------|----------|----------|
-| `project` | `.pi/agent-memory/<name>/` | Shared across the team (committed) |
-| `local` | `.pi/agent-memory-local/<name>/` | Machine-specific (gitignored) |
-| `user` | `~/.pi/agent-memory/<name>/` | Global personal memory |
-
-The three scopes work the same in the pi CLI and in Pi Roam, on the same files.
-
-**The `user` scope on several machines.** `"userMemoryDir": "~/notes/agent-memory"` in the global `~/.pi/agent/subagents.json` keeps that scope in a folder of your choice, for example one that a sync keeps the same on all your machines. The folder above it has to exist. A project's own `subagents.json` can't set it. There is no `MEMORY.md` to write there: each memory is a new file, and the list an agent starts with is made from the files' frontmatter. A file is never changed (a newer one says `replaces: <file>`), so two agents that write at the same time never touch the same file.
-
-**In your notes vault.** `"userMemoryDir": "vault:agent-memory"` means the folder `agent-memory` in the vault that [napkin](https://github.com/cad0p/napkin)'s own config names (`~/.config/napkin/config.json`), so one settings file fits machines whose vaults are in different places. The folder is made when it is missing. An agent that has notes in `~/.pi/agent-memory` finds a copy of them there, in `<name>/from-<time>-<id>/`; the old ones stay where they are, and as long as they do, a file deleted from the copy comes back. Where no vault is named, or it isn't there right now or no folder can be made in it, notes go to `~/.pi/agent-memory`, and are copied once the vault is there. A path with `..` or a symlink inside the vault is refused.
-
-Without that setting an agent with the `user` scope doesn't start while there is a symlink among its notes, or a `MEMORY.md` that can't be read. It looks when the agent starts.
-
-Otherwise memory uses a `MEMORY.md` index file and individual memory files with frontmatter. Agents with write tools get full read-write access. **Read-only agents** (no `write`/`edit` tools) automatically get read-only memory — they can consume memories written by other agents but cannot modify them. This prevents unintended tool escalation.
-
-The `disallowed_tools` field is respected when determining write capability — an agent with `tools: write` + `disallowed_tools: write` correctly gets read-only memory.
-
 ## Worktree Isolation
 
 Set `isolation: worktree` to run an agent in a temporary git worktree:
@@ -829,7 +799,6 @@ src/
   cross-extension-rpc.ts # RPC handlers for cross-extension spawn/ping via pi.events
   custom-agents.ts    # The shared agent-file loader on pi, with the warnings already shown
   settings.ts         # The shared settings loader on pi, applied to this process
-  memory.ts           # Persistent agent memory (resolve, read, build prompt blocks)
   skill-loader.ts     # Preload skills (Pi-standard + Agent Skills spec layouts)
   worktree.ts         # Git worktree isolation (create, cleanup, prune)
   context.ts          # Message text extraction shared by the viewer and the result formatter
