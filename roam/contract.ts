@@ -257,7 +257,6 @@ const InstructionsAt = obj({
   text: opt(str()),
   /** Why it can't be changed here. */
   held: opt(str()),
-  /** The chats of this Pi Roam read an older text until it starts again. */
 });
 export type InstructionsAt = Static<typeof InstructionsAt>;
 const InstructionsHere = obj({ global: InstructionsAt, project: opt(InstructionsAt) });
