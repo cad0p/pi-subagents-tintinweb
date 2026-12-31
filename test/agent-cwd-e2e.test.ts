@@ -103,7 +103,7 @@ describe.skipIf(/^(1|true|yes)$/i.test(process.env.PI_E2E_LIVE ?? ""))("a cwd sp
         // normalizeSpawnCwd reads at the spawn (#360 D11).
         const agentDir = process.env.PI_CODING_AGENT_DIR;
         if (!agentDir) throw new Error("runPrintMode did not isolate PI_CODING_AGENT_DIR");
-        writeFileSync(join(agentDir, "trust.json"), JSON.stringify({ [realpathSync(projectDir)]: true }));
+        writeFileSync(join(agentDir, "trust.json"), JSON.stringify({ [realpathSync(parentDir)]: true, [realpathSync(projectDir)]: true }));
       },
       respond: routeBySession({
         parentInitial: agentCall({

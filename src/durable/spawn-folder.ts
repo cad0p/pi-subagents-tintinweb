@@ -10,7 +10,7 @@
 import { dirname } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "pi-cli-tools";
-import { assertSpawnCwdExists, type HostFiles, type MachineFiles, normalizeSpawnCwd, type PersonEnv, readOn, type SpawnCwdContext, type TrustHost, targetTrustRefusal } from "../shared/index.js";
+import { assertSpawnCwdExists, folderWithoutYes, type HostFiles, type MachineFiles, normalizeSpawnCwd, type PersonEnv, readOn, type SpawnCwdContext, type TrustHost, targetTrustRefusal } from "../shared/index.js";
 import { type Machine, onMachine } from "./pi-tools-machine.js";
 
 /** The two files the rule needs of the person's own, brought by the host: their text, null for one that isn't there. */
@@ -109,3 +109,12 @@ export const folderRefusal = (person: TrustPerson, folder: string, context: Cont
     assertSpawnCwdExists(folder, host.files);
     return targetTrustRefusal(host, folder);
   });
+
+/** The folder whose yes a project's agent file still needs, by the shared rule on the CLI's list; undefined: it has it. */
+export const agentFileFolder = (
+  person: TrustPerson,
+  file: string,
+  copies: readonly (readonly [copy: string, from: string])[],
+  context: Context,
+): Promise<string | undefined> =>
+  withTrust(person, context, (host) => folderWithoutYes({ ...host, agentDir: () => person.agentDir }, file, { copies }));

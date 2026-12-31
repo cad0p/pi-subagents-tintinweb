@@ -8,11 +8,10 @@
  */
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
-import type { AgentConfig, Host } from "../shared/index.js";
-import { dropsSteering } from "./parts.js";
+import { type AgentConfig, FORK_TYPE, type Host, type OwnReason, ownReasons as sharedReasons } from "../shared/index.js";
+import { STEERING_NAMES } from "./parts.js";
 
-/** What a file does to the person's rules: it replaces the whole prompt, or it runs without their steering rules. */
-export type OwnReason = "prompt" | "steering";
+export type { OwnReason };
 
 /**
  * What the person is asked about: a path, the fingerprint of what is at it, and the reasons it is asked at all.
@@ -37,38 +36,18 @@ export type OwnQuestion = {
 /** A file the person would have to be asked about and cannot be: it has no bytes to be judged by. */
 export type OwnRefusal = { readonly refusal: string };
 
-/**
- * Why this file is the person's to allow: it replaces the whole prompt, or it takes the steering rules away — which is
- * the file's own word however it says it (`dropsSteering`, src/durable/parts.ts:137: `extensions: false`, an
- * `exclude_extensions: [pi-steering]`, an `ext:` set that leaves steering out), never this file's opinion of the install.
- *
- * A FORK IS ITS CALLER: nothing of a file is added to it, and its request is the parent's over again, so it asks nothing
- * of its own (the same guard the CLI's own rule carries, engine.ts's plan-first check).
- */
-export function ownReasons(config: AgentConfig): OwnReason[] {
-  if (config.name === "fork") return [];
-  const why: OwnReason[] = [];
-  if (config.promptMode === "replace") why.push("prompt");
-  if (
-    dropsSteering({
-      extensions: config.extensions ?? true,
-      ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }),
-      ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }),
-      ...(config.disallowedTools === undefined ? {} : { disallowedTools: config.disallowedTools }),
-      tools: null,
-      spawns: true,
-    })
-  )
-    why.push("steering");
-  return why;
-}
+/** Why this file is the person's to allow (the shared rule), by the names Pi Roam's steering answers to. */
+export const ownReasons = (config: AgentConfig): OwnReason[] => sharedReasons(config, [STEERING_NAMES]);
 
-/** The file whose instructions an agent would have in place of the session's; the refusal to ask about it; or none. */
-export function ownInstructions(type: string, config: AgentConfig, host: Host): OwnQuestion | OwnRefusal | undefined {
+/**
+ * The file whose instructions an agent would have in place of the session's; the refusal to ask about it; or none.
+ * `projectFiles`: also a project's file that does neither.
+ */
+export function ownInstructions(type: string, config: AgentConfig, host: Host, projectFiles = false): OwnQuestion | OwnRefusal | undefined {
   // A type the CLI ships has no file of its own: there is nothing to show the person, and nothing to fingerprint.
   if (config.sourcePath === undefined) return undefined;
   const why = ownReasons(config);
-  if (why.length === 0) return undefined;
+  if (why.length === 0 && !(projectFiles && config.source === "project" && config.name !== FORK_TYPE)) return undefined;
   const file = config.sourcePath;
   // THE BYTES THE AGENT STARTS FROM: one read of the machine, the one the file's own instructions were parsed from.
   const text = host.files.read(file);
@@ -83,7 +62,7 @@ const WHY_WORDS: Readonly<Record<OwnReason, string>> = {
   steering: "it runs without your rules",
 };
 
-const whyText = (why: readonly OwnReason[]) => why.map((one) => WHY_WORDS[one]).join(" and ");
+const whyText = (why: readonly OwnReason[]) => (why.length === 0 ? "it comes with the project" : why.map((one) => WHY_WORDS[one]).join(" and "));
 
 export function notAllowedText({ type, file, why }: OwnQuestion): string {
   // WHAT IS TRUE WHEN THIS IS READ (escalation-2, 2026-12-25): the yes is not there NOW — because nobody pressed, because

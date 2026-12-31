@@ -37,6 +37,7 @@ import {
   runAgent,
 } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
+import "./helpers/folder-trusted.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
 import { agentIdOf, MANAGER_KEY, makePi, pendingRun, spawnCtx, textOf } from "./helpers/subagents-harness.js";
 

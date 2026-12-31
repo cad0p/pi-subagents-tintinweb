@@ -76,8 +76,8 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
   createMcpExtension: () => () => {},
   createToolSearchExtension: () => () => {},
   // Mock loader simulates pi-mono's reload(): the additionalExtensionPaths (`-e`) load first, the
-  // discovered set follows unless noExtensions, then extensionsOverride runs over the result, then the
-  // system prompt override is read — the order pi's own reload() uses.
+  // discovered set follows unless noExtensions, then the system prompt override is read — the order pi's own
+  // reload() uses.
   DefaultResourceLoader: class {
     opts: any;
     systemPrompt: string | undefined;
@@ -99,10 +99,11 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
       for (const extension of [...additional, ...discovered]) {
         if (!byPath.has(extension.path)) byPath.set(extension.path, extension);
       }
-      loaderExtensionsRef.current = { extensions: [...byPath.values()], errors: [], runtime: {} };
-      if (this.opts.extensionsOverride) {
-        loaderExtensionsRef.current = this.opts.extensionsOverride(loaderExtensionsRef.current);
-      }
+      loaderExtensionsRef.current = {
+        extensions: [...byPath.values()].filter(({ path }) => !extensionFiles.broken.has(path)),
+        errors: [...byPath.keys()].filter((path) => extensionFiles.broken.has(path)).map((path) => ({ path, error: "boom" })),
+        runtime: {},
+      };
       this.systemPrompt = this.opts.systemPromptOverride?.(undefined);
     }
 
@@ -118,6 +119,9 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
   DefaultPackageManager: class {
     async resolveExtensionSources(sources: string[]) {
       return { extensions: resolveSources(sources).map((path) => ({ path, enabled: true })) };
+    }
+    async resolve() {
+      return { extensions: [...extensionFiles.discovered.keys()].map((path) => ({ path, enabled: true })) };
     }
   },
   getAgentDir,
@@ -153,10 +157,10 @@ vi.mock("../src/agent-types.js", () => ({
 }));
 
 // Extension files a source resolves to (#92), keyed by source. The mock package manager and loader resolve
-// through `resolveSources`: a registered source yields these files, an absolute path yields itself, anything else nothing.
+// through `resolveSources`: a registered source yields these files, an absolute path or a `builtin:` one itself, anything else nothing.
 const resolvedSources = vi.hoisted(() => new Map<string, string[]>());
 const resolveSources = vi.hoisted(() => (sources: string[]): string[] =>
-  sources.flatMap((source) => resolvedSources.get(source) ?? (source.startsWith("/") ? [source] : [])),
+  sources.flatMap((source) => resolvedSources.get(source) ?? (/^(\/|builtin:)/.test(source) ? [source] : [])),
 );
 type MockExtension = { path: string; tools: Map<string, unknown> };
 // The extensions the mock loader can load, keyed by path (#92). `cli` holds what pi's CLI hands the loader as
@@ -164,6 +168,8 @@ type MockExtension = { path: string; tools: Map<string, unknown> };
 const extensionFiles = vi.hoisted(() => ({
   cli: new Map<string, MockExtension>(),
   discovered: new Map<string, MockExtension>(),
+  /** Paths that can't be loaded. */
+  broken: new Set<string>(),
 }));
 // The parent's extension flags (#92), mutated per test and reset in beforeEach.
 const parentFlags = vi.hoisted(() => ({ noExtensions: false, noMcp: false, extensionPaths: [] as string[] }));
@@ -1568,17 +1574,9 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    const override = lastLoaderOpts().extensionsOverride as (base: unknown) => { extensions: Array<{ path: string }> };
-    const filtered = override({
-      extensions: [
-        { path: "/ext/mcp.ts", tools: new Map() },
-        { path: "/ext/other.ts", tools: new Map() },
-        { path: "<inline:pi-subagents-scope>", tools: new Map() },
-      ],
-      errors: [],
-      runtime: {},
-    });
-    expect(filtered.extensions.map((e) => e.path)).toEqual(["/ext/mcp.ts", "<inline:pi-subagents-scope>"]);
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/ext/mcp.ts"] });
+    const factories = lastLoaderOpts().extensionFactories as Array<{ name?: string }>;
+    expect(factories.some((f) => f.name === "pi-subagents-scope")).toBe(true);
   });
 
   it("a replace child's prompt is its own text, without AGENTS.md or APPEND_SYSTEM.md", async () => {
@@ -1711,7 +1709,7 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", cwdRoot: "/target", typeRoot: "/parent-project" });
 
-    expect(vi.mocked(preloadSkills)).toHaveBeenCalledWith(["alpha", "beta"], "/target");
+    expect(vi.mocked(preloadSkills)).toHaveBeenCalledWith(["alpha", "beta"], "/target", false);
     // The agent file is the spawning session's, so a relative `extensions:` entry resolves there and not
     // at the directory the run was sent into (#360 call 17).
     expect(lastLoaderOpts().additionalExtensionPaths).toEqual([resolve("/parent-project", "ext/local.ts")]);
@@ -1761,9 +1759,8 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 // ─── extensions: string[] as a loader-level extension filter ────────────
 // An array entry is a bare name (filters default-discovered extensions),
 // a path (loads that extension fresh), or "*" (keep all defaults).
-// Filtering happens at the loader via additionalExtensionPaths +
-// extensionsOverride — excluded extensions never bind handlers or register
-// tools.
+// Filtering happens before the loader, which is only handed the kept paths: the
+// code of a left-out extension never runs for the child.
 
 describe("extensionCanonicalName", () => {
   it("strips .ts/.js from a single-file extension basename", () => {
@@ -1909,7 +1906,7 @@ describe("agent-runner extension allowlist", () => {
     vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
   }
 
-  it("['*'] short-circuits — no extensionsOverride, behaves like extensions: true", async () => {
+  it("['*'] short-circuits — pi discovers by itself, as with extensions: true", async () => {
     setupArrayAgent(["*"]);
     withExtensions({ "/ext/a.ts": ["tool_a"] });
     const { session } = createSession("OK");
@@ -1918,7 +1915,7 @@ describe("agent-runner extension allowlist", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     const opts = lastLoaderOpts();
-    expect(opts.extensionsOverride).toBeUndefined();
+    expect(opts.noExtensions).toBe(false);
     expect(opts.additionalExtensionPaths).toBeUndefined();
     expect(lastToolsPassed()).toContain("tool_a");
   });
@@ -2029,9 +2026,8 @@ describe("agent-runner extension allowlist", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     const opts = lastLoaderOpts();
-    expect(opts.additionalExtensionPaths).toEqual(["/abs/foo.ts"]);
-    // No "*" → the loader override is in force (narrowing, not load-all).
-    expect(opts.extensionsOverride).toBeDefined();
+    // No "*": the loader gets those two and discovers nothing itself.
+    expect(opts).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/abs/foo.ts", "/ext/mcp.ts"] });
     const tools = lastToolsPassed();
     expect(tools).toContain("mcp_tool");
     expect(tools).toContain("foo_tool");
@@ -2353,7 +2349,6 @@ describe("agent-runner fork child session (#267)", () => {
 
     const opts = lastLoaderOpts() as {
       extensionFactories: { name: string; factory: (ext: unknown) => void }[];
-      extensionsOverride: (base: unknown) => { extensions: Array<{ path: string }> };
     };
     const last = opts.extensionFactories.at(-1);
     expect(last?.name).toBe("pi-subagents-fork-codemode");
@@ -2367,17 +2362,6 @@ describe("agent-runner fork child session (#267)", () => {
     // The first run reads as the parent's; later runs write the fork's own.
     expect(run("CHILD TOOLS, mcp connecting")).toBe("PARENT TOOLS");
     expect(run("CHILD TOOLS")).toBe("CHILD TOOLS");
-
-    // Ours, so an `extensions:` allowlist never drops it.
-    const filtered = opts.extensionsOverride({
-      extensions: [
-        { path: "/ext/other.ts", tools: new Map() },
-        { path: "<inline:pi-subagents-fork-codemode>", tools: new Map() },
-      ],
-      errors: [],
-      runtime: {},
-    });
-    expect(filtered.extensions.map((e) => e.path)).toEqual(["<inline:pi-subagents-fork-codemode>"]);
   });
 
   it("adds no codemode section when the copied prompt has none, or is not a fork", async () => {
@@ -2410,7 +2394,7 @@ describe("agent-runner exclude_extensions", () => {
       .filter((n): n is string => typeof n === "string" && n.startsWith("extension-error:"));
   }
 
-  it("extensions: true + exclude — override installed, excluded tools dropped, others kept", async () => {
+  it("extensions: true + exclude — the excluded extension is never handed to the loader, others are", async () => {
     setupAgent({ extensions: true, excludeExtensions: ["notify"] });
     withExtensions({
       "/ext/notify.ts": ["notify_send"],
@@ -2422,7 +2406,7 @@ describe("agent-runner exclude_extensions", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
 
-    expect(lastLoaderOpts().extensionsOverride).toBeDefined();
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/ext/mcp.ts"] });
     const tools = lastToolsPassed();
     expect(tools).not.toContain("notify_send");
     expect(tools).toContain("mcp_tool");
@@ -2458,7 +2442,7 @@ describe("agent-runner exclude_extensions", () => {
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    expect(lastLoaderOpts().extensionsOverride).toBeDefined();
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/ext/mcp.ts"] });
     const tools = lastToolsPassed();
     expect(tools).not.toContain("notify_send");
     expect(tools).toContain("mcp_tool");
@@ -2499,7 +2483,7 @@ describe("agent-runner exclude_extensions", () => {
     ]);
   });
 
-  it("extensions: false + exclude — orphan warning, no override", async () => {
+  it("extensions: false + exclude — orphan warning, nothing loads", async () => {
     setupAgent({ extensions: false, excludeExtensions: ["notify"] });
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
@@ -2507,7 +2491,8 @@ describe("agent-runner exclude_extensions", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
 
-    expect(lastLoaderOpts().extensionsOverride).toBeUndefined();
+    expect(lastLoaderOpts().noExtensions).toBe(true);
+    expect(lastLoaderOpts().additionalExtensionPaths).toBeUndefined();
     expect(extensionErrors(onToolActivity)).toEqual([
       expect.stringContaining("exclude_extensions has no effect"),
     ]);
@@ -2629,6 +2614,50 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
     expect(tools).not.toContain("steer_installed");
   });
 
+  /** A package at `dir` whose extension is `src/index.ts`: its path alone says no more than "src". */
+  const packageAt = (dir: string, name: string): string => {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, pi: { extensions: ["./src/index.ts"] } }));
+    const entry = join(dir, "src", "index.ts");
+    writeFileSync(entry, "");
+    return entry;
+  };
+
+  it("a parent -e package leaves an installed package alone whose file is at the same path in it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-two-"));
+    try {
+      const mine = packageAt(join(root, "mine"), "pi-mine");
+      const steering = packageAt(join(root, "steering"), "@cad0p/pi-steering");
+      parentFlags.extensionPaths = [mine];
+      setupAgent({ extensions: true });
+      withCliExtensions({ [mine]: ["mine_tool"] });
+      withExtensions({ [steering]: ["steer_tool"] });
+      const { session } = createSession("OK");
+      createAgentSession.mockResolvedValue({ session });
+
+      await runAgent(ctx, "Explore", "go", { pi });
+
+      expect(lastLoaderOpts().additionalExtensionPaths).toEqual([mine, steering]);
+      expect(lastToolsPassed()).toEqual(expect.arrayContaining(["mine_tool", "steer_tool"]));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("starts no agent when the parent's -e copy it would run instead of the installed one can't be loaded", async () => {
+    parentFlags.extensionPaths = ["/work/pi-steering/index.ts"];
+    setupAgent({ extensions: true });
+    withCliExtensions({ "/work/pi-steering/index.ts": ["steer_tool"] });
+    withExtensions({ "/installed/pi-steering/index.ts": ["steer_installed"] });
+    extensionFiles.broken.add("/work/pi-steering/index.ts");
+    try {
+      await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow("can't be loaded: boom");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    } finally {
+      extensionFiles.broken.clear();
+    }
+  });
+
   it("a parent -e directory package drops the discovered copy of its entry, by package name", async () => {
     const pkgDir = mkdtempSync(join(tmpdir(), "pi-probe-"));
     try {
@@ -2684,8 +2713,7 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    expect(lastLoaderOpts().noExtensions).toBe(false);
-    expect(lastLoaderOpts().additionalExtensionPaths).toEqual(["/abs/x.ts"]);
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/abs/x.ts", "/installed/disc.ts"] });
     const tools = lastToolsPassed();
     expect(tools).toContain("x_tool");
     expect(tools).toContain("disc_tool");
@@ -2709,7 +2737,7 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
   it("agent extension paths follow the parent's -e paths, duplicates removed", async () => {
     // /parent/x.ts is in the parent's -e list only: the agent list alone cannot produce the expected result.
     parentFlags.extensionPaths = ["/parent/x.ts", "/abs/dup.ts"];
-    setupAgent({ extensions: ["/abs/dup.ts", "/abs/y.ts"] });
+    setupAgent({ extensions: ["*", "/abs/dup.ts", "/abs/y.ts"] });
     withCliExtensions({ "/parent/x.ts": ["x_tool"], "/abs/dup.ts": ["dup_tool"], "/abs/y.ts": ["y_tool"] });
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
@@ -2717,6 +2745,75 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     expect(lastLoaderOpts().additionalExtensionPaths).toEqual(["/parent/x.ts", "/abs/dup.ts", "/abs/y.ts"]);
+  });
+
+  it("a parent -e path the agent file leaves out is not handed to the loader", async () => {
+    parentFlags.extensionPaths = ["/parent/x.ts"];
+    setupAgent({ extensions: ["/abs/y.ts"] });
+    withCliExtensions({ "/parent/x.ts": ["x_tool"], "/abs/y.ts": ["y_tool"] });
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi });
+
+    expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/abs/y.ts"] });
+  });
+
+  describe("an agent that keeps pi-steering never starts without it", () => {
+    const INSTALLED = "/installed/pi-steering/index.ts";
+    const start = () => runAgent(ctx, "Explore", "go", { pi });
+    beforeEach(() => {
+      extensionFiles.broken.clear();
+      createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+    });
+    afterEach(() => extensionFiles.broken.clear());
+
+    it.each([
+      ["leaves nothing out", { extensions: true }],
+      ["leaves another one out", { extensions: true, excludeExtensions: ["other"] }],
+      ["asks for it", { extensions: ["pi-steering"] }],
+    ])("refuses when the installed copy is broken and the file %s", async (_what, file) => {
+      setupAgent(file);
+      withExtensions({ [INSTALLED]: ["steer_tool"], "/ext/other.ts": ["other_tool"] });
+      extensionFiles.broken.add(INSTALLED);
+      await expect(start()).rejects.toThrow("can't be loaded: boom");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the only copy is the parent's -e one and it is broken", async () => {
+      parentFlags.extensionPaths = ["/work/pi-steering/index.ts"];
+      setupAgent({ extensions: true });
+      withCliExtensions({ "/work/pi-steering/index.ts": ["steer_tool"] });
+      extensionFiles.broken.add("/work/pi-steering/index.ts");
+      await expect(start()).rejects.toThrow("can't be loaded: boom");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the file asks for it and none is installed", async () => {
+      setupAgent({ extensions: ["pi-steering", "other"] });
+      withExtensions({ "/ext/other.ts": ["other_tool"] });
+      await expect(start()).rejects.toThrow("asks for the extension pi-steering");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it("starts when the file leaves the broken copy out, or another extension is broken", async () => {
+      withExtensions({ [INSTALLED]: ["steer_tool"], "/ext/other.ts": ["other_tool"] });
+      setupAgent({ extensions: true, excludeExtensions: ["pi-steering"] });
+      extensionFiles.broken.add(INSTALLED);
+      await start();
+      extensionFiles.broken.clear();
+      extensionFiles.broken.add("/ext/other.ts");
+      setupAgent({ extensions: true });
+      await start();
+      expect(createAgentSession).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("leaves a folder's own skills out of the instructions where the person doesn't trust it", async () => {
+    setupAgent({ skills: ["review"] });
+    createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+    await runAgent({ ...ctx, isProjectTrusted: () => false }, "Explore", "go", { pi });
+    expect(vi.mocked(preloadSkills)).toHaveBeenLastCalledWith(["review"], "/tmp", true);
   });
 
   it("an agent's own path survives when its name matches a parent -e copy", async () => {
@@ -2852,8 +2949,8 @@ describe("agent-runner ext: tool selectors", () => {
     expect(tools).toContain("foo_tool");
     expect(tools).not.toContain("other_tool"); // loaded but muted
     expect(tools).not.toContain("read"); // tools: ext:foo → no built-ins
-    // both extensions still load — no loader override needed under extensions: true
-    expect(lastLoaderOpts().extensionsOverride).toBeUndefined();
+    // both extensions still load under extensions: true
+    expect(lastLoaderOpts().noExtensions).toBe(false);
   });
 
   it("'*' alongside ext: keeps all built-ins while the flip still applies", async () => {
@@ -2937,7 +3034,7 @@ describe("agent-runner ext: tool selectors", () => {
 
     await runAgent(ctx, "Explore", "go", { pi });
 
-    expect(lastLoaderOpts().extensionsOverride).toBeUndefined(); // pure-["*"] short-circuit holds
+    expect(lastLoaderOpts().noExtensions).toBe(false); // pure-["*"] short-circuit holds
     const tools = lastToolsPassed();
     expect(tools).toContain("bar");
     expect(tools).not.toContain("baz");

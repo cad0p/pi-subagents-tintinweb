@@ -20,9 +20,11 @@ import {
   getAgentDir,
   type InlineExtension,
   type PackageManager,
+  type ResolvedResource,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { agentFileRefusal, STEERING } from "./agent-file-trust.js";
 import { shortAgentId } from "./agent-id.js";
 import { agentRef } from "./agent-name.js";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
@@ -39,12 +41,13 @@ import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager
 import { parentExtensionFlags } from "./parent-cli.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { DEFAULT_AGENTS } from "./shared/default-agents.js";
-import { extensionCanonicalName, extensionScope, toolNameMatcher } from "./shared/extension-scope.js";
+import { type ExtensionScope, extensionCanonicalName, extensionScope, toolNameMatcher } from "./shared/extension-scope.js";
 import { forkRefusal, NOTHING_TO_FORK } from "./shared/fork-rule.js";
 import { modelListFrom, resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
+import { realOrSelf } from "./shared/spawn-cwd.js";
 import { afterTurn, normalizeMaxTurns, WRAP_UP_TEXT } from "./shared/turn-limit.js";
 import { preloadSkills } from "./skill-loader.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
@@ -119,15 +122,127 @@ export function extensionCanonicalNames(extPath: string): string[] {
   return pkg && pkg !== canonical ? [canonical, pkg] : [canonical];
 }
 
+/** An extension source and what pi's loader resolves it to: its files, and the skills its package brings. */
+type ResolvedSource = { source: string; files: string[]; skills: string[] };
+
 /**
- * The files pi's loader resolves extension `sources` to under `additionalExtensionPaths`
- * (`temporary`, as pi's `reload()` resolves them): an npm or git source to its install entry,
- * a directory package to each manifest entry, a local file to itself. No sources, no pi call.
+ * What pi's loader resolves each extension source to under `additionalExtensionPaths` (`temporary`, as pi's
+ * `reload()` resolves them): an npm or git source to its install entry, a directory package to each manifest entry,
+ * a local file to itself.
  */
-async function resolveExtensionFiles(packageManager: PackageManager, sources: string[]): Promise<Set<string>> {
-  if (sources.length === 0) return new Set();
-  const resolved = await packageManager.resolveExtensionSources(sources, { temporary: true });
-  return new Set(resolved.extensions.filter((r) => r.enabled).map((r) => r.path));
+async function resolveSources(packageManager: PackageManager, sources: string[]): Promise<ResolvedSource[]> {
+  const all: ResolvedSource[] = [];
+  for (const source of sources) {
+    const { extensions, skills } = await packageManager.resolveExtensionSources([source], { temporary: true });
+    const paths = (found: ResolvedResource[] | undefined) => (found ?? []).filter((r) => r.enabled).map((r) => r.path);
+    all.push({ source, files: paths(extensions), skills: paths(skills) });
+  }
+  return all;
+}
+
+/** pi's built-in extensions, as this runner hands them to a child's loader. */
+const BUILTIN_EXTENSIONS = ["codemode", "tool-search", "mcp"];
+
+/**
+ * The names each installed copy of the steering extension answers to in a session of `ctx`: a copy at
+ * `pi-steering/dist/index.js` is `dist` too, and a file can leave it out by that name.
+ */
+export async function steeringCopies(ctx: ExtensionContext): Promise<string[][]> {
+  const settingsManager = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
+  const packageManager = new DefaultPackageManager({ cwd: ctx.cwd, agentDir: getAgentDir(), settingsManager });
+  const installed = parentExtensionFlags.noExtensions ? [] : (await packageManager.resolve()).extensions.filter((r) => r.enabled).map((r) => r.path);
+  const named = (await resolveSources(packageManager, parentExtensionFlags.extensionPaths)).flatMap(({ files }) => files);
+  return [...named, ...installed].map(extensionCanonicalNames).filter((names) => names.includes(STEERING));
+}
+
+/** The extensions a child's loader is told to load. */
+type ChildExtensions = {
+  noExtensions: boolean;
+  additionalExtensionPaths: string[] | undefined;
+  /** Skills of a `-e` package that is left out or only partly loaded: they follow `skills:`, not `extensions:`. */
+  skillPaths: string[];
+  /** The names of all there are, for the exclude-typo warning; undefined when nothing was left out. */
+  discoveredNames?: Set<string>;
+  /** The names each copy of the steering extension answers to. */
+  steering: string[][];
+  /** The parent's `-e` files an installed copy was left out for: without them the child lacks that extension. */
+  standIns?: ReadonlySet<string>;
+};
+
+/**
+ * Which extensions the child loads, decided on their paths BEFORE anything is loaded: the code of one the file leaves
+ * out never runs in the child, so nothing of it is there — no tool, prompt text, hook, command, provider or listener.
+ *
+ * #92: the child follows the parent's CLI `-e` paths unless the agent says `extensions: false`. A discovered copy of
+ * an extension the parent loaded with `-e` yields to it. Pi dedupes by realpath only; this one goes by the package's name,
+ * or by the path's where there is none: `src/index.ts` of two packages are two extensions.
+ */
+async function childExtensions(
+  scope: ExtensionScope,
+  packageManager: PackageManager,
+  disabledBuiltins: readonly string[],
+): Promise<ChildExtensions> {
+  if (scope.none) return { noExtensions: true, additionalExtensionPaths: undefined, skillPaths: [], steering: [] };
+  const parent = await resolveSources(packageManager, parentExtensionFlags.extensionPaths);
+  const parentFiles = new Set(parent.flatMap(({ files }) => files));
+  if (scope.all && !scope.excludes && parentFiles.size === 0) {
+    const sources = [...new Set([...parentExtensionFlags.extensionPaths, ...scope.paths])];
+    return {
+      noExtensions: parentExtensionFlags.noExtensions,
+      additionalExtensionPaths: sources.length > 0 ? sources : undefined,
+      skillPaths: [],
+      steering: [],
+    };
+  }
+  const named = [...parent, ...(await resolveSources(packageManager, scope.paths))];
+  const discovered = parentExtensionFlags.noExtensions
+    ? []
+    : (await packageManager.resolve()).extensions
+        .filter((r) => r.enabled && !disabledBuiltins.some((name) => r.path === `builtin:${name}`))
+        .map((r) => r.path);
+
+  const loads: string[] = [];
+  const skillPaths: string[] = [];
+  const seen = new Set<string>();
+  const add = (path: string): void => {
+    const real = path.startsWith("builtin:") ? path : realOrSelf(path);
+    if (!seen.has(real)) loads.push(path);
+    seen.add(real);
+  };
+  const keeps = (path: string): boolean => scope.keeps(extensionCanonicalNames(path));
+  const ownName = (path: string) => extensionCanonicalNames(path).at(-1);
+  /** The parent's `-e` copies the child keeps: only one that is there can stand in for an installed one. */
+  const parentCopies = new Map([...parentFiles].filter(keeps).map((path) => [ownName(path), path]));
+  const standIns = new Set<string>();
+  for (const { source, files, skills } of named) {
+    // A source without files goes on as it is: pi says what is wrong with it.
+    if (files.every(keeps)) {
+      if (!loads.includes(source)) loads.push(source);
+      for (const file of files) seen.add(realOrSelf(file));
+      continue;
+    }
+    files.filter(keeps).forEach(add);
+    skillPaths.push(...skills);
+  }
+  const ownFiles = new Set(named.flatMap(({ files }) => files));
+  for (const path of discovered) {
+    if (!keeps(path)) continue;
+    const copy = ownFiles.has(path) ? undefined : parentCopies.get(ownName(path));
+    if (copy !== undefined) {
+      standIns.add(copy);
+      continue;
+    }
+    add(path);
+  }
+  const names = [...ownFiles, ...discovered].map(extensionCanonicalNames);
+  return {
+    noExtensions: true,
+    additionalExtensionPaths: loads.length > 0 ? loads : undefined,
+    skillPaths,
+    discoveredNames: new Set(names.flat()),
+    steering: names.filter((one) => one.includes(STEERING)),
+    standIns,
+  };
 }
 
 /** Set once the child's tool scope is known; until then the gate admits everything. */
@@ -943,13 +1058,12 @@ async function buildChildSession(
   registerChildSession(sessionManager);
   const agentDir = getAgentDir();
 
-  // Extension loading:
+  // Extension loading (childExtensions):
   // - true  → all default-discovered extensions
   // - false → none (noExtensions)
-  // - string[] → loader-level allowlist. Bare names keep the matching
-  //   default-discovered extension; path entries load that extension fresh;
-  //   "*" keeps all default-discovered extensions. Excluded extensions never
-  //   bind handlers or register tools (their factory still runs once).
+  // - string[] → allowlist. Bare names keep the matching default-discovered extension; path entries load that
+  //   extension fresh; "*" keeps all default-discovered extensions.
+  // One that is left out is never loaded.
   //
   // A replace-mode agent suppresses AGENTS.md/CLAUDE.md and APPEND_SYSTEM.md — pi's
   // buildSystemPrompt() adds both after systemPromptOverride, which would defeat
@@ -965,51 +1079,20 @@ async function buildChildSession(
     ? toolNameMatcher(agentConfig.disallowedTools)
     : undefined;
 
-  // The override filters loaded extensions down to the ones the file keeps (exclude wins). It's only
-  // needed when we're neither loading everything without excludes nor nothing (`noExtensions`).
-  // Excluded extensions' factories still run once during reload() (see comment above) — exclusion
-  // suppresses handler binding and tool registration; it is not a sandbox.
-  // #92: the child follows the parent's CLI `-e` paths unless the agent says
-  // `extensions: false`. Identical paths dedupe, as pi's own merge does.
-  const parentExtensionPaths = noExtensions ? [] : parentExtensionFlags.extensionPaths;
-  const childExtensionPaths = [...new Set([...parentExtensionPaths, ...scope.paths])];
-  const additionalExtensionPaths = childExtensionPaths.length > 0 ? childExtensionPaths : undefined;
+  // Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions` keeps all the built-ins out.
+  // Discovered extensions still follow `extensions:`.
+  const disabledBuiltinExtensions = parentExtensionFlags.noExtensions
+    ? BUILTIN_EXTENSIONS
+    : parentExtensionFlags.noMcp
+      ? ["mcp"]
+      : undefined;
   // Same inputs as the loader's own package manager, so the sources resolve as pi resolves them.
   const settingsManager = SettingsManager.create(configCwd, agentDir, { projectTrusted });
-  const packageManager = new DefaultPackageManager({ cwd: configCwd, agentDir, settingsManager });
-  const parentFiles = await resolveExtensionFiles(packageManager, parentExtensionPaths);
-  const agentFiles = await resolveExtensionFiles(packageManager, scope.paths);
-  const ownFiles = new Set([...parentFiles, ...agentFiles]);
-  // Pre-filter discovered set, captured by the override — the exclude-typo warning
-  // must compare against this, not the surviving set (absence from survivors is
-  // an exclude *succeeding*).
-  let discoveredNames: Set<string> | undefined;
-  // #92: with a parent `-e` file, the override also runs for inherit-all agents, so the discovered
-  // copy of an extension the parent loaded with `-e` is dropped. Pi dedupes by realpath only; dropping
-  // by canonical name is this fork's rule.
-  const extensionsOverride: ((base: LoadExtensionsResult) => LoadExtensionsResult) | undefined =
-    noExtensions || (scope.all && !scope.excludes && parentFiles.size === 0)
-      ? undefined
-      : (base) => {
-          discoveredNames = new Set(base.extensions.flatMap((e) => extensionCanonicalNames(e.path)));
-          const parentNames = new Set(
-            base.extensions.filter((e) => parentFiles.has(e.path)).flatMap((e) => extensionCanonicalNames(e.path)),
-          );
-          return {
-            ...base,
-            extensions: base.extensions.filter((e) => {
-              if (e.path === `<inline:${SCOPE_GATE_NAME}>`) return true; // ours, not the agent's
-              if (e.path === `<inline:${SLOT_GATE_NAME}>`) return true; // ours, not the agent's
-              if (e.path === `<inline:${CHILD_PROMPT_SECTION_NAME}>`) return true; // ours, not the agent's
-              if (e.path === `<inline:${FORK_CODEMODE_SECTION_NAME}>`) return true; // ours, not the agent's
-              const canons = extensionCanonicalNames(e.path);
-              // A discovered copy yields to a loaded parent `-e` extension of the same name. Files the parent
-              // or the agent names are never dropped.
-              if (!ownFiles.has(e.path) && canons.some((n) => parentNames.has(n))) return false;
-              return scope.keeps(canons);
-            }),
-          };
-        };
+  const packageManager = new DefaultPackageManager({ cwd: configCwd, agentDir, settingsManager, builtinExtensions: BUILTIN_EXTENSIONS });
+  const loads = await childExtensions(scope, packageManager, disabledBuiltinExtensions ?? []);
+  // Every start and every reopen passes here, with the names of the steering extension as it is installed.
+  const refusal = agentFileRefusal(type, agentConfig, loads.steering);
+  if (refusal !== undefined) throw new Error(refusal);
 
   // That trust covers the config root (`configCwd`), not a working directory elsewhere. The session answers `ctx.isProjectTrusted()` for its own cwd, which
   // pi's MCP uses to read `<cwd>/.pi/mcp.json` — so a cross-directory session keeps the
@@ -1133,25 +1216,17 @@ async function buildChildSession(
       // After codemode's own handler, which writes the section it replaces.
       ...(copiedCodemodeSection ? [forkCodemodeSection(copiedCodemodeSection)] : []),
     ],
-    // Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
-    // keeps all the built-ins out. Discovered extensions still follow `extensions:`.
-    disabledBuiltinExtensions: parentExtensionFlags.noExtensions
-      ? ["codemode", "tool-search", "mcp"]
-      : parentExtensionFlags.noMcp
-        ? ["mcp"]
-        : undefined,
+    disabledBuiltinExtensions,
     cwd: configCwd,
     agentDir,
-    // #92: under the parent's `-ne` the loader loads only the `-e` paths, as pi's CLI does.
-    noExtensions: noExtensions || parentExtensionFlags.noExtensions,
-    additionalExtensionPaths,
-    extensionsOverride,
+    noExtensions: loads.noExtensions,
+    additionalExtensionPaths: loads.additionalExtensionPaths,
     // A fork's loader follows the parent's own prompt sections (#267): a parent without skills or
     // without AGENTS.md must not get a child that adds them, or the rebuilt prompt would differ.
     noSkills: fork ? fork.noSkills : noSkills || parentExtensionFlags.noSkills,
     // An agent with `skills: false` or its own preloaded list loads none of the parent's `--skill` paths either;
     // a fork mirrors the parent's flags exactly.
-    additionalSkillPaths: !fork && noSkills ? [] : parentExtensionFlags.skillPaths,
+    additionalSkillPaths: !fork && noSkills ? [] : loads.skillPaths.length === 0 ? parentExtensionFlags.skillPaths : [...parentExtensionFlags.skillPaths, ...loads.skillPaths],
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: fork ? fork.noContextFiles : replacePrompt || parentExtensionFlags.noContextFiles,
@@ -1170,6 +1245,18 @@ async function buildChildSession(
   // The child's pi-subagents activation registers the nested tools in its place (`childSessionTools`), where the main
   // session's parent-facing tools sit, so a fork's codemode section lists them where its parent's does.
   await runInChildSessionContext(() => loader.reload(), nestedTools);
+  // An agent never runs without steering rules it should have: an installed copy that is broken counts like one from `-e`,
+  // and so does one the file asks for that isn't there.
+  const keptSteering = (path: string): boolean => {
+    const names = extensionCanonicalNames(path);
+    return names.includes(STEERING) && scope.keeps(names);
+  };
+  const broken = loader.getExtensions().errors.find(({ path }) => loads.standIns?.has(path) || keptSteering(path));
+  if (broken !== undefined)
+    throw new Error(`The extension ${broken.path} can't be loaded: ${broken.error}. No agent was started, because it would run without that extension.`);
+  const surviving = new Set(loader.getExtensions().extensions.flatMap((e) => extensionCanonicalNames(e.path)));
+  if (scope.names(STEERING) && !surviving.has(STEERING))
+    throw new Error(`The file of agent "${type}" asks for the extension ${STEERING}, but no extension of that name is installed here. No agent was started, because it would run without those rules.`);
 
   // Plain entries in `tools:` are expected to be built-in names (extension tools
   // go through `ext:`), so an unknown name there is unambiguously a typo. Previously
@@ -1195,8 +1282,7 @@ async function buildChildSession(
   //   - `tools: ext:foo` but foo isn't in the loaded set (because `extensions:`
   //     didn't include it). Since v0.9, `ext:` no longer pulls extensions in;
   //     loading is `extensions:`-authoritative.
-  const surviving = new Set(loader.getExtensions().extensions.flatMap((e) => extensionCanonicalNames(e.path)));
-  for (const warning of scope.warnings(type, surviving, discoveredNames))
+  for (const warning of scope.warnings(type, surviving, loads.discoveredNames))
     options.onToolActivity?.({ type: "end", toolName: `extension-error:${warning}` });
 
   const extensionTools = scopedExtensionTools(loader.getExtensions());
@@ -1346,7 +1432,7 @@ export async function resolveChildSettings(
 
   // Skill preloading: when skills is string[], preload their content into prompt
   if (Array.isArray(skills)) {
-    const loaded = preloadSkills(skills, configCwd);
+    const loaded = preloadSkills(skills, configCwd, !projectTrusted);
     if (loaded.length > 0) {
       extras.skillBlocks = loaded;
     }

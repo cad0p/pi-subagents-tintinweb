@@ -17,11 +17,12 @@ import type { Model } from "@earendil-works/pi-ai";
 import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, parseFrontmatter, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
 import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
+import { askForAgentFile, noteStartTrust } from "./agent-file-trust.js";
 import { type AgentResolution, resolveAgentRecord, shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, normalizeSpawnCwd, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { agentRef, freeName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
-import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
+import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, setDefaultMaxTurns, setGraceTurns, steeringCopies } from "./agent-runner.js";
 import { createTaskStopTool } from "./agent-stop.js";
 import {
   AGENT_PROMPT_SNIPPET,
@@ -1352,6 +1353,7 @@ export default function (pi: ExtensionAPI) {
     currentCtx = ctx;
     // What this session IS, before anything below acts as the root: the route it claimed at factory time depends on it.
     const root = verifyRootRole(ctx);
+    if (root && event.reason === "startup") noteStartTrust(ctx);
     // Only the root TUI has a FleetView row a human can answer a parked dialog from. Print, JSON and
     // RPC hosts must not queue one at all: the child's await would never settle and the process could
     // never exit. A child activation's own manager never spawns, so it stays false there.
@@ -2140,7 +2142,7 @@ export default function (pi: ExtensionAPI) {
 
     // ---- Execute ----
 
-    execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
+    execute: async (toolCallId, params, signal, _onUpdate, ctx) => {
       // The schema no longer declares `isolated`, but TypeBox accepts unknown
       // properties and RPC forwards them verbatim — refuse the removed flag here
       // rather than silently spawning an agent that is not hermetic.
@@ -2174,6 +2176,12 @@ export default function (pi: ExtensionAPI) {
 
       // Get agent config (if any)
       const customConfig = getAgentConfig(subagentType);
+
+      // A project's agent file that replaces the instructions or leaves the steering rules out runs only in a folder the
+      // person trusts: asked here, before anything is started or scheduled.
+      const steering = customConfig?.source === "project" ? await steeringCopies(ctx) : [];
+      const untrusted = await askForAgentFile(ctx, subagentType, customConfig, steering, signal);
+      if (untrusted !== undefined) return refusal(untrusted);
 
       const resolvedConfig = resolveAgentInvocationConfig(customConfig, params, {
         worktreeAllowed: isWorktreeIsolationEnabled(),

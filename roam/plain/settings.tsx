@@ -1,8 +1,8 @@
 // The one row of this plugin in Pi Roam's Settings (This Pi, owners): Pi Roam has subagents of its own, and an agent
 // gets either those or these. The row says which, and its switch is Pi Roam's own, turned the other way round.
-import { type FacetSelf, idOf, PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
+import { idOf, PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
 import { SubagentToolsKind } from "@earendil-works/pi-roam/v1/subagents";
-import { ErrorLine, PiSettings, plugin, SwitchRow, useAction, useHeld, useThing, useThings, useWorkspace } from "@earendil-works/pi-roam/v1/web";
+import { ErrorLine, plugin, SwitchRow, useAction, useHeld, useThing, useThings, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { fits } from "./fits.ts";
 import { MADE_FOR } from "./made-for.ts";
 import { RunningPiRoam } from "./running.ts";
@@ -65,6 +65,4 @@ function OwnSwitch() {
   );
 }
 
-export function ownSettings(self: FacetSelf): void {
-  self.contribute(PiSettings, [{ slot: "this-pi", part: plugin("pc.subagents").id("own-switch"), order: 20, component: OwnSwitch }]);
-}
+export const ownSettings = [{ slot: "this-pi" as const, part: plugin("pc.subagents").id("own-switch"), order: 20, component: OwnSwitch }];

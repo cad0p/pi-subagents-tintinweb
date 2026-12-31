@@ -535,8 +535,15 @@ export type RulesOptions = {
    * whole folder can be put to them the same way later. Left out: such a type is refused.
    */
   ownInstructions?: {
+    /** Every agent file of a project is asked about, also one that only brings an agent: this host doesn't hold a folder's files back. */
+    projectFiles?: boolean;
     /** Whether the person said yes to exactly this path and fingerprint, for exactly these reasons; or the host's own words for a no. */
-    allowed(asked: OwnQuestion, context: Context): Promise<boolean | { refusal: string }>;
+    allowed(
+      asked: OwnQuestion,
+      context: Context,
+      /** Each agent's own copy of the repo, and the folder it was made from. */
+      copies: readonly (readonly [copy: string, from: string])[],
+    ): Promise<boolean | { refusal: string }>;
     /** Takes what tells, before a call runs, which file it needs a yes for. */
     offer(look: (conversation: string, args: any, context: Context) => Promise<OwnQuestion | undefined>): void;
   };
@@ -726,7 +733,7 @@ export function createRoamEngine(
     const rules = personRules(person.host, person.cwd, person.settings);
     const plan = await planOf(conversation, args, rules, person.withheld, inside);
     if ("refusal" in plan) return undefined;
-    const own = ownInstructions(plan.type, plan.config, rules.host);
+    const own = ownInstructions(plan.type, plan.config, rules.host, options.rules?.ownInstructions?.projectFiles);
     // A file that cannot be read is no question to raise: the call is refused in its own words when it reaches the check.
     return own === undefined || "refusal" in own ? undefined : own;
   });
@@ -965,9 +972,23 @@ export function createRoamEngine(
         if (first !== undefined)
           await apiOf(context).commit(async (tx) => {
             await configure(tx, idOf(row.conversation), first.agent);
+            // What its file leaves out is known before its first request, which the rest of its row may not be.
+            if (first.parts !== undefined)
+              (await tx.doc(RowsDoc)).rows[row.conversation] = { parent: main, name: row.name, parts: JSON.parse(JSON.stringify(first.parts)) };
           }, context);
         if (session !== undefined)
-          await session.agent.addAgent(first?.location === undefined ? row : { ...row, location: first.location }, context);
+          try {
+            await session.agent.addAgent(first?.location === undefined ? row : { ...row, location: first.location }, context);
+          } catch (error) {
+            // It never began, or it did and the answer was lost. What its file leaves out stays written for that one; put
+            // away, the row takes no name and is in no list.
+            if (first?.parts !== undefined)
+              await apiOf(context).commit(async (tx) => {
+                const left = (await tx.doc(RowsDoc)).rows[row.conversation];
+                if (left !== undefined) left.archived = true;
+              }, context);
+            throw error;
+          }
         else
           await apiOf(context).commit(async (tx) => {
             await configure(tx, idOf(row.conversation), {
@@ -2113,14 +2134,15 @@ export function createRoamEngine(
         const plan = await planOf(me, args, rules, mine?.withheld, context);
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
-        const needsYes = ownInstructions(type, config, rules.host);
+        const needsYes = ownInstructions(type, config, rules.host, options.rules?.ownInstructions?.projectFiles);
         if (needsYes !== undefined) {
           // A file that cannot be read has no bytes to put to the person: refused, never hashed as an empty file.
           if ("refusal" in needsYes) return refused(needsYes.refusal);
           // THE METHOD IS ASKED WITH `outer`: this call runs inside the `enter`ed context at the top of it, and chord()
           // breaks on that one (reader, 2026-12-25, about the line this replaces). A throw is no answer at all.
+          const copies = Object.values(rows).flatMap(({ worktree }) => (worktree === undefined ? [] : [[worktree.path, worktree.from] as const]));
           const heard =
-            reached === true ? await options.rules!.ownInstructions!.allowed(needsYes, outer).catch(() => undefined) : undefined;
+            reached === true ? await options.rules!.ownInstructions!.allowed(needsYes, outer, copies).catch(() => undefined) : undefined;
           if (heard === undefined) return refused(cannotAskText(needsYes));
           if (typeof heard === "object") return refused(heard.refusal);
           if (!heard) return refused(notAllowedText(needsYes));

@@ -4,6 +4,7 @@
  */
 
 export * from "./agent-file-edit.js";
+export * from "./agent-file-trust.js";
 export * from "./agent-files.js";
 export * from "./agent-profiles.js";
 export * from "./agent-tool.js";

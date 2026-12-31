@@ -20,5 +20,10 @@ export type OwnFiles = {
   /** Told at each read of a chat's agent files: the folder they are in, the machine and the person's agent folder. */
   seen(folder: string, place: { env: unknown; agentDir: string }): void;
   /** Whether the agent may run; the words the model reads when it may not. */
-  allowed(asked: NeedsAYes, context: unknown): Promise<boolean | { refusal: string }>;
+  allowed(
+    asked: NeedsAYes,
+    context: unknown,
+    /** Each agent's own copy of the repo, and the folder it was made from: a file in a copy is that project's. */
+    copies: readonly (readonly [copy: string, from: string])[],
+  ): Promise<boolean | { refusal: string }>;
 };

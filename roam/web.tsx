@@ -247,8 +247,8 @@ export default defineFacet((_host, self) => {
   self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView), costFigure, folderPath]);
   self.contribute(Translations, [...messages.translations, ...settingsTabs.translations, ...fieldWords.translations, ...settingWords.translations, ...defaultWords.translations, ...instructionsWords.translations, ...sentWords.translations]);
   messageRows(self);
-  ownSettings(self);
-  self.contribute(PiSettings, [{ slot: "things", part: web.id("instructions"), order: 5, component: PiInstructions }]);
+  // Once and with all of them: Pi Roam refuses a page half that contributes to one registry twice.
+  self.contribute(PiSettings, [...ownSettings, { slot: "things", part: web.id("instructions"), order: 5, component: PiInstructions }]);
   mentionType(self, ExplainSettings, { title: settingsTabs.message("ask"), icon: BuildIcon });
   command(self, ChooseAgent);
   command(self, ChooseAgentAs);

@@ -2,7 +2,9 @@
 import type { RegistrySnapshot } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { HOST_ANSWER, HOST_LIST, HOST_SEND } from "../src/durable/host-messages.js";
+import { ownInstructions } from "../src/durable/own-instructions.js";
 import { type HelperParts, partsOf } from "../src/durable/parts.js";
+import type { AgentConfig, Host } from "../src/shared/index.js";
 
 const tool = (name: string) => ({ name });
 const installed = {
@@ -31,5 +33,20 @@ describe("Pi Roam's tools for other chats", () => {
 
   it("are gone for one of them when the file takes that one away", () => {
     expect(has({ disallowedTools: [HOST_SEND] })).not.toContain(HOST_SEND);
+  });
+});
+
+describe("the question about a project's agent file", () => {
+  const file: AgentConfig = {
+    name: "reviewer", description: "x", extensions: true, skills: true, systemPrompt: "", promptMode: "append",
+    source: "project", sourcePath: "/p/.pi/agents/reviewer.md",
+  };
+  const host = { files: { read: () => "text" } } as unknown as Host;
+
+  it("comes for one that only brings an agent where the host doesn't hold a folder's files back, and nowhere else", () => {
+    expect(ownInstructions("reviewer", file, host)).toBeUndefined();
+    expect(ownInstructions("reviewer", file, host, true)).toMatchObject({ file: file.sourcePath, why: [] });
+    expect(ownInstructions("reviewer", { ...file, source: "global" }, host, true)).toBeUndefined();
+    expect(ownInstructions("fork", { ...file, name: "fork" }, host, true)).toBeUndefined();
   });
 });

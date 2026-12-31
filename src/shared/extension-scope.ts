@@ -123,6 +123,8 @@ export interface ExtensionScope {
   excludes: boolean;
   /** The files `extensions:` names, absolute. */
   paths: string[];
+  /** Whether `extensions:` names this extension itself, not only by `*`, and it isn't left out again. */
+  names(name: string): boolean;
   /** Whether an extension stays; exclude wins. */
   keeps(names: readonly string[]): boolean;
   /** Whether `tools:` names extensions (`ext:`): then only those offer tools. */
@@ -153,6 +155,7 @@ export function extensionScope(
     all,
     excludes: excludeNames.size > 0,
     paths: spec?.paths ?? [],
+    names: (name) => keepNames.has(name) && !excludeNames.has(name),
     keeps: (names) => !none && !names.some((n) => excludeNames.has(n)) && (all || names.some((n) => keepNames.has(n))),
     selective: extNames.size > 0,
     offers: (names, tool) => {
