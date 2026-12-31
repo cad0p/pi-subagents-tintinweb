@@ -21,9 +21,12 @@ const INFO = ["info"] as const;
 const AGENTS = ["subagents"] as const;
 const CHAT_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+/** An agent of another chat, as that chat named it when the message came. */
+type OtherAgent = { readonly conversation: string; readonly name: string };
+
 /** Whom a call went to, as far as the call says it. */
 type Whom =
-  | { readonly kind: "chat"; readonly id?: string }
+  | { readonly kind: "chat"; readonly id?: string; readonly agent?: OtherAgent }
   | { readonly kind: "agent"; readonly conversation?: string; readonly name?: string; readonly to: string }
   | { readonly kind: "text"; readonly to: string };
 
@@ -55,8 +58,13 @@ function whomOf(tool: string, args: Readonly<Record<string, unknown>>, kept: Rea
   const named = name === undefined ? {} : { name };
   const session = to.startsWith("session:") ? to.slice("session:".length).trim() : undefined;
   const chat = textOf(kept.chat) ?? (tool === SEND_MESSAGE ? session : textOf(args.session));
-  if (chat !== undefined || tool !== SEND_MESSAGE) return chat !== undefined && CHAT_ID.test(chat) ? { kind: "chat", id: chat } : { kind: "chat" };
   const conversation = textOf(kept.conversation);
+  if (chat !== undefined || tool !== SEND_MESSAGE) {
+    // "<chat>/<agent>" names an agent of that chat. Which one it is, only the result says.
+    const id = /^[^/]*/.exec(chat ?? "")![0];
+    if (!CHAT_ID.test(id)) return { kind: "chat" };
+    return conversation === undefined || name === undefined ? { kind: "chat", id } : { kind: "chat", id, agent: { conversation, name } };
+  }
   if (conversation !== undefined) return { kind: "agent", conversation, ...named, to };
   return to === "" || to === "main" || to.startsWith("@") || to.includes("*") ? { kind: "text", to } : { kind: "agent", to };
 }
@@ -79,11 +87,8 @@ function sentOf(call: CardCall & Pick<ItemCall, "details">): Sent {
 /** Whom it went to in words, before anything is known of the chat or the agent itself. */
 const nameOf = (whom: Whom): string => (whom.kind === "chat" ? SENT.chat : whom.kind === "text" ? whom.to || SENT.someone : (whom.name ?? whom.to));
 
-/** The chat's name as it is now. One that is deleted, or that this person may not open, is "another chat", without a link. */
-function ChatName({ id }: { readonly id: string }) {
-  const chat = useWorkspace(id as WorkspaceId, INFO);
-  if (chat.kind !== "ready") return SENT.chat;
-  const href = `/at/w/${id}`;
+/** A link to another chat, or to one of its agents, in this tab. */
+function PageLink({ href, children }: { readonly href: string; readonly children: ReactNode }) {
   return (
     <a
       className={styles.name}
@@ -95,8 +100,25 @@ function ChatName({ id }: { readonly id: string }) {
         navigate(href);
       }}
     >
-      {chat.held.data.info?.name || SENT.chat}
+      {children}
     </a>
+  );
+}
+
+/**
+ * The chat's name as it is now, after the agent of it the message was for. One that is deleted, or that this person may
+ * not open, is "another chat", without a link and without its agent's name.
+ */
+function ChatName({ id, agent }: { readonly id: string; readonly agent?: OtherAgent | undefined }) {
+  const chat = useWorkspace(id as WorkspaceId, INFO);
+  if (chat.kind !== "ready") return SENT.chat;
+  const href = `/at/w/${id}`;
+  const link = <PageLink href={href}>{chat.held.data.info?.name || SENT.chat}</PageLink>;
+  if (agent === undefined) return link;
+  return (
+    <>
+      <PageLink href={`${href}/-/~side/pi.subagents.pane/${encodeURIComponent(agent.conversation)}`}>{agent.name}</PageLink> {SENT.in} {link}
+    </>
   );
 }
 
@@ -134,7 +156,7 @@ function MessageCard({ call }: { readonly call: ItemCall }) {
   const { whom, message, cut, state, why } = sentOf(call);
   const failed = call.status === "error";
   let name: ReactNode = nameOf(whom);
-  if (whom.kind === "chat" && whom.id !== undefined) name = <ChatName id={whom.id} />;
+  if (whom.kind === "chat" && whom.id !== undefined) name = <ChatName agent={whom.agent} id={whom.id} />;
   else if (whom.kind === "agent") name = <AgentName session={call.session} whom={whom} />;
   return (
     <Message.Root align="start" aria-roledescription={SENT.role} data-pc-message={failed ? "failed" : "sent"}>
