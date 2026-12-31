@@ -24,6 +24,7 @@ import { AgentFiles, AgentProfiles, NewChatProfiles, type Profile } from "./cont
 import { DefaultSheet } from "./default-settings-page.tsx";
 import { InstructionsRow } from "./instructions-part.tsx";
 import { instructionsWords } from "./instructions-words.ts";
+import { keepName, lastName, USUAL } from "./last-name.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import { type Draft, type Edited, type FilesHere, ProfileEditor } from "./profile-editor.tsx";
 import styles from "./web.module.css";
@@ -62,6 +63,10 @@ const SAID_MS = 3000;
 const TOLD_MS = 8000;
 const LABEL_MS = 150;
 const COPIED_MS = 3000;
+/** How long a press waits for the list before it opens without one. */
+const LIST_MS = 200;
+/** What a chat's name turns to once its model is changed: there is room for it, so nothing moves then. */
+const CUSTOM = "(custom)";
 
 /**
  * Whether the two model keys are the chat's: with the focus in a pane that has a message box (a press beside the words
@@ -111,6 +116,13 @@ type Said = { readonly name: string; readonly label: string; readonly said?: str
 /** The chat a message box is for, made or not yet: what it is on, what is offered there, and how a pick gets into it. */
 type Chat = {
   readonly key: string;
+  /** Where its name is kept (last-name.ts), and what stands there before anything is known. */
+  readonly keptAt: string;
+  readonly first: string;
+  /** "never": this person has no profiles here, known from the first paint; "refused": they turn out not to. */
+  readonly without: "never" | "refused" | undefined;
+  /** Its row has the chat's figures too. */
+  readonly made: boolean;
   readonly workspace: WorkspaceId;
   /** Undefined until it is known. */
   readonly place?: Place;
@@ -174,7 +186,7 @@ function useMadeChat(workspace: WorkspaceId, session: SessionId, conversation: C
   const chosen = where.kind === "ready" ? where.chosen : undefined;
   const device = useThisDevice(workspace);
   const machine = chosen === null ? device : chosen?.machine;
-  const { handing, lost } = useHandedPicks(session, conversation, here?.name === null, reader, picked);
+  const { handing, last, lost } = useHandedPicks(session, conversation, here?.name === null, reader, picked);
   const label = useCallback<NonNullable<Chat["label"]>>(
     async (now, ctx) => {
       const answer = await (reader?.label({ conversation, ...on(now) }, ctx) ?? NEVER());
@@ -186,6 +198,11 @@ function useMadeChat(workspace: WorkspaceId, session: SessionId, conversation: C
   );
   return {
     key: `${session}/${conversation}`,
+    keptAt: `${session}/${conversation}`,
+    // A subagent has no "default"; most are of the type that is built in.
+    first: picked ?? last ?? (typeof here?.name === "string" ? "general-purpose" : USUAL),
+    without: agent.kind === "ready" && configure === undefined ? "never" : profiles.kind === "unavailable" ? "refused" : undefined,
+    made: true,
     workspace,
     ...(machine === undefined ? {} : { place: { machine, folder: chosen?.folder ?? "" } }),
     ready: reader !== undefined && configure !== undefined && rows !== undefined && here !== undefined && !handing,
@@ -205,14 +222,14 @@ function useMadeChat(workspace: WorkspaceId, session: SessionId, conversation: C
   };
 }
 
-/** Puts what was picked before the first message into the chat it made, in that order; answers whether it still does, and what to say when the last wasn't taken. */
+/** Puts what was picked before the first message into the chat it made, in that order; answers whether it still does, the last of them, and what to say when that wasn't taken. */
 function useHandedPicks(
   session: SessionId,
   conversation: ConversationKey,
   main: boolean,
   reader: { pick(asked: { conversation: ConversationKey; name: string }, context: Context): Promise<unknown> } & NonNullable<Owned> | undefined,
   picked: string | undefined,
-): { readonly handing: boolean; readonly lost: { current: string | undefined } } {
+): { readonly handing: boolean; readonly last: string | undefined; readonly lost: { current: string | undefined } } {
   const [handed] = usePageSlot(Handed, session);
   const host = useHost();
   const { overlap } = useAction(reader);
@@ -232,7 +249,7 @@ function useHandedPicks(
       slotOf(host, Handed, session).remove();
     })();
   }, [goes, reader, overlap, host, session, conversation]);
-  return { handing: goes, lost };
+  return { handing: goes, last: handed.at(-1), lost };
 }
 
 /** Kept as the start page keeps its own picked model: for this tab, by the place the page is at. */
@@ -295,6 +312,11 @@ function useStartChat({ place, model, chooseModel, location, onSend }: StartChoi
   );
   return {
     key: place,
+    // The pick is this tab's and goes with the message: another one's name isn't its.
+    keptAt: `${place} ${picks.at(-1) ?? ""}`,
+    first: picks.at(-1) ?? USUAL,
+    without: hold.kind === "unavailable" ? "refused" : undefined,
+    made: false,
     workspace,
     ...(machine === undefined || location === undefined ? {} : { place: { machine, folder } }),
     ready: plain !== undefined && rows !== undefined && model !== undefined,
@@ -334,8 +356,24 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   };
   // A saved file changes what the name stands for, as a pick does.
   const [saves, setSaves] = useState(0);
-  const { name: runsAs, label } = useLabel(chat, saves, setNotice) ?? {};
-  const files = useFiles(chat.workspace, chat.place);
+  const said = useLabel(chat, saves, setNotice);
+  const { name: runsAs, label } = said ?? {};
+  const [seen] = useState(() => lastName(chat.keptAt));
+  const shown = label ?? seen ?? chat.first;
+  // The width is the first name's: one that arrives later is cut in it, so the buttons after it never move under a
+  // finger. It fits again once this person opens the list or picks here.
+  const [fitted, setFitted] = useState(shown);
+  const pickedHere = useRef(false);
+  const { keptAt, without } = chat;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each answer is kept where it was asked for.
+  useEffect(() => {
+    if (without === "refused") keepName(keptAt, null);
+    if (said === undefined) return;
+    keepName(keptAt, said.label);
+    if (pickedHere.current) setFitted(said.label);
+    pickedHere.current = false;
+  }, [said, without]);
+  const { files, pending } = useFiles(chat.workspace, chat.place);
   const [edited, setEdited] = useState<Edited>();
   const [settings, setSettings] = useState(false);
   const [defaults, setDefaults] = useState<boolean | "instructions">(false);
@@ -369,6 +407,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
       latest.current = { ...here, model };
       // Last, so it never names a profile whose model was refused.
       await chat.pick(profile.name, ctx);
+      pickedHere.current = true;
       // The notice lies across the main chat too, so it says when it is a subagent's.
       setSaid(`${here.name === null ? "" : `${here.name} · `}Profile: ${profile.name} (${summary(model, rows)})`);
     });
@@ -426,14 +465,19 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   useCommand(LastModel, ready && keysHere ? () => inTurn(() => stepModel(true)) : undefined);
   return (
     <>
-      {label ? (
+      {seen === null || without === "never" ? null : (
         <ProfileMenu
-          current={label === runsAs ? label : null}
+          current={label !== undefined && label === runsAs ? label : null}
           focus={focus}
           // Each chat's own, so a list still being read for one never opens in the next.
           key={chat.key}
-          label={label}
-          list={ready ? list : undefined}
+          label={shown}
+          fitted={fitted}
+          hidden={without === "refused"}
+          made={chat.made}
+          onOpen={() => setFitted(shown)}
+          // With who may change them, or the row that adds one would come late and push the others down.
+          list={ready && !pending ? list : undefined}
           onEdit={files === undefined ? undefined : setEdited}
           onDefault={files?.defaults === undefined ? undefined : () => setDefaults(true)}
           hasInstructions={files?.instructions !== undefined}
@@ -446,7 +490,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           onRefused={setSaid}
           rows={rows ?? NOTHING}
         />
-      ) : null}
+      )}
       {edited === undefined || files === undefined ? null : (
         <ProfileEditor
           drafts={drafts.current}
@@ -500,8 +544,8 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   );
 }
 
-/** The agent files of that folder, for whoever may change them; undefined for everybody else, and until that is known. */
-function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere | undefined {
+/** The agent files of that folder, for whoever may change them; undefined for everybody else, and while that is `pending`. */
+function useFiles(workspace: WorkspaceId, place: Place | undefined): { readonly files?: FilesHere; readonly pending: boolean } {
   const { machine, folder } = place ?? {};
   const hold = useHeld(AgentFiles, machine === undefined || folder === undefined ? undefined : { workspace, machine, folder }, NOTHING);
   const held = hold.kind === "ready" ? hold.held : undefined;
@@ -511,24 +555,26 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
     if (held === undefined) return;
     let here = true;
     void overlap((ctx) => held.plain.rules({}, ctx)).then((answer) => {
-      if (here && answer.kind === "done") setRules({ of: held, ...answer.value });
+      if (here) setRules(answer.kind === "done" ? { of: held, ...answer.value } : { of: held, may: false, readOnlyTools: "" });
     });
     return () => {
       here = false;
     };
   }, [held, overlap]);
-  if (held === undefined || rules?.of !== held || !rules.may) return undefined;
+  if (held === undefined) return { pending: place !== undefined && hold.kind === "loading" };
+  if (rules?.of !== held) return { pending: true };
+  if (!rules.may || machine === undefined) return { pending: false };
   const { plain } = held;
   const defaults = { read: (ctx: Context) => plain.defaults({}, ctx), set: (asked: Parameters<typeof plain.setDefault>[0], ctx: Context) => plain.setDefault(asked, ctx) };
   const instructions = { read: (ctx: Context) => plain.instructions({}, ctx), set: (asked: Parameters<typeof plain.setInstructions>[0], ctx: Context) => plain.setInstructions(asked, ctx) };
-  if (machine === undefined) return undefined;
-  return { owned: held, workspace, machine, own: (ctx) => plain.own({}, ctx), ...(rules.defaults ? { defaults } : {}), ...(rules.instructions ? { instructions } : {}), readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  const files: FilesHere = { owned: held, workspace, machine, own: (ctx) => plain.own({}, ctx), ...(rules.defaults ? { defaults } : {}), ...(rules.instructions ? { instructions } : {}), readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  return { files, pending: false };
 }
 
 /** Pi's Settings, for the owner: the person's own AGENTS.md, which is on this device whichever chat is open. */
 export function PiInstructions() {
   const machine = useThisDevice(PI_WORKSPACE);
-  const files = useFiles(PI_WORKSPACE, machine === undefined ? undefined : { machine, folder: "" });
+  const { files } = useFiles(PI_WORKSPACE, machine === undefined ? undefined : { machine, folder: "" });
   return files?.instructions === undefined ? null : <InstructionsRow files={{ ...files, instructions: files.instructions }} />;
 }
 
@@ -536,6 +582,12 @@ type Off = Awaited<ReturnType<FilesHere["off"]>>[number];
 
 type MenuProps = {
   readonly label: string;
+  /** The name the button is as wide as. */
+  readonly fitted: string;
+  /** Keeps the place and shows nothing. */
+  readonly hidden: boolean;
+  readonly made: boolean;
+  readonly onOpen: () => void;
   /** The profile to check; none once the chat left what its profile allows, so a pick of that one puts it back. */
   readonly current: string | null;
   readonly list: (() => Promise<Result<readonly Profile[]>>) | undefined;
@@ -559,7 +611,7 @@ type MenuProps = {
 const BACK_TO_TEXT: ReadonlySet<DropdownRootChangeEventReason> = new Set<DropdownRootChangeEventReason>(["item-press", "escape-key", "trigger-press"]);
 
 /** The name below the message box and its list: Pi Roam's own dropdown, as the thinking level's beside it. */
-function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, onDefault, hasInstructions, onSettings, focus }: MenuProps) {
+function ProfileMenu({ label, fitted, hidden, made, onOpen, current, list, off, rows, onPick, onRefused, onEdit, onDefault, hasInstructions, onSettings, focus }: MenuProps) {
   const { t } = useMessages(settingWords);
   const { t: say } = useMessages(instructionsWords);
   const popup = usePopup();
@@ -574,16 +626,53 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
   const box = useRef<HTMLDivElement>(null);
   const [profiles, setProfiles] = useState<readonly Profile[]>(NOTHING);
   const [disabled, setDisabled] = useState<readonly Off[]>(NOTHING);
-  // The files are read at each press, and the list opens with what they say now.
-  const open = async () => {
-    const [answer, others] = await Promise.all([list?.(), off?.()]);
-    if (answer?.kind === "failed") onRefused(answer.error);
-    if (answer?.kind !== "done") return;
+  /** Which press the list is read for; none once it is closed. */
+  const press = useRef(0);
+  /** "asked": it opened before its rows were there; "unasked": before they could be asked for. */
+  const [waiting, setWaiting] = useState<"asked" | "unasked">();
+  // Said as it is filled: it would push the rows down later.
+  const [topped, setTopped] = useState(false);
+  const fill = async (read: NonNullable<typeof list>) => {
+    const mine = press.current;
+    const [answer, others] = await Promise.all([read(), off?.()]);
+    if (press.current !== mine) return;
+    setWaiting(undefined);
+    if (answer.kind === "failed") onRefused(answer.error);
+    if (answer.kind !== "done") return popup.onOpenChange(false);
     setProfiles(answer.value);
     setDisabled(others?.kind === "done" ? others.value : NOTHING);
-    editing.current = false;
+    setTopped(onEdit !== undefined);
     popup.onOpenChange(true);
   };
+  // The files are read at each press, and the list opens with what they say now; when that takes a moment, it opens
+  // saying so.
+  const open = async () => {
+    const mine = ++press.current;
+    onOpen();
+    editing.current = false;
+    if (list !== undefined) {
+      const filled = fill(list).then(() => true);
+      if (await Promise.race([filled, new Promise<false>((resolve) => setTimeout(() => resolve(false), LIST_MS))])) return;
+      if (press.current !== mine) return;
+    }
+    setWaiting(list === undefined ? "unasked" : "asked");
+    popup.onOpenChange(true);
+  };
+  const askable = waiting === "unasked" && popup.open && list !== undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asked once, as soon as it can be.
+  useEffect(() => {
+    if (!askable || list === undefined) return;
+    setWaiting("asked");
+    void fill(list);
+  }, [askable]);
+  // A list that opens with its rows puts the focus on the one it is on; filled later, it is put there here.
+  const late = useRef(false);
+  useEffect(() => {
+    if (waiting === undefined && late.current && box.current === document.activeElement) {
+      (box.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']") ?? box.current?.querySelector<HTMLElement>("[role='option']"))?.focus();
+    }
+    late.current = waiting !== undefined;
+  }, [waiting]);
   // Not on a touch screen, where the focus in the text raises the keyboard: there it goes back to the name.
   const toText = () => {
     if (matchMedia("(pointer: coarse)").matches) return false;
@@ -594,6 +683,7 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
     <Dropdown.Root
       onOpenChange={(next, { reason }) => {
         if (next) return void open();
+        press.current++;
         popup.onOpenChange(false);
         // At once, or a key typed while the list fades lands in it; after the list's own focus on the pressed row.
         if (BACK_TO_TEXT.has(reason)) queueMicrotask(toText);
@@ -606,8 +696,10 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
       open={popup.open}
       value={current}
     >
-      <Dropdown.Trigger aria-label={`Agent profile: ${label}`} className={styles.profile} density="compact" disabled={list === undefined} variant="ghost">
-        <span>{label}</span>
+      <Dropdown.Trigger aria-label={`Agent profile: ${label}`} className={hidden ? `${styles.profile} ${styles.gone}` : styles.profile} data-made={made} density="compact" variant="ghost">
+        <span className={styles.name} data-custom={CUSTOM} data-fitted={fitted}>
+          <span>{label}</span>
+        </span>
       </Dropdown.Trigger>
       <Dropdown.Portal>
         <Dropdown.Positioner>
@@ -622,8 +714,9 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
             className={styles.popup}
             ref={box}
           >
+            {waiting === undefined ? null : <p className={styles.waiting}>{t("loading")}</p>}
             <Dropdown.List>
-              {profiles.map((profile) => {
+              {(waiting === undefined ? profiles : NOTHING).map((profile) => {
                 const { name, from } = profile;
                 const open = from !== undefined ? () => edit({ name, from }) : name === "default" && onDefault !== undefined ? () => leaveFor(onDefault) : undefined;
                 const item = (
@@ -651,7 +744,7 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
                 );
               })}
             </Dropdown.List>
-            {onEdit === undefined || disabled.length === 0 ? null : (
+            {onEdit === undefined || waiting !== undefined || disabled.length === 0 ? null : (
               <div className={styles.off}>
                 {disabled.map(({ name, from }) => (
                   <div className={styles.editable} key={name}>
@@ -666,7 +759,7 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
               </div>
             )}
             {/* Drawn above the list. After it here, or it would take the focus from the profile the chat is on. */}
-            {onEdit === undefined ? null : (
+            {onEdit === undefined || waiting !== undefined || !topped ? null : (
               <div className={styles.top}>
                 <button className={styles.add} data-profile-new="" onClick={() => edit({ name: "", from: "new" })} type="button">
                   <AddIcon />

@@ -270,8 +270,59 @@
 	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
 }
 
-.profile > span {
+/* As wide as the name it was first drawn with, or as what it turns to when the model is changed; the one it has now is cut
+ * in that. */
+.name {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
 	white-space: nowrap;
+}
+
+.name::before,
+.name::after,
+.name > span {
+	grid-area: 1 / 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.name::before {
+	content: attr(data-fitted);
+	visibility: hidden;
+}
+
+.name::after {
+	content: attr(data-custom);
+	visibility: hidden;
+}
+
+.name > span {
+	inline-size: 0;
+	min-inline-size: 100%;
+}
+
+/* On a phone the room beside a model's name, its level and a chat's figures, from the start: a long name that took what is
+ * free before they are there would be pushed together by them, and the model with it. */
+@container (inline-size <= 40rem) {
+	.name {
+		max-inline-size: calc(100cqi - 13rem);
+	}
+
+	.profile[data-made="true"] > .name {
+		max-inline-size: calc(100cqi - 18.75rem);
+	}
+}
+
+/* This person has no profiles here after all: the buttons beside it stay where they are. */
+.gone {
+	visibility: hidden;
+}
+
+.waiting {
+	margin: 0;
+	padding: var(--semantic-dimension-space-padding-medium);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-primary);
 }
 
 /* A profile's row in the list the name opens: the model in grey, as the model list's provider. One line on a phone too: the
@@ -356,6 +407,11 @@ button.edit {
 .popup {
 	display: flex;
 	flex-direction: column;
+}
+
+/* It has the focus itself only while it says that it loads. */
+.popup:focus-visible {
+	outline: none;
 }
 
 .top {
