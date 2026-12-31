@@ -2,6 +2,8 @@
 // ("session <id> takes only replies: it may be written to once it wrote to you").
 
 const SAID: readonly (readonly [RegExp, string])[] = [
+  // Pi Roam's own answer where every tool is called from scripts: the call never reached this one.
+  [/as a direct tool call/, "The agent has to send it from a script, and Pi told it so."],
   [/takes only replies/, "That chat takes only replies."],
   [/no live session/, "That chat is gone."],
   [/your own session/, "The message was to this chat itself."],
