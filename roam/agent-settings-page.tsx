@@ -3,6 +3,7 @@
 import { Button } from "@earendil-works/elanor-react";
 import { ErrorLine, InputRow, PickRow, RowList, RowNote, RowSheet, SettingsIcon, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
+import { AskPage } from "./ask-page.tsx";
 import { settingWords } from "./agent-settings-words.ts";
 import type { AgentSettings } from "./contract.ts";
 import type { FilesHere } from "./profile-editor.tsx";
@@ -43,7 +44,7 @@ export function AgentSettingsSheet({ files, onClose }: { readonly files: FilesHe
         now === undefined ? (
           error === undefined ? <RowNote>{t("loading")}</RowNote> : <ErrorLine text={error} />
         ) : (
-          <SettingsTabs projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
+          <SettingsTabs aside={(place) => <AskPage files={files} page={{ kind: "settings" }} place={place} />} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
             {(place) => (place === "project" && now.held !== undefined ? <RowNote>{t(now.held === "no" ? "notHere" : waits ? "waits" : "asks")}</RowNote> : <Rows files={files} key={place} now={now} onWaits={() => setWaits(true)} place={place} setNow={setNow} />)}
           </SettingsTabs>
         )

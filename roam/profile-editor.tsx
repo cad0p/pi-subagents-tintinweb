@@ -1,11 +1,14 @@
 // /agents of the pi CLI, for one profile: its file's fields, or the whole file as text, in Pi Roam's own sheet. The file is
 // the server's to find and write (AgentFiles): the page sends what the person changed and the text it was opened with.
 import { Button, TextArea } from "@earendil-works/elanor-react";
+import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useMessages, useNarrowViewport, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { AskPage } from "./ask-page.tsx";
 import type { AgentChange, AgentFile, AgentSettings, DefaultsHere, From, ModelsMean, Unsaid } from "./contract.ts";
 import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
@@ -27,6 +30,11 @@ export type DefaultFiles = {
 /** AgentFiles as this page calls it, for one folder. */
 export type FilesHere = {
   readonly owned: Owned;
+  /** The chat, or the place of one not made yet, and the machine it works on. */
+  readonly workspace: WorkspaceId;
+  readonly machine: MachineId;
+  /** The person's ~/.pi there, "" for none, and whether the agents have that skill. */
+  own(skill: string, context: Context): Promise<{ readonly folder: string; readonly skill: boolean }>;
   readonly readOnlyTools: string;
   /** The chat's folder, which can keep agents; "": it has none. */
   readonly folder: string;
@@ -197,7 +205,7 @@ export function ProfileEditor({ edited, files, rows, drafts, onSaved, onClose }:
         where === undefined || unsaid === undefined ? (
           error === undefined ? <RowNote>{EDIT.loading}</RowNote> : <ErrorLine text={error} />
         ) : (
-          <SettingsTabs first={from !== "new" && isProjects(from) ? "project" : "global"} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
+          <SettingsTabs aside={(place) => <AskPage files={files} page={{ kind: "profile", name: from === "new" ? "" : name }} place={place} />} first={from !== "new" && isProjects(from) ? "project" : "global"} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
             {(place) => {
               const shown = from === "new" || (place === "global" && global !== undefined) ? "new" : shownIn(place, where.has);
               if (shown === undefined)
