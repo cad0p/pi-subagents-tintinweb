@@ -238,6 +238,10 @@ const DefaultsHere = obj({
   project: opt(DefaultHere),
   /** The default model isn't one of the list, so pi starts on the list's first. */
   unlisted: opt(bool()),
+  /** The same for a chat in the project, with what its file says. */
+  projectUnlisted: opt(bool()),
+  /** What of the project's file doesn't count, and why (projectModels). The page doesn't show it as set. */
+  unused: opt(str()),
   /** The project's file waits for the person's yes. */
   waits: opt(bool()),
   /** Why the project's file can't be changed. */
