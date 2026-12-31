@@ -42,10 +42,12 @@ type Word = "yes" | "no" | "unknown";
 /** Answered by the slice's approvals plugin on the server: whether the person let a folder bring agents and settings of its own. */
 const FOLDER_TRUST = Symbol.for("pc.approvals.folder-trust");
 /** The same plugin's: who may change the owner's agent files on a slice, and the write, which root does as the person. */
-const AGENT_FILE = Symbol.for("pc.approvals.agent-file");
-type OwnersFiles = {
+export const AGENT_FILE = Symbol.for("pc.approvals.agent-file");
+export type OwnersFiles = {
   may(person: string, context: unknown): Promise<boolean>;
   save(asked: { by: string; name: string; was?: string; text?: string }): Promise<{ refusal?: string; changed?: true }>;
+  /** One setting in the owner's own subagents.json, taken out without `value`; a piercloud from before the settings page hasn't it. */
+  saveSetting?(asked: { by: string; key: string; was?: unknown; value?: unknown }): Promise<{ refusal?: string; changed?: true }>;
 };
 const ownersFiles = () => (globalThis as Record<symbol, unknown>)[AGENT_FILE] as OwnersFiles | undefined;
 
@@ -305,8 +307,12 @@ export async function saveAgent(there: Reached | undefined, folder: string, aske
   const answer = savedOf(await putFile(there.env as PersonEnv & FileEnv, path, { text, was: before, inside }, context), text);
   if (answer.refusal !== undefined || answer.changed || inside === undefined || !onASlice()) return answer;
   // The folder's own agents count once the person let the folder bring some, which its first chat asks for.
-  const now = word === "yes" ? await folderWord(there.env, personHomeOnSlice(there.env) ?? there.home, files.cwd, context) : word;
-  return now === "yes" ? answer : { waits: true };
+  return (await projectWord(there, files.cwd, word, context)) === "yes" ? answer : { waits: true };
+}
+
+/** What the person says of the folder's own files after one was written: a yes may have been for the files it had before. */
+export async function projectWord({ env, home }: Reached, folder: string, before: Word, context: unknown): Promise<Word> {
+  return before === "yes" ? folderWord(env, personHomeOnSlice(env) ?? home, folder, context) : before;
 }
 
 const NOTHING = "Nothing was changed.";

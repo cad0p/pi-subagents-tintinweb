@@ -4,10 +4,10 @@
  */
 
 // Persistence for pi-subagents operational settings.
-// - Global:  ~/.pi/agent/subagents.json (via getAgentDir()) — the defaults for every project; /agents never writes it
+// - Global:  ~/.pi/agent/subagents.json (via getAgentDir()) — the defaults for every project; changed by hand or on Pi Roam's page, never by /agents
 // - Project: <cwd>/.pi/subagents.json — written by /agents → Settings, one setting at a time; overrides global on load
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NO_FALLBACK } from "./agent-types.js";
 import { MEMORY_REMOVED } from "./custom-agents.js";
@@ -194,11 +194,29 @@ export const DEFAULT_SETTINGS: Readonly<Required<Omit<SubagentsSettings, "fallba
 // Sanity ceilings — prevent hand-edited configs from asking for values that
 // make no operational sense (e.g. 1e6 concurrent subagents). Permissive enough
 // that any realistic power-user setting passes through.
-const MAX_CONCURRENT_CEILING = 1024;
-const MAX_TURNS_CEILING = 10_000;
-const GRACE_TURNS_CEILING = 1_000;
-const SUBAGENT_DEPTH_CEILING = 16;
 export const FAILURE_PREVIEW_MAX_CHARS_CEILING = 1_048_576;
+
+/** The smallest and the largest whole number each numeric setting may be. */
+export const NUMBER_RANGES = {
+  maxConcurrent: [1, 1024],
+  evictAfterMinutes: [1, Number.MAX_SAFE_INTEGER],
+  defaultMaxTurns: [0, 10_000],
+  graceTurns: [1, 1_000],
+  maxSubagentDepth: [0, 16],
+  failurePreviewMaxChars: [1, FAILURE_PREVIEW_MAX_CHARS_CEILING],
+} as const satisfies { readonly [key in keyof SubagentsSettings]?: readonly [number, number] };
+export type NumberSetting = keyof typeof NUMBER_RANGES;
+
+export function inRange(key: NumberSetting, value: unknown): value is number {
+  const [least, most] = NUMBER_RANGES[key];
+  return Number.isInteger(value) && (value as number) >= least && (value as number) <= most;
+}
+
+/** "1 to 1024", for a person; "1 or more" where there is no largest one worth naming. */
+export function rangeWords(key: NumberSetting): string {
+  const [least, most] = NUMBER_RANGES[key];
+  return most === Number.MAX_SAFE_INTEGER ? `${least} or more` : `${least} to ${most}`;
+}
 
 /**
  * Drop fields that don't match the expected shape. Silent — garbage becomes absent, with one
@@ -210,36 +228,9 @@ function sanitize(host: Host, raw: unknown): SubagentsSettings {
   if (!raw || typeof raw !== "object") return {};
   const r = raw as Record<string, unknown>;
   const out: SubagentsSettings = {};
-  if (
-    Number.isInteger(r.maxConcurrent) &&
-    (r.maxConcurrent as number) >= 1 &&
-    (r.maxConcurrent as number) <= MAX_CONCURRENT_CEILING
-  ) {
-    out.maxConcurrent = r.maxConcurrent as number;
-  }
-  if (Number.isInteger(r.evictAfterMinutes) && (r.evictAfterMinutes as number) >= 1) {
-    out.evictAfterMinutes = r.evictAfterMinutes as number;
-  }
-  if (
-    Number.isInteger(r.defaultMaxTurns) &&
-    (r.defaultMaxTurns as number) >= 0 &&
-    (r.defaultMaxTurns as number) <= MAX_TURNS_CEILING
-  ) {
-    out.defaultMaxTurns = r.defaultMaxTurns as number;
-  }
-  if (
-    Number.isInteger(r.graceTurns) &&
-    (r.graceTurns as number) >= 1 &&
-    (r.graceTurns as number) <= GRACE_TURNS_CEILING
-  ) {
-    out.graceTurns = r.graceTurns as number;
-  }
-  if (
-    Number.isInteger(r.maxSubagentDepth) &&
-    (r.maxSubagentDepth as number) >= 0 &&
-    (r.maxSubagentDepth as number) <= SUBAGENT_DEPTH_CEILING
-  ) {
-    out.maxSubagentDepth = r.maxSubagentDepth as number;
+  for (const key of Object.keys(NUMBER_RANGES) as NumberSetting[]) {
+    const value = r[key];
+    if (inRange(key, value)) out[key] = value;
   }
   if (typeof r.schedulingEnabled === "boolean") {
     out.schedulingEnabled = r.schedulingEnabled;
@@ -255,13 +246,6 @@ function sanitize(host: Host, raw: unknown): SubagentsSettings {
   }
   if (typeof r.strictAgentFiles === "boolean") {
     out.strictAgentFiles = r.strictAgentFiles;
-  }
-  if (
-    Number.isInteger(r.failurePreviewMaxChars) &&
-    (r.failurePreviewMaxChars as number) >= 1 &&
-    (r.failurePreviewMaxChars as number) <= FAILURE_PREVIEW_MAX_CHARS_CEILING
-  ) {
-    out.failurePreviewMaxChars = r.failurePreviewMaxChars as number;
   }
   if (typeof r.disableDefaultAgents === "boolean") {
     out.disableDefaultAgents = r.disableDefaultAgents;
@@ -328,6 +312,38 @@ export function loadSettings(host: Host, cwd: string): SubagentsSettings {
 }
 
 /**
+ * The rows of /agents → Settings that count outside a terminal, for a page that shows both files (`settingText` changes
+ * one). The others are about pi's own list of agents, its start and its check of a pinned model.
+ */
+export const SETTING_KEYS = [
+  "maxConcurrent",
+  "maxSubagentDepth",
+  "defaultMaxTurns",
+  "graceTurns",
+  "schedulingEnabled",
+  "worktreeIsolation",
+  "disableDefaultAgents",
+  "fallbackSubagent",
+  "showCost",
+  "failurePreviewMaxChars",
+] as const satisfies readonly (keyof SubagentsSettings)[];
+export type SettingKey = (typeof SETTING_KEYS)[number];
+
+/** Where the two files are, and what each says by itself. */
+export function settingsFiles(host: Host, cwd: string): Record<"global" | "project", { readonly path: string; readonly says: SubagentsSettings }> {
+  const file = (path: string) => ({ path, says: readSettingsFile(host, path) });
+  return { global: file(globalPath(host)), project: file(projectPath(cwd)) };
+}
+
+/** A page's words for a setting as `settingText` takes it: digits, "true" or "false", a name; undefined takes it out. */
+export function settingPatch(key: SettingKey, words: string | undefined): SubagentsSettings {
+  if (words === undefined) return { [key]: undefined };
+  if (key === "fallbackSubagent") return { [key]: words.trim() };
+  if (typeof DEFAULT_SETTINGS[key] === "number") return { [key]: /^\d+$/.test(words) ? Number(words) : Number.NaN };
+  return { [key]: words === "true" ? true : words === "false" ? false : words };
+}
+
+/**
  * A settings file's text with the named settings set, or taken out (undefined); `text` is null where there is no file.
  * Every other key stays, also one nobody knows. Throws, in words for the person, where the file isn't a JSON object or
  * the loader would drop a value.
@@ -335,7 +351,12 @@ export function loadSettings(host: Host, cwd: string): SubagentsSettings {
 export function settingText(host: Host, text: string | null, patch: SubagentsSettings): string {
   let file: unknown;
   try {
-    file = text === null || text.trim() === "" ? {} : JSON.parse(text);
+    // 1e999 is read as Infinity, which JSON can't say again: it would come back as null.
+    const kept = (_key: string, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) throw new Error("too large");
+      return value;
+    };
+    file = text === null || text.trim() === "" ? {} : JSON.parse(text, kept);
   } catch {
     throw new Error("The settings file isn't valid JSON, so it isn't changed here. Put it right in the terminal.");
   }
@@ -360,6 +381,18 @@ function textOf(path: string): string | null {
   }
 }
 
+/** The new text comes in one step, so a full disk or a second save at the same moment never leaves half a file. */
+function replaceFile(path: string, text: string, there: boolean): void {
+  const beside = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(beside, text, { encoding: "utf-8", flush: true });
+    if (there) chmodSync(beside, statSync(path).mode);
+    renameSync(beside, path);
+  } finally {
+    rmSync(beside, { force: true });
+  }
+}
+
 /**
  * Change the named settings in the project's file; what else it says stays, so a setting the person never touched keeps
  * following the global file and the defaults. Returns `false` when that failed, also for a file that can't be read or
@@ -369,7 +402,8 @@ export function saveSettings(host: Host, patch: SubagentsSettings, cwd: string):
   const path = projectPath(cwd);
   try {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, settingText(host, textOf(path), patch), "utf-8");
+    const old = textOf(path);
+    replaceFile(old === null ? path : realpathSync(path), settingText(host, old, patch), old !== null);
     return true;
   } catch {
     return false;

@@ -7,6 +7,7 @@ import { callerOfPrincipal, givesTo, ServerRuntime } from "@earendil-works/pi-ro
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { AgentFiles, NewChatProfiles } from "./contract.ts";
+import { settingsOf, setSetting } from "./agent-settings.ts";
 import { hostModels } from "./person.ts";
 import { labelOf, listOf, offered, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
 import { mayChange, openAgent, reachedOf, saveAgent, turnedOff, typesIn, unsaidOf, whereOf } from "./profile-files.ts";
@@ -60,7 +61,8 @@ export default defineFacet((host) => {
         },
         label: async ({ picks, now: on }, context) => {
           const now = await chat(picks, context);
-          if ("refusal" in now) return { name: "", label: "" };
+          // The name stays, and a press on it says why the files can't be read.
+          if ("refusal" in now) return { name: picks.at(-1) ?? DEFAULT_PROFILE, label: picks.at(-1) ?? DEFAULT_PROFILE };
           return { ...(await labelOf(now, on, models, offers(), context)), ...(now.gone === undefined ? {} : { gone: now.gone }) };
         },
         step: async ({ picks, now: on, back }, context) => {
@@ -99,6 +101,14 @@ export default defineFacet((host) => {
         unsaid: async (_asked, context) => {
           await allowed(context);
           return unsaidOf(await there(context), folder, models, context);
+        },
+        settings: async (_asked, context) => {
+          await allowed(context);
+          return settingsOf(await there(context), folder, context);
+        },
+        set: async (asked, context) => {
+          await allowed(context);
+          return setSetting(await there(context), folder, asked, person, context);
         },
         models: async ({ patterns }, context) => {
           await allowed(context);
