@@ -5,12 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Removed
-
-- **An agent no longer keeps notes of its own: `memory:` in agent files and `userMemoryDir` in `subagents.json` do nothing any more.** Nobody used them, and [pi-napkin](https://github.com/cad0p/pi-napkin) gives every agent and the person one set of notes. A file that still has the line works as before, also under `strictAgentFiles`, and pi names it once in a warning. An agent whose `tools:` list lacks `read`, `write` or `edit` no longer gets them through `memory:`. Notes already written stay in their folders. (#554)
-
 ## [0.23.0] - 2026-12-29
 
 **What you must change if you come from 0.22.0.**
