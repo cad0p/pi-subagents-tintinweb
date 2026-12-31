@@ -131,7 +131,9 @@ export function resolveAddress(
       why: TO_ITSELF,
     };
 
-  return { kind: "refused", message: notFoundText(asked, doing), why: NOBODY, unknown: true };
+  // An agent that had the name and is gone is still who was meant, not a chat with that title.
+  const gone = records.some((record) => record.name.toLowerCase() === asked.toLowerCase());
+  return { kind: "refused", message: notFoundText(asked, doing), why: NOBODY, ...(gone ? {} : { unknown: true as const }) };
 }
 
 /** The CLI's not-found sentence, for this host: no eviction, and no "start a new Agent" that only the CLI needs. */
@@ -317,6 +319,9 @@ export function otherChatsText({ chats, more }: ChatList): string {
   ].join("\n");
 }
 
+/** How a call ends that was cut while it ran, by a restart or a Stop: what it did until then nobody says. */
+const CUT = new Set(["interrupted", "restart_limit", "orphaned", "faulted", "aborted"]);
+
 /**
  * Why Roam refused a message to another chat: `text` for the agent, `why` for the page's card, which says it in a
  * person's words (`roam/refusals.ts`). A refused call has its reason in its diagnostics. `notOffered` is said only when
@@ -333,7 +338,12 @@ export function hostRefusal(
   if (errors.some(({ code }) => code === "tool_unavailable")) return { ...notOffered, unknown: false };
   const said = errors.map(({ message }) => message).find(Boolean) ?? result.output?.[0]?.text ?? "Roam did not say why";
   const text = said.replace(/^agent-to-agent: /, "").replace(/([^.!?])$/, "$1.");
-  return { text, why: text, unknown: /outcome is unknown/.test(text) };
+  // Only the host's own refusal surely sent nothing. A call that was cut, or a connection that broke, may have.
+  const unknown =
+    /outcome is unknown/.test(text) ||
+    errors.length === 0 ||
+    errors.some(({ code = "", message = "" }) => CUT.has(code) || (code === "tool_error" && !message.startsWith("agent-to-agent: ")));
+  return { text, why: unknown ? "The outcome is unknown." : text, unknown };
 }
 
 /** What the page's card says of a sent message (`roam/message-row.tsx`), besides its arguments. */

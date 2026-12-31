@@ -85,6 +85,11 @@ describe("an address without \"session:\"", () => {
     expect(itself).not.toHaveProperty("unknown");
   });
 
+  it("is no chat when an agent that is gone had the name", () => {
+    const gone = { ...ferry, archived: true };
+    expect(resolveAddress("ferry", "7", undefined, [gone])).not.toHaveProperty("unknown");
+  });
+
   it("is refused with the chats it could be, and goes to none of several", () => {
     expect(findChat("Kitchen", list())).toMatchObject({ kind: "refused", unknown: true });
     expect(findChat("Trip", list())).not.toHaveProperty("unknown");
@@ -111,6 +116,15 @@ describe("why a message to another chat didn't arrive", () => {
 
   it("doesn't call a message undelivered that may have arrived", () => {
     expect(said(`agent-to-agent: the reply to session ${TRIP} is under way or its outcome is unknown; its grant is spent`).unknown).toBe(true);
+  });
+
+  it("nor one whose send a restart cut, or whose connection broke, and its card says the same", () => {
+    for (const code of ["interrupted", "restart_limit", "orphaned", "faulted", "aborted"])
+      expect(said("Tool was interrupted and may have partially run", code)).toMatchObject({ unknown: true, why: "The outcome is unknown." });
+    expect(said("the connection was lost").unknown).toBe(true);
+    expect(hostRefusal({}, off).unknown).toBe(true);
+    expect(inWords(said("the connection was lost").why).unknown).toBe(true);
+    expect(said("agent-to-agent: rate limited: up to 30 messages a minute per sender; try again in 2 s.").unknown).toBe(false);
   });
 
   it("gives a person words without an id", () => {
