@@ -49,11 +49,11 @@ const entry = [
 // PI'S OWN grep, find AND ls, ITS LIST OF TRUSTED FOLDERS AND WHAT A LIST OF MODELS MEANS come from the CLI's files, which its package's exports
 // don't all name. PC_CLI_DIR is the installed CLI to take them from; left out, this repository's dev dependency.
 const cli = process.env.PC_CLI_DIR ?? join(root, "node_modules/@earendil-works/pi-coding-agent");
-const cliTools = ["tools/grep", "tools/find", "tools/ls", "trust-manager", "model-resolver"].map((name) => `export * from "./dist/core/${name}.js";`).join("\n");
+const cliTools = ["tools/grep", "tools/find", "tools/ls", "trust-manager", "model-resolver", "settings-manager"].map((name) => `export * from "./dist/core/${name}.js";`).join("\n");
 /** What those files import of Node and of the CLI's program finder: the machine the chat works on. */
 const MACHINE = /^((node:)?(fs(\/promises)?|child_process|os)|.*\/tools-manager\.js)$/;
 /** What they import and never use here: how the terminal draws a result, Windows, and what writes the list of folders. */
-const UNUSED = /(\/renderers\/\w+\.js|\/tool-definition-wrapper\.js|\/child-process\.js|^minimatch|^proper-lockfile|\/config\.js)$/;
+const UNUSED = /(\/renderers\/\w+\.js|\/tool-definition-wrapper\.js|\/child-process\.js|^minimatch|^proper-lockfile|\/config\.js|\/http-dispatcher\.js|^@earendil-works\/pi-ai\/utils\/retry)$/;
 const machine = [
   `export * from ${JSON.stringify(join(root, "src/durable/pi-tools-machine.ts"))};`,
   "export const constants = { F_OK: 0 };",
@@ -67,6 +67,8 @@ const unused = [
   // The list of folders is only read here: no lock is taken, and the folder it lies in isn't made.
   "export default { lockSync: () => () => {} };",
   "export const CONFIG_DIR_NAME = '.pi';",
+  // Of pi's settings only the merge of two texts is used: no folder, no network, no retry.
+  "export const getAgentDir = undefined, DEFAULT_HTTP_IDLE_TIMEOUT_MS = 0, parseHttpIdleTimeoutMs = undefined, DEFAULT_MAX_AGENT_RETRY_DELAY_MS = 0;",
 ].join("\n");
 /** The one thing pi's model resolver takes of the CLI's arguments. */
 const levels = `export { isLevel as isValidThinkingLevel } from ${JSON.stringify(join(root, "src/shared/model-choice.ts"))};`;
