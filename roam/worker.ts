@@ -421,7 +421,7 @@ export default defineFacet((host, self) => {
     self.on(harness, tellPicksNow);
 
     /** What a conversation runs as: its pick, else a subagent's own type, else the person's settings. */
-    const chat = async (conversation: string, context: unknown): Promise<(RunsAs & { readonly reached: boolean }) | { refusal: string }> => {
+    const chat = async (conversation: string, context: unknown): Promise<(RunsAs & { readonly reached: boolean }) | { refusal: string; name: string }> => {
       const durable = harness.value?.durable;
       const rows = durable === undefined ? {} : await readRows(durable as never, context as never);
       const picks = durable === undefined ? {} : await readPicks(durable as never, context as never);
@@ -432,14 +432,15 @@ export default defineFacet((host, self) => {
         seen.add(first);
         first = row.parent;
       }
+      const name = picks[conversation]?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE;
       const files = await person({ conversationId: first }, context);
-      if ("refusal" in files) return files;
+      if ("refusal" in files) return { refusal: files.refusal, name };
       const { registry } = personRules(files.host, files.cwd, files.settings);
       return {
         registry,
         reached: files.env !== undefined,
         main: first === conversation,
-        name: picks[conversation]?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE,
+        name,
         patterns: (await modelListOf(rows, conversation, async (at) => pickedModels(picks[at], registry))).models ?? models.settings().enabledModels ?? [],
       };
     };
@@ -469,7 +470,8 @@ export default defineFacet((host, self) => {
       },
       label: async (conversation, at, context) => {
         const now = await chat(conversation, context);
-        if ("refusal" in now) return { name: "", label: "" };
+        // The name stays, and a press on it says why the files can't be read.
+        if ("refusal" in now) return { name: now.name, label: now.name };
         return labelOf(now, at, models, offers(), context);
       },
       step: async (conversation, at, back, context) => {
