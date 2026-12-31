@@ -8,7 +8,9 @@
  * the CLI's, from the shared half, and the engine's tools are there only where the built-in ones are off (host.ts), so
  * a model never sees two sets.
  */
+import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { pluginFile } from "@earendil-works/chord/plugins";
 import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, SessionRequestWrites, until, withTicks } from "@earendil-works/pi-roam/v1";
 import { conversationId, type ConversationKey, type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { admitBySessionAccess, chord, type ConversationId, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
@@ -36,9 +38,11 @@ import {
   readRows,
   walkOf,
 } from "./engine.js";
+import { mentionExpander } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { otherModel } from "./agents.ts";
 import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Picked, PicksHere, type Profile } from "./contract.ts";
 import { followCosts, serveCosts } from "./cost-worker.ts";
+import { EXPLAIN, ExplainSettings } from "./explain-settings.ts";
 import { offer, ownFiles, runsHere } from "./host.ts";
 import type { NeedsAYes } from "./own-files.ts";
 import { filesHere, filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
@@ -136,6 +140,11 @@ type ChatProfiles = {
 };
 
 export default defineFacet((host, self) => {
+  mentionExpander(self, ExplainSettings, {
+    ids: () => [],
+    available: () => ({ kind: "readable" }),
+    expand: async () => ({ kind: "expanded", attributes: [], content: [{ type: "text", text: await readFile(pluginFile(`${EXPLAIN}.md`), "utf8") }] }),
+  });
   host.serve(AgentNotesHere, (_params, self) => {
     const notes = self.writable<readonly AgentNote[]>([]);
     return {
