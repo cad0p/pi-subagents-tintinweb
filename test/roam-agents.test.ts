@@ -83,6 +83,11 @@ describe("the agents above Pi Roam's message box", () => {
     expect(ids(roundOf(all))).toEqual(["woken"]);
   });
 
+  it("says how long an agent took once it is over, and that stands still", () => {
+    const all = lines([row("busy", "busy", 9000), row("done", "idle", 65_000), row("unknown", "idle", 5)], [note("busy", 1000), note("done", 5000)]);
+    expect(all.map(({ row: { conversation }, took }) => [conversation, took])).toEqual([["busy", undefined], ["done", 60_000], ["unknown", undefined]]);
+  });
+
   it("brings nothing old back for an agent that has no time yet", () => {
     const all = lines([row("new", "idle", 0), row("live", "busy", 90), row("long-done", "idle", 5)], [note("long-done", 2)]);
     expect(ids(roundOf(all))).toEqual(["live", "new"]);

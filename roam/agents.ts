@@ -18,6 +18,8 @@ export type AgentLine = {
   readonly model: string | undefined;
   /** Since when it runs, waits or rests this time, not since it was first started. */
   readonly since: number;
+  /** How long its last run took, once it is over: it stands still, as in the CLI's rows. Undefined where its start isn't known. */
+  readonly took: number | undefined;
 };
 
 export type AgentCount = { readonly state: "asking" | "running" | "failed" | "waiting" | "done"; readonly count: number };
@@ -82,14 +84,15 @@ export function linesOf(rows: readonly SubagentRow[], notes: readonly AgentNote[
     const blocks = (under.get(at) ?? []).map((row): readonly AgentLine[] => {
       const id = String(row.conversation);
       const below = linesUnder(id, depth + 1);
-      const { description, type, waits, model } = noteOf.get(id) ?? {};
+      const { description, type, waits, model, startedAt } = noteOf.get(id) ?? {};
       const kind = ownState(row);
       // A note can be older than the row: it only says more of the state it belongs to.
       const run = kind === "done" && waits === "timer" ? "waiting" : kind === "running" && waits === "place" ? "queued" : kind;
       // The question keeps its turn open, so it reads as running.
       const own = asking.has(id) && (run === "running" || run === "done") ? "asking" : run;
       const state = own === "done" && below.some(isLive) ? "waiting" : own;
-      return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), model, since: sinceOf(row) }, ...below];
+      const took = LIVE.has(state) || startedAt === undefined || row.lastActivityAt < startedAt ? undefined : row.lastActivityAt - startedAt;
+      return [{ row, depth, state, title: description ?? row.name, type: description === undefined ? undefined : (type ?? row.name), model, since: sinceOf(row), took }, ...below];
     });
     const rankOf = (block: readonly AgentLine[]) => Math.min(...block.map(({ state }) => RANK[state]));
     // `toSorted` keeps the order of equals: the newest first.

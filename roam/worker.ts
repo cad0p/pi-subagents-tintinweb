@@ -512,7 +512,6 @@ export default defineFacet((host, self) => {
         },
       },
       waits: (helper, on) => {
-        if (waiting.get(helper) === on) return;
         if (on === undefined) waiting.delete(helper);
         else waiting.set(helper, on);
         noteNow();

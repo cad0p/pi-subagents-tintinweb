@@ -1193,7 +1193,13 @@ export function createRoamEngine(
       });
       return undefined;
     }, context);
-    if (startedAt !== undefined && rows[helper] !== undefined) rows = { ...rows, [helper]: { ...rows[helper], startedAt } };
+    if (startedAt !== undefined) restarted(helper, startedAt);
+  };
+  /** Its time counts anew, here and on the page. */
+  const restarted = (helper: string, startedAt: number): void => {
+    if (rows[helper] === undefined) return;
+    rows = { ...rows, [helper]: { ...rows[helper], startedAt } };
+    options.waits?.(helper, undefined);
   };
   const RunReport = runReportTask({
     now,
@@ -1844,13 +1850,19 @@ export function createRoamEngine(
     while (waits && outer.abortSignal?.aborted !== true) {
       await readPerson(context);
       const { maxConcurrent } = rulesNow().settings;
+      let startedAt: number | undefined;
       await durable.commit(async (tx) => {
+        startedAt = undefined;
         const row = (await tx.doc(RowsDoc)).rows[me]!;
         const { run } = await tx.doc(LiveDoc, api.conversationId);
         waits = run !== undefined && (await placesFull(tx, me, Number(run.taskId), maxConcurrent));
-        if (!waits) delete row.leftPlace;
+        if (waits) return;
+        delete row.leftPlace;
+        // A run a person started in its tab is a new one too; one of its own agents' reports isn't.
+        if (!(await messageUnderWay(tx, (_task, to) => to === me || rows[to]?.parent === me))) row.startedAt = startedAt = now();
       }, context);
-      options.waits?.(me, waits ? "place" : undefined);
+      if (startedAt !== undefined) restarted(me, startedAt);
+      else options.waits?.(me, waits ? "place" : undefined);
       if (waits) await new Promise((resolve) => setTimeout(resolve, gatePollMs));
     }
   };

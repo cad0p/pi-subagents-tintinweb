@@ -97,7 +97,8 @@ function doing({ state, row }: AgentLine): string {
 
 function When({ line }: { readonly line: AgentLine }) {
   if (line.state === "queued") return null;
-  return isLive(line) ? <Elapsed from={line.since} /> : <TimeAgo at={line.row.lastActivityAt} />;
+  if (isLive(line)) return <Elapsed from={line.since} />;
+  return line.took === undefined ? <TimeAgo at={line.row.lastActivityAt} /> : <span>{WORDS.elapsed(Math.floor(line.took / 1000))}</span>;
 }
 
 function StripView({ session }: { readonly session: SessionId }) {
