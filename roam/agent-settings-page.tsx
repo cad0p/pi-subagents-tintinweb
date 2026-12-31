@@ -136,7 +136,10 @@ function Rows({ place, now, setNow, files }: RowsProps) {
                   data={look}
                   description={about(from)}
                   label={t(key)}
-                  onPick={(value) => void save(key, own, value)}
+                  onPick={(value) => {
+                    // The grey entry stands for what holds without a value here.
+                    if (value !== "") void save(key, own, value);
+                  }}
                   options={[
                     ...(own === undefined ? [{ value: "", label: elsewhere }] : []),
                     ...(key === "fallbackSubagent" ? [...new Set([...(own === undefined ? [] : [own]), ...profiles, NONE])] : ["true", "false"]).map((value) => ({ value, label: wordsOf(key, value) })),
