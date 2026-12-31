@@ -41,3 +41,12 @@ li:has(+ .foot) {
 .foot > [data-setting-reset] {
 	margin-inline-start: auto;
 }
+
+.note {
+	flex-basis: 100%;
+	margin: 0;
+	padding-block-end: var(--semantic-dimension-space-gap-small);
+	padding-inline: 0.25rem;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}

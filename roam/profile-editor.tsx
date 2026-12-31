@@ -284,9 +284,8 @@ function OneFile({ name, from, place, where, files, rows, drafts, unsaid, close,
   return (
     <>
       <RowList>
-        <Setting set={from === "new" ? { global: false, project: false } : setIn(where)}>{() => <FileRow file={draft.file} from={from} place={place} />}</Setting>
+        <Setting note={place === "global" ? EDIT.overridden : undefined} set={from === "new" ? { global: false, project: false } : setIn(where)}>{() => <FileRow file={draft.file} from={from} place={place} />}</Setting>
       </RowList>
-      {place === "global" && setIn(where).project ? <RowNote>{EDIT.overridden}</RowNote> : null}
       <Form
         close={close}
         draft={draft}

@@ -57,9 +57,9 @@ export function SettingsTabs({ projects, first = "global", children }: { readonl
  * One setting's row in the open tab. `set` says in which of the two files it stands. `children` draws the row with what it
  * is given: `data` for the row, which greys a value which is not this tab's own, and the words for where it is
  * from. Under it: "Also set in …", which opens the
- * other tab, and Reset, which takes the value out of this tab's file only.
+ * other tab, Reset, which takes the value out of this tab's file only, and `note`, what the other value means for this one.
  */
-export function Setting({ set, onReset, pending = false, children }: { readonly set: Readonly<Record<Place, boolean>>; readonly onReset?: ((place: Place) => void) | undefined; readonly pending?: boolean; readonly children: (row: { readonly data: Readonly<Record<string, string>>; readonly from: string | undefined }) => ReactNode }) {
+export function Setting({ set, note, onReset, pending = false, children }: { readonly set: Readonly<Record<Place, boolean>>; readonly note?: string | undefined; readonly onReset?: ((place: Place) => void) | undefined; readonly pending?: boolean; readonly children: (row: { readonly data: Readonly<Record<string, string>>; readonly from: string | undefined }) => ReactNode }) {
 	const { t } = useMessages(settingsTabs);
 	const { place, both, go } = useContext(At);
 	const other: Place = place === "global" ? "project" : "global";
@@ -82,6 +82,7 @@ export function Setting({ set, onReset, pending = false, children }: { readonly 
 							{t("reset")}
 						</Button>
 					) : null}
+					{link && note !== undefined ? <p className={styles.note}>{note}</p> : null}
 				</li>
 			) : null}
 		</>
