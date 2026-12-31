@@ -9,7 +9,7 @@ import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { AgentFiles, NewChatProfiles } from "./contract.ts";
 import { hostModels } from "./person.ts";
 import { labelOf, listOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
-import { mayChange, openAgent, reachedOf, saveAgent, typesIn } from "./profile-files.ts";
+import { mayChange, openAgent, reachedOf, saveAgent, turnedOff, typesIn } from "./profile-files.ts";
 import { DEFAULT_PROFILE, nextPick, pickedModels, type ProfilePick, READ_ONLY_TOOLS } from "./profile-rules.js";
 
 /** Whoever may use that machine there, with its kind from the server's own answer. */
@@ -83,6 +83,10 @@ export default defineFacet((host) => {
       };
       return {
         rules: async (_asked, context) => ({ may: await mayChange(person, context), readOnlyTools: READ_ONLY_TOOLS }),
+        off: async (_asked, context) => {
+          await allowed(context);
+          return turnedOff(await there(context), folder, context);
+        },
         open: async ({ name, from }, context) => {
           await allowed(context);
           return openAgent(await there(context), folder, name, from, models, context);

@@ -6,7 +6,7 @@
  * comments, the order of the keys, keys nobody here knows, the line ends.
  */
 import { basename, dirname, join } from "node:path";
-import { FORK_TYPE } from "./default-agents.js";
+import { DEFAULT_AGENTS, FORK_TYPE } from "./default-agents.js";
 import type { Host, HostFiles } from "./host.js";
 import { isLevel } from "./model-choice.js";
 import { stripComment } from "./plain-host.js";
@@ -42,6 +42,9 @@ export function agentPlace({ source, sourcePath }: AgentConfig): AgentPlace | "b
   if (source === "global") return "personal";
   return basename(dirname(dirname(sourcePath))) === ".agents" ? "workspace" : "project";
 }
+
+/** Whether `name` has a built-in type below its file, which counts again once the file is gone. */
+export const hasBuiltIn = (name: string, disableDefaults: boolean): boolean => !disableDefaults && DEFAULT_AGENTS.has(name);
 
 /** A file name's bytes end at 255 on every system pi runs on; the rest is room for a copy's ending. */
 const NAME_BYTES = 200;
@@ -130,6 +133,10 @@ export function agentFields(text: string, parse: Parse): AgentFields {
 /** The lines between the two `---`, and what stands before and after them. */
 const HEAD = /^(\uFEFF?---[ \t]*\r?\n)((?:[\s\S]*?\r?\n)??)(---[ \t]*(?:\r?\n|$))/;
 
+/** The first of the two. */
+const OPEN = /^\uFEFF?---[ \t]*\r?\n/;
+const NOT_CLOSED = "The settings at the top need a line --- after them.";
+
 /** The lines of `key`: its own, and those below that belong to its value. */
 function linesOf(lines: readonly string[], key: string): { from: number; to: number } | undefined {
   const from = lines.findIndex((line) => new RegExp(`^(?:${key}|"${key}"|'${key}')\\s*:(?:\\s|$)`).test(line));
@@ -198,11 +205,57 @@ export function withAgentFields(text: string, changes: Partial<AgentFields>, par
   return made;
 }
 
+/** The file that turns a built-in type off. */
+export const DISABLED_AGENT_TEXT = "---\nenabled: false\n---\n";
+
+/** `text` with its agent turned off. Throws where the line can't be put in. */
+export function disabledAgentText(text: string, parse: Parse): string {
+  const { frontmatter } = parse(text);
+  if (frontmatter.enabled === false) return text;
+  const end = /\r?\n/.exec(text)?.[0] ?? "\n";
+  const parts = HEAD.exec(text);
+  if (parts === null && OPEN.test(text)) throw new Error(NOT_CLOSED);
+  const made = parts === null ? `---${end}enabled: false${end}---${end}${end}${text}` : `${parts[1]}enabled: false${end}${withoutEnabled(parts[2] ?? "")}${text.slice((parts[1] + (parts[2] ?? "")).length)}`;
+  return sameButEnabled(text, made, parse, true);
+}
+
+/** `text` with its agent turned on again; undefined: nothing else was in it, so the file goes and the built-in type is back. */
+export function enabledAgentText(text: string, parse: Parse): string | undefined {
+  const parts = HEAD.exec(text);
+  if (parts === null || parse(text).frontmatter.enabled !== false) return text;
+  const [whole, open = "", head = "", close = ""] = parts;
+  const rest = withoutEnabled(head);
+  const body = text.slice(whole.length);
+  if (rest.trim() === "" && body.trim() === "") return undefined;
+  // Two lines --- with nothing between them would be read as words.
+  return sameButEnabled(text, rest.trim() === "" ? body.replace(/^\r?\n/, "") : `${open}${rest}${close}${body}`, parse, false);
+}
+
+function withoutEnabled(head: string): string {
+  const lines = head.split(/(?<=\n)/);
+  const own = linesOf(lines, "enabled");
+  if (own !== undefined) lines.splice(own.from, own.to - own.from);
+  return lines.join("");
+}
+
+/** `made`, once it reads as `text` does but for its agent being `off`. */
+function sameButEnabled(text: string, made: string, parse: Parse, off: boolean): string {
+  const words = (file: string) => {
+    const { frontmatter, body } = parse(file);
+    const { enabled: _enabled, ...others } = frontmatter;
+    return JSON.stringify([others, unix(body).trim()]);
+  };
+  if ((parse(made).frontmatter.enabled === false) !== off || words(made) !== words(text)) {
+    throw new Error(`This file is written in a way that it can't be turned ${off ? "off" : "on"} here. Change its line "enabled" as text.`);
+  }
+  return made;
+}
+
 const unquoted = (words = "") => words.replace(/\s*[\r\n]+\s*/g, " ").trim();
 
 /** Why `text` would not run as an agent file, or undefined. */
 export function agentTextProblem(text: string, parse: Parse): string | undefined {
-  if (/^\uFEFF?---[ \t]*\r?\n/.test(text) && !HEAD.test(text)) return "The settings at the top need a line --- after them.";
+  if (OPEN.test(text) && !HEAD.test(text)) return NOT_CLOSED;
   try {
     const { thinking } = agentFields(text, parse);
     return thinking === undefined || isLevel(thinking) ? undefined : `There is no thinking level "${thinking}".`;

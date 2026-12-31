@@ -400,6 +400,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           label={label}
           list={ready ? list : undefined}
           onEdit={files === undefined ? undefined : setEdited}
+          off={files === undefined ? undefined : () => reading.overlap(files.off)}
           onPick={async (profile) => {
             const outcome = await pick(profile);
             if (outcome.kind === "failed") setSaid(outcome.error);
@@ -418,9 +419,9 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
             if (!matchMedia("(pointer: coarse)").matches) focus();
           }}
           onDraft={(draft) => (draft === undefined ? drafts.current.delete(draftKey(edited)) : drafts.current.set(draftKey(edited), draft))}
-          onSaved={(name, waits) => {
+          onSaved={(said, waits) => {
             setSaves((count) => count + 1);
-            setNotice(waits ? { said: EDIT.waits(name), ms: TOLD_MS } : { said: EDIT.saved(name), ms: SAID_MS });
+            setNotice({ said, ms: waits ? TOLD_MS : SAID_MS });
           }}
           rows={rows ?? NOTHING}
         />
@@ -458,8 +459,10 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   }, [held, overlap]);
   if (held === undefined || rules?.of !== held || !rules.may) return undefined;
   const { plain } = held;
-  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder !== "", open: (asked, ctx) => plain.open(asked, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder !== "", off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
 }
+
+type Off = Awaited<ReturnType<FilesHere["off"]>>[number];
 
 type MenuProps = {
   readonly label: string;
@@ -471,6 +474,8 @@ type MenuProps = {
   readonly onRefused: (why: string) => void;
   /** Opens a profile's page, or a new one's; none for who may not change them. */
   readonly onEdit: ((edited: Edited) => void) | undefined;
+  /** The profiles that are turned off, for whoever may turn them on. */
+  readonly off: (() => Promise<Result<readonly Off[]>>) | undefined;
   readonly focus: () => void;
 };
 
@@ -478,7 +483,7 @@ type MenuProps = {
 const BACK_TO_TEXT: ReadonlySet<DropdownRootChangeEventReason> = new Set<DropdownRootChangeEventReason>(["item-press", "escape-key", "trigger-press"]);
 
 /** The name below the message box and its list: Pi Roam's own dropdown, as the thinking level's beside it. */
-function ProfileMenu({ label, current, list, rows, onPick, onRefused, onEdit, focus }: MenuProps) {
+function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, focus }: MenuProps) {
   const popup = usePopup();
   // The page that opens takes the focus the list leaves.
   const editing = useRef(false);
@@ -489,12 +494,14 @@ function ProfileMenu({ label, current, list, rows, onPick, onRefused, onEdit, fo
   };
   const box = useRef<HTMLDivElement>(null);
   const [profiles, setProfiles] = useState<readonly Profile[]>(NOTHING);
+  const [disabled, setDisabled] = useState<readonly Off[]>(NOTHING);
   // The files are read at each press, and the list opens with what they say now.
   const open = async () => {
-    const answer = await list?.();
+    const [answer, others] = await Promise.all([list?.(), off?.()]);
     if (answer?.kind === "failed") onRefused(answer.error);
     if (answer?.kind !== "done") return;
     setProfiles(answer.value);
+    setDisabled(others?.kind === "done" ? others.value : NOTHING);
     editing.current = false;
     popup.onOpenChange(true);
   };
@@ -561,6 +568,20 @@ function ProfileMenu({ label, current, list, rows, onPick, onRefused, onEdit, fo
                 );
               })}
             </Dropdown.List>
+            {onEdit === undefined || disabled.length === 0 ? null : (
+              <div className={styles.off}>
+                {disabled.map(({ name, from }) => (
+                  <div className={styles.editable} key={name}>
+                    <span>
+                      <span>{name}</span> <span>{EDIT.off}</span>
+                    </span>
+                    <button aria-label={EDIT.edit(name)} className={styles.edit} data-profile-edit={name} onClick={() => edit({ name, from })} type="button">
+                      <EditIcon />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             {/* Drawn above the list. After it here, or it would take the focus from the profile the chat is on. */}
             {onEdit === undefined ? null : (
               <button className={styles.add} data-profile-new="" onClick={() => edit({ name: "", from: "new" })} type="button">

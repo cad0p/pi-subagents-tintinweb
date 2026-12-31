@@ -11,6 +11,15 @@
 	display: none;
 }
 
+.form[data-no-model] [data-providers-model-trigger] [data-providers-name] {
+	font-size: 0;
+}
+
+.form[data-no-model] [data-providers-model-trigger] [data-providers-name]::after {
+	content: var(--not-set);
+	font: var(--semantic-typography-ui-secondary);
+}
+
 .text {
 	display: flex;
 	flex-direction: column;
@@ -53,6 +62,11 @@
 }
 
 @media (pointer: coarse) {
+	/* The sheet ends at the screen's edge. */
+	.form {
+		padding-block-end: var(--semantic-dimension-space-padding-large);
+	}
+
 	.buttons > button {
 		min-block-size: var(--semantic-dimension-size-x-large);
 	}

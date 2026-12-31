@@ -308,6 +308,26 @@
 	min-inline-size: 0;
 }
 
+/* The profiles that are turned off, below the list: nothing to pick, only their pencils. */
+.off {
+	flex: none;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	padding-block-end: var(--semantic-dimension-space-padding-x-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-primary);
+}
+
+.off .editable > :first-child {
+	padding-inline: var(--semantic-dimension-space-control-padding-inline-small);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.off .editable > :first-child > :first-child {
+	opacity: var(--semantic-number-opacity-disabled);
+}
+
 .edit {
 	display: inline-flex;
 	flex: none;

@@ -13,7 +13,13 @@ import {
   agentNameProblem,
   agentPlace,
   agentTextProblem,
+  DISABLED_AGENT_TEXT,
+  disabledAgentText,
   ejectedAgentText,
+  enabledAgentText,
+  findAgentFile,
+  FORK_TYPE,
+  hasBuiltIn,
   type HostModels,
   isLevel,
   modelSpec,
@@ -23,6 +29,7 @@ import {
   parseFrontmatter,
   personRules,
   readPersonFiles,
+  toSingleLine,
   withAgentFields,
 } from "./profile-rules.js";
 
@@ -33,7 +40,7 @@ const FOLDER_TRUST = Symbol.for("pc.approvals.folder-trust");
 const AGENT_FILE = Symbol.for("pc.approvals.agent-file");
 type OwnersFiles = {
   may(person: string, context: unknown): Promise<boolean>;
-  save(asked: { by: string; name: string; was?: string; text: string }): Promise<{ refusal?: string; changed?: true }>;
+  save(asked: { by: string; name: string; was?: string; text?: string }): Promise<{ refusal?: string; changed?: true }>;
 };
 const ownersFiles = () => (globalThis as Record<symbol, unknown>)[AGENT_FILE] as OwnersFiles | undefined;
 
@@ -43,6 +50,7 @@ export const MOST_TEXT = 200_000;
 /** What of pi-env's environment a write needs besides PersonEnv. */
 type WritesEnv = PersonEnv & {
   writeFile(path: string, content: string, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
+  remove(path: string, options: { force: false }, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
   createDir(path: string, options: { recursive: true }, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
 };
 export type Reached = { readonly env: PersonEnv; readonly home: string };
@@ -80,6 +88,8 @@ export type Types = {
   readonly files: PersonFiles;
   /** What the person said of the folder's own files; "yes" where nobody is asked. */
   readonly word: Word;
+  /** The settings leave the built-in types out. */
+  readonly noBuiltIns: boolean;
 };
 
 export async function typesIn(there: Reached | undefined, folder: string, context: unknown): Promise<Types | { refusal: string }> {
@@ -100,7 +110,8 @@ export async function typesIn(there: Reached | undefined, folder: string, contex
   };
   const files = await readPersonFiles(at(env, cwd), context, { home, ...(asksHere || folder === "" ? { project } : {}) });
   if ("refusal" in files) return files;
-  return { registry: personRules(filesThere(files), files.cwd).registry, files, word };
+  const { registry, settings } = personRules(filesThere(files), files.cwd);
+  return { registry, files, word, noBuiltIns: settings.disableDefaultAgents === true };
 }
 
 /** Whether `person` may change agent files here: on a slice only its owner, elsewhere whoever may use the machine. */
@@ -108,6 +119,16 @@ export async function mayChange(person: string, context: unknown): Promise<boole
   const files = ownersFiles();
   if (files === undefined) return !onASlice();
   return files.may(person, context).catch(() => false);
+}
+
+/** The profiles that are turned off, for whoever turns them on again. */
+export async function turnedOff(there: Reached | undefined, folder: string, context: unknown): Promise<{ name: string; from: From }[]> {
+  const types = await typesIn(there, folder, context);
+  if ("refusal" in types) throw new Error(types.refusal);
+  // As in the list of the others (agent-profiles.ts): the fork has no file, and a name of several lines can't be asked for.
+  return [...types.registry]
+    .filter(([name, { enabled }]) => enabled === false && name !== FORK_TYPE && toSingleLine(name) === name)
+    .map(([name, config]) => ({ name, from: agentPlace(config) }));
 }
 
 /** The file of `name` as it is now; a built-in type opens as the file it becomes when it is saved. */
@@ -124,10 +145,21 @@ export async function openAgent(there: Reached | undefined, folder: string, name
     text,
     fields: { ...fields, ...(model === undefined ? {} : { model }), ...(level === undefined ? {} : { thinking: level }) },
     ...(config.sourcePath === undefined ? {} : { path: config.sourcePath }),
+    ...(config.enabled === false ? { off: true } : {}),
+    ...underOf(types, name, from),
     ...(named === undefined || provider === undefined
       ? {}
       : { choice: { provider, model: named.model, thinking: level !== undefined && isLevel(level) ? level : "medium" } as unknown as ModelChoice }),
   };
+}
+
+/** What counts for `name` once its file in `from` is gone. */
+function underOf({ files, noBuiltIns }: Types, name: string, from: From): { under?: From } {
+  if (from === "built-in") return {};
+  const folders = agentFolders(files.agentDir, files.cwd);
+  const under = findAgentFile({ exists: (path) => dirname(path) !== folders[from] && files.files.exists(path) }, folders, name)?.location;
+  if (under !== undefined) return { under };
+  return hasBuiltIn(name, noBuiltIns) ? { under: "built-in" } : {};
 }
 
 function fileOf({ registry, files }: Types, name: string, from: From): { config: AgentConfig; text: string } {
@@ -140,8 +172,11 @@ function fileOf({ registry, files }: Types, name: string, from: From): { config:
   return { config, text };
 }
 
-/** Changes the fields of `text` that `change` names; a model picked on the page in the words the person's files use. */
-function changed(text: string, change: AgentChange, models: HostModels): string {
+/** `text` with `change` made, or undefined: the file goes. A model picked on the page in the words the person's files use. */
+function changed(text: string, change: AgentChange, models: HostModels): string | undefined {
+  if (change.turn === "gone") return undefined;
+  if (change.turn === "off") return disabledAgentText(text, parseFrontmatter);
+  if (change.turn === "on") return enabledAgentText(text, parseFrontmatter);
   if (change.text !== undefined) return change.text;
   const { choice, noModel, thinking, ...plain } = change.fields ?? {};
   const now = agentFields(text, parseFrontmatter);
@@ -185,7 +220,7 @@ export async function saveAgent(there: Reached | undefined, folder: string, aske
   if (place === undefined) return { refusal: "Say where the file goes." };
   if (place !== "personal" && folder === "") return { refusal: "This chat has no folder to keep an agent in." };
 
-  let text: string;
+  let text: string | undefined;
   let path: string;
   try {
     if (from === "new") {
@@ -198,19 +233,22 @@ export async function saveAgent(there: Reached | undefined, folder: string, aske
       const { config, text: now } = fileOf(types, name, from);
       if (was !== now) return { changed: true };
       path = config.sourcePath ?? join(folders[place], `${name}.md`);
-      text = changed(now, change, models);
+      // A built-in type has no file yet: one that only turns it off keeps none of its words, so enabling it takes it away.
+      text = from === "built-in" && change.turn === "off" ? DISABLED_AGENT_TEXT : changed(now, change, models);
     }
   } catch (error) {
     return { refusal: error instanceof Error ? error.message : String(error) };
   }
-  const problem = agentTextProblem(text, parseFrontmatter);
+  if (text === undefined && makes) return { refusal: "This profile has no file." };
+  // One that was wrong before may still be turned off.
+  const problem = text === undefined || change.turn !== undefined ? undefined : agentTextProblem(text, parseFrontmatter);
   if (problem !== undefined) return { refusal: problem };
-  if (text.length > MOST_TEXT) return { refusal: "This text is too long for an agent's file." };
+  if (text !== undefined && text.length > MOST_TEXT) return { refusal: "This text is too long for an agent's file." };
 
   const before = makes ? undefined : was;
   if (place === "personal" && personHomeOnSlice(there.env) !== undefined) {
     // The agents' user and this server only read that folder, so root's door writes it, as the person.
-    const answer = await ownersFiles()?.save({ by, name, text, ...(before === undefined ? {} : { was: before }) });
+    const answer = await ownersFiles()?.save({ by, name, ...(text === undefined ? {} : { text }), ...(before === undefined ? {} : { was: before }) });
     return answer ?? { refusal: "This piercloud can't write your agent files now. Nothing was changed." };
   }
   const inside = place === "personal" ? undefined : files.cwd;
@@ -235,9 +273,9 @@ async function inTurn<T>(path: string, act: () => Promise<T>): Promise<T> {
 
 const below = (folder: string, path: string) => path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
 
-/** `inside`: the folder a project's file must really lie in, wherever a link in it points. */
-async function write(env: WritesEnv, path: string, text: string, was: string | undefined, inside: string | undefined, context: unknown): Promise<Saved> {
-  const cant = (error: { message?: string; code: string }): Saved => ({ refusal: `The file couldn't be written: ${error.message ?? error.code}. Nothing was changed.` });
+/** No `text`: the file goes. `inside`: the folder a project's file must really lie in, wherever a link in it points. */
+async function write(env: WritesEnv, path: string, text: string | undefined, was: string | undefined, inside: string | undefined, context: unknown): Promise<Saved> {
+  const cant = (error: { message?: string; code: string }): Saved => ({ refusal: `The file couldn't be ${text === undefined ? "deleted" : "written"}: ${error.message ?? error.code}. Nothing was changed.` });
   const outside: Saved = { refusal: "This folder's agents are kept outside of it, so they can't be changed here." };
   const root = inside === undefined ? undefined : await env.canonicalPath(inside, context);
   if (root?.ok === false) return cant(root.error);
@@ -258,7 +296,7 @@ async function write(env: WritesEnv, path: string, text: string, was: string | u
     if (!made.ok) return cant(made.error);
     if ((await stays(folder)) !== true) return outside;
   }
-  const done = await env.writeFile(path, text, context);
+  const done = text === undefined ? await env.remove(path, { force: false }, context) : await env.writeFile(path, text, context);
   return done.ok ? {} : cant(done.error);
 }
 

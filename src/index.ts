@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Model } from "@earendil-works/pi-ai";
-import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, parseFrontmatter, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
 import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { shortAgentId } from "./agent-id.js";
@@ -60,7 +60,7 @@ import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
-import { agentFolders, agentNameProblem, ejectedAgentText, findAgentFile as findAgentFileIn, newAgentText, READ_ONLY_TOOLS } from "./shared/agent-file-edit.js";
+import { agentFolders, agentNameProblem, DISABLED_AGENT_TEXT, disabledAgentText, ejectedAgentText, enabledAgentText, findAgentFile as findAgentFileIn, hasBuiltIn, newAgentText, READ_ONLY_TOOLS } from "./shared/agent-file-edit.js";
 import { FORK_TYPE } from "./shared/default-agents.js";
 import { deliveryStateText, deliveryText } from "./shared/delivery-text.js";
 import { nodeFiles } from "./shared/node-files.js";
@@ -2705,7 +2705,8 @@ export default function (pi: ExtensionAPI) {
     }
 
     const file = findAgentFile(name);
-    const isDefault = cfg.isDefault === true;
+    // By its name: a file in a built-in's place no longer says that it stands in one.
+    const isDefault = hasBuiltIn(name, isDefaultsDisabled());
     const disabled = cfg.enabled === false;
 
     let menuOptions: string[];
@@ -2783,18 +2784,29 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.notify(`Ejected ${toSingleLine(name)} to ${toSingleLine(targetPath)}`, "info");
   }
 
+  /** What `change` makes of a file, or undefined once the person was told why it can't. */
+  function changedText<T extends string | undefined>(ctx: ExtensionCommandContext, change: () => T): { text: T } | undefined {
+    try {
+      return { text: change() };
+    } catch (error) {
+      ctx.ui.notify(toSingleLine(error instanceof Error ? error.message : String(error)), "warning");
+      return undefined;
+    }
+  }
+
   /** Disable an agent: set enabled: false in its .md file, or create a stub for built-in defaults. */
   async function disableAgent(ctx: ExtensionCommandContext, name: string) {
     const file = findAgentFile(name);
     if (file) {
       // Existing file — set enabled: false in frontmatter (idempotent)
       const content = readFileSync(file.path, "utf-8");
-      if (content.includes("\nenabled: false\n")) {
+      const updated = changedText(ctx, () => disabledAgentText(content, parseFrontmatter));
+      if (updated === undefined) return;
+      if (updated.text === content) {
         ctx.ui.notify(`${toSingleLine(name)} is already disabled.`, "info");
         return;
       }
-      const updated = content.replace(/^---\n/, "---\nenabled: false\n");
-      writeFileSync(file.path, updated, "utf-8");
+      writeFileSync(file.path, updated.text, "utf-8");
       reloadCustomAgents();
       ctx.ui.notify(`Disabled ${toSingleLine(name)} (${toSingleLine(file.path)})`, "info");
       return;
@@ -2806,7 +2818,7 @@ export default function (pi: ExtensionAPI) {
     mkdirSync(targetDir, { recursive: true });
 
     const targetPath = join(targetDir, `${name}.md`);
-    writeFileSync(targetPath, "---\nenabled: false\n---\n", "utf-8");
+    writeFileSync(targetPath, DISABLED_AGENT_TEXT, "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Disabled ${toSingleLine(name)} (${toSingleLine(targetPath)})`, "info");
   }
@@ -2817,15 +2829,16 @@ export default function (pi: ExtensionAPI) {
     if (!file) return;
 
     const content = readFileSync(file.path, "utf-8");
-    const updated = content.replace(/^(---\n)enabled: false\n/, "$1");
+    const updated = changedText(ctx, () => enabledAgentText(content, parseFrontmatter));
+    if (updated === undefined) return;
 
-    // If the file was just a stub ("---\n---\n"), delete it to restore the built-in default
-    if (updated.trim() === "---\n---" || updated.trim() === "---\n---\n") {
+    // Nothing else was in the file: without it the built-in default is back.
+    if (updated.text === undefined) {
       unlinkSync(file.path);
       reloadCustomAgents();
       ctx.ui.notify(`Enabled ${toSingleLine(name)} (removed ${toSingleLine(file.path)})`, "info");
     } else {
-      writeFileSync(file.path, updated, "utf-8");
+      writeFileSync(file.path, updated.text, "utf-8");
       reloadCustomAgents();
       ctx.ui.notify(`Enabled ${toSingleLine(name)} (${toSingleLine(file.path)})`, "info");
     }

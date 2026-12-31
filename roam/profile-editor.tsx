@@ -3,9 +3,9 @@
 import { Button, TextArea } from "@earendil-works/elanor-react";
 import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { ActionRow, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction } from "@earendil-works/pi-roam/v1/web";
+import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
-import { useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type { AgentChange, AgentFile, From } from "./contract.ts";
 import styles from "./profile-editor.module.css";
 import { EDIT } from "./words.ts";
@@ -18,6 +18,8 @@ export type FilesHere = {
   readonly readOnlyTools: string;
   /** The chat has a folder of its own, which can keep agents. */
   readonly folder: boolean;
+  /** The profiles that are turned off. */
+  off(context: Context): Promise<readonly { readonly name: string; readonly from: From }[]>;
   open(asked: { name: string; from: From }, context: Context): Promise<AgentFile>;
   save(
     asked: { name: string; from: From | "new"; to?: "personal" | "project"; was?: string; change: AgentChange },
@@ -34,7 +36,8 @@ type Tools = (typeof TOOLS)[number];
 /** What the person sees and types. */
 type Values = {
   readonly name: string;
-  readonly to: "personal" | "project";
+  /** Where a new file goes; undefined while the person hasn't said. */
+  readonly to: "personal" | "project" | undefined;
   readonly description: string;
   readonly model: ModelChoice | null;
   /** "": none in the file. */
@@ -57,10 +60,11 @@ function toolsOf(tools: string | undefined, readOnly: string): Tools {
   return words(tools) === words(readOnly) ? "read-only" : "custom";
 }
 
-function valuesOf(name: string, { fields, choice }: Pick<AgentFile, "fields" | "choice">, readOnly: string): Values {
+function valuesOf(name: string, { fields, choice }: Pick<AgentFile, "fields" | "choice">, { readOnlyTools: readOnly, folder }: FilesHere): Values {
   return {
     name,
-    to: "personal",
+    // Asked, as /agents does, where there are two places.
+    to: folder ? undefined : "personal",
     description: fields.description ?? "",
     model: choice ?? null,
     thinking: fields.thinking ?? "",
@@ -73,9 +77,10 @@ function valuesOf(name: string, { fields, choice }: Pick<AgentFile, "fields" | "
 const toolWords = ({ tools, named }: Values, readOnly: string) => (tools === "custom" ? named : tools === "read-only" ? readOnly : tools);
 
 /** What differs from the file, or undefined. A field nobody touched isn't sent, so its line stays as it is written. */
-function changeOf({ file, values }: Draft, readOnly: string): AgentChange | undefined {
+function changeOf({ file, values }: Draft, files: FilesHere): AgentChange | undefined {
   if (values.text !== undefined) return values.text === file?.text ? undefined : { text: values.text };
-  const was = valuesOf(values.name, file ?? { fields: {} }, readOnly);
+  const readOnly = files.readOnlyTools;
+  const was = valuesOf(values.name, file ?? { fields: {} }, files);
   const { model } = values;
   const same = model?.provider === was.model?.provider && model?.model === was.model?.model;
   const fields = {
@@ -95,14 +100,13 @@ type EditorProps = {
   /** Kept from the last time this sheet was open. */
   readonly draft: Draft | undefined;
   readonly onDraft: (draft: Draft | undefined) => void;
-  readonly onSaved: (name: string, waits: boolean) => void;
+  readonly onSaved: (said: string, waits: boolean) => void;
   readonly onClose: () => void;
 };
 
 export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSaved, onClose }: EditorProps) {
   const { name, from } = edited;
-  const { readOnlyTools } = files;
-  const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: valuesOf("", { fields: {} }, readOnlyTools) } : undefined));
+  const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: valuesOf("", { fields: {} }, files) } : undefined));
   const reading = useAction(files.owned);
   const { overlap } = reading;
   // biome-ignore lint/correctness/useExhaustiveDependencies: read once, as the sheet opens: what is typed is over that text.
@@ -110,7 +114,7 @@ export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSav
     if (from === "new" || draft !== undefined) return;
     let here = true;
     void overlap((ctx) => files.open({ name, from }, ctx)).then((answer) => {
-      if (here && answer.kind === "done") setDraft({ file: answer.value, values: valuesOf(name, answer.value, readOnlyTools) });
+      if (here && answer.kind === "done") setDraft({ file: answer.value, values: valuesOf(name, answer.value, files) });
     });
     return () => {
       here = false;
@@ -118,13 +122,13 @@ export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSav
   }, []);
   const put = (next: Draft | undefined) => {
     setDraft(next);
-    onDraft(next !== undefined && changeOf(next, readOnlyTools) !== undefined ? next : undefined);
+    onDraft(next !== undefined && changeOf(next, files) !== undefined ? next : undefined);
   };
   return (
     <RowSheet
       data={{ "data-profile-editor": name }}
       Icon={SmartToyIcon}
-      line={from === "new" ? "" : EDIT.from[from]}
+      line={from === "new" ? "" : [EDIT.from[from], draft?.file?.path].filter((each) => each !== undefined).join(" · ")}
       onClose={onClose}
       title={from === "new" ? EDIT.add : name}
     >
@@ -138,9 +142,9 @@ export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSav
             edited={edited}
             files={files}
             kept={kept !== undefined}
-            onSaved={(saved, waits) => {
+            onSaved={(said, waits) => {
               onDraft(undefined);
-              onSaved(saved, waits);
+              onSaved(said, waits);
               close();
             }}
             put={put}
@@ -165,13 +169,15 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
   const set = (next: Partial<Values>) => put({ file, values: { ...values, ...next } });
   const saving = useAction(files.owned);
   const [refused, setRefused] = useState<string>();
-  // Somebody saved this file after it was opened here.
-  const [changed, setChanged] = useState(false);
-  const change = changeOf(draft, readOnlyTools);
+  // Somebody saved this file after it was opened here: what of this page it kept from being done.
+  const [changed, setChanged] = useState<"save" | "turn">();
+  const [asking, setAsking] = useState(false);
+  const change = changeOf(draft, files);
   const makes = from === "new" || from === "built-in";
   const asText = values.text !== undefined;
   const called = from === "new" ? values.name.trim() : name;
-  const missing = called === "" || (from === "new" && values.description.trim() === "");
+  const homeless = makes && values.to === undefined;
+  const missing = homeless || called === "" || (from === "new" && values.description.trim() === "");
 
   const save = async (over: boolean) => {
     if (change === undefined) return;
@@ -179,25 +185,47 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
     const outcome = await saving.run(async (ctx) => {
       // The person's word to save over what is there now: a field nobody touched here keeps the other's.
       const was = over && from !== "new" ? (await files.open({ name, from }, ctx)).text : file?.text;
-      return files.save({ name: called, from, change, ...(makes ? { to: values.to } : {}), ...(was === undefined ? {} : { was }) }, ctx);
+      return files.save({ name: called, from, change, ...(makes && values.to !== undefined ? { to: values.to } : {}), ...(was === undefined ? {} : { was }) }, ctx);
     });
     if (outcome.kind !== "done") return;
     const { refusal, changed: others = false, waits = false } = outcome.value;
-    setChanged(others);
+    setChanged(others ? "save" : undefined);
     if (refusal !== undefined) return setRefused(refusal);
-    if (!others) onSaved(called, waits);
+    if (!others) onSaved(waits ? EDIT.waits(called) : EDIT.saved(called), waits);
+  };
+  /** Disable, Enable, Delete and Reset to default of /agents, over the file as it was opened. */
+  const turn = async (to: "off" | "on" | "gone", context: Context) => {
+    if (from === "new") return;
+    setRefused(undefined);
+    const { refusal, changed: others } = await files.save({ name, from, change: { turn: to }, ...(makes && values.to !== undefined ? { to: values.to } : {}), ...(file === undefined ? {} : { was: file.text }) }, context);
+    if (refusal !== undefined) throw new Error(refusal);
+    setChanged(others ? "turn" : undefined);
+    if (!others) onSaved(EDIT.turned[to === "gone" && resets ? "reset" : to](name), false);
   };
   const load = async () => {
     if (from === "new") return;
     const outcome = await saving.run((ctx) => files.open({ name, from }, ctx));
     if (outcome.kind !== "done") return;
-    const now = valuesOf(name, outcome.value, readOnlyTools);
-    setChanged(false);
+    const now = valuesOf(name, outcome.value, files);
+    setChanged(undefined);
     put({ file: outcome.value, values: asText ? { ...now, text: outcome.value.text } : now });
   };
 
+  // They stand at the end of a page that scrolls, and the button that was pressed may be gone.
+  const told = useRef<HTMLDivElement>(null);
+  const trouble = refused ?? saving.error;
+  useEffect(() => {
+    if (trouble !== undefined || changed !== undefined) told.current?.scrollIntoView({ block: "nearest" });
+  }, [trouble, changed]);
+  const path = file?.path ?? "";
+  const under = file?.under;
+  const resets = under === "built-in";
+
   return (
-    <div className={styles.form} inert={saving.pending}>
+    // The picker's own words for no model are "Choose a model", as if one were missing.
+    <div className={styles.form} data-no-model={values.model === null ? "" : undefined} inert={saving.pending} style={{ "--not-set": JSON.stringify(EDIT.notSet) } as CSSProperties}>
+      {under === undefined || under === "built-in" ? null : <RowNote>{EDIT.covers(under)}</RowNote>}
+      {file?.off ? <RowNote>{EDIT.isOff}</RowNote> : null}
       {kept ? <RowNote>{EDIT.kept}</RowNote> : null}
       {asText ? null : (
         <RowList>
@@ -205,12 +233,11 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
           {makes && files.folder ? (
             <PickRow
               label={EDIT.where}
-              onPick={(to) => set({ to })}
-              options={[
-                { value: "personal", label: EDIT.personal },
-                { value: "project", label: EDIT.project },
-              ]}
-              value={values.to}
+              data={{ "data-profile-place": values.to ?? "" }}
+              onPick={(to) => set({ to: to === "project" ? to : "personal" })}
+              options={(["project", "personal"] as const).map((value) => ({ value, label: EDIT.from[value] }))}
+              placeholder={EDIT.choose}
+              value={values.to ?? ""}
             />
           ) : null}
           <ModelPicker models={rows} onChange={(model) => set({ model })} onNone={() => set({ model: null })} value={values.model} variant="rows" />
@@ -219,7 +246,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
             label={EDIT.thinking}
             onPick={(thinking) => set({ thinking })}
             options={[
-              { value: "", label: EDIT.noLevel },
+              { value: "", label: EDIT.notSet },
               // A level the file has and pi doesn't know stays to be seen, and to be changed.
               ...[...THINKING_LEVELS, ...(["", ...THINKING_LEVELS].includes(values.thinking) ? [] : [values.thinking])].map((value) => ({ value: value as string, label: value })),
             ]}
@@ -236,6 +263,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
         </RowList>
       )}
       {!asText && values.model === null && file?.fields.model !== undefined && file.choice === undefined ? <RowNote>{EDIT.unknownModel(file.fields.model)}</RowNote> : null}
+      {asText || (values.model !== null && values.thinking !== "") ? null : <RowNote>{EDIT.notSetMeans}</RowNote>}
       {asText ? null : (
         <label className={styles.text}>
           <span>{EDIT.description}</span>
@@ -262,19 +290,41 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
             label={asText ? EDIT.asFields : EDIT.asText}
             onChoose={() => set({ text: asText ? undefined : file.text })}
           />
+          <ActionRow
+            data={{ "data-profile-turn": file.off ? "on" : "off" }}
+            // What is typed is over the file as it was.
+            disabled={change !== undefined || homeless}
+            label={file.off ? EDIT.enable : EDIT.disable}
+            onChoose={() => void saving.run((ctx) => turn(file.off ? "on" : "off", ctx))}
+          />
+          {from === "built-in" ? null : <ActionRow danger data={{ "data-profile-turn": "gone" }} label={resets ? EDIT.reset : EDIT.delete} onChoose={() => setAsking(true)} />}
         </RowList>
       )}
-      <ErrorLine text={refused ?? saving.error} />
-      {changed ? (
+      {asking ? (
+        <ConfirmSheet
+          act={resets ? EDIT.reset : EDIT.delete}
+          data={{ "data-profile-ask": "" }}
+          onClose={() => setAsking(false)}
+          onConfirm={(ctx) => turn("gone", ctx)}
+          text={under === "built-in" ? EDIT.resetText(path) : EDIT.deleteText(path, under)}
+          title={resets ? EDIT.resetAsk(name) : EDIT.deleteAsk(name)}
+        />
+      ) : null}
+      <div ref={told}>
+        <ErrorLine text={trouble} />
+      </div>
+      {changed !== undefined ? (
         <div className={styles.changed} role="alert">
-          <p>{EDIT.changed}</p>
+          <p>{changed === "save" ? EDIT.changed : EDIT.changedTurn}</p>
           <div className={styles.buttons}>
             <Button hierarchy="secondary" onClick={() => void load()}>
               {EDIT.load}
             </Button>
-            <Button hierarchy="secondary" onClick={() => void save(true)}>
-              {EDIT.over}
-            </Button>
+            {changed === "save" ? (
+              <Button hierarchy="secondary" onClick={() => void save(true)}>
+                {EDIT.over}
+              </Button>
+            ) : null}
           </div>
         </div>
       ) : (

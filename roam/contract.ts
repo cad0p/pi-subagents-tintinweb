@@ -121,13 +121,18 @@ const AgentFile = obj({
   /** That model, where this Pi Roam has its provider. */
   choice: opt(ModelChoice),
   path: opt(str()),
+  /** `enabled: false` stands in it. */
+  off: opt(bool()),
+  /** Where the profile of this name is that counts once this file is gone. */
+  under: opt(From),
 });
 export type AgentFile = Static<typeof AgentFile>;
 
-/** What a person changed: the whole text, or the fields that differ. */
+/** What a person changed: the whole text, the fields that differ, or one of Disable, Enable and Delete (Reset to default) of /agents. */
 const AgentChange = obj({
   text: opt(str()),
   fields: opt(obj({ ...Fields, choice: opt(ModelChoice), noModel: opt(bool()), thinking: opt(str({ max: 40 })) })),
+  turn: opt(oneOf("off", "on", "gone")),
 });
 export type AgentChange = Static<typeof AgentChange>;
 
@@ -140,6 +145,8 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
   methods: {
     /** `may`: whether this person changes them: on a piercloud only its owner. Without it the page draws no button, and a save asks again. */
     rules: method(obj({}), obj({ may: bool(), readOnlyTools: str() })),
+    /** The profiles that are turned off, which no list of a chat has. */
+    off: method(obj({}), arr(obj({ name: str(), from: From }))),
     open: method(obj({ name: str({ max: 200 }), from: From }), AgentFile),
     /**
      * `was`: the text it was opened with. `refusal`: why nothing was written. `changed`: somebody else saved it meanwhile.

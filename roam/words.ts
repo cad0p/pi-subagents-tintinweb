@@ -52,20 +52,24 @@ export const WORDS = {
 export const countWords = ({ state, count }: AgentCount): string => `${count} ${state === "asking" ? "waiting for you" : state === "running" ? "working" : state}`;
 
 /** A profile's page, and the row that makes a new one. */
+const THERE = { personal: "your personal one", project: "the one in .pi/agents/", workspace: "the one in .agents/agents/" };
+
 export const EDIT = {
   add: "New profile",
   edit: (name: string) => `Edit ${name}`,
   loading: "Loading…",
-  from: { personal: "Yours, in every chat", project: "In this chat's folder", workspace: "In this chat's folder, shared with other tools", "built-in": "Built in. Saving makes a copy that is yours." },
+  // The CLI's words for the places.
+  from: { personal: "Personal", project: "Project (.pi/agents/)", workspace: "Project (.agents/agents/)", "built-in": "Built in. Saving makes a copy." },
+  covers: (under: "personal" | "project" | "workspace") => `This one is used here, and ${THERE[under]} of the same name isn't.`,
   name: "Name",
   nameHint: "code-reviewer",
-  where: "For",
-  personal: "Every chat",
-  project: "This folder only",
+  where: "Location",
+  choose: "Choose location",
   description: "Description",
   descriptionHint: "What it is good at",
   thinking: "Thinking",
-  noLevel: "Not set",
+  notSet: "Not set",
+  notSetMeans: "Where the model or the thinking isn't set, a chat keeps its own. An agent started with this profile takes your default.",
   tools: "Tools",
   toolsAre: { all: "All", "read-only": "Read only", none: "None", custom: "Chosen" },
   theseTools: "Which tools",
@@ -76,11 +80,29 @@ export const EDIT = {
   unknownModel: (model: string) => `The file names the model ${model}, which isn't connected here. It stays until you choose another.`,
   kept: "You closed this before saving. What you typed is still here.",
   changed: "This file was changed after you opened it, so nothing was saved. What you typed is still here.",
+  changedTurn: "This file was changed after you opened it, so nothing was done.",
   load: "Show what is there now",
   over: "Save mine anyway",
   cancel: "Cancel",
   save: "Save",
   create: "Create",
+  off: "Disabled",
+  isOff: "Disabled: no chat and no agent can use it.",
+  disable: "Disable",
+  enable: "Enable",
+  delete: "Delete",
+  reset: "Reset to default",
+  deleteAsk: (name: string) => `Delete ${name}?`,
+  deleteText: (path: string, under: "personal" | "project" | "workspace" | undefined) =>
+    `This deletes the file ${path}. It can't be brought back. ${under === undefined ? "After that, there is no profile of this name." : `After that, ${THERE[under]} of the same name is used here.`}`,
+  resetAsk: (name: string) => `Reset ${name} to its default?`,
+  resetText: (path: string) => `This deletes the file ${path}. It can't be brought back. After that, the built-in profile is used again.`,
+  turned: {
+    off: (name: string) => `Disabled ${name}`,
+    on: (name: string) => `Enabled ${name}`,
+    gone: (name: string) => `Deleted ${name}`,
+    reset: (name: string) => `${name} is back to its default`,
+  },
   saved: (name: string) => `Saved ${name}`,
   waits: (name: string) => `Saved ${name}. This folder's own agents wait for your yes, which its chat asks for.`,
 };
