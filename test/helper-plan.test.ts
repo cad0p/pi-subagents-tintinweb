@@ -51,16 +51,16 @@ describe("what a call starts", () => {
     expect(helperPlan(now, { subagent_type: "own" }, models)).toEqual({ refusal: expect.stringContaining("prompt_mode: replace") });
   });
 
-  it("is on its chat's model, and says why, when the file is the host's own and its account isn't here", () => {
+  it("isn't on its file's model, and says why, when the file is the host's own and its account isn't here", () => {
     file("gone", "description: Gone\nmodel: opencode-go/flash\nthinking: max\nmax_turns: 7");
     file("here", "description: Here\nmodel: go/flash");
     const shipped = readFileSync(join(dir, "agents", "gone.md"), "utf8");
     const now = () =>
       personRules(durableHost({ agentDir: dir, builtinToolNames: ["read"], shipped: (name, text) => name === "here.md" || (name === "gone.md" && text === shipped) }), dir);
     const plan = helperPlan(now(), { subagent_type: "gone" }, models);
-    const why = "runs on the default model of the settings, or without one on the model of the chat that started it: the OpenCode Go account its file names isn't available here";
+    const why = "isn't on the model its file names: the OpenCode Go account isn't available here";
     expect(plan).toMatchObject({ type: "gone", note: "Note: gone " + why + ".\n", maxTurns: 7, lacks: true });
-    expect(helperPlan(now(), { subagent_type: "gone" }, { ...models, unsure: () => true })).toMatchObject({ note: expect.stringContaining("which account here is the OpenCode Go one its file names can't be told") });
+    expect(helperPlan(now(), { subagent_type: "gone" }, { ...models, unsure: () => true })).toMatchObject({ note: expect.stringContaining("which account here is the OpenCode Go one can't be told") });
     if ("refusal" in plan) return;
     expect([plan.model, plan.config.model, plan.config.thinking]).toEqual([undefined, undefined, undefined]);
     // Its account is here: as before.

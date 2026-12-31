@@ -44,6 +44,7 @@ export type HelperPlan = {
    */
   readonly tools: string[] | null;
   readonly maxTurns?: number;
+  /** `note` says that it isn't on its file's model; what it is on instead is the host's to say, by `runsOnText`. */
   readonly lacks?: true;
 };
 
