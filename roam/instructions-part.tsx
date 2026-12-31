@@ -22,9 +22,9 @@ type Draft = { readonly was: string | undefined; readonly text: string };
 const drafts = new Map<string, Draft>();
 
 export type WithInstructions = FilesHere & { readonly instructions: InstructionFiles };
-type PartProps = { readonly files: WithInstructions; readonly place: Place; readonly workspace: WorkspaceId; readonly focus?: boolean | undefined };
+type PartProps = { readonly files: WithInstructions; readonly place: Place; readonly workspace: WorkspaceId; readonly focus?: boolean | undefined; /** The sheet around it has its title already. */ readonly bare?: boolean };
 
-export function InstructionsPart({ files, place, workspace, focus = false }: PartProps) {
+export function InstructionsPart({ files, place, workspace, focus = false, bare = false }: PartProps) {
   const { t } = useMessages(settingWords);
   const { t: say, locale } = useMessages(instructionsWords);
   const reading = useAction(files.owned);
@@ -91,7 +91,7 @@ export function InstructionsPart({ files, place, workspace, focus = false }: Par
   return (
     <div className={styles.form} data-instructions={place} inert={saving.pending} ref={part}>
       <div>
-        <RowHeading>{say("title")}</RowHeading>
+        {bare ? null : <RowHeading>{say("title")}</RowHeading>}
         <div className={styles.text}>
           <span className={styles.line} id={line}>
             {say(place === "global" ? "globalIs" : "projectIs")} <code className={styles.key}>{shown.file}</code>
@@ -195,10 +195,10 @@ export function InstructionsRow({ files }: { readonly files: WithInstructions })
   const [open, setOpen] = useState(false);
   return (
     <>
-      <ValueRow data={{ "data-instructions-row": "" }} description={say("rowIs")} label={say("title")} onChoose={() => setOpen(true)} />
+      <ValueRow Icon={DescriptionIcon} data={{ "data-instructions-row": "" }} description={say("rowIs")} label={say("title")} onChoose={() => setOpen(true)} />
       {open ? (
         <RowSheet data={{ "data-instructions-sheet": "" }} Icon={DescriptionIcon} line="" onClose={() => setOpen(false)} title={say("title")}>
-          {() => <InstructionsPart files={files} place="global" workspace={PI_WORKSPACE} />}
+          {() => <InstructionsPart bare files={files} place="global" workspace={PI_WORKSPACE} />}
         </RowSheet>
       ) : null}
     </>
