@@ -38,6 +38,7 @@ import {
 } from "./engine.js";
 import { otherModel } from "./agents.ts";
 import { type AgentNote, AgentNotes, AgentNotesHere, AgentProfiles, type Picked, PicksHere, type Profile } from "./contract.ts";
+import { followCosts, serveCosts } from "./cost-worker.ts";
 import { offer, ownFiles, runsHere } from "./host.ts";
 import type { NeedsAYes } from "./own-files.ts";
 import { filesHere, filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
@@ -148,6 +149,7 @@ export default defineFacet((host, self) => {
     },
     { admit: admitBySessionAccess(AgentNotes) },
   );
+  serveCosts(host);
   host.serve(PicksHere, (_params, self) => {
     const picks = self.writable<readonly Picked[]>([]);
     return {
@@ -204,6 +206,8 @@ export default defineFacet((host, self) => {
     // ran (ListAgents said "idle" for ever, no request left the worker).
     objects();
     self.on(harness, () => void objects());
+
+    followCosts(self);
 
     // What the page draws of each agent (contract.ts), read from the store: when the harness opens, and after a start.
     // Archived ones too: a person can bring one back.
