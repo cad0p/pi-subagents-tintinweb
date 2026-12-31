@@ -571,6 +571,7 @@ Runtime tuning values set via `/agents` → Settings (max concurrency, evict aft
 
 - **Global:** `~/.pi/agent/subagents.json` — your machine-wide defaults. Edit by hand; the `/agents` menu never writes here.
 - **Project:** `<cwd>/.pi/subagents.json` — per-project overrides. Written by `/agents` → Settings.
+- **In Pi Roam** both are changed on a page: the profile's name below the message box, then the gear beside New profile. It has the settings that count there, a tab for each file, and changes only the one you press. `/agents` writes all of them into the project's file at each change.
 
 **Precedence:** project overrides global on any field present in both. Missing fields fall back to the hardcoded defaults (max concurrency `4`, default max turns unlimited, grace turns `5`, defaults enabled).
 
