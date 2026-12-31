@@ -654,14 +654,14 @@ export default defineFacet((host, self) => {
     };
     /**
      * The list of a conversation's project, each entry as "provider/id": whoever asks passes over a "*" in the id, and
-     * matches one in the provider in its own way. Undefined: the project brings none, or none of it is here, and whoever
-     * asks reads the person's own.
+     * matches one in the provider in its own way. Undefined: the project brings none, or none of it is here, plain names
+     * too, and whoever asks reads the person's own.
      */
     const projectList = async (conversation: string): Promise<readonly string[] | undefined> => {
       const list = (await modelsAt(conversation, BACKGROUND_CONTEXT)).settings().enabledModels ?? [];
       if (JSON.stringify(list) === JSON.stringify(models.settings().enabledModels ?? [])) return undefined;
-      const exact = list.filter((pattern) => /^[^/*?[\]]+\/[^*?[\]]+$/.test(pattern));
-      const there = exact.length === list.length ? list : await spelled(list).catch(() => exact);
+      // Not told in time which models there are: the plain names of the list still count.
+      const there = await spelled(list).catch(() => list.filter((pattern) => /^[^/*?[\]]+\/[^*?[\]]+$/.test(pattern)));
       return there.length === 0 ? undefined : there;
     };
     /** `list` as the models here that it means, worked out as for ctrl+p. */
