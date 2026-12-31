@@ -3,6 +3,7 @@
 
 const SAID: readonly (readonly [RegExp, string])[] = [
   [/takes only replies/, "That chat takes only replies."],
+  [/has no agent called/, "That chat has no such agent."],
   [/no live session/, "That chat is gone."],
   [/your own session/, "The message was to this chat itself."],
   [/another Agent to agent network|has no Agent to agent in effect/, "That chat takes no messages from this one."],

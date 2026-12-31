@@ -18,6 +18,8 @@ export const messages = subagentsPlugin.messages({
 /** A sent message's card. */
 export const SENT = {
   to: "To",
+  /** Between an agent and the chat it is in. */
+  in: "in",
   someone: "another agent",
   chat: "another chat",
   role: "message",

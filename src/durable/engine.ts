@@ -125,11 +125,12 @@ import { maxBackgroundWait, runReportTask } from "./run-report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, folderToAsk, spawnFolder, type TrustFiles } from "./spawn-folder.js";
 import {
+  agentDeliveredText,
   agentLabelOf,
   CHATS_SHOWN,
   type ChatList,
   chatDeliveredText,
-  findChat,
+  findReceiver,
   hostRefusal,
   isWholeAddress,
   nameRefusal,
@@ -138,6 +139,7 @@ import {
   type OtherChat,
   otherChatsText,
   ownerOf,
+  type ReachedAgent,
   type Record_,
   type RunState,
   resolveAddress,

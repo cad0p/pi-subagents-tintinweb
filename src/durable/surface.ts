@@ -363,7 +363,7 @@ export function otherChatsText({ chats, more }: ChatList): string {
   const shown = chats.slice(0, CHATS_SHOWN);
   const rest = chats.length - shown.length;
   return [
-    'Other chats (message one: SendMessage({ to: "session:' + shown[0]!.id + '" }), or its name after "session:"):',
+    'Other chats (message one: SendMessage({ to: "session:' + shown[0]!.id + '" }), or its name after "session:"; an agent of it while it works: "/" and the agent\'s name behind that):',
     ...shown.map(chatLine),
     ...(more ? ["There are more chats than these."] : rest > 0 ? [rest + " more."] : []),
   ].join("\n");
