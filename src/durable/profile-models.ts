@@ -49,6 +49,9 @@ function accountGroups(): { readonly base: string; readonly names: readonly stri
 }
 const accountNames = (): string[] => accountGroups().flatMap(({ names }) => names);
 
+/** Whether pi has a provider of that name of its own. */
+export const isBuiltInProvider = (name: string): boolean => Object.hasOwn(defaultModelPerProvider, name);
+
 /** What a file names the provider this Pi keeps under its own id `thing` by. */
 export const accountName = (workerDir: string, thing: string): string | undefined =>
   readProviderNaming(workerDir, [...accountNames(), ...Object.keys(defaultModelPerProvider)]).nameOf(thing);
