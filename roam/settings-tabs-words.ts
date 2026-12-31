@@ -29,6 +29,7 @@ export const settingsTabs = subagentsPlugin.messages(
 			nowLevel: (level: string) => `Thinking now: ${level}.`,
 			nowModels: (names: string) => `Fallback models now: ${names}.`,
 			nowNone: "Nothing is set here yet.",
+			bare: "First tell me in a few plain sentences what this page is for and what is set now. Then ask me what I would like to be different. If you can't change it yourself, tell me where to press.",
 		},
 		de: {
 			tabs: "Wo der Wert gespeichert wird",
@@ -54,6 +55,7 @@ export const settingsTabs = subagentsPlugin.messages(
 			nowLevel: (level: string) => `Denken jetzt: ${level}.`,
 			nowModels: (names: string) => `Ersatzmodelle jetzt: ${names}.`,
 			nowNone: "Hier ist noch nichts festgelegt.",
+			bare: "Sag mir zuerst in ein paar einfachen Sätzen, wofür diese Seite ist und was jetzt eingestellt ist. Frag mich dann, was anders sein soll. Wenn du es nicht selbst ändern kannst, sag mir, wo ich drücken muss.",
 		},
 		es: {
 			tabs: "Dónde se guarda el valor",
@@ -79,6 +81,7 @@ export const settingsTabs = subagentsPlugin.messages(
 			nowLevel: (level: string) => `Razonamiento ahora: ${level}.`,
 			nowModels: (names: string) => `Modelos de reserva ahora: ${names}.`,
 			nowNone: "Aquí aún no hay nada definido.",
+			bare: "Primero dime en unas pocas frases sencillas para qué sirve esta página y qué está puesto ahora. Luego pregúntame qué quiero cambiar. Si no puedes cambiarlo tú, dime dónde pulsar.",
 		},
 		fr: {
 			tabs: "Où la valeur est enregistrée",
@@ -104,6 +107,7 @@ export const settingsTabs = subagentsPlugin.messages(
 			nowLevel: (level: string) => `Réflexion actuelle : ${level}.`,
 			nowModels: (names: string) => `Modèles de secours actuels : ${names}.`,
 			nowNone: "Rien n’est encore défini ici.",
+			bare: "Dis-moi d’abord en quelques phrases simples à quoi sert cette page et ce qui est réglé maintenant. Demande-moi ensuite ce que je voudrais changer. Si tu ne peux pas le changer toi-même, dis-moi où appuyer.",
 		},
 		ja: {
 			tabs: "値の保存先",
@@ -129,6 +133,7 @@ export const settingsTabs = subagentsPlugin.messages(
 			nowLevel: (level: string) => `現在の思考レベル：${level}。`,
 			nowModels: (names: string) => `現在の代替モデル：${names}。`,
 			nowNone: "ここではまだ何も設定されていません。",
+			bare: "まず、このページが何のためのもので、今どう設定されているかを、わかりやすい短い文で教えてください。次に、何を変えたいかを私に聞いてください。自分で変更できない場合は、どこを押せばよいか教えてください。",
 		},
 		ko: {
 			tabs: "값이 저장되는 위치",
@@ -154,6 +159,7 @@ export const settingsTabs = subagentsPlugin.messages(
 			nowLevel: (level: string) => `현재 사고 수준: ${level}.`,
 			nowModels: (names: string) => `현재 대체 모델: ${names}.`,
 			nowNone: "여기에는 아직 설정된 것이 없습니다.",
+			bare: "먼저 이 페이지가 무엇을 위한 것이고 지금 어떻게 설정되어 있는지 쉬운 말로 짧게 알려 주세요. 그다음 무엇을 바꾸고 싶은지 저에게 물어봐 주세요. 직접 바꿀 수 없다면 어디를 눌러야 하는지 알려 주세요.",
 		},
 		"zh-Hans": {
 			tabs: "值的保存位置",
@@ -179,6 +185,7 @@ export const settingsTabs = subagentsPlugin.messages(
 			nowLevel: (level: string) => `当前思考级别：${level}。`,
 			nowModels: (names: string) => `当前备用模型：${names}。`,
 			nowNone: "这里还没有设置任何内容。",
+			bare: "请先用几句简单的话告诉我这个页面是做什么的、现在是怎么设置的。然后问我想改什么。如果你不能自己修改，请告诉我该按哪里。",
 		},
 		"zh-Hant": {
 			tabs: "值的儲存位置",
@@ -204,6 +211,7 @@ export const settingsTabs = subagentsPlugin.messages(
 			nowLevel: (level: string) => `目前思考等級：${level}。`,
 			nowModels: (names: string) => `目前備用模型：${names}。`,
 			nowNone: "這裡尚未設定任何內容。",
+			bare: "請先用幾句簡單的話告訴我這個頁面是做什麼的、現在是怎麼設定的。然後問我想改什麼。如果你不能自己修改，請告訴我該按哪裡。",
 		},
 	},
 	"settings-tabs",

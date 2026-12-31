@@ -20,8 +20,7 @@ type AskProps = {
 	readonly label: string;
 	readonly question: () => string;
 	readonly words: { readonly starting: string; readonly open: string; readonly noModel: string; readonly failed: string };
-	readonly skill: string;
-	readonly folder: () => Promise<{ readonly machine: MachineId; readonly folder: string } | undefined>;
+	readonly before: () => Promise<{ readonly at?: { readonly machine: MachineId; readonly folder: string }; readonly skill?: string; readonly more?: string }>;
 	readonly mine: boolean;
 	readonly small: boolean;
 };
@@ -51,10 +50,12 @@ export function AskPage({ files, place, page }: { readonly files: FilesHere; rea
 	return (
 		<Ask
 			about={`${about} ${place}`}
-			folder={async () => {
-				if (!global) return { machine, folder };
-				const answer = await overlap((ctx) => files.own(ctx));
-				return answer.kind === "done" && answer.value !== "" ? { machine, folder: answer.value } : undefined;
+			before={async () => {
+				const answer = await overlap((ctx) => files.own(SKILL, ctx));
+				const own = answer.kind === "done" ? answer.value : { folder: "", skill: false };
+				const works = global ? own.folder : folder;
+				// Without the skill (an older configuration, or the person took it away) the message says itself what is wanted.
+				return { ...(works === "" ? {} : { at: { machine, folder: works } }), ...(own.skill ? { skill: SKILL } : { more: t("bare") }) };
 			}}
 			key={place}
 			label={t("ask")}
@@ -62,7 +63,6 @@ export function AskPage({ files, place, page }: { readonly files: FilesHere; rea
 			name={what}
 			place={global ? pi : project}
 			question={() => [t("question", what, where), ...(page.kind === "default" && page.now !== "" ? [page.now] : [])].join("\n\n")}
-			skill={SKILL}
 			small
 			words={{ starting: t("askStarting"), open: t("askOpen"), noModel: t("askNoModel"), failed: t("askFailed") }}
 		/>

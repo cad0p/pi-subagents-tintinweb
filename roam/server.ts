@@ -102,9 +102,9 @@ export default defineFacet((host) => {
           await allowed(context);
           return setDefault(await asks(context), asked, person);
         },
-        own: async (_asked, context) => {
+        own: async ({ skill }, context) => {
           await allowed(context);
-          return ownFolder(await there(context), context);
+          return ownFolder(await there(context), skill, context);
         },
         off: async (_asked, context) => {
           await allowed(context);
