@@ -31,6 +31,13 @@
 	color: var(--semantic-color-text-primary);
 }
 
+/* Beside a row's line there is little room, and a value that is cut says nothing. */
+.form li:has(code) span:has(> svg:last-child) > span:first-child {
+	overflow: visible;
+	text-align: end;
+	white-space: normal;
+}
+
 .form input::placeholder {
 	color: var(--semantic-color-text-secondary);
 	opacity: 1;
@@ -42,6 +49,18 @@
 	gap: var(--semantic-dimension-space-gap-small);
 	padding-inline: var(--semantic-dimension-space-padding-small);
 	font: var(--semantic-typography-ui-primary);
+}
+
+/* What a field is for, and its key in the file. */
+.line {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.key {
+	font-family: var(--semantic-typography-code-font-family, monospace);
+	font-size: 0.85em;
+	opacity: 0.75;
 }
 
 .area,

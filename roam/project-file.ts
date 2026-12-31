@@ -25,8 +25,16 @@ export type FileEnv = {
 };
 /** No `text`: the file goes. No `was`: it is new. `inside`: the folder it must really lie in, wherever a link leads. */
 export type Put = { readonly text?: string | undefined; readonly was?: string | undefined; readonly inside?: string | undefined };
-/** After "changed", "exists", "outside" and "failed" nothing was changed. "unsure": the answer to the last step didn't come. */
-export type PutAnswer = { readonly is: "done" | "changed" | "exists" | "outside" | "unsure" } | { readonly is: "failed"; readonly why: string };
+/**
+ * After "changed", "exists", "outside" and "failed" nothing was changed. "done" with `unconfirmed`: it was, but the disk
+ * didn't confirm it. "unsure": the answer to the last step didn't come, or, with `left`, a file that was not the one to
+ * delete couldn't be given its name back and has this one now.
+ */
+export type PutAnswer =
+  | { readonly is: "done"; readonly unconfirmed?: true }
+  | { readonly is: "changed" | "exists" | "outside" }
+  | { readonly is: "unsure"; readonly left?: string }
+  | { readonly is: "failed"; readonly why: string };
 
 const turns = new Map<string, Promise<unknown>>();
 
@@ -70,6 +78,11 @@ async function write(env: FileEnv, path: string, { text, was, inside }: Put, con
     if (now.ok ? now.value === text : text === undefined && missing(now.error)) return { is: "done" };
     return (now.ok ? now.value === was : was === undefined && missing(now.error)) ? failed(error) : { is: "unsure" };
   };
+  /** A name reaches the disk with its folder. An older pi-env can't say whether it did. */
+  const done = async (changed: string): Promise<PutAnswer> => {
+    const flushed = await env.flushDir?.(changed, context);
+    return flushed?.ok === false && flushed.error.code !== "not_supported" ? { is: "done", unconfirmed: true } : { is: "done" };
+  };
 
   const folder = dirname(path);
   if (inside !== undefined) for (const each of [dirname(folder), folder, path]) if ((await stays(each)) === false) return { is: "outside" };
@@ -81,8 +94,27 @@ async function write(env: FileEnv, path: string, { text, was, inside }: Put, con
     if ((await stays(folder)) !== true) return { is: "outside" };
   }
   if (text === undefined) {
-    const gone = await env.remove(path, { force: false }, context);
-    return gone.ok ? { is: "done" } : seen(gone.error);
+    // Somebody may have saved meanwhile, or put a link in the place of a folder. So the file first gets a name that nobody
+    // else knows, in its own folder, and goes only if it is the one that was shown.
+    const aside = join(folder, `.${randomUUID()}.old`);
+    const back = async (answer: PutAnswer): Promise<PutAnswer> => {
+      const taken = await env.fileInfo(path, context);
+      const put = !taken.ok && missing(taken.error) && (await env.renameFile(aside, path, context)).ok;
+      return put ? answer : { is: "unsure", left: aside };
+    };
+    const moved = await env.renameFile(path, aside, context);
+    if (!moved.ok && !(await env.fileInfo(aside, context)).ok) return seen(moved.error);
+    if ((await stays(aside)) !== true) return back({ is: "outside" });
+    const shown = await env.readTextFile(aside, context);
+    if (!shown.ok) return back(failed(shown.error));
+    if (shown.value !== was) return back({ is: "changed" });
+    const gone = await env.remove(aside, { force: false }, context);
+    if (!gone.ok) {
+      const still = await env.fileInfo(aside, context);
+      if (still.ok) return back(failed(gone.error));
+      if (!missing(still.error)) return { is: "unsure", left: aside };
+    }
+    return done(folder);
   }
 
   // One that is a link in the folder leads to the file that is changed; the link stays.
@@ -107,7 +139,5 @@ async function write(env: FileEnv, path: string, { text, was, inside }: Put, con
   if (meanwhile !== undefined) return without(meanwhile);
   const put = await env.renameFile(beside, file, context);
   if (!put.ok) return without(await seen(put.error));
-  // The new name reaches the disk with its folder. The file is in its place already, so a failure here changes no answer.
-  await env.flushDir?.(dirname(file), context);
-  return { is: "done" };
+  return done(dirname(file));
 }
