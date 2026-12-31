@@ -8,9 +8,9 @@ import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environmen
 import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { AgentFiles, NewChatProfiles } from "./contract.ts";
 import { hostModels } from "./person.ts";
-import { labelOf, listOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
+import { labelOf, listOf, offered, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
 import { mayChange, openAgent, reachedOf, saveAgent, turnedOff, typesIn } from "./profile-files.ts";
-import { DEFAULT_PROFILE, nextPick, pickedModels, type ProfilePick, READ_ONLY_TOOLS } from "./profile-rules.js";
+import { DEFAULT_PROFILE, modelList, nextPick, pickedModels, type ProfilePick, READ_ONLY_TOOLS } from "./profile-rules.js";
 
 /** Whoever may use that machine there, with its kind from the server's own answer. */
 const usesMachine = <T extends { readonly kind: string }>(what: string, admitted: (kind: string, person: string) => T) =>
@@ -73,10 +73,11 @@ export default defineFacet((host) => {
   );
   host.serve(
     AgentFiles,
-    ({ machine, folder }, _principal, { kind, person }, self) => {
+    ({ workspace, machine, folder }, _principal, { kind, person }, self) => {
       const machines = self.registry(MachineConnections);
       const runtime = self.registry(ServerRuntime);
-      const models = hostModels(() => join(runtime.value.dataDir, "workers", "server"));
+      const dir = () => join(runtime.value.dataDir, "workers", "server");
+      const models = hostModels(dir);
       const there = async (context: unknown) => reachedOf(await machines.value.reach(machine, kind as KindName, context as never));
       const allowed = async (context: unknown) => {
         if (!(await mayChange(person, context))) throw new Error("Only the owner of this piercloud changes its agent files.");
@@ -90,6 +91,11 @@ export default defineFacet((host) => {
         open: async ({ name, from }, context) => {
           await allowed(context);
           return openAgent(await there(context), folder, name, from, models, context);
+        },
+        models: async ({ patterns }, context) => {
+          await allowed(context);
+          const rows = await offered({ host: runtime.value.host as never, dir: dir(), of: { workspace, agents: "new" } }, context);
+          return { ...modelList(patterns, rows, dir()), settings: [...(models.settings().enabledModels ?? [])] } as never;
         },
         save: async (asked, context) => {
           await allowed(context);

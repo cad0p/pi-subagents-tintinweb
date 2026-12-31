@@ -20,6 +20,7 @@ export * from "./host.js";
 export * from "./invocation-config.js";
 export * from "./memory.js";
 export * from "./model-choice.js";
+export * from "./model-list.js";
 export * from "./model-scope.js";
 export * from "./nesting.js";
 export * from "./node-files.js";

@@ -10,6 +10,7 @@ import {
   type AgentFields,
   agentFields,
   agentFolders,
+  agentModels,
   agentNameProblem,
   agentPlace,
   agentTextProblem,
@@ -22,6 +23,7 @@ import {
   hasBuiltIn,
   type HostModels,
   isLevel,
+  type ModelList,
   modelSpec,
   newAgentText,
   type PersonEnv,
@@ -31,6 +33,7 @@ import {
   readPersonFiles,
   toSingleLine,
   withAgentFields,
+  withAgentModels,
 } from "./profile-rules.js";
 
 type Word = "yes" | "no" | "unknown";
@@ -144,6 +147,7 @@ export async function openAgent(there: Reached | undefined, folder: string, name
   return {
     text,
     fields: { ...fields, ...(model === undefined ? {} : { model }), ...(level === undefined ? {} : { thinking: level }) },
+    models: agentModels(text, parseFrontmatter),
     ...(config.sourcePath === undefined ? {} : { path: config.sourcePath }),
     ...(config.enabled === false ? { off: true } : {}),
     ...underOf(types, name, from),
@@ -178,7 +182,7 @@ function changed(text: string, change: AgentChange, models: HostModels): string 
   if (change.turn === "off") return disabledAgentText(text, parseFrontmatter);
   if (change.turn === "on") return enabledAgentText(text, parseFrontmatter);
   if (change.text !== undefined) return change.text;
-  const { choice, noModel, thinking, ...plain } = change.fields ?? {};
+  const { choice, noModel, thinking, models: list, ...plain } = change.fields ?? {};
   const now = agentFields(text, parseFrontmatter);
   const named = now.model === undefined ? undefined : modelSpec(now.model);
   const fields: Partial<AgentFields> = { ...plain, ...(thinking === undefined ? {} : { thinking }) };
@@ -187,11 +191,12 @@ function changed(text: string, change: AgentChange, models: HostModels): string 
   // "provider/model:high" says the level twice once it has a line of its own.
   else if (thinking !== undefined && named?.thinking !== undefined) fields.model = `${named.provider}/${named.model}`;
   if (fields.model !== undefined && thinking === undefined && now.thinking === undefined && named?.thinking !== undefined) fields.thinking = named.thinking;
-  return withAgentFields(text, fields, parseFrontmatter);
+  const made = withAgentFields(text, fields, parseFrontmatter);
+  return list === undefined ? made : withAgentModels(made, list as ModelList, parseFrontmatter);
 }
 
 function wordsOf({ provider, model }: { readonly provider: string; readonly model: string }, models: HostModels): string {
-  const name = models.nameOf?.(provider);
+  const name = models.accountOf?.(provider);
   if (name === undefined) throw new Error("This model's provider has no name an agent file could use.");
   return `${name}/${model}`;
 }
@@ -230,8 +235,8 @@ export async function saveAgent(there: Reached | undefined, folder: string, aske
       const problem = agentNameProblem(name);
       if (problem !== undefined) return { refusal: problem };
       path = join(folders[place], `${name}.md`);
-      const { choice, noModel: _none, ...fields } = change.fields ?? {};
-      text = change.text ?? newAgentText({ instructions: "", ...fields, ...(choice === undefined ? {} : { model: wordsOf(choice, models) }) });
+      const { choice, noModel: _none, models: list, ...fields } = change.fields ?? {};
+      text = change.text ?? newAgentText({ instructions: "", ...fields, ...(choice === undefined ? {} : { model: wordsOf(choice, models) }) }, list as ModelList | undefined);
     } else {
       const { config, text: now } = fileOf(types, name, from);
       if (was !== now) return { changed: true };

@@ -112,12 +112,32 @@ export const NewChatProfiles = subagentsPlugin.remote("new-chat-profiles", {
   },
 });
 
-/** An agent file's fields as the page has them; an empty one isn't in the file. */
-const Fields = { description: opt(str({ max: 2000 })), tools: opt(str({ max: 4000 })), instructions: opt(str()) };
+/** An agent file's fields as the page has them, by their names in the file; an empty one isn't in it. */
+const line = () => opt(str({ max: 4000 }));
+const Fields = {
+  display_name: line(),
+  description: line(),
+  tools: line(),
+  prompt_mode: line(),
+  extensions: line(),
+  exclude_extensions: line(),
+  skills: line(),
+  disallowed_tools: line(),
+  allowed_subagents: line(),
+  max_subagent_depth: line(),
+  max_turns: line(),
+  memory: line(),
+  isolation: line(),
+  instructions: opt(str()),
+};
+/** The models an agent goes on with (`ModelList` in src/shared/model-list.ts), in the file's words: "own" has `patterns`. */
+const Models = obj({ kind: oneOf("settings", "none", "own"), patterns: opt(arr(str({ max: 400 }), { max: 200 })) });
+export type Models = Static<typeof Models>;
 const AgentFile = obj({
   text: str(),
   /** Its model in the file's own words. */
   fields: obj({ ...Fields, model: opt(str()), thinking: opt(str()) }),
+  models: Models,
   /** That model, where this Pi Roam has its provider. */
   choice: opt(ModelChoice),
   path: opt(str()),
@@ -131,10 +151,21 @@ export type AgentFile = Static<typeof AgentFile>;
 /** What a person changed: the whole text, the fields that differ, or one of Disable, Enable and Delete (Reset to default) of /agents. */
 const AgentChange = obj({
   text: opt(str()),
-  fields: opt(obj({ ...Fields, choice: opt(ModelChoice), noModel: opt(bool()), thinking: opt(str({ max: 40 })) })),
+  fields: opt(obj({ ...Fields, choice: opt(ModelChoice), noModel: opt(bool()), thinking: opt(str({ max: 40 })), models: opt(Models) })),
   turn: opt(oneOf("off", "on", "gone")),
 });
 export type AgentChange = Static<typeof AgentChange>;
+
+/** What a page needs to show a list of models as rows (`modelList` in src/durable/profile-models.ts). */
+const ModelsMean = obj({
+  /** The accounts there are: `name` as a file writes it, `base` the provider it is an account of. */
+  accounts: arr(obj({ name: str(), base: str(), provider: str() })),
+  /** What each pattern asked about matches now, and the CLI's own warning about it. */
+  means: arr(obj({ models: arr(obj({ provider: str(), model: str() })), warning: opt(str()) })),
+  /** The person's own list (`enabledModels`). */
+  settings: arr(str()),
+});
+export type ModelsMean = Static<typeof ModelsMean>;
 
 /** The files behind the profiles of a chat in `folder`, as /agents of the CLI changes them. */
 export const AgentFiles = subagentsPlugin.remote("agent-files", {
@@ -148,6 +179,7 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
     /** The profiles that are turned off, which no list of a chat has. */
     off: method(obj({}), arr(obj({ name: str(), from: From }))),
     open: method(obj({ name: str({ max: 200 }), from: From }), AgentFile),
+    models: method(obj({ patterns: arr(str({ max: 400 }), { max: 200 }) }), ModelsMean),
     /**
      * `was`: the text it was opened with. `refusal`: why nothing was written. `changed`: somebody else saved it meanwhile.
      * `waits`: it is written, and the folder's own agents wait for the person's yes.

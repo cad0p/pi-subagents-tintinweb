@@ -26,6 +26,8 @@ export type HostModels = {
   providerOf(name: string): string | undefined;
   /** What a person calls the provider of the host's own `id`; undefined when nothing says it. */
   nameOf?(id: string): string | undefined;
+  /** What a file names that provider by, which isn't always what a person reads ("mistral-2" is "Mistral 2" to them). */
+  accountOf?(id: string): string | undefined;
   /** The person's settings, as they are now. */
   settings(): ModelSettings;
 };

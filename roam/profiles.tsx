@@ -444,6 +444,7 @@ const draftKey = ({ from, name }: Edited) => `${from} ${name}`;
 function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere | undefined {
   const { machine, folder } = place ?? {};
   const hold = useHeld(AgentFiles, machine === undefined || folder === undefined ? undefined : { workspace, machine, folder }, NOTHING);
+  (globalThis as any).__hold = hold;
   const held = hold.kind === "ready" ? hold.held : undefined;
   const { overlap } = useAction(held);
   const [rules, setRules] = useState<{ readonly of: unknown; readonly may: boolean; readonly readOnlyTools: string }>();
@@ -459,7 +460,7 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   }, [held, overlap]);
   if (held === undefined || rules?.of !== held || !rules.may) return undefined;
   const { plain } = held;
-  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder !== "", off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder !== "", off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
 }
 
 type Off = Awaited<ReturnType<FilesHere["off"]>>[number];

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { reportWarning } from "@earendil-works/pi-roam/v1";
-import { durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, providerName, readProviderNaming } from "./profile-rules.js";
+import { accountName, durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, providerName, readProviderNaming } from "./profile-rules.js";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
 const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
@@ -29,6 +29,7 @@ function personSettings() {
 export const hostModels = (dir: () => string): HostModels => ({
   providerOf: (name) => readProviderNaming(dir(), [name]).idOf(name),
   nameOf: (id) => providerName(dir(), id),
+  accountOf: (id) => accountName(dir(), id),
   settings: personSettings,
 });
 

@@ -7,7 +7,7 @@
 }
 
 /* The level has a row of its own here: a profile can have one without a model, which the picker's can't say. */
-.form li:has([data-providers-thinking]) {
+.form li:not(.open):has([data-providers-thinking]) {
 	display: none;
 }
 
@@ -38,6 +38,29 @@
 
 .area {
 	min-block-size: 9rem;
+}
+
+.part {
+	display: flex;
+	flex-direction: column;
+	/* Its heading brings the room above it. */
+	margin-block-start: calc(-1 * var(--semantic-dimension-space-gap-medium));
+}
+
+/* A row's own settings, under it. */
+.open {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-block-end: var(--semantic-dimension-space-padding-small);
+	padding-inline-start: var(--semantic-dimension-space-padding-medium);
+	border-inline-start: 2px solid var(--semantic-color-border-primary);
+	list-style: none;
+}
+
+.open > .buttons {
+	justify-content: start;
+	padding-inline: var(--semantic-dimension-space-padding-small);
 }
 
 .changed {

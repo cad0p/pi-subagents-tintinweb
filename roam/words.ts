@@ -51,6 +51,31 @@ export const WORDS = {
 
 export const countWords = ({ state, count }: AgentCount): string => `${count} ${state === "asking" ? "waiting for you" : state === "running" ? "working" : state}`;
 
+/** A list of models one goes on with. */
+export const LIST = {
+  which: "Which models",
+  kinds: { own: "A list of its own", settings: "As in your settings", none: "None" },
+  everyModel: "Your settings have no list, so every model.",
+  noneMeans: "It stays on its model.",
+  all: (provider: string) => `All ${provider} accounts`,
+  allNow: (provider: string, count: number) => `All ${provider} accounts, ${count} now`,
+  allMeans: (now: string) => (now === "" ? "Also accounts you add later." : `Also accounts you add later. Now: ${now}.`),
+  noAccount: "No account chosen",
+  hasNot: "Doesn't have this model",
+  matches: (models: string, accounts: string) => `Matches ${models} on ${accounts}`,
+  choose: "Choose a model",
+  pattern: "Pattern",
+  level: "Thinking",
+  ownLevel: "Model's own",
+  levelMeans: "Set whenever a chat switches to this model.",
+  up: "Move up",
+  down: "Move down",
+  remove: "Remove",
+  add: "Add a model",
+  unfinished: "One of the fallback models has no model or no account yet.",
+  empty: "The list of its own is empty. Add a model, or choose None.",
+};
+
 /** A profile's page, and the row that makes a new one. */
 const THERE = { personal: "your personal one", project: "the one in .pi/agents/", workspace: "the one in .agents/agents/" };
 
@@ -73,6 +98,28 @@ export const EDIT = {
   tools: "Tools",
   toolsAre: { all: "All", "read-only": "Read only", none: "None", custom: "Chosen" },
   theseTools: "Which tools",
+  models: "Fallback models",
+  modelsMean: "When the model above is used up, the chat goes on with the first of these that has room left.",
+  shownName: "Name shown",
+  mode: "Instructions are",
+  modes: { append: "Added to pi's own", replace: "In place of pi's own" },
+  skills: "Skills",
+  extensions: "Extensions",
+  starts: "May start agents",
+  someAre: { all: "All", none: "None", custom: "Chosen" },
+  which: { skills: "Which skills", extensions: "Which extensions", allowed_subagents: "Which agents" },
+  names: "Names, with commas between",
+  turns: "Most turns",
+  turnsMean: "0 is no limit.",
+  more: "More settings",
+  fewer: "Fewer settings",
+  memory: "Memory",
+  memoryIs: { user: "For everything", project: "For this project", local: "For this project, not in git" },
+  isolation: "Own copy of the repository",
+  isolationIs: { worktree: "Always", off: "Never" },
+  noTools: "Tools it never gets",
+  noExtensions: "Extensions it never gets",
+  depth: "Agents below it, levels",
   instructions: "Instructions",
   wholeFile: "The whole file",
   asText: "Edit the whole file as text",

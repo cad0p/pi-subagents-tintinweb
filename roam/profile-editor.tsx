@@ -3,10 +3,11 @@
 import { Button, TextArea } from "@earendil-works/elanor-react";
 import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction } from "@earendil-works/pi-roam/v1/web";
+import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import type { AgentChange, AgentFile, From } from "./contract.ts";
+import type { AgentChange, AgentFile, From, ModelsMean } from "./contract.ts";
+import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
 import { EDIT } from "./words.ts";
 
@@ -21,6 +22,8 @@ export type FilesHere = {
   /** The profiles that are turned off. */
   off(context: Context): Promise<readonly { readonly name: string; readonly from: From }[]>;
   open(asked: { name: string; from: From }, context: Context): Promise<AgentFile>;
+  /** What a list of models matches now. */
+  models(patterns: string[], context: Context): Promise<ModelsMean>;
   save(
     asked: { name: string; from: From | "new"; to?: "personal" | "project"; was?: string; change: AgentChange },
     context: Context,
@@ -33,6 +36,16 @@ export type Edited = { readonly name: string; readonly from: From | "new" };
 const TOOLS = ["all", "read-only", "none", "custom"] as const;
 type Tools = (typeof TOOLS)[number];
 
+/** The fields that say all, none, or names, and the words of the first two. */
+const LISTS = { skills: ["true", "false"], extensions: ["true", "false"], allowed_subagents: ["all", "none"] } as const;
+type ListKey = keyof typeof LISTS;
+const LIST_KEYS = Object.keys(LISTS) as ListKey[];
+type Some = { readonly is: "all" | "none" | "custom"; readonly named: string };
+
+/** The fields shown in the file's own words. */
+const PLAIN = ["display_name", "prompt_mode", "max_turns", "memory", "isolation", "disallowed_tools", "exclude_extensions", "max_subagent_depth"] as const;
+type Plain = (typeof PLAIN)[number];
+
 /** What the person sees and types. */
 type Values = {
   readonly name: string;
@@ -44,6 +57,9 @@ type Values = {
   readonly thinking: string;
   readonly tools: Tools;
   readonly named: string;
+  readonly lists: Readonly<Record<ListKey, Some>>;
+  readonly plain: Readonly<Record<Plain, string>>;
+  readonly models: ListValue;
   readonly instructions: string;
   /** The whole file, while it is edited as text. */
   readonly text?: string;
@@ -60,7 +76,23 @@ function toolsOf(tools: string | undefined, readOnly: string): Tools {
   return words(tools) === words(readOnly) ? "read-only" : "custom";
 }
 
-function valuesOf(name: string, { fields, choice }: Pick<AgentFile, "fields" | "choice">, { readOnlyTools: readOnly, folder }: FilesHere): Values {
+/** As the loader reads it: nothing said is all of them, and for the agents it may start none. */
+function someOf(key: ListKey, said: string | undefined): Some {
+  const words = said?.trim();
+  const is = words === undefined ? (key === "allowed_subagents" ? "none" : "all") : ["", "none", "false"].includes(words) ? "none" : words === "true" || (key === "allowed_subagents" && /^(?:all|\*)$/i.test(words)) ? "all" : "custom";
+  return { is, named: is === "custom" ? (words ?? "") : "" };
+}
+
+/** The same where the file says nothing: what the loader takes. A new one's instructions stand alone, as the CLI's wizard writes it. */
+const PLAIN_ELSE = (key: Plain, isNew: boolean) => (key === "prompt_mode" ? (isNew ? "replace" : "append") : "");
+const NEVER = ["none", "no", "false"];
+
+type Opened = Pick<AgentFile, "fields" | "choice" | "models">;
+const NOTHING_YET: Opened = { fields: {}, models: { kind: "settings" } };
+
+function valuesOf(name: string, opened: Opened, { readOnlyTools: readOnly, folder }: FilesHere): Values {
+  const { fields, choice, models } = opened;
+  const isNew = opened === NOTHING_YET;
   return {
     name,
     // Asked, as /agents does, where there are two places.
@@ -70,6 +102,9 @@ function valuesOf(name: string, { fields, choice }: Pick<AgentFile, "fields" | "
     thinking: fields.thinking ?? "",
     tools: toolsOf(fields.tools, readOnly),
     named: fields.tools ?? "",
+    lists: Object.fromEntries(LIST_KEYS.map((key) => [key, someOf(key, fields[key])])) as Values["lists"],
+    plain: Object.fromEntries(PLAIN.map((key) => [key, key === "isolation" && NEVER.includes(fields[key] ?? "") ? "off" : (fields[key] ?? PLAIN_ELSE(key, isNew))])) as Values["plain"],
+    models,
     instructions: fields.instructions ?? "",
   };
 }
@@ -80,14 +115,23 @@ const toolWords = ({ tools, named }: Values, readOnly: string) => (tools === "cu
 function changeOf({ file, values }: Draft, files: FilesHere): AgentChange | undefined {
   if (values.text !== undefined) return values.text === file?.text ? undefined : { text: values.text };
   const readOnly = files.readOnlyTools;
-  const was = valuesOf(values.name, file ?? { fields: {} }, files);
-  const { model } = values;
+  const was = valuesOf(values.name, file ?? NOTHING_YET, files);
+  const { model, models } = values;
+  const lists = LIST_KEYS.flatMap((key) => {
+    const { is, named } = values.lists[key];
+    if (is === was.lists[key].is && named.trim() === was.lists[key].named) return [];
+    return [[key, is === "custom" ? named.trim() : LISTS[key][is === "all" ? 0 : 1]] as const];
+  });
+  const plain = PLAIN.flatMap((key) => (values.plain[key].trim() === was.plain[key] ? [] : [[key, values.plain[key].trim()] as const]));
+  const listed = models.kind === was.models.kind && (models.kind !== "own" || JSON.stringify(models.patterns) === JSON.stringify(was.models.patterns));
   const same = model?.provider === was.model?.provider && model?.model === was.model?.model;
   const fields = {
     ...(values.description.trim() === was.description ? {} : { description: values.description.trim() }),
     ...(same ? {} : model === null ? { noModel: true } : { choice: model }),
     ...(values.thinking === was.thinking ? {} : { thinking: values.thinking }),
     ...(file !== undefined && values.tools === was.tools && values.named === was.named ? {} : { tools: toolWords(values, readOnly) }),
+    ...Object.fromEntries([...lists, ...plain]),
+    ...(listed ? {} : { models: models.kind === "own" ? { kind: models.kind, patterns: models.patterns } : { kind: models.kind } }),
     ...(values.instructions.trim() === was.instructions ? {} : { instructions: values.instructions }),
   };
   return file !== undefined && Object.keys(fields).length === 0 ? undefined : { fields };
@@ -106,7 +150,7 @@ type EditorProps = {
 
 export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSaved, onClose }: EditorProps) {
   const { name, from } = edited;
-  const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: valuesOf("", { fields: {} }, files) } : undefined));
+  const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: valuesOf("", NOTHING_YET, files) } : undefined));
   const reading = useAction(files.owned);
   const { overlap } = reading;
   // biome-ignore lint/correctness/useExhaustiveDependencies: read once, as the sheet opens: what is typed is over that text.
@@ -177,7 +221,44 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
   const asText = values.text !== undefined;
   const called = from === "new" ? values.name.trim() : name;
   const homeless = makes && values.to === undefined;
-  const missing = homeless || called === "" || (from === "new" && values.description.trim() === "");
+  // A list that is chosen and has no name in it yet, or a model that isn't chosen: the page says which.
+  const unsaid = asText ? undefined : listProblem(values.models);
+  const unnamed = !asText && LIST_KEYS.some((key) => values.lists[key].is === "custom" && values.lists[key].named.trim() === "");
+  const missing = homeless || called === "" || unsaid !== undefined || unnamed || (from === "new" && values.description.trim() === "");
+  const narrow = useNarrowViewport();
+  const [more, setMore] = useState(!narrow);
+  const plain = (key: Plain) => (next: string) => set({ plain: { ...values.plain, [key]: next } });
+  const pickSome = (key: ListKey, label: string) => {
+    const some = values.lists[key];
+    const put = (next: Partial<Some>) => set({ lists: { ...values.lists, [key]: { ...some, ...next } } });
+    return [
+      <PickRow
+        data={{ [`data-profile-${key}`]: some.is }}
+        key={key}
+        label={label}
+        onPick={(is) => put({ is })}
+        options={(["all", "none", "custom"] as const).map((value) => ({ value, label: EDIT.someAre[value] }))}
+        value={some.is}
+      />,
+      some.is === "custom" ? <InputRow key={`${key} which`} label={EDIT.which[key]} onChange={(named) => put({ named })} placeholder={EDIT.names} value={some.named} /> : null,
+    ];
+  };
+  /** One of few words, or not in the file; a word the file has and pi doesn't know stays to be seen. */
+  const pickWord = (key: "memory" | "isolation", label: string, words: Readonly<Record<string, string>>) => {
+    const now = values.plain[key];
+    return (
+      <PickRow
+        data={{ [`data-profile-${key}`]: now }}
+        label={label}
+        onPick={plain(key)}
+        options={[{ value: "", label: EDIT.notSet }, ...Object.entries({ ...words, ...(now === "" || now in words ? {} : { [now]: now }) }).map(([value, label]) => ({ value, label }))]}
+        value={now}
+      />
+    );
+  };
+  const typed = (key: Plain, label: string, placeholder: string, description?: string) => (
+    <InputRow data={{ [`data-profile-${key}`]: "" }} label={label} onChange={plain(key)} placeholder={placeholder} value={values.plain[key]} {...(description === undefined ? {} : { description })} />
+  );
 
   const save = async (over: boolean) => {
     if (change === undefined) return;
@@ -240,6 +321,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
               value={values.to ?? ""}
             />
           ) : null}
+          {typed("display_name", EDIT.shownName, called === "" ? EDIT.nameHint : called)}
           <ModelPicker models={rows} onChange={(model) => set({ model })} onNone={() => set({ model: null })} value={values.model} variant="rows" />
           <PickRow
             data={{ "data-profile-thinking": values.thinking }}
@@ -252,6 +334,15 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
             ]}
             value={values.thinking}
           />
+        </RowList>
+      )}
+      {!asText && values.model === null && file?.fields.model !== undefined && file.choice === undefined ? <RowNote>{EDIT.unknownModel(file.fields.model)}</RowNote> : null}
+      {asText || (values.model !== null && values.thinking !== "") ? null : <RowNote>{EDIT.notSetMeans}</RowNote>}
+      {asText ? null : (
+        <ModelListPart ask={files.models} note={EDIT.modelsMean} onChange={(models) => set({ models })} owned={files.owned} rows={rows} title={EDIT.models} value={values.models} />
+      )}
+      {asText ? null : (
+        <RowList>
           <PickRow
             data={{ "data-profile-tools": values.tools }}
             label={EDIT.tools}
@@ -260,10 +351,25 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
             value={values.tools}
           />
           {values.tools === "custom" ? <InputRow label={EDIT.theseTools} onChange={(named) => set({ named })} value={values.named} /> : null}
+          {pickSome("skills", EDIT.skills)}
+          {pickSome("extensions", EDIT.extensions)}
+          {pickSome("allowed_subagents", EDIT.starts)}
+          {typed("max_turns", EDIT.turns, EDIT.notSet, EDIT.turnsMean)}
+          <PickRow
+            data={{ "data-profile-prompt_mode": values.plain.prompt_mode }}
+            label={EDIT.mode}
+            onPick={plain("prompt_mode")}
+            options={(["append", "replace"] as const).map((value) => ({ value, label: EDIT.modes[value] }))}
+            value={values.plain.prompt_mode === "replace" ? "replace" : "append"}
+          />
+          <ActionRow data={{ "data-profile-more": String(more) }} label={more ? EDIT.fewer : EDIT.more} onChoose={() => setMore(!more)} />
+          {more ? pickWord("memory", EDIT.memory, EDIT.memoryIs) : null}
+          {more ? pickWord("isolation", EDIT.isolation, EDIT.isolationIs) : null}
+          {more ? typed("disallowed_tools", EDIT.noTools, EDIT.notSet) : null}
+          {more ? typed("exclude_extensions", EDIT.noExtensions, EDIT.notSet) : null}
+          {more ? typed("max_subagent_depth", EDIT.depth, EDIT.notSet) : null}
         </RowList>
       )}
-      {!asText && values.model === null && file?.fields.model !== undefined && file.choice === undefined ? <RowNote>{EDIT.unknownModel(file.fields.model)}</RowNote> : null}
-      {asText || (values.model !== null && values.thinking !== "") ? null : <RowNote>{EDIT.notSetMeans}</RowNote>}
       {asText ? null : (
         <label className={styles.text}>
           <span>{EDIT.description}</span>
@@ -310,6 +416,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
           title={resets ? EDIT.resetAsk(name) : EDIT.deleteAsk(name)}
         />
       ) : null}
+      {unsaid === undefined ? null : <RowNote>{unsaid}</RowNote>}
       <div ref={told}>
         <ErrorLine text={trouble} />
       </div>
