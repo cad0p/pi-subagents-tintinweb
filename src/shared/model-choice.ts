@@ -119,8 +119,9 @@ const matches = (pattern: string, name: string): boolean => matchesStars(pattern
  * What a file that names no model starts on: the person's default when the list has it (or there is no list), else the
  * list's first model here (`startingModel` in ../shared/model-scope.ts). This host has no model list to match a "*"
  * with: in a provider it is read as the provider without it, and an entry with one in the model is passed over. An entry
- * whose model its provider hasn't got gives way to the next one that is there, as in the CLI, and `gone` names it. With
- * none there the first stays, and the host refuses it: never a model the settings don't name.
+ * whose provider isn't here (no key), or whose model its provider hasn't got, gives way to the next one that is there, as
+ * in the CLI, and `gone` names it. With none there the first stays, and the host refuses a model its provider hasn't got:
+ * never the next one of an account the settings don't name.
  */
 function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels | undefined): { named: ModelChoice; gone?: ModelChoice } | undefined {
   const { defaultProvider, defaultModel } = settings;
@@ -135,8 +136,9 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
     return model.includes("*") || (host !== undefined && host.providerOf(named) === undefined) ? [] : [{ model: { provider: named, id: model }, ...level }];
   });
   const has = ({ model }: { model: { provider: string; id: string } }) => {
-    const id = host?.providerOf(model.provider);
-    return id === undefined || host?.has === undefined || host.has(id, model.id);
+    if (host === undefined) return true;
+    const id = host.providerOf(model.provider);
+    return id !== undefined && host.has?.(id, model.id) !== false;
   };
   const first = (entries: typeof scoped): ModelChoice | undefined => {
     const start = startingModel(entries, { provider: defaultProvider, id: defaultModel }) as { model: { provider: string; id: string }; thinkingLevel?: string } | undefined;
@@ -156,7 +158,7 @@ export function levelOf(config: AgentConfig, named: ModelChoice, settings: Model
 /**
  * What `config` starts on: `undefined` leaves the helper on its chat's model (a fork without a model, or a person
  * without a default). `missing` is a model the agent file names and this host has no provider for, in the file's words.
- * `gone` is the one the settings name first, when its provider hasn't got it and the next of the list is taken.
+ * `gone` is the one the settings name first, when it isn't here and the next of the list is taken.
  */
 export function modelChoice(
   config: AgentConfig,

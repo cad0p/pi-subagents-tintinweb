@@ -57,6 +57,11 @@ describe("the model a helper starts on", () => {
     expect(there(listed, "id-claude/sonnet")).toMatchObject({ choice: { provider: "id-claude", model: "opus" } });
     expect(there(listed, "id-claude/sonnet")).not.toHaveProperty("gone");
     expect(there(person, "id-claude/sonnet")).toMatchObject({ choice: { provider: "id-claude", model: "opus" } });
+    // A default whose provider has no key here gives way too, also when nobody can say which models there are.
+    const noKey = { defaultProvider: "mistral", defaultModel: "large", enabledModels: ["mistral/large", "opencode-go/flash"] };
+    expect(modelChoice(helper({}), roam(noKey))).toMatchObject({ choice: { provider: "id-go", model: "flash" }, gone: { provider: "mistral", model: "large" } });
+    // Without another entry the agent stays on its chat's model.
+    expect(modelChoice(helper({}), roam({ ...noKey, enabledModels: ["mistral/large"] }))).toBeUndefined();
     // A model the agent's own file names stays as it is.
     expect(modelChoice(helper({ model: "anthropic/typo" }), { ...roam(listed), has: () => false })).toMatchObject({ choice: { model: "typo" } });
   });

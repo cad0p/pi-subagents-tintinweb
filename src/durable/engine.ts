@@ -555,7 +555,7 @@ export type RulesOptions = {
    * folder that counts for `conversation` (`settledBy`). Left out: only the person's count.
    */
   modelsIn?: (conversation: string, folder: string | undefined, context: Context) => Promise<HostModels>;
-  /** Which models there are now, asked for an agent whose model the settings name. Left out, or undefined: nobody can say. */
+  /** Which models there are now, asked for every agent but a fork. Left out, or undefined: nobody can say. */
   hasNow?: (context: Context) => Promise<HostModels["has"]>;
   /** The host's clock, for the rows' start times (tests use a fake one). */
   now?: () => number;
@@ -2178,10 +2178,13 @@ export function createRoamEngine(
         // An agent whose file names no model starts on what the settings say in the folder it was started for, as in the CLI.
         const goesBy = (await options.rules?.modelsIn?.(me, folder, context)) ?? options.rules?.models;
         const bySettings = !config.model && config.name !== "fork";
-        const isThere = bySettings ? await options.rules?.hasNow?.(context) : undefined;
+        const isThere = config.name !== "fork" ? await options.rules?.hasNow?.(context) : undefined;
         const chosen = modelChoice(config, goesBy === undefined || isThere === undefined ? goesBy : { ...goesBy, has: isThere });
         if (chosen !== undefined && "missing" in chosen) return refused(modelMissingText(type, chosen.missing));
         const model = chosen?.choice;
+        // Roam would refuse it too, in words that name neither the settings nor the file.
+        if (chosen !== undefined && model !== undefined && isThere?.(model.provider, model.model) === false)
+          return refused(modelMissingText(type, chosen.named, bySettings ? "settings" : "agent file"));
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
         const at = folder ?? cwd;
         // A fork is its caller: nothing of a file is added to it.
