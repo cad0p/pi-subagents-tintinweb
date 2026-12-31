@@ -61,6 +61,7 @@
 	font-family: var(--semantic-typography-code-font-family, monospace);
 	font-size: 0.85em;
 	opacity: 0.75;
+	overflow-wrap: anywhere;
 }
 
 .area,

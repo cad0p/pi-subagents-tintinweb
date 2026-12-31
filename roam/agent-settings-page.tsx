@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { AskPage } from "./ask-page.tsx";
 import { settingWords } from "./agent-settings-words.ts";
 import type { AgentSettings } from "./contract.ts";
+import { projectOf } from "./folder-path.tsx";
 import type { FilesHere } from "./profile-editor.tsx";
 import styles from "./profile-editor.module.css";
 import { type Place, Setting, SettingsTabs } from "./settings-tabs.tsx";
@@ -26,7 +27,6 @@ export function AgentSettingsSheet({ files, onClose }: { readonly files: FilesHe
   useEffect(() => {
     if (waits) document.querySelector<HTMLElement>("[data-agent-settings] [data-settings-tab=project]")?.focus();
   }, [waits]);
-  const { folder } = files;
   // biome-ignore lint/correctness/useExhaustiveDependencies: read as the sheet opens; each save reads them again.
   useEffect(() => {
     let here = true;
@@ -37,14 +37,13 @@ export function AgentSettingsSheet({ files, onClose }: { readonly files: FilesHe
       here = false;
     };
   }, []);
-  const label = folder.split("/").findLast((each) => each !== "") ?? folder;
   return (
     <RowSheet data={{ "data-agent-settings": "" }} Icon={SettingsIcon} line="" onClose={onClose} title={t("settings")}>
       {() =>
         now === undefined ? (
           error === undefined ? <RowNote>{t("loading")}</RowNote> : <ErrorLine text={error} />
         ) : (
-          <SettingsTabs aside={(place) => <AskPage files={files} page={{ kind: "settings" }} place={place} />} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
+          <SettingsTabs aside={(place) => <AskPage files={files} page={{ kind: "settings" }} place={place} />} projects={projectOf(files)}>
             {(place) => (place === "project" && now.held !== undefined ? <RowNote>{t(now.held === "no" ? "notHere" : waits ? "waits" : "asks")}</RowNote> : <Rows files={files} key={place} now={now} onWaits={() => setWaits(true)} place={place} setNow={setNow} />)}
           </SettingsTabs>
         )

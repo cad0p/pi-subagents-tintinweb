@@ -123,6 +123,9 @@ export async function mayChange(person: string, context: unknown): Promise<boole
   return files.may(person, context).catch(() => false);
 }
 
+/** The home of the person whose machine it is, "" where there is none. */
+export const homeThere = (there: Reached | undefined): string => (there === undefined ? "" : (personHomeOnSlice(there.env) ?? there.home));
+
 /** ~/.pi of the person whose machine it is, "" where there is none. */
 export async function ownFolder(there: Reached | undefined, context: unknown): Promise<string> {
   if (there === undefined) return "";

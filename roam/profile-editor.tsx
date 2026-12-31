@@ -10,6 +10,7 @@ import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { AskPage } from "./ask-page.tsx";
 import type { AgentChange, AgentFile, AgentSettings, DefaultsHere, From, ModelsMean, Unsaid } from "./contract.ts";
+import { projectOf } from "./folder-path.tsx";
 import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
 import { fieldWords } from "./profile-fields-words.ts";
@@ -197,15 +198,13 @@ export function ProfileEditor({ edited, files, rows, drafts, onSaved, onClose }:
       here = false;
     };
   }, [copies]);
-  const { folder } = files;
-  const label = folder.split("/").findLast((each) => each !== "") ?? folder;
   return (
     <RowSheet data={{ "data-profile-editor": name }} Icon={SmartToyIcon} line="" onClose={onClose} title={from === "new" ? EDIT.add : name}>
       {({ close }) =>
         where === undefined || unsaid === undefined ? (
           error === undefined ? <RowNote>{EDIT.loading}</RowNote> : <ErrorLine text={error} />
         ) : (
-          <SettingsTabs aside={(place) => <AskPage files={files} page={{ kind: "profile", name: from === "new" ? "" : name }} place={place} />} first={from !== "new" && isProjects(from) ? "project" : "global"} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
+          <SettingsTabs aside={(place) => <AskPage files={files} page={{ kind: "profile", name: from === "new" ? "" : name }} place={place} />} first={from !== "new" && isProjects(from) ? "project" : "global"} projects={projectOf(files)}>
             {(place) => {
               const shown = from === "new" || (place === "global" && global !== undefined) ? "new" : shownIn(place, where.has);
               if (shown === undefined)

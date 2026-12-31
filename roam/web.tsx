@@ -13,6 +13,7 @@ import { AgentNotes } from "./contract.ts";
 import { costFigure } from "./cost-figure.tsx";
 import { ExplainSettings } from "./explain-settings.ts";
 import { ChooseAgent, ChooseAgentAs, LastModel, NextAgent, NextModel, ProfilePart } from "./profiles.tsx";
+import { folderPath } from "./folder-path.tsx";
 import { messageRows } from "./message-row.tsx";
 import { ownSettings } from "./settings.tsx";
 import { Act, DrawsWaits, Refused, useWaits, WaitCounts, WaitRows } from "./waits.tsx";
@@ -242,7 +243,7 @@ function Count({ count }: { readonly count: ReturnType<typeof countsOf>[number] 
 const indent = (depth: number) => ({ "--agent-depth": depth }) as CSSProperties;
 
 export default defineFacet((_host, self) => {
-  self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView), costFigure]);
+  self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView), costFigure, folderPath]);
   self.contribute(Translations, [...messages.translations, ...settingsTabs.translations, ...fieldWords.translations, ...settingWords.translations, ...defaultWords.translations, ...sentWords.translations]);
   messageRows(self);
   ownSettings(self);
