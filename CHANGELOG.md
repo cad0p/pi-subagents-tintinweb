@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `/agents` → Settings writes only the setting you change into the project's `subagents.json`, and leaves the rest of the file as it is. Before, each change wrote every setting, so none of them followed the global file any more. A file that isn't valid JSON is no longer replaced: the change then lasts for this session, and pi says so.
+
 ## [0.23.0] - 2026-12-29
 
 **What you must change if you come from 0.22.0.**
