@@ -13,9 +13,16 @@ export { FAILURE_PREVIEW_MAX_CHARS_CEILING, type SubagentsSettings } from "./sha
 /** Shipped default for `showCost`: a file that omits the key applies nothing. */
 export const DEFAULT_SHOW_COST = DEFAULT_SETTINGS.showCost;
 
-/** Load merged settings: global provides defaults, project overrides. */
+const shown = new Set<string>();
+
+/** Load merged settings: global provides defaults, project overrides. They are read several times at a start, and a problem is shown once. */
 export function loadSettings(cwd: string = process.cwd()): SubagentsSettings {
-  return loadSharedSettings(piHost, cwd);
+  const warn = (message: string) => {
+    if (shown.has(message)) return;
+    shown.add(message);
+    piHost.warn(message);
+  };
+  return loadSharedSettings({ ...piHost, warn }, cwd);
 }
 
 /** Write project-local settings. Returns `false` when the write failed. */

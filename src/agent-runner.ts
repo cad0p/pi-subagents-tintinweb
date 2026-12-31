@@ -36,18 +36,15 @@ import { livePublications, retractConstructionPublicationsSince, routedAcquireSl
 import { type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { resolvePiModelPatterns } from "./model-scope.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
-import { ownFiles } from "./own-files.js";
 import { parentExtensionFlags } from "./parent-cli.js";
-import { piHost } from "./pi-host.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { DEFAULT_AGENTS } from "./shared/default-agents.js";
 import { extensionCanonicalName, extensionScope, toolNameMatcher } from "./shared/extension-scope.js";
 import { forkRefusal, NOTHING_TO_FORK } from "./shared/fork-rule.js";
-import { agentMemory } from "./shared/memory.js";
 import { modelListFrom, resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
-import { DEFAULT_SETTINGS, loadSettings } from "./shared/settings.js";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { afterTurn, normalizeMaxTurns, WRAP_UP_TEXT } from "./shared/turn-limit.js";
 import { preloadSkills } from "./skill-loader.js";
 import type { AgentConfig, EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.js";
@@ -410,7 +407,7 @@ export interface RunOptions {
   worktree?: { path: string; parentCwd: string };
   /**
    * Where .pi config is discovered (project extensions, skills, pi settings,
-   * agent memory). Default: same as the working directory. A nested spawn passes
+   * MCP). Default: same as the working directory. A nested spawn passes
    * its branch's root; a `SpawnOptions.cwd` run leaves it unset, so it loads its
    * target's config as a pi started there would (#360).
    *
@@ -1334,7 +1331,7 @@ export async function resolveChildSettings(
 
   const env = await detectEnv(options.pi, effectiveCwd);
 
-  // Build prompt extras (memory, skill preloading). A nested child is told the address of the agent that started
+  // Build prompt extras (skill preloading). A nested child is told the address of the agent that started
   // it; a top-level child is not, so its attribution sentence keeps naming the main session alone. The address
   // comes from the run's real parent (parentAgentId, undefined for a top-level agent) — never from
   // nestedRuntime.parentAgentId, which is this child's own id.
@@ -1355,14 +1352,7 @@ export async function resolveChildSettings(
     }
   }
 
-  let toolNames = resolvedConfig ? [...config.builtinToolNames] : getToolNamesForType(type);
-
-  if (agentConfig) {
-    const userMemoryDir = agentConfig.memory === "user" ? loadSettings(piHost, configCwd).userMemoryDir : undefined;
-    const memory = agentMemory(ownFiles, agentConfig, toolNames, configCwd, userMemoryDir);
-    toolNames = memory.toolNames;
-    if (memory.memoryBlock !== undefined) extras.memoryBlock = memory.memoryBlock;
-  }
+  const toolNames = resolvedConfig ? [...config.builtinToolNames] : getToolNamesForType(type);
 
   // A fork keeps the parent's system prompt and tool declarations, and carries its own identity in
   // the first user message instead (#267 D3): pi would put anything passed as an override at the head
