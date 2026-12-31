@@ -17,7 +17,8 @@ Say in one sentence what will be different and where: in all projects, or only i
 ## How to change it
 
 - **With `change_setting`**, if you have it. `settings` lists what it can change and what each is now. The person gets a card and presses; nothing changes before that. If what they want is in that list, this is the only way to change it.
-- **On the page.** What isn't in that list you can't change. Say so in one sentence, and say where to press: which tab, which row, what to choose. For a text such as an agent's instructions, write the whole text in the chat so that they only have to paste it.
+- **With `change_instructions`**, if you have it, for the text in "Additional instructions" under "Global". The person sees the new text on a card and presses; nothing changes before that.
+- **On the page.** What isn't in that list, and isn't that text, you can't change. Say so in one sentence, and say where to press: which tab, which row, what to choose. For a text such as an agent's instructions, write the whole text in the chat so that they only have to paste it.
 
 Never go round a refusal, and never write one of the files below with a shell command.
 
