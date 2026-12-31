@@ -3,7 +3,7 @@
 // their title line, where Pi Roam's own chip stands.
 import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
-import { BuildIcon, Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, StopCircleIcon, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { BuildIcon, Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, PiSettings, plugin, StopCircleIcon, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { mentionType } from "@earendil-works/pi-roam/v1/web/mentions";
 import { SessionMark, TimeAgo, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { composerPart, useOpenConversation, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -12,13 +12,15 @@ import { type AgentLine, countsOf, isLive, linesOf, roundOf } from "./agents.ts"
 import { AgentNotes } from "./contract.ts";
 import { costFigure } from "./cost-figure.tsx";
 import { ExplainSettings } from "./explain-settings.ts";
-import { ChooseAgent, ChooseAgentAs, LastModel, NextAgent, NextModel, ProfilePart } from "./profiles.tsx";
+import { ChooseAgent, ChooseAgentAs, Instructions, LastModel, NextAgent, NextModel, PiInstructions, ProfilePart } from "./profiles.tsx";
+import { folderPath } from "./folder-path.tsx";
 import { messageRows } from "./message-row.tsx";
 import { ownSettings } from "./settings.tsx";
 import { Act, DrawsWaits, Refused, useWaits, WaitCounts, WaitRows } from "./waits.tsx";
 import styles from "./web.module.css";
 import { settingWords } from "./agent-settings-words.ts";
 import { defaultWords } from "./default-settings-words.ts";
+import { instructionsWords } from "./instructions-words.ts";
 import { fieldWords } from "./profile-fields-words.ts";
 import { sentWords } from "./sent-words.ts";
 import { settingsTabs } from "./settings-tabs-words.ts";
@@ -242,13 +244,15 @@ function Count({ count }: { readonly count: ReturnType<typeof countsOf>[number] 
 const indent = (depth: number) => ({ "--agent-depth": depth }) as CSSProperties;
 
 export default defineFacet((_host, self) => {
-  self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView), costFigure]);
-  self.contribute(Translations, [...messages.translations, ...settingsTabs.translations, ...fieldWords.translations, ...settingWords.translations, ...defaultWords.translations, ...sentWords.translations]);
+  self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView), costFigure, folderPath]);
+  self.contribute(Translations, [...messages.translations, ...settingsTabs.translations, ...fieldWords.translations, ...settingWords.translations, ...defaultWords.translations, ...instructionsWords.translations, ...sentWords.translations]);
   messageRows(self);
   ownSettings(self);
+  self.contribute(PiSettings, [{ slot: "things", part: web.id("instructions"), order: 5, component: PiInstructions }]);
   mentionType(self, ExplainSettings, { title: settingsTabs.message("ask"), icon: BuildIcon });
   command(self, ChooseAgent);
   command(self, ChooseAgentAs);
+  command(self, Instructions);
   command(self, NextAgent);
   command(self, NextModel);
   command(self, LastModel);

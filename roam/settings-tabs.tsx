@@ -6,6 +6,7 @@
 import { Button, Tabs } from "@earendil-works/elanor-react";
 import { PickRow, RowList, RowNote, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
+import looks from "./profile-editor.module.css";
 import { settingsTabs } from "./settings-tabs-words.ts";
 import styles from "./settings-tabs.module.css";
 
@@ -14,6 +15,8 @@ export type Projects = {
 	/** The projects to choose from: a chat's one, or all of them on a page of its own. None: no Project tab. */
 	readonly list: readonly { readonly value: string; readonly label: string }[];
 	readonly value: string;
+	/** Where that project is, said in place of its name: two can have the same one. */
+	readonly path?: ReactNode;
 	readonly onPick?: (value: string) => void;
 };
 
@@ -21,13 +24,24 @@ const At = createContext<{ readonly place: Place; readonly both: boolean; readon
 
 const ELSEWHERE = { "data-setting-elsewhere": "" };
 
-/** The tabs, and under them the rows of the one that is open: `children` is called with it. `aside` stands at the end of the tabs' row. */
-export function SettingsTabs({ projects, first = "global", aside, children }: { readonly projects?: Projects | undefined; readonly first?: Place; readonly aside?: ((place: Place) => ReactNode) | undefined; readonly children: (place: Place) => ReactNode }) {
+/** The person's own pi folder, as every page names it. */
+const GLOBAL = "~/.pi/agent";
+
+/** The tabs, and under them the rows of the one that is open: `children` is called with it. Above them `about`, what they are for, and
+ *  the folder they are saved in. `aside` stands at the end of the tabs' row. */
+export function SettingsTabs({ projects, first = "global", about, aside, children }: { readonly projects?: Projects | undefined; readonly first?: Place; readonly about?: ((place: Place) => string | undefined) | undefined; readonly aside?: ((place: Place) => ReactNode) | undefined; readonly children: (place: Place) => ReactNode }) {
 	const { t } = useMessages(settingsTabs);
 	const [picked, go] = useState<Place>(first);
 	const both = projects !== undefined && projects.list.length > 0;
 	const place = both ? picked : "global";
-	const rows = <At.Provider value={{ place, both, go }}>{children(place)}</At.Provider>;
+	const rows = (
+		<At.Provider value={{ place, both, go }}>
+			<RowNote data={{ "data-settings-place": place }}>
+				{about?.(place)} {place === "global" ? <code className={looks.key}>{GLOBAL}</code> : projects?.path}
+			</RowNote>
+			{children(place)}
+		</At.Provider>
+	);
 	const end = aside === undefined ? null : <div className={styles.aside}>{aside(place)}</div>;
 	if (!both)
 		return end === null ? (
@@ -56,7 +70,7 @@ export function SettingsTabs({ projects, first = "global", aside, children }: { 
 					<RowList>
 						<PickRow data={{ "data-settings-project": projects.value }} label={t("project")} options={projects.list} onPick={projects.onPick} presentation="dropdown" value={projects.value} />
 					</RowList>
-				) : (
+				) : projects.path !== undefined ? null : (
 					<RowNote data={{ "data-settings-project": projects.value }}>{projects.list.find((each) => each.value === projects.value)?.label ?? projects.value}</RowNote>
 				)}
 				{rows}

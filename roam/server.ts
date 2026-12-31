@@ -9,9 +9,10 @@ import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { AgentFiles, NewChatProfiles } from "./contract.ts";
 import { settingsOf, setSetting } from "./agent-settings.ts";
 import { type Asks, defaultsOf, hasDefaults, modelsIn, setDefault } from "./default-settings.ts";
+import { hasInstructions, instructionsOf, saveInstructions } from "./instructions.ts";
 import { hostModels } from "./person.ts";
 import { labelOf, listOf, offered, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
-import { mayChange, openAgent, ownFolder, reachedOf, saveAgent, turnedOff, typesIn, unsaidOf, whereOf } from "./profile-files.ts";
+import { homeThere, mayChange, openAgent, ownFolder, reachedOf, saveAgent, turnedOff, typesIn, unsaidOf, whereOf } from "./profile-files.ts";
 import { CUSTOM_PROFILE, DEFAULT_PROFILE, type HostModels, modelList, nextPick, pickedModels, type ProfilePick, READ_ONLY_TOOLS } from "./profile-rules.js";
 
 /** Whoever may use that machine there, with its kind from the server's own answer. */
@@ -93,7 +94,7 @@ export default defineFacet((host) => {
       const rowsNow = (context: unknown) => offered({ host: runtime.value.host as never, dir: dir(), of: { workspace, agents: "new" } }, context);
       const asks = async (context: unknown): Promise<Asks> => ({ there: await there(context), folder, models, offered: () => rowsNow(context), dir: dir(), context });
       return {
-        rules: async (_asked, context) => ({ may: await mayChange(person, context), readOnlyTools: READ_ONLY_TOOLS, defaults: hasDefaults() }),
+        rules: async (_asked, context) => ({ may: await mayChange(person, context), readOnlyTools: READ_ONLY_TOOLS, defaults: hasDefaults(), instructions: hasInstructions() }),
         defaults: async (_asked, context) => {
           await allowed(context);
           return defaultsOf(await asks(context));
@@ -102,10 +103,19 @@ export default defineFacet((host) => {
           await allowed(context);
           return setDefault(await asks(context), asked, person);
         },
+        instructions: async (_asked, context) => {
+          await allowed(context);
+          return instructionsOf(await there(context), folder, person, context);
+        },
+        setInstructions: async (asked, context) => {
+          await allowed(context);
+          return saveInstructions(await there(context), folder, asked, person, context);
+        },
         own: async (_asked, context) => {
           await allowed(context);
           return { folder: await ownFolder(await there(context), context) };
         },
+        home: async (_asked, context) => ({ home: homeThere(await there(context)) }),
         off: async (_asked, context) => {
           await allowed(context);
           return turnedOff(await there(context), folder, context);
