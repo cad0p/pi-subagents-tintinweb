@@ -77,14 +77,17 @@ export const LIST = {
 };
 
 /** A profile's page, and the row that makes a new one. */
-const THERE = { personal: "your personal one", project: "the one in .pi/agents/", workspace: "the one in .agents/agents/" };
+const THERE = { personal: "the global one", project: "the one in .pi/agents/", workspace: "the one in .agents/agents/" };
 
 export const EDIT = {
   add: "New profile",
   edit: (name: string) => `Edit ${name}`,
   loading: "Loading…",
-  // The CLI's words for the places.
-  from: { personal: "Personal", project: "Project (.pi/agents/)", workspace: "Project (.agents/agents/)", "built-in": "Built in. Saving makes a copy." },
+  // Pi Roam's own words for the places.
+  from: { personal: "Global", project: "Project", workspace: "Project", "built-in": "Built in. Saving makes a copy." },
+  /** Where a new one goes. */
+  goes: { personal: "~/.pi/agent/agents/", project: ".pi/agents/" },
+  wholePath: "Show the whole path",
   covers: (under: "personal" | "project" | "workspace") => `This one is used here, and ${THERE[under]} of the same name isn't.`,
   name: "Name",
   nameHint: "code-reviewer",
@@ -93,7 +96,15 @@ export const EDIT = {
   description: "Description",
   descriptionHint: "What it is good at",
   thinking: "Thinking",
-  notSet: "Not set",
+  /** What holds where the file says nothing. */
+  unsaid: {
+    chats: "As the chat",
+    none: "None",
+    noLimit: "No limit",
+    yours: (value: string | number) => `${value}, from your settings`,
+    asked: "Only when asked",
+    no: "No",
+  },
   notSetMeans: "Where the model or the thinking isn't set, a chat keeps its own. An agent started with this profile takes your default.",
   tools: "Tools",
   toolsAre: { all: "All", "read-only": "Read only", none: "None", custom: "Chosen" },
@@ -119,7 +130,8 @@ export const EDIT = {
   isolationIs: { worktree: "Always", off: "Never" },
   noTools: "Tools it never gets",
   noExtensions: "Extensions it never gets",
-  depth: "Agents below it, levels",
+  depth: "Levels of agents, counted from the chat",
+  depthMeans: "Never more than your settings allow.",
   instructions: "Instructions",
   wholeFile: "The whole file",
   asText: "Edit the whole file as text",

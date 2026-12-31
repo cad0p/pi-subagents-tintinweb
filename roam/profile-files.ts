@@ -3,7 +3,7 @@
 import { dirname, join } from "node:path";
 import { reportWarning } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import type { AgentChange, AgentFile, From } from "./contract.ts";
+import type { AgentChange, AgentFile, From, Unsaid } from "./contract.ts";
 import { filesThere, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
 import {
   type AgentConfig,
@@ -91,8 +91,9 @@ export type Types = {
   readonly files: PersonFiles;
   /** What the person said of the folder's own files; "yes" where nobody is asked. */
   readonly word: Word;
-  /** The settings leave the built-in types out. */
-  readonly noBuiltIns: boolean;
+  readonly settings: ReturnType<typeof personRules>["settings"];
+  /** The person's home there, which their paths are shown from. */
+  readonly home: string;
 };
 
 export async function typesIn(there: Reached | undefined, folder: string, context: unknown): Promise<Types | { refusal: string }> {
@@ -114,7 +115,7 @@ export async function typesIn(there: Reached | undefined, folder: string, contex
   const files = await readPersonFiles(at(env, cwd), context, { home, ...(asksHere || folder === "" ? { project } : {}) });
   if ("refusal" in files) return files;
   const { registry, settings } = personRules(filesThere(files), files.cwd);
-  return { registry, files, word, noBuiltIns: settings.disableDefaultAgents === true };
+  return { registry, files, word, settings, home };
 }
 
 /** Whether `person` may change agent files here: on a slice only its owner, elsewhere whoever may use the machine. */
@@ -148,7 +149,7 @@ export async function openAgent(there: Reached | undefined, folder: string, name
     text,
     fields: { ...fields, ...(model === undefined ? {} : { model }), ...(level === undefined ? {} : { thinking: level }) },
     models: agentModels(text, parseFrontmatter),
-    ...(config.sourcePath === undefined ? {} : { path: config.sourcePath }),
+    ...(config.sourcePath === undefined ? {} : { path: config.sourcePath, short: shortOf(config.sourcePath, types) }),
     ...(config.enabled === false ? { off: true } : {}),
     ...underOf(types, name, from),
     ...(named === undefined || provider === undefined
@@ -157,13 +158,39 @@ export async function openAgent(there: Reached | undefined, folder: string, name
   };
 }
 
+/** A project's file from the project, any other from the person's home, as the CLI shows them. */
+function shortOf(path: string, { files, home }: Types): string {
+  const { personal } = agentFolders(files.agentDir, files.cwd);
+  if (dirname(path) !== personal && below(files.cwd, path)) return path.slice(files.cwd.length).replace(/^\/+/, "");
+  return below(home, path) ? `~/${path.slice(home.length).replace(/^\/+/, "")}` : path;
+}
+
+/** What holds for an agent there whose file says nothing. */
+export async function unsaidOf(there: Reached | undefined, folder: string, models: HostModels, context: unknown): Promise<Unsaid> {
+  const types = await typesIn(there, folder, context);
+  if ("refusal" in types) throw new Error(types.refusal);
+  const { defaultMaxTurns, maxSubagentDepth, worktreeIsolation } = types.settings;
+  const { defaultThinkingLevel, modelThinkingLevels = {} } = models.settings();
+  return {
+    turns: defaultMaxTurns,
+    depth: maxSubagentDepth,
+    copies: worktreeIsolation,
+    ...(defaultThinkingLevel === undefined ? {} : { level: defaultThinkingLevel }),
+    levels: Object.entries(modelThinkingLevels).flatMap(([spec, level]) => {
+      const { provider: name, model } = modelSpec(spec);
+      const provider = models.providerOf(name);
+      return provider === undefined ? [] : [{ provider, model, level }];
+    }),
+  };
+}
+
 /** What counts for `name` once its file in `from` is gone. */
-function underOf({ files, noBuiltIns }: Types, name: string, from: From): { under?: From } {
+function underOf({ files, settings }: Types, name: string, from: From): { under?: From } {
   if (from === "built-in") return {};
   const folders = agentFolders(files.agentDir, files.cwd);
   const under = findAgentFile({ exists: (path) => dirname(path) !== folders[from] && files.files.exists(path) }, folders, name)?.location;
   if (under !== undefined) return { under };
-  return hasBuiltIn(name, noBuiltIns) ? { under: "built-in" } : {};
+  return hasBuiltIn(name, settings.disableDefaultAgents === true) ? { under: "built-in" } : {};
 }
 
 function fileOf({ registry, files }: Types, name: string, from: From): { config: AgentConfig; text: string } {

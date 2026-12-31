@@ -6,7 +6,7 @@ import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import type { AgentChange, AgentFile, From, ModelsMean } from "./contract.ts";
+import type { AgentChange, AgentFile, From, ModelsMean, Unsaid } from "./contract.ts";
 import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
 import { EDIT } from "./words.ts";
@@ -22,6 +22,8 @@ export type FilesHere = {
   /** The profiles that are turned off. */
   off(context: Context): Promise<readonly { readonly name: string; readonly from: From }[]>;
   open(asked: { name: string; from: From }, context: Context): Promise<AgentFile>;
+  /** What holds where a file says nothing. */
+  unsaid(context: Context): Promise<Unsaid>;
   /** What a list of models matches now. */
   models(patterns: string[], context: Context): Promise<ModelsMean>;
   save(
@@ -153,6 +155,17 @@ export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSav
   const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: valuesOf("", NOTHING_YET, files) } : undefined));
   const reading = useAction(files.owned);
   const { overlap } = reading;
+  const [unsaid, setUnsaid] = useState<Unsaid>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read once, as the sheet opens.
+  useEffect(() => {
+    let here = true;
+    void overlap((ctx) => files.unsaid(ctx)).then((answer) => {
+      if (here && answer.kind === "done") setUnsaid(answer.value);
+    });
+    return () => {
+      here = false;
+    };
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: read once, as the sheet opens: what is typed is over that text.
   useEffect(() => {
     if (from === "new" || draft !== undefined) return;
@@ -172,12 +185,12 @@ export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSav
     <RowSheet
       data={{ "data-profile-editor": name }}
       Icon={SmartToyIcon}
-      line={from === "new" ? "" : [EDIT.from[from], draft?.file?.path].filter((each) => each !== undefined).join(" · ")}
+      line={from === "new" ? "" : <Place file={draft?.file} from={from} />}
       onClose={onClose}
       title={from === "new" ? EDIT.add : name}
     >
       {({ close }) =>
-        draft === undefined ? (
+        draft === undefined || unsaid === undefined ? (
           reading.error === undefined ? <RowNote>{EDIT.loading}</RowNote> : <ErrorLine text={reading.error} />
         ) : (
           <Form
@@ -193,6 +206,7 @@ export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSav
             }}
             put={put}
             rows={rows}
+            unsaid={unsaid}
           />
         )
       }
@@ -200,14 +214,27 @@ export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSav
   );
 }
 
+/** Where the file is: short, and whole on a press. */
+function Place({ file, from }: { readonly file: AgentFile | undefined; readonly from: From }) {
+  const [whole, setWhole] = useState(false);
+  const { path, short } = file ?? {};
+  if (path === undefined) return EDIT.from[from];
+  return (
+    <button aria-expanded={whole} className={styles.place} data-profile-path="" onClick={() => setWhole(!whole)} title={EDIT.wholePath} type="button">
+      {EDIT.from[from]} · {whole ? path : (short ?? path)}
+    </button>
+  );
+}
+
 type FormProps = Pick<EditorProps, "edited" | "files" | "rows" | "onSaved"> & {
   readonly draft: Draft;
   readonly put: (draft: Draft | undefined) => void;
+  readonly unsaid: Unsaid;
   readonly kept: boolean;
   readonly close: () => void;
 };
 
-function Form({ edited: { name, from }, files, rows, draft, put, kept, close, onSaved }: FormProps) {
+function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, kept, close, onSaved }: FormProps) {
   const { readOnlyTools } = files;
   const { file, values } = draft;
   const set = (next: Partial<Values>) => put({ file, values: { ...values, ...next } });
@@ -243,15 +270,18 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
       some.is === "custom" ? <InputRow key={`${key} which`} label={EDIT.which[key]} onChange={(named) => put({ named })} placeholder={EDIT.names} value={some.named} /> : null,
     ];
   };
+  const { unsaid: words } = EDIT;
+  const unset = (value: string) => (value === "" ? { "data-profile-unset": "" } : {});
+  const levelElse = values.model === null ? undefined : (holds.levels.find(({ provider, model }) => provider === values.model?.provider && model === values.model.model)?.level ?? holds.level);
   /** One of few words, or not in the file; a word the file has and pi doesn't know stays to be seen. */
-  const pickWord = (key: "memory" | "isolation", label: string, words: Readonly<Record<string, string>>) => {
+  const pickWord = (key: "memory" | "isolation", label: string, words: Readonly<Record<string, string>>, otherwise: string) => {
     const now = values.plain[key];
     return (
       <PickRow
-        data={{ [`data-profile-${key}`]: now }}
+        data={{ [`data-profile-${key}`]: now, ...unset(now) }}
         label={label}
         onPick={plain(key)}
-        options={[{ value: "", label: EDIT.notSet }, ...Object.entries({ ...words, ...(now === "" || now in words ? {} : { [now]: now }) }).map(([value, label]) => ({ value, label }))]}
+        options={[{ value: "", label: otherwise }, ...Object.entries({ ...words, ...(now === "" || now in words ? {} : { [now]: now }) }).map(([value, label]) => ({ value, label }))]}
         value={now}
       />
     );
@@ -304,7 +334,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
 
   return (
     // The picker's own words for no model are "Choose a model", as if one were missing.
-    <div className={styles.form} data-no-model={values.model === null ? "" : undefined} inert={saving.pending} style={{ "--not-set": JSON.stringify(EDIT.notSet) } as CSSProperties}>
+    <div className={styles.form} data-no-model={values.model === null ? "" : undefined} inert={saving.pending} style={{ "--not-set": JSON.stringify(file?.fields.model !== undefined && file.choice === undefined ? file.fields.model : words.chats) } as CSSProperties}>
       {under === undefined || under === "built-in" ? null : <RowNote>{EDIT.covers(under)}</RowNote>}
       {file?.off ? <RowNote>{EDIT.isOff}</RowNote> : null}
       {kept ? <RowNote>{EDIT.kept}</RowNote> : null}
@@ -316,7 +346,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
               label={EDIT.where}
               data={{ "data-profile-place": values.to ?? "" }}
               onPick={(to) => set({ to: to === "project" ? to : "personal" })}
-              options={(["project", "personal"] as const).map((value) => ({ value, label: EDIT.from[value] }))}
+              options={(["project", "personal"] as const).map((value) => ({ value, label: EDIT.from[value], description: EDIT.goes[value] }))}
               placeholder={EDIT.choose}
               value={values.to ?? ""}
             />
@@ -324,11 +354,11 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
           {typed("display_name", EDIT.shownName, called === "" ? EDIT.nameHint : called)}
           <ModelPicker models={rows} onChange={(model) => set({ model })} onNone={() => set({ model: null })} value={values.model} variant="rows" />
           <PickRow
-            data={{ "data-profile-thinking": values.thinking }}
+            data={{ "data-profile-thinking": values.thinking, ...unset(values.thinking) }}
             label={EDIT.thinking}
             onPick={(thinking) => set({ thinking })}
             options={[
-              { value: "", label: EDIT.notSet },
+              { value: "", label: levelElse === undefined ? words.chats : words.yours(levelElse) },
               // A level the file has and pi doesn't know stays to be seen, and to be changed.
               ...[...THINKING_LEVELS, ...(["", ...THINKING_LEVELS].includes(values.thinking) ? [] : [values.thinking])].map((value) => ({ value: value as string, label: value })),
             ]}
@@ -354,7 +384,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
           {pickSome("skills", EDIT.skills)}
           {pickSome("extensions", EDIT.extensions)}
           {pickSome("allowed_subagents", EDIT.starts)}
-          {typed("max_turns", EDIT.turns, EDIT.notSet, EDIT.turnsMean)}
+          {typed("max_turns", EDIT.turns, holds.turns === 0 ? words.noLimit : words.yours(holds.turns), EDIT.turnsMean)}
           <PickRow
             data={{ "data-profile-prompt_mode": values.plain.prompt_mode }}
             label={EDIT.mode}
@@ -363,11 +393,11 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
             value={values.plain.prompt_mode === "replace" ? "replace" : "append"}
           />
           <ActionRow data={{ "data-profile-more": String(more) }} label={more ? EDIT.fewer : EDIT.more} onChoose={() => setMore(!more)} />
-          {more ? pickWord("memory", EDIT.memory, EDIT.memoryIs) : null}
-          {more ? pickWord("isolation", EDIT.isolation, EDIT.isolationIs) : null}
-          {more ? typed("disallowed_tools", EDIT.noTools, EDIT.notSet) : null}
-          {more ? typed("exclude_extensions", EDIT.noExtensions, EDIT.notSet) : null}
-          {more ? typed("max_subagent_depth", EDIT.depth, EDIT.notSet) : null}
+          {more ? pickWord("memory", EDIT.memory, EDIT.memoryIs, words.none) : null}
+          {more ? pickWord("isolation", EDIT.isolation, EDIT.isolationIs, holds.copies ? words.asked : words.no) : null}
+          {more ? typed("disallowed_tools", EDIT.noTools, words.none) : null}
+          {more ? typed("exclude_extensions", EDIT.noExtensions, words.none) : null}
+          {more ? typed("max_subagent_depth", EDIT.depth, String(holds.depth), EDIT.depthMeans) : null}
         </RowList>
       )}
       {asText ? null : (

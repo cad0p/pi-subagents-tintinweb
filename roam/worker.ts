@@ -10,7 +10,6 @@
  */
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT, contribute, defineFacet, reportWarning, SessionRequestWrites, until, withTicks } from "@earendil-works/pi-roam/v1";
-import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { conversationId, type ConversationKey, type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { admitBySessionAccess, chord, type ConversationId, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
@@ -123,13 +122,12 @@ type Ticked = {
 };
 
 /** Where a chat's agent files are. */
-type Place = { readonly machine: MachineId; readonly folder: string };
 
 /** What AgentProfiles answers with, for one conversation at a time. */
 type ChatProfiles = {
   list(conversation: string, context: unknown): Promise<{ profiles: Profile[]; refusal?: string }>;
   pick(conversation: string, name: string, context: unknown): Promise<void>;
-  label(conversation: string, now: ModelChoice | undefined, context: unknown): Promise<{ name: string; label: string; place?: Place }>;
+  label(conversation: string, now: ModelChoice | undefined, context: unknown): Promise<{ name: string; label: string }>;
   step(conversation: string, now: ModelChoice | undefined, back: boolean, context: unknown): Promise<{ choice?: ModelChoice; said: string }>;
 };
 
@@ -423,7 +421,7 @@ export default defineFacet((host, self) => {
     self.on(harness, tellPicksNow);
 
     /** What a conversation runs as: its pick, else a subagent's own type, else the person's settings. */
-    const chat = async (conversation: string, context: unknown): Promise<(RunsAs & { readonly reached: boolean; readonly place?: Place }) | { refusal: string }> => {
+    const chat = async (conversation: string, context: unknown): Promise<(RunsAs & { readonly reached: boolean }) | { refusal: string }> => {
       const durable = harness.value?.durable;
       const rows = durable === undefined ? {} : await readRows(durable as never, context as never);
       const picks = durable === undefined ? {} : await readPicks(durable as never, context as never);
@@ -440,7 +438,6 @@ export default defineFacet((host, self) => {
       return {
         registry,
         reached: files.env !== undefined,
-        ...(files.machine === undefined ? {} : { place: { machine: files.machine as MachineId, folder: files.cwd } }),
         main: first === conversation,
         name: picks[conversation]?.name ?? rows[conversation]?.type ?? DEFAULT_PROFILE,
         patterns: (await modelListOf(rows, conversation, async (at) => pickedModels(picks[at], registry))).models ?? models.settings().enabledModels ?? [],
@@ -473,7 +470,7 @@ export default defineFacet((host, self) => {
       label: async (conversation, at, context) => {
         const now = await chat(conversation, context);
         if ("refusal" in now) return { name: "", label: "" };
-        return { ...(await labelOf(now, at, models, offers(), context)), ...(now.place === undefined ? {} : { place: now.place }) };
+        return labelOf(now, at, models, offers(), context);
       },
       step: async (conversation, at, back, context) => {
         const now = await chat(conversation, context);

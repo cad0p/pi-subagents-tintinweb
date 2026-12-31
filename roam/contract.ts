@@ -82,8 +82,8 @@ export const AgentProfiles = subagentsPlugin.remote("agent-profiles", {
     list: method(obj({ conversation: ConversationKey }), Listed),
     /** Keeps the profile the chat was just put on, as the CLI keeps it in the session. */
     pick: method(obj({ conversation: ConversationKey, name: str() })),
-    /** The profile, and what stands at the message box: its name, or "(custom)" once the chat left what it allows. `place`: where its files are (AgentFiles). */
-    label: method(obj(At), obj({ name: str(), label: str(), place: opt(obj({ machine: MachineId, folder: str() })) })),
+    /** The profile, and what stands at the message box: its name, or "(custom)" once the chat left what it allows. */
+    label: method(obj(At), obj({ name: str(), label: str() })),
     /** The model ctrl+p moves to (`back`: shift+ctrl+p) and what to say; no `choice`: it stays. */
     step: method(obj({ ...At, back: bool() }), Stepped),
   },
@@ -141,6 +141,8 @@ const AgentFile = obj({
   /** That model, where this Pi Roam has its provider. */
   choice: opt(ModelChoice),
   path: opt(str()),
+  /** The same from the home or the project it is in. */
+  short: opt(str()),
   /** `enabled: false` stands in it. */
   off: opt(bool()),
   /** Where the profile of this name is that counts once this file is gone. */
@@ -167,6 +169,20 @@ const ModelsMean = obj({
 });
 export type ModelsMean = Static<typeof ModelsMean>;
 
+/** What holds where an agent file says nothing, from the person's settings by the CLI's order. */
+const Unsaid = obj({
+  /** 0: no limit. */
+  turns: int(),
+  /** The deepest level an agent may be on: an agent the chat starts is on 1. */
+  depth: int(),
+  /** Whether an agent can get its own copy of the repository. */
+  copies: bool(),
+  /** The level of a model without one of its own in `levels`; none: a chat keeps its own. */
+  level: opt(str()),
+  levels: arr(obj({ provider: str(), model: str(), level: str() })),
+});
+export type Unsaid = Static<typeof Unsaid>;
+
 /** The files behind the profiles of a chat in `folder`, as /agents of the CLI changes them. */
 export const AgentFiles = subagentsPlugin.remote("agent-files", {
   version: 1,
@@ -179,6 +195,7 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
     /** The profiles that are turned off, which no list of a chat has. */
     off: method(obj({}), arr(obj({ name: str(), from: From }))),
     open: method(obj({ name: str({ max: 200 }), from: From }), AgentFile),
+    unsaid: method(obj({}), Unsaid),
     models: method(obj({ patterns: arr(str({ max: 400 }), { max: 200 }) }), ModelsMean),
     /**
      * `was`: the text it was opened with. `refusal`: why nothing was written. `changed`: somebody else saved it meanwhile.

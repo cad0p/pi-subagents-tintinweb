@@ -20,6 +20,30 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
+/* What holds where the file says nothing is quieter than what it says. */
+.form [data-profile-unset] span:has(> svg:last-child) > span:first-child,
+.form input::placeholder {
+	color: var(--semantic-color-text-tertiary);
+}
+
+.place {
+	max-inline-size: 100%;
+	padding: 0;
+	border: 0;
+	overflow: hidden;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+
+.place[aria-expanded="true"] {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
 .text {
 	display: flex;
 	flex-direction: column;

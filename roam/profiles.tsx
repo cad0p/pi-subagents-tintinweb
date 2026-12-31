@@ -14,7 +14,7 @@ import { AddIcon, type Command, createPortal, EditIcon, plugin, type Result, Sma
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
-import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
+import { useConversationLocation, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import * as transcript from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { profileNamed } from "./agents.ts";
@@ -92,13 +92,13 @@ const Handed = plugin("pc.subagents").pageSlot<readonly string[]>("start-picks",
 
 /** The folder a chat's agent files are in, and its machine. */
 type Place = { readonly machine: MachineId; readonly folder: string };
-type Said = { readonly name: string; readonly label: string; readonly said?: string; readonly place?: Place };
+type Said = { readonly name: string; readonly label: string; readonly said?: string };
 
 /** The chat a message box is for, made or not yet: what it is on, what is offered there, and how a pick gets into it. */
 type Chat = {
   readonly key: string;
   readonly workspace: WorkspaceId;
-  /** Known before its name is; a made chat's worker says it with the name. */
+  /** Undefined until it is known. */
   readonly place?: Place;
   /** Its calls may start: all of it is known, and the person may change it. */
   readonly ready: boolean;
@@ -139,6 +139,12 @@ export function ProfilePart({ where: { workspace, session, conversation }, focus
 const MadeChat = ({ workspace, session, conversation, focus }: MadeProps) => <ProfileCommands chat={useMadeChat(workspace, session, conversation)} focus={focus} />;
 const StartChat = ({ start, workspace, focus }: StartProps) => <ProfileCommands chat={useStartChat(start, workspace)} focus={focus} />;
 
+/** Where a chat without a folder works. */
+function useThisDevice(workspace: WorkspaceId): MachineId | undefined {
+  const devices = useThings(workspace, { kind: ThisDevice });
+  return devices.kind === "ready" ? (devices.rows[0]?.thing as MachineId | undefined) : undefined;
+}
+
 function useMadeChat(workspace: WorkspaceId, session: SessionId, conversation: ConversationKey): Chat {
   const profiles = useHeld(AgentProfiles, { session }, PICKS);
   const reader = profiles.kind === "ready" ? profiles.held.can.configure : undefined;
@@ -149,6 +155,11 @@ function useMadeChat(workspace: WorkspaceId, session: SessionId, conversation: C
   const here = choice.kind === "ready" ? choice.held.data : undefined;
   const offered = useSessionModels(session, "own");
   const rows = offered.kind === "ready" ? offered.rows : undefined;
+  // A subagent is offered the types of the chat it began in, so the files are that chat's too.
+  const where = useConversationLocation(session, undefined);
+  const chosen = where.kind === "ready" ? where.chosen : undefined;
+  const device = useThisDevice(workspace);
+  const machine = chosen === null ? device : chosen?.machine;
   const { handing, lost } = useHandedPicks(session, conversation, here?.name === null, reader, picked);
   const label = useCallback<NonNullable<Chat["label"]>>(
     async (now, ctx) => {
@@ -162,6 +173,7 @@ function useMadeChat(workspace: WorkspaceId, session: SessionId, conversation: C
   return {
     key: `${session}/${conversation}`,
     workspace,
+    ...(machine === undefined ? {} : { place: { machine, folder: chosen?.folder ?? "" } }),
     ready: reader !== undefined && configure !== undefined && rows !== undefined && here !== undefined && !handing,
     here,
     rows,
@@ -221,8 +233,7 @@ function startPicks(place: string): readonly string[] {
 }
 
 function useStartChat({ place, model, chooseModel, location, onSend }: StartChoice, workspace: WorkspaceId): Chat {
-  const devices = useThings(workspace, { kind: ThisDevice });
-  const device = devices.kind === "ready" ? (devices.rows[0]?.thing as MachineId | undefined) : undefined;
+  const device = useThisDevice(workspace);
   const machine = location === null ? device : location?.kind === "folder" ? location.location.machine : location?.machine;
   // A scratch folder is made with the chat, and empty.
   const folder = location?.kind === "folder" ? location.location.folder : "";
@@ -309,8 +320,8 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   };
   // A saved file changes what the name stands for, as a pick does.
   const [saves, setSaves] = useState(0);
-  const { name: runsAs, label, place } = useLabel(chat, saves, setNotice) ?? {};
-  const files = useFiles(chat.workspace, chat.place ?? place);
+  const { name: runsAs, label } = useLabel(chat, saves, setNotice) ?? {};
+  const files = useFiles(chat.workspace, chat.place);
   const [edited, setEdited] = useState<Edited>();
   const drafts = useRef(new Map<string, Draft>());
   useEffect(() => {
@@ -459,7 +470,7 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   }, [held, overlap]);
   if (held === undefined || rules?.of !== held || !rules.may) return undefined;
   const { plain } = held;
-  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder !== "", off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder !== "", off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
 }
 
 type Off = Awaited<ReturnType<FilesHere["off"]>>[number];
