@@ -48,7 +48,7 @@ import { offer, ownFiles, runsHere } from "./host.ts";
 import type { NeedsAYes } from "./own-files.ts";
 import { filesHere, filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
 import { subagentsPlugin } from "./plugin.ts";
-import { labelOf, listOf, modelsOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
+import { hereNow, labelOf, listOf, modelsOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
 import { DEFAULT_PROFILE, type HostModels, modelSettingsOf, personRules, pickedModels, projectModels, withProjectSettings } from "./profile-rules.js";
 
 /** Told by the slice's prompt plugin: the folder's own settings.json as text, once it counts for this chat; else null. */
@@ -606,6 +606,7 @@ export default defineFacet((host, self) => {
       rules: {
         models,
         modelsIn: (conversation, folder, context) => modelsAt(conversation, context, folder),
+        hereNow: (settings, context) => hereNow(settings, offers(), context),
         host: filesHere(),
         cwd: () => process.env.HOME ?? "/",
         machine,
