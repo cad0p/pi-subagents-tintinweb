@@ -1,6 +1,6 @@
 /** One way to write to another chat: what an agent with SendMessage and ListAgents sees of Pi Roam's own message tools. */
 import { describe, expect, it } from "vitest";
-import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_SEND, hintOnHostTool, scriptsWriteOurWay, withOneWayToWrite } from "../src/durable/host-messages.js";
+import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_SEND, hintOnHostTool, scriptsWriteOurWay, sendersWithOurs, withOneWayToWrite } from "../src/durable/host-messages.js";
 
 const tool = (name: string, description = "") => ({ name, description });
 const HOST = [tool(HOST_SEND), tool(HOST_ANSWER, "Its id comes from " + HOST_LIST + "."), tool("pi__agent_to_agent__messages__stop"), tool(HOST_LIST)];
@@ -27,6 +27,14 @@ describe("Pi Roam's own message tools", () => {
     const section = answersWithOurs.wrap({ render: async () => "reply with " + HOST_SEND + " to that session." });
     expect(await section.render({ agent: agent("SendMessage", "ListAgents") }, {})).toBe('reply with SendMessage to "session:<that session>".');
     expect(await section.render({ agent: agent() }, {})).toContain(HOST_SEND);
+  });
+
+  it("has the section on who wrote name SendMessage for an agent of the chat", async () => {
+    const section = sendersWithOurs.wrap({ render: async () => "reply with pi__subagents__tools__send." });
+    expect(await section.render({ agent: agent("SendMessage", "ListAgents") }, {})).toBe("reply with SendMessage.");
+    expect(await section.render({ agent: agent() }, {})).toBe("reply with pi__subagents__tools__send.");
+    const none = sendersWithOurs.wrap({ render: async () => undefined });
+    expect(await none.render({ agent: agent("SendMessage") }, {})).toBeUndefined();
   });
 
   it("shows a script the agent without them, and tells one that names them what to use", async () => {
