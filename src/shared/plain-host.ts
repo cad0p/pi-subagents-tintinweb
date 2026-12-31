@@ -21,13 +21,13 @@ export const NO_TRUST: TrustStore = {
 
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
 
-/** Strip a trailing `# comment` that is not inside quotes. */
-function stripComment(line: string): string {
+/** Strip a trailing `# comment` that is not inside quotes. A backslash is an escape in double quotes only. */
+export function stripComment(line: string): string {
   let quote: string | undefined;
   for (let at = 0; at < line.length; at++) {
     const char = line[at];
     if (quote !== undefined) {
-      if (char === quote && line[at - 1] !== "\\") quote = undefined;
+      if (char === quote && (quote === "'" || line[at - 1] !== "\\")) quote = undefined;
       continue;
     }
     if (char === '"' || char === "'") quote = char;

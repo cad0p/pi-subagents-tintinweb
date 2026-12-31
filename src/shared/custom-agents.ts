@@ -386,7 +386,7 @@ function inheritField(val: unknown): true | string[] | false {
  * Its sentinels are case-insensitive like `inherit`, unlike the shared CSV
  * parser's exact-match `none`, so `None`/NONE can't slip through as a pattern.
  */
-function scopedModelsField(val: unknown): true | string[] | false {
+export function scopedModelsField(val: unknown): true | string[] | false {
   // Both sentinels must be the sole value: a scalar or a single-item YAML list.
   const sole = Array.isArray(val) ? (val.length === 1 ? val[0] : undefined) : val;
   const lowered = typeof sole === "string" ? sole.trim().toLowerCase() : undefined;
