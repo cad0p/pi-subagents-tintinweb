@@ -123,6 +123,15 @@ export async function mayChange(person: string, context: unknown): Promise<boole
   return files.may(person, context).catch(() => false);
 }
 
+/** ~/.pi of the person whose machine it is, "" where there is none; and whether Pi Roam's agents find the skill there, in the folder it reads a person's skills from. */
+export async function ownFolder(there: Reached | undefined, skill: string, context: unknown): Promise<{ folder: string; skill: boolean }> {
+  if (there === undefined) return { folder: "", skill: false };
+  const { env, home } = there;
+  const folder = `${personHomeOnSlice(env) ?? home}/.pi`;
+  const [own, text] = await Promise.all([env.fileInfo(folder, context), env.fileInfo(`${home}/.config/pi/skills/${skill}/SKILL.md`, context)]);
+  return { folder: own.ok && own.value.kind === "directory" ? folder : "", skill: text.ok && text.value.kind === "file" };
+}
+
 /** The profiles that are turned off, for whoever turns them on again. */
 export async function turnedOff(there: Reached | undefined, folder: string, context: unknown): Promise<{ name: string; from: From }[]> {
   const types = await typesIn(there, folder, context);

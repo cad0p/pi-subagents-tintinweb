@@ -10,12 +10,14 @@ import { ErrorLine, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useState } from "react";
 import { settingWords } from "./agent-settings-words.ts";
+import { AskPage, nameOnly } from "./ask-page.tsx";
 import type { DefaultsHere } from "./contract.ts";
 import { defaultWords } from "./default-settings-words.ts";
 import { type ListValue, ModelListPart } from "./model-list.tsx";
 import type { DefaultFiles, FilesHere } from "./profile-editor.tsx";
 import styles from "./profile-editor.module.css";
 import { type Place, Setting, SettingsTabs } from "./settings-tabs.tsx";
+import { settingsTabs } from "./settings-tabs-words.ts";
 import { LIST } from "./words.ts";
 
 /** pi's own last word where no file names a level. */
@@ -28,6 +30,7 @@ type SheetProps = { readonly files: FilesHere & { readonly defaults: DefaultFile
 
 export function DefaultSheet({ files, workspace, rows, onClose }: SheetProps) {
   const { t } = useMessages(settingWords);
+  const { t: ask } = useMessages(settingsTabs);
   const { overlap, error } = useAction(files.owned);
   const [now, setNow] = useState<DefaultsHere>();
   const { folder, defaults } = files;
@@ -42,13 +45,25 @@ export function DefaultSheet({ files, workspace, rows, onClose }: SheetProps) {
     };
   }, []);
   const label = folder.split("/").findLast((each) => each !== "") ?? folder;
+  // Said along with the question: on a piercloud an agent may not open the person's own settings.json. A project's it reads itself:
+  // what stands there came with the folder and is never put into the person's mouth.
+  const setTo = (place: Place) => {
+    if (place === "project") return ask("nowInFile");
+    const { model, level, models = [] } = now?.global ?? {};
+    const said = [
+      ...(model === undefined ? [] : [ask("nowModel", nameOnly(model))]),
+      ...(level === undefined ? [] : [ask("nowLevel", nameOnly(level))]),
+      ...(models.length === 0 ? [] : [ask("nowModels", [...models.slice(0, 10).map(nameOnly), ...(models.length > 10 ? ["…"] : [])].join(", "))]),
+    ];
+    return said.length === 0 ? ask("nowNone") : said.join(" ");
+  };
   return (
     <RowSheet data={{ "data-default-settings": "" }} Icon={SmartToyIcon} line="" onClose={onClose} title="default">
       {() =>
         now === undefined ? (
           error === undefined ? <RowNote>{t("loading")}</RowNote> : <ErrorLine text={error} />
         ) : (
-          <SettingsTabs projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
+          <SettingsTabs aside={(place) => <AskPage files={files} page={{ kind: "default", now: setTo(place) }} place={place} />} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
             {(place) => (place === "project" && now.held !== undefined ? <RowNote>{now.held}</RowNote> : <Rows files={files} key={place} now={now} place={place} rows={rows} setNow={setNow} workspace={workspace} />)}
           </SettingsTabs>
         )

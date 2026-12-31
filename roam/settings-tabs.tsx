@@ -21,24 +21,36 @@ const At = createContext<{ readonly place: Place; readonly both: boolean; readon
 
 const ELSEWHERE = { "data-setting-elsewhere": "" };
 
-/** The tabs, and under them the rows of the one that is open: `children` is called with it. */
-export function SettingsTabs({ projects, first = "global", children }: { readonly projects?: Projects | undefined; readonly first?: Place; readonly children: (place: Place) => ReactNode }) {
+/** The tabs, and under them the rows of the one that is open: `children` is called with it. `aside` stands at the end of the tabs' row. */
+export function SettingsTabs({ projects, first = "global", aside, children }: { readonly projects?: Projects | undefined; readonly first?: Place; readonly aside?: ((place: Place) => ReactNode) | undefined; readonly children: (place: Place) => ReactNode }) {
 	const { t } = useMessages(settingsTabs);
 	const [picked, go] = useState<Place>(first);
 	const both = projects !== undefined && projects.list.length > 0;
 	const place = both ? picked : "global";
 	const rows = <At.Provider value={{ place, both, go }}>{children(place)}</At.Provider>;
-	if (!both) return rows;
+	const end = aside === undefined ? null : <div className={styles.aside}>{aside(place)}</div>;
+	if (!both)
+		return end === null ? (
+			rows
+		) : (
+			<>
+				<div className={styles.head}>{end}</div>
+				{rows}
+			</>
+		);
 	return (
 		<Tabs.Root value={place} onValueChange={(next) => go(next === "project" ? "project" : "global")}>
-			<Tabs.List aria-label={t("tabs")} className={styles.tabs}>
-				{(["global", "project"] as const).map((each) => (
-					<Tabs.Tab data-settings-tab={each} key={each} value={each}>
-						{t(each)}
-					</Tabs.Tab>
-				))}
-				<Tabs.Indicator />
-			</Tabs.List>
+			<div className={styles.head}>
+				<Tabs.List aria-label={t("tabs")} className={styles.tabs}>
+					{(["global", "project"] as const).map((each) => (
+						<Tabs.Tab data-settings-tab={each} key={each} value={each}>
+							{t(each)}
+						</Tabs.Tab>
+					))}
+					<Tabs.Indicator />
+				</Tabs.List>
+				{end}
+			</div>
 			<Tabs.Panel className={styles.panel} value={place}>
 				{place === "global" ? null : projects.list.length > 1 && projects.onPick !== undefined ? (
 					<RowList>
