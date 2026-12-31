@@ -351,7 +351,12 @@ export function settingPatch(key: SettingKey, words: string | undefined): Subage
 export function settingText(host: Host, text: string | null, patch: SubagentsSettings): string {
   let file: unknown;
   try {
-    file = text === null || text.trim() === "" ? {} : JSON.parse(text);
+    // 1e999 is read as Infinity, which JSON can't say again: it would come back as null.
+    const kept = (_key: string, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) throw new Error("too large");
+      return value;
+    };
+    file = text === null || text.trim() === "" ? {} : JSON.parse(text, kept);
   } catch {
     throw new Error("The settings file isn't valid JSON, so it isn't changed here. Put it right in the terminal.");
   }

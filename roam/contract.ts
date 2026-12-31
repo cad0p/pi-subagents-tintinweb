@@ -213,6 +213,8 @@ const AgentSettings = obj({
   rows: arr(SettingRow),
   /** The profiles that can stand in for one that isn't found; `from` a project's counts there only. */
   profiles: arr(obj({ name: str(), from: From })),
+  /** The files whose fallback profile can't stand in now. */
+  gone: arr(oneOf("global", "project")),
   /** The folder brings settings of its own which don't count: turned off, or not yet asked about. */
   held: opt(oneOf("no", "asks")),
 });

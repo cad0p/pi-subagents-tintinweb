@@ -25,6 +25,7 @@ export {
   findAgentFile,
   hasBuiltIn,
   IMPLICIT_FALLBACK,
+  isFallbackResolvableIn,
   isLevel,
   modelSpec,
   NO_FALLBACK,

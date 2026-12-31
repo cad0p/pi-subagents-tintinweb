@@ -83,7 +83,7 @@ function Rows({ place, now, setNow, files }: RowsProps) {
     const elsewhere = wordsOf(key, (place === "project" ? said.global : undefined) ?? said.otherwise);
     // A project's own profile is no use to the other projects.
     const profiles = now.profiles.filter(({ from }) => place === "project" || from === "personal" || from === "built-in").map(({ name }) => name);
-    const gone = key === "fallbackSubagent" && own !== undefined && own !== NONE && !now.profiles.some(({ name }) => name.toLowerCase() === own.toLowerCase());
+    const gone = key === "fallbackSubagent" && now.gone.includes(place);
     const draft = typed[key];
     const dirty = draft !== undefined && draft.trim() !== (own ?? "");
     const { least, most } = said.range ?? { least: 0, most: 0 };
