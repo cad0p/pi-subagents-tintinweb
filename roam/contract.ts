@@ -238,6 +238,10 @@ const DefaultsHere = obj({
   project: opt(DefaultHere),
   /** The default model isn't one of the list, so pi starts on the list's first. */
   unlisted: opt(bool()),
+  /** The same for a chat in the project, with what its file says. */
+  projectUnlisted: opt(bool()),
+  /** What of the project's file doesn't count, and why (projectModels). The page doesn't show it as set. */
+  unused: opt(str()),
   /** The project's file waits for the person's yes. */
   waits: opt(bool()),
   /** Why the project's file can't be changed. */
@@ -288,8 +292,8 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
     instructions: method(obj({}), InstructionsHere),
     /** The whole text of one. `was`: what the page showed, none for no file. The answer as for `setDefault`. */
     setInstructions: method(obj({ place: oneOf("global", "project"), was: opt(str()), text: str() }), obj({ refusal: opt(str()), changed: opt(bool()) })),
-    /** For a chat about these pages: the person's own pi folder there, ~/.pi, where one about what counts everywhere works ("": there is none), and whether the agents have the skill of that name. */
-    own: method(obj({ skill: str({ max: 64, pattern: "^[a-z0-9-]+$" }) }), obj({ folder: str(), skill: bool() })),
+    /** For a chat about these pages: the person's own pi folder there, ~/.pi, where one about what counts everywhere works ("": there is none). */
+    own: method(obj({}), obj({ folder: str() })),
     /** The profiles that are turned off, which no list of a chat has. */
     off: method(obj({}), arr(obj({ name: str(), from: From }))),
     /** Which files of `name` there are, the built-in type with them. `held`: the folder brings agents of its own which don't count: turned off, or not yet asked about. */

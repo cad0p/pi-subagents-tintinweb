@@ -165,30 +165,29 @@ function Rows({ place, now, setNow, files, workspace, rows }: RowsProps) {
         {wrong("level")}
         {projects || now.unlisted || starts === undefined ? null : <StartsOn choice={starts} savedAt={savedAt} say={(model, than) => say("startsOn", startsOn(model, than))} workspace={workspace} />}
       </div>
-      {place === "project" ? null : (
-        <div className={styles.form} inert={pending}>
-          <ModelListPart
-            ask={files.models}
-            note={about("enabledModels", said.models === undefined && list === undefined ? `${say("modelsIs")} ${say("noList")}` : say("modelsIs"))}
-            onChange={setList}
-            owned={files.owned}
-            rows={rows}
-            setting={{ set: { global: set("models").global, project: false }, onReset: () => void save("models", {}), pending }}
-            title={say("models")}
-            value={shown}
-          />
-          {now.unlisted ? <RowNote data={{ "data-default-unlisted": "" }}>{say("unlisted")}</RowNote> : null}
-          {unfinished ? <RowNote>{LIST.unfinished}</RowNote> : null}
-          {wrong("models")}
-          {dirty || unfinished ? (
-            <div className={styles.buttons}>
-              <Button data-default-models-save="" disabled={unfinished} onClick={() => void save("models", { models: [...(list?.patterns ?? [])] })} pending={pending}>
-                {t("save")}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      )}
+      <div className={styles.form} inert={pending}>
+        <ModelListPart
+          ask={files.models}
+          note={about("enabledModels", !said.models?.length && list === undefined && (place === "global" || now.unused === undefined) ? `${say("modelsIs")} ${say(place === "project" && said.models === undefined && global.models?.length ? "globalList" : "noList")}` : say("modelsIs"))}
+          onChange={setList}
+          owned={files.owned}
+          rows={rows}
+          setting={{ set: set("models"), onReset: () => void save("models", {}), pending }}
+          title={say("models")}
+          value={shown}
+        />
+        {place === "project" && now.unused !== undefined ? <RowNote data={{ "data-default-unused": "" }}>{now.unused}</RowNote> : null}
+        {(place === "project" ? now.projectUnlisted : now.unlisted) ? <RowNote data={{ "data-default-unlisted": "" }}>{say(place === "project" && said.models === undefined ? "unlistedThere" : "unlisted")}</RowNote> : null}
+        {unfinished ? <RowNote>{LIST.unfinished}</RowNote> : null}
+        {wrong("models")}
+        {dirty || unfinished ? (
+          <div className={styles.buttons}>
+            <Button data-default-models-save="" disabled={unfinished} onClick={() => void save("models", { models: [...(list?.patterns ?? [])] })} pending={pending}>
+              {t("save")}
+            </Button>
+          </div>
+        ) : null}
+      </div>
       <ErrorLine text={error} />
     </>
   );

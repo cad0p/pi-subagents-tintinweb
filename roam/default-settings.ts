@@ -4,7 +4,7 @@
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { DefaultHere, DefaultsHere } from "./contract.ts";
 import { type Reached, type Saved, wordsOf } from "./profile-files.ts";
-import { type HostModels, modelList, modelSettingsOf, type ModelSettings, type OfferedRow, withProjectSettings } from "./profile-rules.js";
+import { type HostModels, modelList, modelSettingsOf, type ModelSettings, type OfferedRow, projectModels, withProjectSettings } from "./profile-rules.js";
 
 type Values = Readonly<Record<string, unknown>>;
 type Place = { readonly place: "personal"; readonly context: unknown } | { readonly place: "project"; readonly folder: string; readonly env: unknown; readonly home: string; readonly context: unknown };
@@ -42,7 +42,7 @@ function hereOf(said: ModelSettings, holds: ModelSettings, models: HostModels): 
     ...(model === undefined || provider === undefined ? {} : { choice: { provider, model: said.defaultModel, thinking: own ?? holds.defaultThinkingLevel ?? "medium" } as unknown as ModelChoice }),
     ...(said.defaultThinkingLevel === undefined ? {} : { level: said.defaultThinkingLevel }),
     ...(own === undefined ? {} : { ownLevel: own }),
-    ...(said.enabledModels === undefined || said.enabledModels.length === 0 ? {} : { models: [...said.enabledModels] }),
+    ...(said.enabledModels === undefined ? {} : { models: [...said.enabledModels] }),
   };
 }
 
@@ -62,12 +62,20 @@ export async function defaultsOf({ there, folder, models, offered, dir, context 
   if ("refusal" in own) throw new Error(own.refusal);
   const said = modelSettingsOf(own.values);
   const global = hereOf(said, said, models);
-  const inList = global.models === undefined || global.choice === undefined ? true : await listed(global.models, global.choice, offered, dir);
-  const base = { global, ...(inList === false ? { unlisted: true } : {}) };
+  const outside = async ({ models: list, choice }: DefaultHere) => list !== undefined && choice !== undefined && (await listed(list, choice, offered, dir)) === false;
+  const base = { global, ...((await outside(global)) ? { unlisted: true } : {}) };
   if (project === undefined) return base;
   if ("refusal" in project) return { ...base, held: project.refusal };
-  const theirs = modelSettingsOf(project.values);
-  return { ...base, project: hereOf(theirs, withProjectSettings(said, theirs), models), ...(project.waits ? { waits: true } : {}) };
+  // What of it doesn't count isn't shown either: a pattern of anybody's would be looked up here, in the server.
+  const { settings: theirs, note } = projectModels(modelSettingsOf(project.values));
+  const holds = withProjectSettings(said, theirs);
+  return {
+    ...base,
+    project: hereOf(theirs, holds, models),
+    ...((await outside(hereOf(holds, holds, models))) ? { projectUnlisted: true } : {}),
+    ...(note === undefined ? {} : { unused: note }),
+    ...(project.waits ? { waits: true } : {}),
+  };
 }
 
 export type DefaultAsked = {
@@ -88,11 +96,12 @@ export async function setDefault({ there, folder, models, offered, dir, context 
   const { place, key, choice } = asked;
   const files = piSettings();
   if (files === undefined || there === undefined) return { refusal: `This piercloud can't change your pi settings now. ${NOTHING}` };
-  if (place === "project" && (folder === "" || key === "models")) return { refusal: `This isn't kept for a project. ${NOTHING}` };
+  if (place === "project" && folder === "") return { refusal: `This isn't kept for a project. ${NOTHING}` };
   const at = placeOf(place, there, folder, context);
   const read = await files.read(at);
   if ("refusal" in read) return read;
-  const now = modelSettingsOf(read.values);
+  const inFile = modelSettingsOf(read.values);
+  const now = place === "project" ? projectModels(inFile).settings : inFile;
   const shown = key === "models" ? listWords(now.enabledModels) : key === "level" ? now.defaultThinkingLevel : nameOf(now);
   if ((shown ?? "") !== (key === "models" ? listWords(asked.wasModels) : (asked.was ?? ""))) return { changed: true };
   // Compared with the file under its lock, so in the file's own words, also those pi doesn't take.
@@ -106,7 +115,15 @@ export async function setDefault({ there, folder, models, offered, dir, context 
   const slash = name.indexOf("/");
   const set = { defaultProvider: name.slice(0, slash), defaultModel: name.slice(slash + 1) };
   // As pi's /model saves it: a default outside of the list would never be started on.
-  const list = place === "global" ? (now.enabledModels ?? []) : [];
+  // A project without a list goes by the person's, so it gets that one with the model added.
+  // One in its file stays, also an empty one or one that isn't used: it counts in the CLI.
+  const own = now.enabledModels ?? [];
+  const person = place === "global" || enabledModels !== null ? undefined : await files.read(placeOf("global", there, folder, context));
+  if (person !== undefined && "refusal" in person) return person;
+  const list = person === undefined ? own : (modelSettingsOf(person.values).enabledModels ?? []);
   if (list.length === 0 || list.includes(name) || (await listed(list, choice, offered, dir)) !== false) return save(was, set);
-  return save({ ...was, enabledModels }, { ...set, enabledModels: [...list, name] });
+  const longer = [...list, name];
+  // The person's list may hold what isn't used of a project's file, and one more entry may be too many. Such a list would count for nothing, so only the default is saved; the page says that it isn't in the list.
+  if (place === "project" && projectModels({ ...now, enabledModels: longer }).note !== undefined) return save(was, set);
+  return save({ ...was, enabledModels }, { ...set, enabledModels: longer });
 }

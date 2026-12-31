@@ -1,18 +1,17 @@
 // "Ask an agent" at the end of a page's row of tabs: a chat that says what the page is and helps to change it. On Global it works
-// in the person's ~/.pi, on Project in the project's folder. What the agent has to know is the skill SKILL (pi-config's
-// agent/skills), which comes with a piercloud and which a person can replace by one of their own. The button itself is the
-// piercloud's own (pc-tenant's pc-notify, alerts/ask.tsx), the one of its Alerts: a Pi Roam without it has none here.
+// in the person's ~/.pi, on Project in the project's folder. What the agent has to know goes along as a chip
+// (explain-settings.ts). The button itself is the piercloud's own (pc-tenant's pc-notify, alerts/ask.tsx), the one of its
+// Alerts: a Pi Roam without it has none here.
 import { PI_WORKSPACE, uuidv7, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { type SendPart, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { plugin, useAction, useMessages, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
+import { EXPLAIN, ExplainSettings } from "./explain-settings.ts";
 import { safeTruncate, toSingleLine } from "./page-rules.js";
 import type { FilesHere } from "./profile-editor.tsx";
 import type { Place } from "./settings-tabs.tsx";
 import { settingsTabs } from "./settings-tabs-words.ts";
-
-const SKILL = "explain-settings";
 
 type AskProps = {
 	readonly place: WorkspaceId;
@@ -21,7 +20,7 @@ type AskProps = {
 	readonly label: string;
 	readonly question: () => string;
 	readonly words: { readonly starting: string; readonly open: string; readonly noModel: string; readonly failed: string };
-	readonly before: () => Promise<{ readonly at?: { readonly machine: MachineId; readonly folder: string }; readonly skill?: string; readonly more?: string }>;
+	readonly before: () => Promise<{ readonly at?: { readonly machine: MachineId; readonly folder: string }; readonly along: SendPart }>;
 	readonly mine: boolean;
 	readonly small: boolean;
 };
@@ -60,11 +59,9 @@ export function AskPage({ files, place, page }: { readonly files: FilesHere; rea
 		<Ask
 			about={`${about} ${place}`}
 			before={async () => {
-				const answer = await overlap((ctx) => files.own(SKILL, ctx));
-				const own = answer.kind === "done" ? answer.value : { folder: "", skill: false };
-				const works = global ? own.folder : folder;
-				// Without the skill (an older configuration, or the person took it away) the message says itself what is wanted.
-				return { ...(works === "" ? {} : { at: { machine, folder: works } }), ...(own.skill ? { skill: SKILL } : { more: t("bare") }) };
+				const own = global ? await overlap((ctx) => files.own(ctx)) : undefined;
+				const works = global ? (own?.kind === "done" ? own.value.folder : "") : folder;
+				return { ...(works === "" ? {} : { at: { machine, folder: works } }), along: { kind: "mention", type: ExplainSettings.name, subject: {}, label: EXPLAIN } };
 			}}
 			key={place}
 			label={t("ask")}

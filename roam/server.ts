@@ -111,9 +111,9 @@ export default defineFacet((host) => {
           await allowed(context);
           return saveInstructions(await there(context), folder, asked, person, context);
         },
-        own: async ({ skill }, context) => {
+        own: async (_asked, context) => {
           await allowed(context);
-          return ownFolder(await there(context), skill, context);
+          return { folder: await ownFolder(await there(context), context) };
         },
         off: async (_asked, context) => {
           await allowed(context);

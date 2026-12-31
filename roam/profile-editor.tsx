@@ -39,8 +39,8 @@ export type FilesHere = {
   /** The chat, or the place of one not made yet, and the machine it works on. */
   readonly workspace: WorkspaceId;
   readonly machine: MachineId;
-  /** The person's ~/.pi there, "" for none, and whether the agents have that skill. */
-  own(skill: string, context: Context): Promise<{ readonly folder: string; readonly skill: boolean }>;
+  /** The person's ~/.pi there, "" for none. */
+  own(context: Context): Promise<{ readonly folder: string }>;
   readonly readOnlyTools: string;
   /** The chat's folder, which can keep agents; "": it has none. */
   readonly folder: string;
