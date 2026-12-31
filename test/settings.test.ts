@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +8,10 @@ import {
   applyAndEmitLoaded,
   applySettings,
   fallbackRow,
+  inRange,
   loadSettings,
   persistToastFor,
+  rangeWords,
   type SettingsAppliers,
   saveAndEmitChanged,
   saveSettings,
@@ -242,6 +244,26 @@ describe("settings persistence", () => {
     writeFileSync(projectFile(), text);
     expect(saveSettings({ maxConcurrent: 2 }, projectDir)).toBe(false);
     expect(readFileSync(projectFile(), "utf-8")).toBe(text);
+  });
+
+  it("saveSettings replaces the file in one step: its rights stay, a link keeps leading to it, nothing is left beside it", () => {
+    writeProject({ maxConcurrent: 4 });
+    const kept = join(projectDir, "kept.json");
+    renameSync(projectFile(), kept);
+    chmodSync(kept, 0o640);
+    symlinkSync(kept, projectFile());
+    expect(saveSettings({ maxConcurrent: 2 }, projectDir)).toBe(true);
+    expect(lstatSync(projectFile()).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(kept, "utf-8"))).toEqual({ maxConcurrent: 2 });
+    expect(statSync(kept).mode & 0o777).toBe(0o640);
+    expect(readdirSync(projectDir).sort()).toEqual([".pi", "kept.json"]);
+    expect(readdirSync(join(projectDir, ".pi"))).toEqual(["subagents.json"]);
+  });
+
+  it("the numbers a setting takes, and how they are said", () => {
+    expect([inRange("maxConcurrent", 0), inRange("maxConcurrent", 1), inRange("maxConcurrent", 1024), inRange("maxConcurrent", 1025), inRange("defaultMaxTurns", 0), inRange("graceTurns", Number.NaN)]).toEqual([false, true, true, false, true, false]);
+    expect(rangeWords("maxConcurrent")).toBe("1 to 1024");
+    expect(rangeWords("evictAfterMinutes")).toBe("1 or more");
   });
 
   it("saveSettings creates <cwd>/.pi/ when missing", () => {

@@ -1,6 +1,6 @@
 // What the page draws of a chat's agents that Pi Roam's own list doesn't say: what each was asked (the Agent call's
 // description), its type and who started it. Pi Roam keeps the rest (name, run, step, times) on the session's agent thing.
-import { arr, bool, int, method, obj, oneOf, opt, Server, Session, SessionId, type Static, str, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { arr, bool, int, method, num, obj, oneOf, opt, Server, Session, SessionId, type Static, str, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { ConversationKey, ModelChoice, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import { subagentsPlugin } from "./plugin.ts";
@@ -24,6 +24,31 @@ export const AgentNotesHere = subagentsPlugin.local("agent-notes-here", {
   version: 1,
   params: {},
   members: { notes: arr(AgentNote), tell: method(arr(AgentNote)) },
+});
+
+/** Dollars by kind, as pi-ai counts them. */
+const Cost = obj({ input: num(), output: num(), cacheRead: num(), cacheWrite: num(), total: num() });
+export type Cost = Static<typeof Cost>;
+
+/** What the agents below each conversation cost; `counted`: false until the ledgers were read. */
+const AgentCosts = { counted: bool(), below: arr(obj({ conversation: str(), cost: Cost })) };
+export type AgentCosts = { readonly counted: boolean; readonly below: readonly { readonly conversation: string; readonly cost: Cost }[] };
+
+/** The worker's sums, for every conversation. In memory only: read again from the ledgers when the worker starts. */
+export const AgentCostsHere = subagentsPlugin.local("agent-costs-here", {
+  version: 1,
+  params: {},
+  members: { ...AgentCosts, tell: method(obj(AgentCosts)) },
+});
+
+/** One conversation's sum for the page, for whoever may read the session: how many agents and which of them isn't said. */
+export const AgentsCost = subagentsPlugin.remote("agents-cost", {
+  version: 1,
+  params: { session: SessionId, conversation: ConversationKey },
+  hostAddress: ({ session }) => Session({ session }),
+  admission: obj({}),
+  state: { counted: bool(), cost: Cost },
+  ticks: { read: { gives: ["counted", "cost"] } },
 });
 
 /** The profile a person picked in a conversation. */
