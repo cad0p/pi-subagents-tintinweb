@@ -31,7 +31,7 @@ Say what is different now, from when it counts (most count for new chats, an ope
 | --- | --- | --- | --- |
 | Agent profile | One kind of agent: its model, how hard it thinks, what it may use, and its instructions. A chat can be put on it, and other agents can start one. | `~/.pi/agent/agents/<name>.md` | `.pi/agents/<name>.md` |
 | The profile "default" | What a new chat starts on: model, thinking, and the models to go on with when that one is used up. | `defaultProvider`, `defaultModel`, `defaultThinkingLevel`, `enabledModels` in `~/.pi/agent/settings.json` | the same in `.pi/settings.json` |
-| "Additional instructions", on the page of "default" | A text that every agent gets with each message, beside what its own profile says. Pi in a terminal reads the same file. | `~/.pi/agent/AGENTS.md` | `AGENTS.md` in the project's folder |
+| "Additional instructions", on the page of "default" | A text that every agent gets with each message, beside what its own profile says. Pi in the piercloud's own terminal reads the same file. | `~/.pi/agent/AGENTS.md` | `AGENTS.md` in the project's folder |
 | Agent settings | What holds for all agents that a chat starts: how many work at once, how long, how deep. | `~/.pi/agent/subagents.json` | `.pi/subagents.json` |
 
 - Where both have a value, the project's counts in that project. Additional instructions are the exception: the agents get both texts, and an open chat has a change from its next message.

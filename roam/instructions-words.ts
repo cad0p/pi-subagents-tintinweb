@@ -5,8 +5,8 @@ export const instructionsWords = subagentsPlugin.messages(
   {
     en: {
       title: "Additional instructions",
-      globalIs: "What your agents should always know or do, in every project. A change counts from the next message, in open chats too. pi in the terminal reads the same file:",
-      projectIs: "For this project, after your global ones. A change counts from the next message, in open chats too. It is a file in the project's folder, so whoever has the folder has it as well:",
+      globalIs: "What your agents should always know or do, in every project. A change counts from the next message, in open chats too. pi in this piercloud's terminal reads the same file:",
+      projectIs: "For this project, after your global ones. A change counts from the next message, in open chats too. Every agent that works in this folder follows the file and can change it, other people's too:",
       placeholder: "For example: Answer in one sentence.",
       tooLong: (most: string) => `This is too long: at most ${most} characters.`,
       late: "Your chats still read the text from before. They read this one once Pi Roam has started again.",
@@ -22,8 +22,8 @@ export const instructionsWords = subagentsPlugin.messages(
     },
     de: {
       title: "Zusätzliche Anweisungen",
-      globalIs: "Was deine Agents immer wissen oder tun sollen, in jedem Projekt. Eine Änderung zählt ab der nächsten Nachricht, auch in offenen Chats. pi im Terminal liest dieselbe Datei:",
-      projectIs: "Für dieses Projekt, nach deinen globalen. Eine Änderung zählt ab der nächsten Nachricht, auch in offenen Chats. Es ist eine Datei im Ordner des Projekts. Wer den Ordner hat, hat sie also auch:",
+      globalIs: "Was deine Agents immer wissen oder tun sollen, in jedem Projekt. Eine Änderung zählt ab der nächsten Nachricht, auch in offenen Chats. pi im Terminal dieses piercloud liest dieselbe Datei:",
+      projectIs: "Für dieses Projekt, nach deinen globalen. Eine Änderung zählt ab der nächsten Nachricht, auch in offenen Chats. Jeder Agent, der in diesem Ordner arbeitet, folgt der Datei und kann sie ändern, auch die von anderen:",
       placeholder: "Zum Beispiel: Antworte in einem Satz.",
       tooLong: (most: string) => `Das ist zu lang: höchstens ${most} Zeichen.`,
       late: "Deine Chats lesen noch den Text von vorher. Diesen lesen sie, sobald Pi Roam neu gestartet ist.",
@@ -39,8 +39,8 @@ export const instructionsWords = subagentsPlugin.messages(
     },
     es: {
       title: "Instrucciones adicionales",
-      globalIs: "Lo que tus agentes deben saber o hacer siempre, en todos los proyectos. Un cambio cuenta desde el siguiente mensaje, también en los chats abiertos. pi lee el mismo archivo en la terminal:",
-      projectIs: "Para este proyecto, después de las globales. Un cambio cuenta desde el siguiente mensaje, también en los chats abiertos. Es un archivo de la carpeta del proyecto, así que quien tenga la carpeta también lo tiene:",
+      globalIs: "Lo que tus agentes deben saber o hacer siempre, en todos los proyectos. Un cambio cuenta desde el siguiente mensaje, también en los chats abiertos. pi lee el mismo archivo en la terminal de este piercloud:",
+      projectIs: "Para este proyecto, después de las globales. Un cambio cuenta desde el siguiente mensaje, también en los chats abiertos. Todo agente que trabaje en esta carpeta sigue el archivo y puede cambiarlo, también los de otras personas:",
       placeholder: "Por ejemplo: Responde en una sola frase.",
       tooLong: (most: string) => `Es demasiado largo: como máximo ${most} caracteres.`,
       late: "Tus chats todavía leen el texto anterior. Leerán este cuando Pi Roam se haya reiniciado.",
@@ -56,8 +56,8 @@ export const instructionsWords = subagentsPlugin.messages(
     },
     fr: {
       title: "Instructions supplémentaires",
-      globalIs: "Ce que vos agents doivent toujours savoir ou faire, dans tous les projets. Une modification compte dès le prochain message, y compris dans les chats ouverts. pi lit le même fichier dans le terminal :",
-      projectIs: "Pour ce projet, après vos instructions globales. Une modification compte dès le prochain message, y compris dans les chats ouverts. C’est un fichier du dossier du projet : toute personne qui a le dossier l’a donc aussi :",
+      globalIs: "Ce que vos agents doivent toujours savoir ou faire, dans tous les projets. Une modification compte dès le prochain message, y compris dans les chats ouverts. pi lit le même fichier dans le terminal de ce piercloud :",
+      projectIs: "Pour ce projet, après vos instructions globales. Une modification compte dès le prochain message, y compris dans les chats ouverts. Tout agent qui travaille dans ce dossier suit ce fichier et peut le modifier, y compris ceux d’autres personnes :",
       placeholder: "Par exemple : Réponds en une phrase.",
       tooLong: (most: string) => `C’est trop long : ${most} caractères au maximum.`,
       late: "Vos chats lisent encore l’ancien texte. Ils liront celui-ci une fois Pi Roam redémarré.",
@@ -73,8 +73,8 @@ export const instructionsWords = subagentsPlugin.messages(
     },
     ja: {
       title: "追加の指示",
-      globalIs: "すべてのプロジェクトで、エージェントが常に知っておくべきことや行うべきことです。変更は、開いているチャットでも次のメッセージから反映されます。ターミナルの pi も同じファイルを読み込みます：",
-      projectIs: "このプロジェクト用で、グローバルの指示の後に読み込まれます。変更は、開いているチャットでも次のメッセージから反映されます。プロジェクトのフォルダにあるファイルなので、フォルダを持つ人は誰でもこれを持つことになります：",
+      globalIs: "すべてのプロジェクトで、エージェントが常に知っておくべきことや行うべきことです。変更は、開いているチャットでも次のメッセージから反映されます。この piercloud のターミナルの pi も同じファイルを読み込みます：",
+      projectIs: "このプロジェクト用で、グローバルの指示の後に読み込まれます。変更は、開いているチャットでも次のメッセージから反映されます。このフォルダで作業するエージェントは、ほかの人のものも含めてすべてこのファイルに従い、変更することもできます：",
       placeholder: "例：一文で答えてください。",
       tooLong: (most: string) => `長すぎます。最大 ${most} 文字です。`,
       late: "チャットはまだ以前のテキストを読み込んでいます。Pi Roam が再起動すると、このテキストが読み込まれます。",
@@ -90,8 +90,8 @@ export const instructionsWords = subagentsPlugin.messages(
     },
     ko: {
       title: "추가 지침",
-      globalIs: "모든 프로젝트에서 에이전트가 항상 알아야 하거나 해야 할 일입니다. 변경 사항은 열려 있는 채팅에서도 다음 메시지부터 적용됩니다. 터미널의 pi도 같은 파일을 읽습니다:",
-      projectIs: "이 프로젝트에만 해당하며 전역 지침 다음에 읽힙니다. 변경 사항은 열려 있는 채팅에서도 다음 메시지부터 적용됩니다. 프로젝트 폴더에 있는 파일이므로 폴더를 가진 사람은 누구나 이 파일도 갖게 됩니다:",
+      globalIs: "모든 프로젝트에서 에이전트가 항상 알아야 하거나 해야 할 일입니다. 변경 사항은 열려 있는 채팅에서도 다음 메시지부터 적용됩니다. 이 piercloud의 터미널에 있는 pi도 같은 파일을 읽습니다:",
+      projectIs: "이 프로젝트에만 해당하며 전역 지침 다음에 읽힙니다. 변경 사항은 열려 있는 채팅에서도 다음 메시지부터 적용됩니다. 이 폴더에서 작업하는 에이전트는 다른 사람의 에이전트를 포함해 모두 이 파일을 따르며 변경할 수도 있습니다:",
       placeholder: "예: 한 문장으로 답하세요.",
       tooLong: (most: string) => `너무 깁니다. 최대 ${most}자입니다.`,
       late: "채팅은 아직 이전 텍스트를 읽습니다. Pi Roam이 다시 시작되면 이 텍스트를 읽습니다.",
@@ -107,8 +107,8 @@ export const instructionsWords = subagentsPlugin.messages(
     },
     "zh-Hans": {
       title: "附加指令",
-      globalIs: "在所有项目中，你的 Agent 始终应该知道或做到的事。更改从下一条消息起生效，已打开的聊天也一样。终端里的 pi 读取同一个文件：",
-      projectIs: "用于此项目，排在全局指令之后。更改从下一条消息起生效，已打开的聊天也一样。它是项目文件夹中的文件，因此拥有该文件夹的人也会拥有它：",
+      globalIs: "在所有项目中，你的 Agent 始终应该知道或做到的事。更改从下一条消息起生效，已打开的聊天也一样。此 piercloud 终端里的 pi 读取同一个文件：",
+      projectIs: "用于此项目，排在全局指令之后。更改从下一条消息起生效，已打开的聊天也一样。在此文件夹中工作的每个 Agent 都会遵循这个文件，也可以更改它，其他人的 Agent 也一样：",
       placeholder: "例如：用一句话回答。",
       tooLong: (most: string) => `太长了：最多 ${most} 个字符。`,
       late: "你的聊天仍在读取之前的文本。Pi Roam 重新启动后才会读取这一份。",
@@ -124,8 +124,8 @@ export const instructionsWords = subagentsPlugin.messages(
     },
     "zh-Hant": {
       title: "附加指示",
-      globalIs: "在所有專案中，你的 Agent 始終應該知道或做到的事。變更從下一則訊息起生效，已開啟的聊天也一樣。終端機裡的 pi 讀取同一個檔案：",
-      projectIs: "用於此專案，排在全域指示之後。變更從下一則訊息起生效，已開啟的聊天也一樣。它是專案資料夾中的檔案，因此擁有該資料夾的人也會擁有它：",
+      globalIs: "在所有專案中，你的 Agent 始終應該知道或做到的事。變更從下一則訊息起生效，已開啟的聊天也一樣。此 piercloud 終端機裡的 pi 讀取同一個檔案：",
+      projectIs: "用於此專案，排在全域指示之後。變更從下一則訊息起生效，已開啟的聊天也一樣。在此資料夾中工作的每個 Agent 都會遵循這個檔案，也可以變更它，其他人的 Agent 也一樣：",
       placeholder: "例如：用一句話回答。",
       tooLong: (most: string) => `太長了：最多 ${most} 個字元。`,
       late: "你的聊天仍在讀取之前的文字。Pi Roam 重新啟動後才會讀取這一份。",
