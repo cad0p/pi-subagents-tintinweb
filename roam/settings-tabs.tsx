@@ -5,7 +5,7 @@
 // and writes them (pi-settings.ts is the one writer). As in the pi CLI, the project's value counts where both have one.
 import { Button, Tabs } from "@earendil-works/elanor-react";
 import { PickRow, RowList, RowNote, useMessages } from "@earendil-works/pi-roam/v1/web";
-import { createContext, type ReactNode, useContext, useState } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { settingsTabs } from "./settings-tabs-words.ts";
 import styles from "./settings-tabs.module.css";
 
@@ -53,6 +53,15 @@ export function SettingsTabs({ projects, first = "global", children }: { readonl
 	);
 }
 
+/** The nearest field in the rows above. */
+function fieldBefore(row: Element | null): HTMLElement | undefined {
+	for (let each = row?.previousElementSibling; each; each = each.previousElementSibling) {
+		const field = each.querySelector<HTMLElement>("input, textarea, button");
+		if (field !== null) return field;
+	}
+	return undefined;
+}
+
 /**
  * One setting's row in the open tab. `set` says in which of the two files it stands. `children` draws the row with what it
  * is given: `data` for the row, which greys a value which is not this tab's own, and the words for where it is
@@ -67,6 +76,13 @@ export function Setting({ set, note, onReset, pending = false, children }: { rea
 	// On Global a project's value is said even where Global has none: it is the one that counts in that project.
 	const link = both && set[other] && (own || place === "global");
 	const reset = own && onReset !== undefined;
+	// Reset goes away with the value it took out, so the focus goes to the field it was for, unless the person is elsewhere by then.
+	const field = useRef<HTMLElement | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (own) return;
+		if (document.activeElement?.contains(field.current ?? null)) field.current?.focus();
+		field.current = undefined;
+	}, [own]);
 	return (
 		<>
 			{children({ data: own ? {} : ELSEWHERE, from: !own && place === "project" && set.global ? t("fromGlobal") : undefined })}
@@ -78,7 +94,10 @@ export function Setting({ set, note, onReset, pending = false, children }: { rea
 						</Button>
 					) : null}
 					{reset ? (
-						<Button data-setting-reset={place} density="compact" hierarchy="tertiary" pending={pending} onClick={() => onReset(place)}>
+						<Button data-setting-reset={place} density="compact" hierarchy="tertiary" pending={pending} onClick={({ currentTarget }) => {
+							field.current = fieldBefore(currentTarget.closest("li"));
+							onReset(place);
+						}}>
 							{t("reset")}
 						</Button>
 					) : null}
