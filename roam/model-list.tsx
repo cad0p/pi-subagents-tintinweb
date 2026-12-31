@@ -9,6 +9,7 @@ import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { useEffect, useMemo, useState } from "react";
 import type { Models, ModelsMean } from "./contract.ts";
 import { type ModelRow, modelRows, rowPatterns } from "./page-rules.js";
+import { OrderedRows } from "./ordered-rows.tsx";
 import styles from "./profile-editor.module.css";
 import { LIST } from "./words.ts";
 
@@ -77,7 +78,8 @@ export function ModelListPart({ value, onChange, rows: offered, owned, ask, titl
     const next = [...rows];
     next.splice(to, 0, ...next.splice(from, 1));
     put(next);
-    setOpen(to);
+    // The open one stays open, wherever it is now.
+    setOpen(open === undefined ? undefined : open === from ? to : open + Number(open >= to && open < from) - Number(open <= to && open > from));
   };
   const settings = known === undefined ? undefined : known.settings.length === 0 ? LIST.everyModel : known.settings.join(", ");
   return (
@@ -100,23 +102,22 @@ export function ModelListPart({ value, onChange, rows: offered, owned, ask, titl
           value={kind}
         />
         {/* Not before the accounts are known: until then no row says which it is. */}
-        {kind !== "own" || known === undefined
-          ? null
-          : rows.map((row, at) => {
+        {kind !== "own" || known === undefined ? null : (
+          <OrderedRows
+            onMove={move}
+            rows={rows.map((row, at) => {
               const shown = shownAs(row, { accounts, labels, offered, means: known.means });
-              return [
+              const lines = (place: number) => [
                 <ValueRow
                   data={{ "data-model-row": String(at), "data-open": open === at ? "" : undefined }}
                   description={shown.line}
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the order.
-                  key={`${at}`}
-                  label={`${at + 1}. ${shown.title}`}
+                  key="row"
+                  label={`${place + 1}. ${shown.title}`}
                   onChoose={() => setOpen(open === at ? undefined : at)}
                   value={shown.level}
                 />,
                 open === at ? (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: as above.
-                  <li className={styles.open} data-model-open="" key={`${at} open`}>
+                  <li className={styles.open} data-model-open="" key="open">
                     <RowList>
                       {"text" in row ? (
                         <InputRow label={LIST.pattern} onChange={(text) => put(rows.with(at, { text }))} value={row.text} />
@@ -125,12 +126,6 @@ export function ModelListPart({ value, onChange, rows: offered, owned, ask, titl
                       )}
                     </RowList>
                     <div className={styles.buttons}>
-                      <Button disabled={at === 0} hierarchy="secondary" onClick={() => move(at, at - 1)}>
-                        {LIST.up}
-                      </Button>
-                      <Button disabled={at === rows.length - 1} hierarchy="secondary" onClick={() => move(at, at + 1)}>
-                        {LIST.down}
-                      </Button>
                       <Button
                         data-model-remove=""
                         hierarchy="secondary"
@@ -138,7 +133,6 @@ export function ModelListPart({ value, onChange, rows: offered, owned, ask, titl
                           put(rows.toSpliced(at, 1));
                           setOpen(undefined);
                         }}
-                       
                       >
                         {LIST.remove}
                       </Button>
@@ -146,7 +140,11 @@ export function ModelListPart({ value, onChange, rows: offered, owned, ask, titl
                   </li>
                 ) : null,
               ];
+              return { name: shown.title, rows: lines };
             })}
+            words={LIST.order}
+          />
+        )}
         {kind !== "own" || known === undefined ? null : (
           <ActionRow
             data={{ "data-model-add": "" }}

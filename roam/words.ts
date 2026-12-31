@@ -68,8 +68,11 @@ export const LIST = {
   level: "Thinking",
   ownLevel: "Model's own",
   levelMeans: "Set whenever a chat switches to this model.",
-  up: "Move up",
-  down: "Move down",
+  order: {
+    move: (name: string) => `Move ${name}`,
+    how: "Drag, or use the arrow keys",
+    moved: (name: string, place: number, of: number) => `${name} is now ${place} of ${of}`,
+  },
   remove: "Remove",
   add: "Add a model",
   unfinished: "One of the fallback models has no model or no account yet.",
