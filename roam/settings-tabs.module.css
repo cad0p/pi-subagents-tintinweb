@@ -3,6 +3,31 @@
 	gap: 0;
 }
 
+/* The tabs keep the whole row, with their line under it; what stands at its end lies over that. */
+.head {
+	container-type: inline-size;
+	display: grid;
+	align-items: center;
+}
+
+.head > *,
+.aside button {
+	grid-area: 1 / 1;
+}
+
+.aside {
+	display: contents;
+}
+
+.aside button {
+	justify-self: end;
+}
+
+/* Why it didn't work, under the row. */
+.aside [role="status"] {
+	grid-area: 2 / 1;
+}
+
 /* The tabs' own line is the one above the first row. */
 .panel > ul:first-child {
 	border-block-start: 0;
