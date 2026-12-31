@@ -255,12 +255,15 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
   const narrow = useNarrowViewport();
   const [more, setMore] = useState(!narrow);
   const plain = (key: Plain) => (next: string) => set({ plain: { ...values.plain, [key]: next } });
+  // What the page shows for a row the file has no line for: the look says which rows those are.
+  const said = (is: boolean) => (is ? { "data-profile-set": "" } : {});
+  const { lists: listsElse, plain: plainElse } = valuesOf(name, { ...NOTHING_YET }, files);
   const pickSome = (key: ListKey, label: string) => {
     const some = values.lists[key];
     const put = (next: Partial<Some>) => set({ lists: { ...values.lists, [key]: { ...some, ...next } } });
     return [
       <PickRow
-        data={{ [`data-profile-${key}`]: some.is }}
+        data={{ [`data-profile-${key}`]: some.is, ...said(file?.fields[key] !== undefined || some.is !== listsElse[key].is) }}
         key={key}
         label={label}
         onPick={(is) => put({ is })}
@@ -271,14 +274,13 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
     ];
   };
   const { unsaid: words } = EDIT;
-  const unset = (value: string) => (value === "" ? { "data-profile-unset": "" } : {});
   const levelElse = values.model === null ? undefined : (holds.levels.find(({ provider, model }) => provider === values.model?.provider && model === values.model.model)?.level ?? holds.level);
   /** One of few words, or not in the file; a word the file has and pi doesn't know stays to be seen. */
   const pickWord = (key: "memory" | "isolation", label: string, words: Readonly<Record<string, string>>, otherwise: string) => {
     const now = values.plain[key];
     return (
       <PickRow
-        data={{ [`data-profile-${key}`]: now, ...unset(now) }}
+        data={{ [`data-profile-${key}`]: now, ...said(now !== "") }}
         label={label}
         onPick={plain(key)}
         options={[{ value: "", label: otherwise }, ...Object.entries({ ...words, ...(now === "" || now in words ? {} : { [now]: now }) }).map(([value, label]) => ({ value, label }))]}
@@ -354,7 +356,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
           {typed("display_name", EDIT.shownName, called === "" ? EDIT.nameHint : called)}
           <ModelPicker models={rows} onChange={(model) => set({ model })} onNone={() => set({ model: null })} value={values.model} variant="rows" />
           <PickRow
-            data={{ "data-profile-thinking": values.thinking, ...unset(values.thinking) }}
+            data={{ "data-profile-thinking": values.thinking, ...said(values.thinking !== "") }}
             label={EDIT.thinking}
             onPick={(thinking) => set({ thinking })}
             options={[
@@ -374,7 +376,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
       {asText ? null : (
         <RowList>
           <PickRow
-            data={{ "data-profile-tools": values.tools }}
+            data={{ "data-profile-tools": values.tools, ...said(file?.fields.tools !== undefined || values.tools !== "all") }}
             label={EDIT.tools}
             onPick={(tools) => set({ tools, ...(tools === "custom" && values.named === "" ? { named: readOnlyTools } : {}) })}
             options={TOOLS.map((value) => ({ value, label: EDIT.toolsAre[value], ...(value === "read-only" ? { description: readOnlyTools } : {}) }))}
@@ -386,7 +388,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
           {pickSome("allowed_subagents", EDIT.starts)}
           {typed("max_turns", EDIT.turns, holds.turns === 0 ? words.noLimit : words.yours(holds.turns), EDIT.turnsMean)}
           <PickRow
-            data={{ "data-profile-prompt_mode": values.plain.prompt_mode }}
+            data={{ "data-profile-prompt_mode": values.plain.prompt_mode, ...said(file?.fields.prompt_mode !== undefined || values.plain.prompt_mode !== plainElse.prompt_mode) }}
             label={EDIT.mode}
             onPick={plain("prompt_mode")}
             options={(["append", "replace"] as const).map((value) => ({ value, label: EDIT.modes[value] }))}

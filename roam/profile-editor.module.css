@@ -20,10 +20,15 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
-/* What holds where the file says nothing is quieter than what it says. */
-.form [data-profile-unset] span:has(> svg:last-child) > span:first-child,
+/* What the file says is darker than what holds where it says nothing. */
+.form [data-profile-set] span:has(> svg:last-child) > span:first-child,
+.form:not([data-no-model]) [data-providers-model-trigger] [data-providers-name] {
+	color: var(--semantic-color-text-primary);
+}
+
 .form input::placeholder {
-	color: var(--semantic-color-text-tertiary);
+	color: var(--semantic-color-text-secondary);
+	opacity: 1;
 }
 
 .place {
