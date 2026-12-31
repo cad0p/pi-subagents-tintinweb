@@ -314,7 +314,7 @@ const NOTHING = "Nothing was changed.";
 function savedOf(answer: PutAnswer, text: string | undefined): Saved {
   switch (answer.is) {
     case "done":
-      return {};
+      return answer.unconfirmed ? { refusal: `The file is ${text === undefined ? "deleted" : "saved"}, but the disk hasn't confirmed it. After a power cut the old one could be back.` } : {};
     case "changed":
       return { changed: true };
     case "exists":
@@ -324,6 +324,7 @@ function savedOf(answer: PutAnswer, text: string | undefined): Saved {
     case "failed":
       return { refusal: `The file couldn't be ${text === undefined ? "deleted" : "written"}: ${answer.why}. ${NOTHING}` };
     case "unsure":
+      if (answer.left !== undefined) return { refusal: `Somebody changed this folder meanwhile. A file was moved and couldn't be moved back. It is kept as ${answer.left}` };
       return { refusal: "I don't know whether that was done: the answer did not come. Open the list again before you change this profile." };
   }
 }
