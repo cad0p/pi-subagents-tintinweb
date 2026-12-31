@@ -115,7 +115,7 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
-import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_SEND, hintOnHostTool, scriptsWriteOurWay, sendersWithOurs, withOneWayToWrite } from "./host-messages.js";
+import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_READ, HOST_SEND, hintOnHostTool, readsChats, scriptsWriteOurWay, sendersWithOurs, withOneWayToWrite } from "./host-messages.js";
 import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
@@ -2625,10 +2625,12 @@ export function createRoamEngine(
       return sent(text + ' An answer reaches you as a message of its own while you work. Once you have finished, "main" gets it and is told it was for you.', whom);
     // What an agent said last isn't there to read: only a chat's own answers are.
     if (reached?.works === true) return sent(text + " An answer it sends you comes as a message of its own: end your turn to wait for it.", whom);
+    const mine = await (api as unknown as { agent?: (context: Context) => Promise<Parameters<typeof readsChats>[0]> }).agent?.(context);
+    const last = mine !== undefined && readsChats(mine)
+      ? HOST_READ + "({ chat: " + JSON.stringify("session:" + query) + ', mode: "tail" })'
+      : HOST_ANSWER + "({ session: " + JSON.stringify(query) + " })";
     return sent(
-      text +
-      " An answer it sends you comes as a message of its own: end your turn to wait for it. What it said last: await " +
-        "tools." + HOST_ANSWER + "({ session: " + JSON.stringify(query) + " }).",
+      text + " An answer it sends you comes as a message of its own: end your turn to wait for it. What it said last: await tools." + last + ".",
       whom,
     );
   };
