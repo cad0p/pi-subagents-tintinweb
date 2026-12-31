@@ -3,12 +3,13 @@
 import { Button, TextArea } from "@earendil-works/elanor-react";
 import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useNarrowViewport, ValueRow } from "@earendil-works/pi-roam/v1/web";
+import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useMessages, useNarrowViewport, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type { AgentChange, AgentFile, From, ModelsMean, Unsaid } from "./contract.ts";
 import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
+import { fieldWords } from "./profile-fields-words.ts";
 import { type Place, Setting, SettingsTabs } from "./settings-tabs.tsx";
 import { EDIT } from "./words.ts";
 
@@ -49,7 +50,7 @@ const LIST_KEYS = Object.keys(LISTS) as ListKey[];
 type Some = { readonly is: "all" | "none" | "custom"; readonly named: string };
 
 /** The fields shown in the file's own words. */
-const PLAIN = ["display_name", "prompt_mode", "max_turns", "memory", "isolation", "disallowed_tools", "exclude_extensions", "max_subagent_depth"] as const;
+const PLAIN = ["display_name", "prompt_mode", "max_turns", "isolation", "disallowed_tools", "exclude_extensions", "max_subagent_depth"] as const;
 type Plain = (typeof PLAIN)[number];
 
 /** What the person sees and types. */
@@ -352,29 +353,38 @@ function Form({ name, from, place, files, rows, draft, put, unsaid: holds, kept,
   // What the page shows for a row the file has no line for: the look says which rows those are.
   const said = (is: boolean) => (is ? { "data-profile-set": "" } : {});
   const { lists: listsElse, plain: plainElse } = valuesOf(name, { ...NOTHING_YET }, files);
-  const pickSome = (key: ListKey, label: string) => {
+  const { t } = useMessages(fieldWords);
+  /** What a row is for, and its key in the file. */
+  const about = (key: string, line: string) => (
+    <>
+      {line} <code className={styles.key}>{key}</code>
+    </>
+  );
+  const pickSome = (key: ListKey, label: string, line: string, which: string) => {
     const some = values.lists[key];
     const put = (next: Partial<Some>) => set({ lists: { ...values.lists, [key]: { ...some, ...next } } });
     return [
       <PickRow
         data={{ [`data-profile-${key}`]: some.is, ...said(file?.fields[key] !== undefined || some.is !== listsElse[key].is) }}
         key={key}
+        description={about(key, line)}
         label={label}
         onPick={(is) => put({ is })}
-        options={(["all", "none", "custom"] as const).map((value) => ({ value, label: EDIT.someAre[value] }))}
+        options={(["all", "none", "custom"] as const).map((value) => ({ value, label: t(value === "custom" ? "chosen" : value) }))}
         value={some.is}
       />,
-      some.is === "custom" ? <InputRow key={`${key} which`} label={EDIT.which[key]} onChange={(named) => put({ named })} placeholder={EDIT.names} value={some.named} /> : null,
+      some.is === "custom" ? <InputRow key={`${key} which`} label={which} onChange={(named) => put({ named })} placeholder={t("names")} value={some.named} /> : null,
     ];
   };
   const { unsaid: words } = EDIT;
   const levelElse = values.model === null ? undefined : (holds.levels.find(({ provider, model }) => provider === values.model?.provider && model === values.model.model)?.level ?? holds.level);
   /** One of few words, or not in the file; a word the file has and pi doesn't know stays to be seen. */
-  const pickWord = (key: "memory" | "isolation", label: string, words: Readonly<Record<string, string>>, otherwise: string) => {
+  const pickWord = (key: "isolation", label: string, line: string, words: Readonly<Record<string, string>>, otherwise: string) => {
     const now = values.plain[key];
     return (
       <PickRow
         data={{ [`data-profile-${key}`]: now, ...said(now !== "") }}
+        description={about(key, line)}
         label={label}
         onPick={plain(key)}
         options={[{ value: "", label: otherwise }, ...Object.entries({ ...words, ...(now === "" || now in words ? {} : { [now]: now }) }).map(([value, label]) => ({ value, label }))]}
@@ -382,8 +392,8 @@ function Form({ name, from, place, files, rows, draft, put, unsaid: holds, kept,
       />
     );
   };
-  const typed = (key: Plain, label: string, placeholder: string, description?: string) => (
-    <InputRow data={{ [`data-profile-${key}`]: "" }} label={label} onChange={plain(key)} placeholder={placeholder} value={values.plain[key]} {...(description === undefined ? {} : { description })} />
+  const typed = (key: Plain, label: string, line: string, placeholder: string) => (
+    <InputRow data={{ [`data-profile-${key}`]: "" }} label={label} onChange={plain(key)} placeholder={placeholder} description={about(key, line)} value={values.plain[key]} />
   );
 
   const save = async (over: boolean) => {
@@ -436,7 +446,7 @@ function Form({ name, from, place, files, rows, draft, put, unsaid: holds, kept,
       {asText ? null : (
         <RowList>
           {from === "new" ? <InputRow autoFocus data={{ "data-profile-name": "" }} label={EDIT.name} onChange={(next) => set({ name: next })} placeholder={EDIT.nameHint} value={values.name} /> : null}
-          {typed("display_name", EDIT.shownName, called === "" ? EDIT.nameHint : called)}
+          {typed("display_name", t("shownName"), t("shownNameIs"), called === "" ? EDIT.nameHint : called)}
           <ModelPicker models={rows} onChange={(model) => set({ model })} onNone={() => set({ model: null })} value={values.model} variant="rows" />
           <PickRow
             data={{ "data-profile-thinking": values.thinking, ...said(values.thinking !== "") }}
@@ -454,40 +464,42 @@ function Form({ name, from, place, files, rows, draft, put, unsaid: holds, kept,
       {!asText && values.model === null && file?.fields.model !== undefined && file.choice === undefined ? <RowNote>{EDIT.unknownModel(file.fields.model)}</RowNote> : null}
       {asText || (values.model !== null && values.thinking !== "") ? null : <RowNote>{EDIT.notSetMeans}</RowNote>}
       {asText ? null : (
-        <ModelListPart ask={files.models} note={EDIT.modelsMean} onChange={(models) => set({ models })} owned={files.owned} rows={rows} title={EDIT.models} value={values.models} />
+        <ModelListPart ask={files.models} note={about("scoped_models", EDIT.modelsMean)} onChange={(models) => set({ models })} owned={files.owned} rows={rows} title={EDIT.models} value={values.models} />
       )}
       {asText ? null : (
         <RowList>
           <PickRow
             data={{ "data-profile-tools": values.tools, ...said(file?.fields.tools !== undefined || values.tools !== "all") }}
-            label={EDIT.tools}
+            description={about("tools", values.tools === "read-only" ? readOnlyTools : t("toolsIs"))}
+            label={t("tools")}
             onPick={(tools) => set({ tools, ...(tools === "custom" && values.named === "" ? { named: readOnlyTools } : {}) })}
-            options={TOOLS.map((value) => ({ value, label: EDIT.toolsAre[value], ...(value === "read-only" ? { description: readOnlyTools } : {}) }))}
+            options={TOOLS.map((value) => ({ value, label: t(({ all: "all", "read-only": "readOnly", none: "none", custom: "chosen" } as const)[value]), ...(value === "read-only" ? { description: readOnlyTools } : {}) }))}
             value={values.tools}
           />
-          {values.tools === "custom" ? <InputRow label={EDIT.theseTools} onChange={(named) => set({ named })} value={values.named} /> : null}
-          {pickSome("skills", EDIT.skills)}
-          {pickSome("extensions", EDIT.extensions)}
-          {pickSome("allowed_subagents", EDIT.starts)}
-          {typed("max_turns", EDIT.turns, holds.turns === 0 ? words.noLimit : words.yours(holds.turns), EDIT.turnsMean)}
+          {values.tools === "custom" ? <InputRow label={t("whichTools")} onChange={(named) => set({ named })} value={values.named} /> : null}
+          {pickSome("skills", t("skills"), t("skillsIs"), t("whichSkills"))}
+          {pickSome("extensions", t("extensions"), t("extensionsIs"), t("whichExtensions"))}
+          {pickSome("allowed_subagents", t("starts"), t("startsIs"), t("whichAgents"))}
+          {typed("max_turns", t("turns"), t("turnsIs"), holds.turns === 0 ? t("noLimit") : t("yours", holds.turns))}
           <PickRow
             data={{ "data-profile-prompt_mode": values.plain.prompt_mode, ...said(file?.fields.prompt_mode !== undefined || values.plain.prompt_mode !== plainElse.prompt_mode) }}
-            label={EDIT.mode}
+            description={about("prompt_mode", t("modeIs"))}
+            label={t("mode")}
             onPick={plain("prompt_mode")}
-            options={(["append", "replace"] as const).map((value) => ({ value, label: EDIT.modes[value] }))}
+            options={(["append", "replace"] as const).map((value) => ({ value, label: t(value === "append" ? "kept" : "replaced") }))}
             value={values.plain.prompt_mode === "replace" ? "replace" : "append"}
           />
-          <ActionRow data={{ "data-profile-more": String(more) }} label={more ? EDIT.fewer : EDIT.more} onChoose={() => setMore(!more)} />
-          {more ? pickWord("memory", EDIT.memory, EDIT.memoryIs, words.none) : null}
-          {more ? pickWord("isolation", EDIT.isolation, EDIT.isolationIs, holds.copies ? words.asked : words.no) : null}
-          {more ? typed("disallowed_tools", EDIT.noTools, words.none) : null}
-          {more ? typed("exclude_extensions", EDIT.noExtensions, words.none) : null}
-          {more ? typed("max_subagent_depth", EDIT.depth, String(holds.depth), EDIT.depthMeans) : null}
+          <ActionRow data={{ "data-profile-more": String(more) }} label={t(more ? "fewer" : "more")} onChoose={() => setMore(!more)} />
+          {more ? pickWord("isolation", t("copy"), t("copyIs"), { worktree: t("always"), off: t("never") }, t(holds.copies ? "asked" : "no")) : null}
+          {more ? typed("disallowed_tools", t("noTools"), t("neverIs"), t("none")) : null}
+          {more ? typed("exclude_extensions", t("noExtensions"), t("neverIs"), t("none")) : null}
+          {more ? typed("max_subagent_depth", t("depth"), t("depthIs"), String(holds.depth)) : null}
         </RowList>
       )}
       {asText ? null : (
         <label className={styles.text}>
-          <span>{EDIT.description}</span>
+          <span>{t("description")}</span>
+          <span className={styles.line}>{about("description", t("descriptionIs"))}</span>
           <TextArea className={styles.short} data-profile-description="" onValueChange={(description: string) => set({ description })} placeholder={EDIT.descriptionHint} rows={3} value={values.description} />
         </label>
       )}
