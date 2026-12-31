@@ -80,6 +80,7 @@ import {
   onlyOwnerResumesText,
   type PersonEnv,
   type PersonRules,
+  type PlanRefusal,
   personRules,
   preloadSkills,
   readOn,
@@ -691,8 +692,8 @@ export function createRoamEngine(
     personRules(personNow?.host ?? options.rules?.host ?? fallbackHost(), personNow?.cwd ?? cwdOf(), personNow?.settings);
 
   /** What a call starts. WHAT A HELPER MAY START IS ITS OWN FILE'S WORD, not the type it names (src/shared/nesting.ts). */
-  const planOf = (me: string, args: any, rules: PersonRules, withheld: boolean | undefined): HelperPlan | { refusal: string } => {
-    const plan = (call: object) => helperPlan(rules, call, options.rules?.models, options.rules?.ownInstructions !== undefined);
+  const planBy = (models: HostModels | undefined, me: string, args: any, rules: PersonRules, withheld: boolean | undefined): HelperPlan | PlanRefusal => {
+    const plan = (call: object) => helperPlan(rules, call, models, options.rules?.ownInstructions !== undefined);
     const own = ownNestingIn(rows, me, rules.registry, rules.settings.maxSubagentDepth, withheld);
     // The CLI's main Agent tool has no depth rule: 0/1 leaves a helper no room to nest, not the chat none.
     if (own === undefined) return plan(args);
@@ -706,6 +707,13 @@ export function createRoamEngine(
     // Resolved once: the plan may not fall back to a type the caller's file does not allow.
     return "refusal" in nested ? nested : plan({ ...args, subagent_type: nested.type });
   };
+  /** `planBy` with the accounts that are here now, which are only asked for when the known ones lack the one a file names. */
+  const planOf = async (me: string, args: any, rules: PersonRules, withheld: boolean | undefined, context: Context): Promise<HelperPlan | PlanRefusal> => {
+    const models = options.rules?.models;
+    const plan = planBy(models, me, args, rules, withheld);
+    if (plan.lacks !== true || models === undefined || options.rules?.hereNow === undefined) return plan;
+    return planBy({ ...models, ...(await options.rules.hereNow(models, context)) }, me, args, rules, withheld);
+  };
   const said = (text: unknown) => typeof text === "string" && text.trim() !== "";
   // Asked before the call runs, so a call that can't start anything asks nobody.
   options.rules?.ownInstructions?.offer(async (conversation, args, context) => {
@@ -715,7 +723,7 @@ export function createRoamEngine(
     const person = await personOf(conversation, inside);
     if (person === undefined || "refusal" in person || person.env === undefined) return undefined;
     const rules = personRules(person.host, person.cwd, person.settings);
-    const plan = planOf(conversation, args, rules, person.withheld);
+    const plan = await planOf(conversation, args, rules, person.withheld, inside);
     if ("refusal" in plan) return undefined;
     const own = ownInstructions(plan.type, plan.config, rules.host);
     // A file that cannot be read is no question to raise: the call is refused in its own words when it reaches the check.
@@ -749,7 +757,7 @@ export function createRoamEngine(
       const person = await personOf(conversation, inside);
       if (person === undefined || "refusal" in person) return undefined;
       const rules = personRules(person.host, person.cwd, person.settings);
-      const plan = planOf(conversation, args, rules, person.withheld);
+      const plan = await planOf(conversation, args, rules, person.withheld, inside);
       return "refusal" in plan ? undefined : await about(conversation, person, args.cwd, cwdCall(args, plan, rules.settings, person.cwd));
     }
     if (tool !== SUBAGENT_TOOL_NAMES.SEND_MESSAGE || !said(args.message)) return undefined;
@@ -1398,6 +1406,10 @@ export function createRoamEngine(
       if ((stopped || told !== undefined) && rows[helper]?.stoppedByOwner === true) return tellStop(task, teller, parent, context);
       await scopeOf(parent).phases[phase](task, teller, context);
       forgetStop(helper);
+      if (startNoteSaid.delete(helper) && rows[helper] !== undefined) {
+        const { startNote: _said, ...row } = rows[helper];
+        rows = { ...rows, [helper]: row };
+      }
     };
 
   /**
@@ -1419,6 +1431,8 @@ export function createRoamEngine(
     }, context);
     forgetStop(to);
   };
+  /** The agents whose report with the startNote is written; their rows drop it once that is kept. */
+  const startNoteSaid = new Set<string>();
   /** The owner has read of the stop: a later run of the helper is one like any other. */
   const forgetStop = (helper: string): void => {
     if (rows[helper]?.stoppedByOwner === undefined) return;
@@ -1491,8 +1505,7 @@ export function createRoamEngine(
           if (told.startNote !== undefined) {
             // Said once: after a later message it may be on another model.
             delete told.startNote;
-            const { startNote: _said, ...rest } = rows[helper]!;
-            rows = { ...rows, [helper]: rest };
+            startNoteSaid.add(helper);
           }
           if (row?.stoppedByOwner !== true) return;
           delete told.stoppedByOwner;
@@ -2096,7 +2109,7 @@ export function createRoamEngine(
         // starts no one, then the depth, then the type it named. The main chat has no row: it is no fork and names
         // every type, with the person's fallback. So does a helper this engine started before its row carried its type.
         const own = ownNestingIn(rows, me, rules.registry, settings.maxSubagentDepth, mine?.withheld);
-        const plan = planOf(me, args, rules, mine?.withheld);
+        const plan = await planOf(me, args, rules, mine?.withheld, context);
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
         const needsYes = ownInstructions(type, config, rules.host);
@@ -2203,7 +2216,7 @@ export function createRoamEngine(
         const modelNote =
           (goesBy?.note === undefined || !bySettings ? "" : "Note: " + goesBy.note + "\n") +
           (unsure === undefined ? "" : "Note: " + modelUnsureText(unsure.missing, unsure.by) + "\n") +
-          (chosen?.gone === undefined ? "" : "Note: " + modelGoneText(chosen.gone, chosen.named, chosen.by) + "\n");
+          (chosen?.gone === undefined ? "" : "Note: " + modelGoneText(chosen.gone, chosen.named, chosen.by, chosen.goneUnsure) + "\n");
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
         const at = folder ?? cwd;
         // A fork is its caller: nothing of a file is added to it.

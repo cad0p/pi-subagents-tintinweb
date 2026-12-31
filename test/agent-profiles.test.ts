@@ -43,6 +43,9 @@ describe("what /agent offers a chat", () => {
       'no thinking level "a lot"',
       'no thinking level "a lot"',
     ]);
+    // One of the accounts here may be it.
+    const [gone] = agentProfiles(new Map([file("gone", { model: "mistral/large" })]), { ...host(), unsure: () => true }, false);
+    expect(gone?.refusal).toBe("which account here is the one of mistral/large can't be told");
   });
 });
 

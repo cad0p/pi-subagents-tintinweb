@@ -77,7 +77,9 @@ describe("the model a helper starts on", () => {
     const maybe = (settings: ModelSettings) => modelChoice(helper({}), { ...roam(settings), unsure: (name: string) => name === "mistral" });
     expect(maybe({ ...noKey, enabledModels: [] })).toEqual({ missing: { provider: "mistral", model: "large" }, by: "settings", unsure: true });
     expect(maybe({ enabledModels: ["groq/fast", "mistral/large"] })).toMatchObject({ missing: { provider: "mistral", model: "large" }, unsure: true });
-    expect(maybe(noKey)).toMatchObject(next);
+    expect(maybe(noKey)).toMatchObject({ ...next, goneUnsure: true });
+    expect(modelChoice(helper({}), roam(noKey))).not.toHaveProperty("goneUnsure");
+    expect(modelChoice(helper({ model: "mistral/large" }), { ...roam(), unsure: () => true })).toEqual({ missing: { provider: "mistral", model: "large" }, by: "agent file", unsure: true });
     // What can't be read here is passed over: a pattern or a bare word of a provider that isn't here.
     expect(modelChoice(helper({}), roam({ enabledModels: ["mistral/*", "mis*/large", "*/x", "large", "opencode-go/flash"] }))).not.toHaveProperty("gone");
     // A model the agent's own file names stays as it is.
@@ -92,6 +94,7 @@ describe("the model a helper starts on", () => {
     expect(modelMissingText("x", { provider: "a\nb", model: "c\nd" }, "settings")).toBe('Agent "x" refused: a b/c d, the model the settings name, isn\'t available here. Connect an account that serves it, or change the model in the settings.');
     expect(modelMissingText("x", { provider: "mistral", model: "large" }, "settings", true)).toContain("there is no key for mistral");
     expect(modelGoneText({ provider: "mistral", model: "la\nrge" }, { provider: "go", model: "flash" }, "agent file")).toBe("its agent file names mistral/la rge, which isn't available here. It runs on go/flash, the next one that is.");
+    expect(modelGoneText({ provider: "mistral", model: "large" }, { provider: "go", model: "flash" }, "settings", true)).toBe("the settings name mistral/large, and which account here is mistral can't be told. It runs on go/flash, the next one that is.");
   });
 
   it("is the file's own words on a host that names providers as the person does", () => {

@@ -91,8 +91,8 @@ export type HostModels = {
   has?(id: string, model: string): boolean;
   /** Whether an account here may be the one a person calls `name` though `providerOf` can't say so. Left out: none is. */
   unsure?(name: string): boolean;
-  /** What of a project's settings was left out here, for whoever starts an agent there. */
-  readonly note?: string;
+  /** What of the person's or a project's settings was left out here, for whoever starts an agent there. */
+  readonly note?: string | undefined;
 };
 
 const LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -125,7 +125,7 @@ const matches = (pattern: string, name: string): boolean => matchesStars(pattern
  * last the person's default, as in the CLI, and `gone` names it. With none there the first stays, for the caller to
  * refuse: never an account nobody chose. `by` is who names the first.
  */
-function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels | undefined): { named: ModelChoice; gone?: ModelChoice; by: NamedBy } | undefined {
+function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels | undefined): { named: ModelChoice; gone?: ModelChoice; goneUnsure?: true; by: NamedBy } | undefined {
   const { defaultProvider, defaultModel } = settings;
   const saved =
     defaultProvider !== undefined && defaultModel !== undefined ? { provider: defaultProvider, model: defaultModel } : undefined;
@@ -156,7 +156,7 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
   if (wanted === undefined) return undefined;
   const by = listed !== undefined && Array.isArray(own) ? "agent file" : "settings";
   const named = firstThat(has) ?? firstThat(unsure) ?? wanted;
-  return named.provider === wanted.provider && named.model === wanted.model ? { named, by } : { named, gone: wanted, by };
+  return named.provider === wanted.provider && named.model === wanted.model ? { named, by } : { named, gone: wanted, ...(unsure(wanted) ? { goneUnsure: true as const } : {}), by };
 }
 
 /** The level `named` runs at: the file's, the entry's own, else the settings'. Undefined: nobody names one. */
@@ -171,12 +171,13 @@ export type NamedBy = "agent file" | "settings";
  * What `config` starts on: `undefined` leaves the helper on its chat's model (a fork without a model, or a person
  * without a default). `missing` is a model `by` names and this host has no provider for, in their words;
  * `unsure` when one of the accounts here may be it, so nobody can say that it has no key.
- * `gone` is the one the settings name first, when it isn't here and the next of the list is taken.
+ * `gone` is the one the settings name first, when it isn't here and the next of the list is taken; with `goneUnsure` it may
+ * be here, and only can't be told.
  */
 export function modelChoice(
   config: AgentConfig,
   host: HostModels | undefined,
-): { choice: ModelChoice; named: ModelChoice; gone?: ModelChoice; by: NamedBy } | { missing: ModelChoice; by: NamedBy; unsure?: true } | undefined {
+): { choice: ModelChoice; named: ModelChoice; gone?: ModelChoice; goneUnsure?: true; by: NamedBy } | { missing: ModelChoice; by: NamedBy; unsure?: true } | undefined {
   const settings = host?.settings() ?? {};
   const pin = config.model ? modelSpec(config.model) : undefined;
   // A fork is its chat's own request over again: only its own file moves it.
@@ -184,7 +185,7 @@ export function modelChoice(
   if (made === undefined) return undefined;
   const { named } = made;
   const provider = host === undefined ? named.provider : host.providerOf(named.provider);
-  if (provider === undefined) return { missing: named, by: made.by, ...(pin === undefined && host?.unsure?.(named.provider) === true ? { unsure: true as const } : {}) };
+  if (provider === undefined) return { missing: named, by: made.by, ...(host?.unsure?.(named.provider) === true ? { unsure: true as const } : {}) };
   const thinking =
     levelOf(config, named, settings) ??
     // Pi Roam takes no choice without a level; "medium" is pi's own last word.

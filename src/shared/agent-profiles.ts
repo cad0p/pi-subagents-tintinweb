@@ -31,7 +31,8 @@ function pinned(name: string, config: AgentConfig, host: HostModels): AgentProfi
   const row = { name: toSingleLine(name), model: toSingleLine(config.model ?? "") };
   const made = modelChoice(config, host);
   // Never undefined: the config names a model.
-  if (made === undefined || "missing" in made) return { ...row, refusal: `no provider here for ${row.model}` };
+  if (made === undefined || "missing" in made)
+    return { ...row, refusal: made?.unsure === true ? `which account here is the one of ${row.model} can't be told` : `no provider here for ${row.model}` };
   const { thinking } = made.choice;
   if (thinking !== undefined && !isLevel(thinking)) return { ...row, refusal: noLevel(thinking) };
   return { ...row, choice: made.choice, ...(levelOf(config, made.named, host.settings()) === undefined ? { keepsLevel: true } : {}) };

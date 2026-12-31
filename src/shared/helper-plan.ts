@@ -12,7 +12,7 @@ import type { Host } from "./host.js";
 import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.js";
 import { DEFAULT_SETTINGS, loadSettings, type SubagentsSettings } from "./settings.js";
-import { modelMissingText, notItsModelText, unknownTypeText } from "./tool-texts.js";
+import { modelMissingText, modelUnsureRefusal, notItsModelText, unknownTypeText } from "./tool-texts.js";
 import type { AgentConfig, EnvInfo } from "./types.js";
 
 /** The person's settings and agent types, as their files are now. */
@@ -44,7 +44,11 @@ export type HelperPlan = {
    */
   readonly tools: string[] | null;
   readonly maxTurns?: number;
+  readonly lacks?: true;
 };
+
+/** `lacks`: the account its file names isn't among those of `models`, which may not know every one that is here. */
+export type PlanRefusal = { readonly refusal: string; readonly lacks?: true };
 
 export function helperPlan(
   { settings, registry, host }: PersonRules,
@@ -52,7 +56,7 @@ export function helperPlan(
   models: HostModels | undefined,
   /** Whether this host can give an agent its own instructions in place of the session's. */
   replaces = false,
-): HelperPlan | { refusal: string } {
+): HelperPlan | PlanRefusal {
   const resolved = resolveSpawnTypeIn(registry, call.subagent_type, settings.fallbackSubagent);
   if (!resolved.ok) return { refusal: resolved.message };
   const { type } = resolved;
@@ -75,10 +79,10 @@ export function helperPlan(
   const missing = model !== undefined && "missing" in model;
   if (missing && config.model) {
     // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
-    if (config.shipped !== true) return { refusal: modelMissingText(type, model.missing) };
+    if (config.shipped !== true) return { refusal: model.unsure === true ? modelUnsureRefusal(type, model.missing) : modelMissingText(type, model.missing), lacks: true };
     // But nobody here chose the model of a file the host shipped, so a person without that account still gets the agent.
     const { model: _model, thinking: _thinking, ...rest } = config;
-    return { type, config: rest, note: unknown + "Note: " + type + " " + notItsModelText(model.missing.provider) + ".\n", tools, ...turns };
+    return { type, config: rest, note: unknown + "Note: " + type + " " + notItsModelText(model.missing.provider, model.unsure) + ".\n", tools, ...turns, lacks: true };
   }
   return {
     type,

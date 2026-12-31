@@ -61,7 +61,7 @@ export default defineFacet((host) => {
       return {
         list: async (_asked, context) => {
           const now = await chat([], context);
-          return "refusal" in now ? { profiles: [], refusal: now.refusal } : { profiles: listOf(now, now.models) };
+          return "refusal" in now ? { profiles: [], refusal: now.refusal } : { profiles: await listOf(now, now.models, offers(), context) };
         },
         label: async ({ picks, now: on }, context) => {
           const now = await chat(picks, context);
