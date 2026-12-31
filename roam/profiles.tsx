@@ -4,13 +4,13 @@
 // A chat not made yet has all of it too: the server answers there (NewChatProfiles), the model is the start page's, and
 // the picks go into the chat the first message makes.
 import { Dropdown, type DropdownRootChangeEventReason, Notice } from "@earendil-works/elanor-react";
-import { arr, type SessionId, str, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { arr, PI_WORKSPACE, type SessionId, str, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ConversationChoice, type LocationChoiceOrNull } from "@earendil-works/pi-roam/v1/sessions";
-import { AddIcon, type Command, createPortal, EditIcon, plugin, type Result, SettingsIcon, SmartToyIcon, slotOf, useAction, useCommand, useHeld, useHost, useMessages, usePageSlot, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
+import { AddIcon, type Command, DescriptionIcon, createPortal, EditIcon, plugin, type Result, SettingsIcon, SmartToyIcon, slotOf, useAction, useCommand, useHeld, useHost, useMessages, usePageSlot, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
@@ -22,6 +22,8 @@ import { settingWords } from "./agent-settings-words.ts";
 import { profileNamed } from "./agents.ts";
 import { AgentFiles, AgentProfiles, NewChatProfiles, type Profile } from "./contract.ts";
 import { DefaultSheet } from "./default-settings-page.tsx";
+import { InstructionsRow } from "./instructions-part.tsx";
+import { instructionsWords } from "./instructions-words.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import { type Draft, type Edited, type FilesHere, ProfileEditor } from "./profile-editor.tsx";
 import styles from "./web.module.css";
@@ -29,6 +31,14 @@ import { EDIT, goneWords, lostWords, messages } from "./words.ts";
 
 /** A page of the agent types. */
 export const ChooseAgent: Command = { id: subagentsPlugin.id("agent"), title: messages.message("agent"), icon: SmartToyIcon };
+
+/** The page of "default", opened at the field for AGENTS.md. */
+export const Instructions: Command = {
+  id: subagentsPlugin.id("instructions"),
+  title: instructionsWords.message("title"),
+  searchTerms: [instructionsWords.message("behaves"), messages.message("words", "AGENTS.md")],
+  icon: DescriptionIcon,
+};
 
 /** The same with the type's name after it, done at once. */
 export const ChooseAgentAs: Command<string> = { id: subagentsPlugin.id("agent-as"), title: messages.message("agent"), args: str() };
@@ -328,7 +338,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   const files = useFiles(chat.workspace, chat.place);
   const [edited, setEdited] = useState<Edited>();
   const [settings, setSettings] = useState(false);
-  const [defaults, setDefaults] = useState(false);
+  const [defaults, setDefaults] = useState<boolean | "instructions">(false);
   // The settings the name is read from are a copy, made a moment after a save.
   const [closed, setClosed] = useState(0);
   useEffect(() => {
@@ -409,6 +419,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   };
   const pick = (profile: Profile) => inTurn(() => apply(profile));
   useCommand(ChooseAgent, ready ? () => ({ page: <ProfilesPage list={list} onPick={pick} /> }) : undefined);
+  useCommand(Instructions, files?.defaults === undefined || files.instructions === undefined ? undefined : () => setDefaults("instructions"));
   useCommand(ChooseAgentAs, ready ? (words) => inTurn(() => applyNamed(words)) : undefined);
   useCommand(NextAgent, ready ? () => inTurn(step) : undefined);
   useCommand(NextModel, ready && keysHere ? () => inTurn(() => stepModel(false)) : undefined);
@@ -425,6 +436,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           list={ready ? list : undefined}
           onEdit={files === undefined ? undefined : setEdited}
           onDefault={files?.defaults === undefined ? undefined : () => setDefaults(true)}
+          hasInstructions={files?.instructions !== undefined}
           onSettings={() => setSettings(true)}
           off={files === undefined ? undefined : () => reading.overlap(files.off)}
           onPick={async (profile) => {
@@ -454,6 +466,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
       {defaults && files?.defaults !== undefined ? (
         <DefaultSheet
           files={{ ...files, defaults: files.defaults }}
+          toInstructions={defaults === "instructions"}
           onClose={() => {
             setDefaults(false);
             setSaves((count) => count + 1);
@@ -493,7 +506,7 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   const hold = useHeld(AgentFiles, machine === undefined || folder === undefined ? undefined : { workspace, machine, folder }, NOTHING);
   const held = hold.kind === "ready" ? hold.held : undefined;
   const { overlap } = useAction(held);
-  const [rules, setRules] = useState<{ readonly of: unknown; readonly may: boolean; readonly readOnlyTools: string; readonly defaults?: boolean }>();
+  const [rules, setRules] = useState<{ readonly of: unknown; readonly may: boolean; readonly readOnlyTools: string; readonly defaults?: boolean; readonly instructions?: boolean }>();
   useEffect(() => {
     if (held === undefined) return;
     let here = true;
@@ -507,8 +520,16 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   if (held === undefined || rules?.of !== held || !rules.may) return undefined;
   const { plain } = held;
   const defaults = { read: (ctx: Context) => plain.defaults({}, ctx), set: (asked: Parameters<typeof plain.setDefault>[0], ctx: Context) => plain.setDefault(asked, ctx) };
+  const instructions = { read: (ctx: Context) => plain.instructions({}, ctx), set: (asked: Parameters<typeof plain.setInstructions>[0], ctx: Context) => plain.setInstructions(asked, ctx) };
   if (machine === undefined) return undefined;
-  return { owned: held, workspace, machine, own: (ctx) => plain.own({}, ctx), ...(rules.defaults ? { defaults } : {}), readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  return { owned: held, workspace, machine, own: (ctx) => plain.own({}, ctx), ...(rules.defaults ? { defaults } : {}), ...(rules.instructions ? { instructions } : {}), readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+}
+
+/** Pi's Settings, for the owner: the person's own AGENTS.md, which is on this device whichever chat is open. */
+export function PiInstructions() {
+  const machine = useThisDevice(PI_WORKSPACE);
+  const files = useFiles(PI_WORKSPACE, machine === undefined ? undefined : { machine, folder: "" });
+  return files?.instructions === undefined ? null : <InstructionsRow files={{ ...files, instructions: files.instructions }} />;
 }
 
 type Off = Awaited<ReturnType<FilesHere["off"]>>[number];
@@ -525,6 +546,8 @@ type MenuProps = {
   readonly onEdit: ((edited: Edited) => void) | undefined;
   /** Opens the page of "default", which is no agent file. */
   readonly onDefault: (() => void) | undefined;
+  /** That page has the additional instructions too, which its row then says. */
+  readonly hasInstructions: boolean;
   /** Opens the settings of /agents, for the same people. */
   readonly onSettings: () => void;
   /** The profiles that are turned off, for whoever may turn them on. */
@@ -536,8 +559,9 @@ type MenuProps = {
 const BACK_TO_TEXT: ReadonlySet<DropdownRootChangeEventReason> = new Set<DropdownRootChangeEventReason>(["item-press", "escape-key", "trigger-press"]);
 
 /** The name below the message box and its list: Pi Roam's own dropdown, as the thinking level's beside it. */
-function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, onDefault, onSettings, focus }: MenuProps) {
+function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, onDefault, hasInstructions, onSettings, focus }: MenuProps) {
   const { t } = useMessages(settingWords);
+  const { t: say } = useMessages(instructionsWords);
   const popup = usePopup();
   // The page that opens takes the focus the list leaves.
   const editing = useRef(false);
@@ -605,7 +629,10 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
                 const item = (
                   <Dropdown.Item className={styles.choice} key={name} value={name}>
                     <Dropdown.ItemText>{name}</Dropdown.ItemText>
-                    <span className={styles.model}>{modelWords(profile, rows)}</span>
+                    <span className={styles.model}>
+                      {modelWords(profile, rows)}
+                      {name === "default" && from === undefined && hasInstructions ? ` · ${say("inRow")}` : null}
+                    </span>
                     <Dropdown.ItemIndicator />
                   </Dropdown.Item>
                 );

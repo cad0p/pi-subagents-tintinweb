@@ -249,6 +249,21 @@ const DefaultsHere = obj({
 });
 export type DefaultsHere = Static<typeof DefaultsHere>;
 
+/** One AGENTS.md of the field "Additional instructions". */
+const InstructionsAt = obj({
+  /** As the page names it: "~/.pi/agent/AGENTS.md", or the name of the one that counts in the project's folder. */
+  file: str(),
+  /** None: there is no such file. */
+  text: opt(str()),
+  /** Why it can't be changed here. */
+  held: opt(str()),
+  /** The chats of this Pi Roam read an older text until it starts again. */
+  late: opt(bool()),
+});
+export type InstructionsAt = Static<typeof InstructionsAt>;
+const InstructionsHere = obj({ global: InstructionsAt, project: opt(InstructionsAt) });
+export type InstructionsHere = Static<typeof InstructionsHere>;
+
 /** The files behind the profiles of a chat in `folder`, as /agents of the CLI changes them. */
 export const AgentFiles = subagentsPlugin.remote("agent-files", {
   version: 1,
@@ -257,7 +272,7 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
   admission: obj({ kind: str(), person: str() }),
   methods: {
     /** `may`: whether this person changes them: on a piercloud only its owner. Without it the page draws no button, and a save asks again. */
-    rules: method(obj({}), obj({ may: bool(), readOnlyTools: str(), defaults: opt(bool()) })),
+    rules: method(obj({}), obj({ may: bool(), readOnlyTools: str(), defaults: opt(bool()), instructions: opt(bool()) })),
     /** The profile "default", which is pi's settings.json and no agent file; `rules` says whether it can be changed here. */
     defaults: method(obj({}), DefaultsHere),
     /** One row of it, taken out of that file without its value. `was`: what the page showed there. */
@@ -273,6 +288,10 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
       }),
       obj({ refusal: opt(str()), changed: opt(bool()) }),
     ),
+    /** The person's own AGENTS.md on this piercloud and the project's; `rules` says whether they can be changed here. */
+    instructions: method(obj({}), InstructionsHere),
+    /** The whole text of one. `was`: what the page showed, none for no file. The answer as for `setDefault`. */
+    setInstructions: method(obj({ place: oneOf("global", "project"), was: opt(str()), text: str() }), obj({ refusal: opt(str()), changed: opt(bool()) })),
     /** For a chat about these pages: the person's own pi folder there, ~/.pi, where one about what counts everywhere works ("": there is none). */
     own: method(obj({}), obj({ folder: str() })),
     /** The profiles that are turned off, which no list of a chat has. */
