@@ -36,6 +36,7 @@ export {
   parseFrontmatter,
   personRules,
   profilePins,
+  projectModels,
   READ_ONLY_TOOLS,
   readPersonFiles,
   SETTING_KEYS,

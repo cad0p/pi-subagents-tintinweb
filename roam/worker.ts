@@ -45,7 +45,7 @@ import type { NeedsAYes } from "./own-files.ts";
 import { filesHere, filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import { labelOf, listOf, modelsOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
-import { DEFAULT_PROFILE, type HostModels, modelSettingsOf, personRules, pickedModels, withProjectSettings } from "./profile-rules.js";
+import { DEFAULT_PROFILE, type HostModels, modelSettingsOf, personRules, pickedModels, projectModels, withProjectSettings } from "./profile-rules.js";
 
 /** Told by the slice's prompt plugin: the folder's own settings.json as text, once it counts for this chat; else null. */
 const PROJECT_FILES = Symbol.for("pc.prompt.project-files");
@@ -303,7 +303,8 @@ export default defineFacet((host, self) => {
       if (text === undefined) return models;
       try {
         const own = modelSettingsOf(JSON.parse(text.replace(/^\ufeff/, "")) ?? {});
-        return { ...models, settings: () => withProjectSettings(models.settings(), own) };
+        const { note } = projectModels(own);
+        return { ...models, settings: () => withProjectSettings(models.settings(), own), ...(note === undefined ? {} : { note }) };
       } catch {
         // pi reads no such file either.
         return models;
@@ -413,15 +414,27 @@ export default defineFacet((host, self) => {
       },
     );
 
-    /** A file of `.pi` as the conversation's folder brings it, or `other` on the same machine. Undefined, and never a throw: there is none, it can't be read, or nobody said yes. */
+    /**
+     * A file of `.pi` as the conversation's folder brings it, or `other` on the same machine. Undefined, and never a throw:
+     * there is none, it can't be read, or nobody said yes. That of `other` is read under the real path the yes was asked for,
+     * and not through a link that leads out of it.
+     */
     const broughtFile = async (conversation: string, name: string, context: unknown, other?: string): Promise<string | undefined> => {
       try {
         const env = await machine(conversation, context);
         if (env === undefined || !onASlice()) return undefined;
-        const path = join(other ?? env.cwd, ".pi", name);
-        if (!(await env.fileInfo(path, context)).ok) return undefined;
         const real = other === undefined ? undefined : await env.canonicalPath(other, context);
-        const folder = real === undefined ? await judgedBy(conversation, env, context) : real.ok ? real.value : undefined;
+        if (real?.ok === false) return undefined;
+        const asked = join(real?.value ?? env.cwd, ".pi", name);
+        if (!(await env.fileInfo(asked, context)).ok) return undefined;
+        const at = real === undefined ? undefined : await env.canonicalPath(asked, context);
+        if (at?.ok === false) return undefined;
+        const path = at?.value ?? asked;
+        const folder = real?.value ?? (await judgedBy(conversation, env, context));
+        if (real !== undefined && !path.startsWith(join(real.value, "/"))) {
+          reportWarning("pc.subagents: " + asked + " doesn't count — it is a link that leads out of its folder");
+          return undefined;
+        }
         const home = personHomeOnSlice(env) ?? (await homeOf(env, context));
         if (folder === undefined || typeof home !== "string" || (await folderWord(folder, home, env, context)) !== "yes") return undefined;
         const text = await readFolderFile(env, path, context);
@@ -640,15 +653,27 @@ export default defineFacet((host, self) => {
       const rows = await readRows(durable as never, BACKGROUND_CONTEXT);
       return walkOf(rows, conversation, (at) => pickedNow(durable, at));
     };
+    /**
+     * The list of a conversation's project, each entry as "provider/id": whoever asks passes over a "*" in the id, and
+     * matches one in the provider in its own way. Undefined: the project brings none, or none of it is here, and whoever
+     * asks reads the person's own.
+     */
+    const projectList = async (conversation: string): Promise<readonly string[] | undefined> => {
+      const list = (await modelsAt(conversation, BACKGROUND_CONTEXT)).settings().enabledModels ?? [];
+      if (JSON.stringify(list) === JSON.stringify(models.settings().enabledModels ?? [])) return undefined;
+      const exact = list.filter((pattern) => /^[^/*?[\]]+\/[^*?[\]]+$/.test(pattern));
+      const there = exact.length === list.length ? list : await spelled(list).catch(() => exact);
+      return there.length === 0 ? undefined : there;
+    };
+    /** `list` as the models here that it means, worked out as for ctrl+p. */
+    const spelled = async (list: readonly string[]) =>
+      (await modelsOf(list, offers(), BACKGROUND_CONTEXT)).scope.map(({ model, thinkingLevel }) => `${model.provider}/${model.id}${thinkingLevel === undefined ? "" : `:${thinkingLevel}`}`);
     const asked = globalThis as Record<symbol, unknown>;
     self.open(
       async () =>
         (asked[HELPER_MODELS] = async (conversation: string) => {
           const { rounds, models: list } = await listNow(conversation);
-          if (!rounds || list !== undefined) return rounds ? list : undefined;
-          // Without a word of its project it goes on with the person's list, which whoever asks reads itself.
-          const there = await modelsAt(conversation, BACKGROUND_CONTEXT);
-          return there === models ? undefined : there.settings().enabledModels;
+          return !rounds ? undefined : (list ?? (await projectList(conversation)));
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
@@ -662,8 +687,8 @@ export default defineFacet((host, self) => {
           // Whoever asks reads "provider/id" and a "*" in the provider. Any wider pattern is worked out here, as for ctrl+p.
           if (own.every((pattern) => /^[^/]+\/[^*?[\]]+$/.test(pattern))) return own;
           // Not told in time which models there are: the exact ones of the list still count.
-          const { scope } = await modelsOf(own, offers(), BACKGROUND_CONTEXT).catch(() => ({ scope: [] }));
-          return scope.length === 0 ? own : scope.map(({ model, thinkingLevel }) => `${model.provider}/${model.id}${thinkingLevel === undefined ? "" : `:${thinkingLevel}`}`);
+          const here = await spelled(own).catch(() => []);
+          return here.length === 0 ? own : here;
         }),
       (mine) => {
         if (asked[CHAT_MODELS] === mine) delete asked[CHAT_MODELS];

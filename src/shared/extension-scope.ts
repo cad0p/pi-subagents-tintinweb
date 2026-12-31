@@ -4,6 +4,7 @@
  */
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { matchesStars } from "./star-match.js";
 import type { AgentConfig } from "./types.js";
 
 /**
@@ -108,10 +109,8 @@ export function parseExtSelectors(entries: string[]): {
  */
 export function toolNameMatcher(entries: readonly string[]): (name: string) => boolean {
   const exact = new Set(entries.filter((entry) => !entry.includes("*")));
-  const patterns = entries
-    .filter((entry) => entry.includes("*"))
-    .map((entry) => new RegExp(`^${entry.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
-  return (name) => exact.has(name) || patterns.some((pattern) => pattern.test(name));
+  const patterns = entries.filter((entry) => entry.includes("*"));
+  return (name) => exact.has(name) || patterns.some((pattern) => matchesStars(pattern, name));
 }
 
 /** An agent file's word on extensions. An extension is given by every name it answers to, lowercased. */

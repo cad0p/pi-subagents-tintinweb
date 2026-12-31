@@ -6,6 +6,7 @@
  * whole choice or none, and names a provider by an id of its own (`providerOf`), so the chain is spelled out here.
  */
 import { startingModel } from "./model-scope.js";
+import { matchesStars } from "./star-match.js";
 import type { AgentConfig } from "./types.js";
 
 /** A model choice as the host's own tools take it. */
@@ -36,6 +37,36 @@ export function modelSettingsOf(values: Readonly<Record<string, unknown>>): Mode
   };
 }
 
+/** The longest name of a model, a provider or a list's entry that a project may bring, and the most entries of its list. */
+const LONGEST = 200;
+const MOST = 200;
+
+/**
+ * What of a project's own settings counts here. Its file may come from anybody, and each entry of the list is looked for
+ * among all models: a default or a list beyond any real one is left out, and `note` says so.
+ */
+export function projectModels({ defaultProvider, defaultModel, enabledModels, ...rest }: ModelSettings): { readonly settings: ModelSettings; readonly note?: string } {
+  const long = (one: string | undefined) => one !== undefined && one.length > LONGEST;
+  const noDefault = long(defaultProvider) || long(defaultModel);
+  const why =
+    enabledModels === undefined ? undefined : enabledModels.length > MOST ? `it has more than ${MOST} entries` : enabledModels.some(long) ? `an entry has more than ${LONGEST} characters` : undefined;
+  const note = [
+    noDefault ? `This project's default model isn't used: its name has more than ${LONGEST} characters.` : "",
+    why === undefined ? "" : `This project's list of models isn't used: ${why}. The person's own list counts.`,
+  ]
+    .filter((line) => line !== "")
+    .join(" ");
+  return {
+    settings: {
+      ...rest,
+      ...(noDefault || defaultProvider === undefined ? {} : { defaultProvider }),
+      ...(noDefault || defaultModel === undefined ? {} : { defaultModel }),
+      ...(why !== undefined || enabledModels === undefined ? {} : { enabledModels }),
+    },
+    ...(note === "" ? {} : { note }),
+  };
+}
+
 /** How this host names a provider and what the person's settings say. Left out: an agent file's words are used as is. */
 export type HostModels = {
   /** The host's own id of the provider a person calls `name`; undefined when there is none here. */
@@ -46,6 +77,8 @@ export type HostModels = {
   accountOf?(id: string): string | undefined;
   /** The person's settings, as they are now. */
   settings(): ModelSettings;
+  /** What of a project's settings was left out here, for whoever starts an agent there. */
+  readonly note?: string;
 };
 
 const LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -68,10 +101,7 @@ export function modelSpec(spec: string): ModelChoice {
 }
 
 /** Whether an entry's pattern ("mistral*") matches a name, whatever the case. */
-function matches(pattern: string, name: string): boolean {
-  const parts = pattern.toLowerCase().split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp("^" + parts.join(".*") + "$").test(name.toLowerCase());
-}
+const matches = (pattern: string, name: string): boolean => matchesStars(pattern.toLowerCase(), name.toLowerCase());
 
 /**
  * What a file that names no model starts on: the person's default when the list has it (or there is no list), else the

@@ -2173,7 +2173,8 @@ export function createRoamEngine(
           return refused(error instanceof Error ? error.message : String(error));
         }
         // An agent whose file names no model starts on what the settings say in the folder it was started for, as in the CLI.
-        const chosen = modelChoice(config, (await options.rules?.modelsIn?.(me, folder, context)) ?? options.rules?.models);
+        const goesBy = (await options.rules?.modelsIn?.(me, folder, context)) ?? options.rules?.models;
+        const chosen = modelChoice(config, goesBy);
         if (chosen !== undefined && "missing" in chosen) return refused(modelMissingText(type, chosen.missing));
         const model = chosen?.choice;
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
@@ -2380,6 +2381,7 @@ export function createRoamEngine(
         return answered(
           note +
             skillNote +
+            (goesBy?.note === undefined || config.model || config.name === "fork" ? "" : "Note: " + goesBy.note + "\n") +
             spawnResultText({
               id: conversation,
               name,
