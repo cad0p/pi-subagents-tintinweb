@@ -3063,16 +3063,12 @@ Write the file using the write tool. Only write the file, nothing else.`;
       failurePreviewMaxChars,
       disableDefaultAgents: isDefaultsDisabled(),
       worktreeIsolation: isWorktreeIsolationEnabled(),
-      // Deliberately NOT `?? "general-purpose"`: every settings change writes the
-      // whole snapshot, and materializing the implicit default would turn it into
-      // explicit configuration — which then fails loudly if general-purpose later
-      // goes away. undefined is dropped by JSON.stringify.
+      // Not `?? "general-purpose"`: unset is a meaning of its own, and listeners get this snapshot.
       fallbackSubagent: getFallbackSubagent(),
       showCost: isShowCostEnabled(),
       showModel: isShowModelEnabled(),
       programStatus: isProgramStatusEnabled(),
-      // Same implicit-default rule as fallbackSubagent: absent means shipped defaults, and a menu
-      // save must not materialize them — or a hand-edited value must not be rewritten away.
+      // Absent means the shipped keys, as with fallbackSubagent.
       ...(fleetKeysConfig ? { fleetKeys: fleetKeysConfig } : {}),
     };
   }
@@ -3224,28 +3220,28 @@ Write the file using the write tool. Only write the file, nothing else.`;
         const n = parseInt(value, 10);
         if (n >= 1) {
           manager.setMaxConcurrent(n);
-          notifyApplied(ctx, `Max concurrency set to ${n}`);
+          notifyApplied(ctx, id, `Max concurrency set to ${n}`);
         }
       } else if (id === "evictAfterMinutes") {
         const n = parseInt(value, 10);
         if (n >= 1) {
           manager.setEvictAfterMinutes(n);
-          notifyApplied(ctx, `Evict after minutes set to ${n}`);
+          notifyApplied(ctx, id, `Evict after minutes set to ${n}`);
         }
       } else if (id === "defaultMaxTurns") {
         const n = parseInt(value, 10);
         if (n === 0) {
           setDefaultMaxTurns(undefined);
-          notifyApplied(ctx, "Default max turns set to unlimited");
+          notifyApplied(ctx, id, "Default max turns set to unlimited");
         } else if (n >= 1) {
           setDefaultMaxTurns(n);
-          notifyApplied(ctx, `Default max turns set to ${n}`);
+          notifyApplied(ctx, id, `Default max turns set to ${n}`);
         }
       } else if (id === "graceTurns") {
         const n = parseInt(value, 10);
         if (n >= 1) {
           setGraceTurns(n);
-          notifyApplied(ctx, `Grace turns set to ${n}`);
+          notifyApplied(ctx, id, `Grace turns set to ${n}`);
         }
       } else if (id === "maxSubagentDepth") {
         const n = parseInt(value, 10);
@@ -3253,6 +3249,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
           setMaxSubagentDepth(n);
           notifyApplied(
             ctx,
+            id,
             n <= 1
               ? "Nested delegation disabled"
               : `Nested depth set to ${n}. Applies to agents started from now on.`,
@@ -3267,17 +3264,18 @@ Write the file using the write tool. Only write the file, nothing else.`;
           if (!enabled) scheduler.stop();  // immediate kill — outstanding fires stop ticking
           notifyApplied(
             ctx,
+            id,
             `Scheduling ${enabled ? "enabled" : "disabled"}. Tool spec change takes effect on next pi session.`,
           );
         }
       } else if (id === "scopeModels") {
         const enabled = value === "on";
         setScopeModelsEnabled(enabled);
-        notifyApplied(ctx, `Scope models ${enabled ? "enabled" : "disabled"}`);
+        notifyApplied(ctx, id, `Scope models ${enabled ? "enabled" : "disabled"}`);
       } else if (id === "strictAgentFiles") {
         const enabled = value === "on";
         setStrictAgentFiles(enabled);
-        notifyApplied(ctx, `Strict agent files ${enabled ? "enabled" : "disabled"}. Takes effect on next pi session.`);
+        notifyApplied(ctx, id, `Strict agent files ${enabled ? "enabled" : "disabled"}. Takes effect on next pi session.`);
       } else if (id === "worktreeIsolation") {
         const enabled = value === "on";
         setWorktreeIsolationEnabled(enabled);
@@ -3285,6 +3283,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
         // the isolation parameter only appears/disappears next session.
         notifyApplied(
           ctx,
+          id,
           `Worktree isolation ${enabled ? "enabled" : "disabled"}. Tool parameter updates on next pi session.`,
         );
       } else if (id === "fallbackSubagent") {
@@ -3303,6 +3302,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
         setFallbackSubagent(value);
         notifyApplied(
           ctx,
+          id,
           value === NO_FALLBACK
             ? "Unknown or disabled agent types will now be rejected"
             : `Unknown agent types will fall back to ${value}`,
@@ -3311,7 +3311,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
         const n = parseInt(value, 10);
         if (n >= 1 && n <= FAILURE_PREVIEW_MAX_CHARS_CEILING) {
           setFailurePreviewMaxChars(n);
-          notifyApplied(ctx, `Failure preview max chars set to ${n}`);
+          notifyApplied(ctx, id, `Failure preview max chars set to ${n}`);
         }
       } else if (id === "disableDefaultAgents") {
         const enabled = value === "on";
@@ -3323,6 +3323,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
           .unresolvable;
         notifyApplied(
           ctx,
+          id,
           `Default agents ${enabled ? "disabled" : "enabled"}. Tool spec change takes effect on next pi session.` +
             (orphaned
               ? ` Fallback agent "${fallback}" no longer resolves — unknown agent types will be refused until it is changed.`
@@ -3331,15 +3332,15 @@ Write the file using the write tool. Only write the file, nothing else.`;
       } else if (id === "showCost") {
         const enabled = value === "on";
         setShowCost(enabled);
-        notifyApplied(ctx, `Cost display ${enabled ? "enabled" : "disabled"}`);
+        notifyApplied(ctx, id, `Cost display ${enabled ? "enabled" : "disabled"}`);
       } else if (id === "showModel") {
         const enabled = value === "on";
         setShowModel(enabled);
-        notifyApplied(ctx, `Model display ${enabled ? "enabled" : "disabled"}`);
+        notifyApplied(ctx, id, `Model display ${enabled ? "enabled" : "disabled"}`);
       } else if (id === "programStatus") {
         const enabled = value === "on";
         setProgramStatus(enabled);
-        notifyApplied(ctx, `Program status reporting ${enabled ? "enabled" : "disabled"}`);
+        notifyApplied(ctx, id, `Program status reporting ${enabled ? "enabled" : "disabled"}`);
       }
     }
 
@@ -3416,13 +3417,15 @@ Write the file using the write tool. Only write the file, nothing else.`;
     }
   }
 
-  // Persist the current snapshot, emit `subagents:settings_changed`, and surface
+  // Persist the setting that was changed, emit `subagents:settings_changed`, and surface
   // the right toast. Successful saves show info; persistence failures downgrade
   // to warning so users aren't silently reverted on restart. Event fires regardless
   // of outcome so listeners see the in-memory change.
-  function notifyApplied(ctx: ExtensionCommandContext, successMsg: string) {
+  function notifyApplied(ctx: ExtensionCommandContext, id: keyof SubagentsSettings, successMsg: string) {
+    const snapshot = snapshotSettings();
     const { message, level } = saveAndEmitChanged(
-      snapshotSettings(),
+      { [id]: snapshot[id] },
+      snapshot,
       successMsg,
       (event, payload) => pi.events.emit(event, payload),
     );

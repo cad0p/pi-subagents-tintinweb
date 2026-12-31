@@ -5,6 +5,7 @@ const SAID: readonly (readonly [RegExp, string])[] = [
   // Pi Roam's own answer where every tool is called from scripts: the call never reached this one.
   [/as a direct tool call/, "The agent has to send it from a script, and Pi told it so."],
   [/takes only replies/, "That chat takes only replies."],
+  [/has no agent called/, "That chat has no such agent."],
   [/no live session/, "That chat is gone."],
   [/your own session/, "The message was to this chat itself."],
   [/another Agent to agent network|has no Agent to agent in effect/, "That chat takes no messages from this one."],
