@@ -151,10 +151,10 @@ function Block({ session }: { readonly session: SessionId }) {
 /** A Stop with no answer after this long is called off and says so: while its worker is replaced a call can wait for good. */
 const ANSWER_MS = 10_000;
 
-/** An agent's row with the Stop of its own message box, while it runs and this person may. */
+/** An agent's row with the Stop of its own message box, while it or one below it isn't done and this person may. */
 function Stoppable({ line, session, children }: { readonly line: AgentLine; readonly session: SessionId; readonly children: ReactNode }) {
-  const { conversation, run } = line.row;
-  const hold = useHeld(AgentConversation, run.kind === "busy" ? { session, conversation } : undefined, NOTHING);
+  const { conversation } = line.row;
+  const hold = useHeld(AgentConversation, isLive(line) ? { session, conversation } : undefined, NOTHING);
   const stop = hold.kind === "ready" ? hold.held.can.stop : undefined;
   const { overlap } = useAction(stop);
   const [press, setPress] = useState<{ readonly why?: string }>();

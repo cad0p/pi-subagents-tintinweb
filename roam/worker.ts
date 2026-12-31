@@ -58,6 +58,8 @@ const FOLDER_TO_ASK = Symbol.for("pc.subagents.folder-to-ask");
 
 /** Asked by the harness (pc-tenant's patch) at each follow: the extensions and tools a helper's file leaves it. */
 const HELPER_PARTS = Symbol.for("pi.helper-parts");
+/** Called by Pi Roam (pc-tenant's patch) in the commit of a person's Stop, with the conversation it stops. */
+const STOPS_WITH = Symbol.for("pi.stops-with");
 /** Answered by the slice's approvals plugin: the person's list of trusted folders, which only their own user may open, and the folders
  *  of the agents' own machine they said yes to on a card. */
 const TRUSTED_FOLDERS = Symbol.for("pc.approvals.trusted-folders");
@@ -514,6 +516,15 @@ export default defineFacet((host, self) => {
         if (on === undefined) waiting.delete(helper);
         else waiting.set(helper, on);
         noteNow();
+      },
+      stops: (hook) => {
+        const open = globalThis as Record<symbol, unknown>;
+        self.open(
+          async () => (open[STOPS_WITH] = hook),
+          (mine) => {
+            if (open[STOPS_WITH] === mine) delete open[STOPS_WITH];
+          },
+        );
       },
       offList: async (conversation, model, context) => offList((await listNow(conversation)).models, model, (list) => modelsOf(list, offers(), context)),
       session: {

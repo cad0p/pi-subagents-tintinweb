@@ -124,6 +124,7 @@ import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./re
 import { maxBackgroundWait, runReportTask } from "./run-report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, folderToAsk, spawnFolder, type TrustFiles } from "./spawn-folder.js";
+import { STOP, type StopInput, type StopResult, stopTask } from "./stop.js";
 import {
   agentLabelOf,
   CHATS_SHOWN,
@@ -158,6 +159,10 @@ export type HelperRow = {
   stopped?: boolean;
   /** Its owner stopped it with TaskStop: its report says so. Left out again once the report is sent. */
   stoppedByOwner?: boolean;
+  /** With `stoppedByOwner`: it was the person who stopped it, between two of its runs. */
+  stoppedByPerson?: true;
+  /** An agent above it was stopped: the messages under way to it by then, those with a smaller id, end without a report. */
+  stopsBefore?: number;
   /** The folder it works in, when it was started somewhere other than its parent's. */
   cwd?: string;
   /** Left out or null: its parent's. */
@@ -590,6 +595,8 @@ export function createRoamEngine(
     /** Called when a helper's own chat doesn't say why it rests: only a timer will wake it, or its run waits for a place.
      *  Undefined: neither any more. After a restart a host asks `onTimers` first. */
     waits?: (helper: string, on: "timer" | "place" | undefined) => void;
+    /** Given once: what the host calls in the commit of a person's Stop, so that those below the stopped agent stop too. */
+    stops?: (hook: (tx: Tx, conversation: unknown) => Promise<void>) => void;
     /** Whether a conversation goes on with a list of models that `model` isn't on. Left out: none has a list. */
     offList?: (conversation: string, model: { provider: string; modelId: string }, context: Context) => Promise<boolean>;
     /** The questions a helper asked a person and whose answer hasn't reached its chat yet, and how they are taken back.
@@ -1218,6 +1225,161 @@ export function createRoamEngine(
   const stoppedBefore = async (tx: Tx, helper: string): Promise<boolean> =>
     (await tx.doc(RowsDoc)).rows[helper]?.stopped === true;
 
+  /** A stop is written in a commit of its own, past `change`: what the engine remembers of helper's row follows it. */
+  const seeStop = (helper: string, row: HelperRow | undefined): void => {
+    if (row?.stoppedByOwner !== true || rows[helper] === undefined || rows[helper].stoppedByOwner === true) return;
+    const { stoppedByPerson: _before, ...known } = rows[helper];
+    rows = { ...rows, [helper]: { ...known, stoppedByOwner: true, ...(row.stoppedByPerson === true ? { stoppedByPerson: true } : {}) } };
+  };
+  /** Whether `task`'s message was under way to helper when an agent above helper was stopped. */
+  const silenced = (row: HelperRow | undefined, task: unknown): boolean => Number(task) < (row?.stopsBefore ?? 0);
+  /** runtime, whose commits end the message without a word once it is `silenced`, and come back to `again` for one stopped before it ran. */
+  const unlessStopped = (runtime: any, helper: string, again?: object): any =>
+    new Proxy(runtime, {
+      get(target, key) {
+        const value = target[key];
+        if (typeof value !== "function") return value;
+        if (key !== "commit") return value.bind(target);
+        return (write: (tx: Tx) => unknown, ...rest: unknown[]) =>
+          target.commit(async (tx: Tx) => {
+            const row = (await tx.doc(RowsDoc)).rows[helper];
+            if (again !== undefined && row?.stopped === true) return { status: "running", checkpoint: again };
+            return silenced(row, target.taskId) ? { status: "terminal", outcome: { status: "aborted" } } : write(tx);
+          }, ...rest);
+      },
+    });
+  /** Whether a message is of the one who hears what its helper answers. */
+  const ownersOwn = ({ from, author, first }: any, parent: string): boolean =>
+    first === true || author.kind !== "conversation" || String(from ?? author.conversation) === parent;
+
+  /** Reads what `ids` have under way; `mark` then writes that they were stopped along with one above them. */
+  const halting = async (tx: Tx, ids: readonly string[]) => {
+    const queued = await queuedIn(tx);
+    const armed = await wakesIn(tx);
+    const newest = new Map<string, number>();
+    await messageUnderWay(tx, (task, to) => {
+      newest.set(to, Math.max(newest.get(to) ?? 0, Number(task.id)));
+      return false;
+    });
+    const stored = (await tx.doc(RowsDoc)).rows;
+    const under = ids.flatMap((id) => (newest.has(id) && stored[id] !== undefined ? [{ id, row: stored[id], last: newest.get(id)! }] : []));
+    const lives = new Map<string, any>();
+    for (const { id } of under) lives.set(id, await tx.doc(LiveDoc, idOf(id)));
+    return {
+      queued,
+      wakes: ids.flatMap((id) => (armed.get(id)?.tasks ?? []).map(Number)),
+      mark: () => {
+        for (const { id, row, last } of under) {
+          row.stopsBefore = last + 1;
+          // Its carrier drops the message when it wakes, even after a restart.
+          if (queued.has(id)) row.stopped = true;
+          // Between two runs: its chat says that it was stopped, as after a stopped run.
+          else if (lives.get(id).run === undefined) lives.get(id).runFailure = { taskId: last, inputs: [], reason: "aborted" };
+        }
+      },
+    };
+  };
+  /** Whether the run of a conversation began before `stop`, or since then by one of `timers`. */
+  const runsSince = async (tx: Tx, conversation: string, stop: number, timers: readonly number[]): Promise<"none" | "before" | "after"> => {
+    const { run } = await tx.doc(LiveDoc, idOf(conversation));
+    if (run === undefined) return "none";
+    // Ids rise over all of a store's records, and a run keeps the message that began it.
+    const [first] = run.inputs;
+    if (first === undefined || Number(first) < stop) return "before";
+    const by = (await tx.submission(first))?.requestId?.split(":") ?? [];
+    return timers.some((timer) => by.includes(String(timer))) ? "before" : "after";
+  };
+  const Stop = stopTask({
+    begin: async (runtime, context) => {
+      const stored = await readRows(runtime as Api, context);
+      rows = { ...rows, ...stored };
+      for (const made of scopes.values()) made.publish();
+    },
+    hush: async (conversation, _runtime, context) => {
+      goesOn()?.stop(conversation);
+      options.waits?.(conversation, undefined);
+      // The answer to a question would wake it.
+      const { asks } = options;
+      if (asks === undefined) return true;
+      const back = () => asks.takeBack(conversation, hostContext(context)).then(() => true, () => false);
+      return (await back()) || (await back());
+    },
+    abortTimer: async (task, context) => durableOf()?.abortTask(task as never, context).catch(() => undefined),
+    abortRun: async (conversation, stop, timers, runtime, context) => {
+      let since = "none";
+      await (runtime as Api).commit(async (tx) => {
+        since = await runsSince(tx, conversation, stop, timers);
+      }, context);
+      if (since === "before") await (await (runtime as any).conversation(idOf(conversation), context))?.abort(context);
+    },
+    late: async (tx, helper, stop, seen) => {
+      const stored = (await tx.doc(RowsDoc)).rows;
+      const below: string[] = [];
+      const halted: string[] = [];
+      const walk = async (from: string): Promise<void> => {
+        // Somebody has woken it since the stop: what it starts now is its own again.
+        if ((await runsSince(tx, from, stop, [])) === "after") return;
+        halted.push(from);
+        for (const { conversation } of helpersOf(stored, from, { archived: true })) {
+          if (!seen.includes(conversation)) below.push(conversation);
+          await walk(conversation);
+        }
+      };
+      await walk(helper);
+      const { mark } = await halting(tx, below);
+      const { wakes } = await halting(tx, halted);
+      mark();
+      return { below, wakes };
+    },
+    clean: async (stopped, runtime, outer) => {
+      const context = await enter(runtime as Api, outer);
+      for (const helper of stopped) if (rows[helper]?.worktree?.open === true) await closeCopy(helper, context);
+    },
+  });
+  /**
+   * Stops helper and everything below it, in the commit that says so. `call`: the TaskStop call that asks; left out: a
+   * person did, and the host ends helper's own run. Undefined: `helper` is no agent.
+   */
+  const stopIn = async (tx: Tx, helper: string, call?: number): Promise<number | undefined> => {
+    const stored = (await tx.doc(RowsDoc)).rows;
+    const row = stored[helper];
+    if (row === undefined || row.quiet === true) return undefined;
+    const below = descendantsOf(stored, helper);
+    const { queued, wakes, mark } = await halting(tx, below);
+    const own = (await wakesIn(tx)).get(helper)?.tasks ?? [];
+    // Between two runs no run of its own ends, so nothing else would tell its owner of the stop.
+    const rests =
+      (await tx.doc(LiveDoc, idOf(helper))).run === undefined && (await messageUnderWay(tx, (task, to) => to === helper && ownersOwn(task.input, row.parent)));
+    const input: StopInput = { helper, below, wakes: [...own.map(Number), ...wakes], ...(call === undefined ? {} : { call }) };
+    const task = await tx.createTask(Stop as never, input as never, {
+      ownership: { kind: "conversation" },
+      conversationId: idOf(above(stored, helper).at(-1)!),
+      background: true,
+    });
+    mark();
+    if (queued.has(helper)) row.stopped = true;
+    if (row.stoppedByOwner !== true && (call !== undefined || rests)) {
+      row.stoppedByOwner = true;
+      if (call === undefined) row.stoppedByPerson = true;
+      else delete row.stoppedByPerson;
+    }
+    return Number(task);
+  };
+  options.stops?.(async (tx, conversation) => void (await stopIn(tx, String(conversation))));
+  /** The stop that `call` asked for already: a restart runs the call again. */
+  const stopAsked = async (tx: Tx, call: number): Promise<{ id: number; helper: string } | undefined> => {
+    let cursor: Parameters<Tx["scanTasks"]>[2];
+    do {
+      const page = await tx.scanTasks({ kind: STOP, order: "descending" }, 100, cursor);
+      for (const { id, input } of page.items) {
+        if (Number(id) < call) return undefined;
+        if ((input as StopInput).call === call) return { id: Number(id), helper: (input as StopInput).helper };
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return undefined;
+  };
+
   const routed =
     (phase: string): Phase =>
     async (carried, runtime, outer) => {
@@ -1253,6 +1415,7 @@ export function createRoamEngine(
         let dropped = false;
         await runtime.commit(async (tx: Tx) => {
           dropped = await stoppedBefore(tx, String(task.input.to));
+          if (dropped) seeStop(String(task.input.to), (await tx.doc(RowsDoc)).rows[String(task.input.to)]);
           if (!dropped) full = await placesFull(tx, String(task.input.to), Number(runtime.taskId), limit);
         }, context);
         // Stopped while it waited: its owner is told so when it was the one it stopped, not one below that.
@@ -1288,13 +1451,25 @@ export function createRoamEngine(
         }, context);
         if (gone || early) return;
       }
+      if (phase === "deliver" && task.input.first === true) {
+        // Stopped in the moment it got its place.
+        const to = String(task.input.to);
+        const row = (await readRows(runtime, context))[to];
+        if (row?.stopped === true) {
+          seeStop(to, row);
+          await closeCopy(to, context);
+          return tellStop(task, reporting(to, runtime), parent, context, true);
+        }
+      }
       if (phase === "deliver") await beginLife(String(task.input.to), Number(runtime.taskId), runtime, context);
       if (phase === "setup") return scopeOf(parent).phases[phase](task, reporting(String(task.input.to), runtime), context);
-      if (phase !== "settled") return scopeOf(parent).phases[phase](task, runtime, context);
+      if (phase !== "settled") {
+        const again = phase === "deliver" && task.input.first === true ? task.state.checkpoint : undefined;
+        return scopeOf(parent).phases[phase](task, unlessStopped(runtime, String(task.input.to), again), context);
+      }
       // Only its owner hears what an agent answers; another agent that wrote to it hears back when it writes, as in the
       // CLI. The owner's own message is still under way: nobody else can wake a finished agent.
-      const owners = ({ from, author, first }: any) =>
-        first === true || author.kind !== "conversation" || String(from ?? author.conversation) === parent;
+      const owners = (input: any) => ownersOwn(input, parent);
       if (!owners(task.input))
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       // A helper is done when its own helpers are, when no other model takes its run over, and when no timer will wake it:
@@ -1315,6 +1490,13 @@ export function createRoamEngine(
       let over = false;
       const look = async (tx: Tx) => {
         ask = onTimer = false;
+        // Its owner was stopped, or one above that: nobody hears of it, and the stop cleans up after it.
+        const mine = (await tx.doc(RowsDoc)).rows[String(task.input.to)];
+        if (silenced(mine, runtime.taskId)) {
+          held = true;
+          return { status: "terminal", outcome: { status: "aborted" } };
+        }
+        seeStop(String(task.input.to), mine);
         const asks = goesOn()?.asks(String(task.input.to)) === true;
         held = asks || (await busy(tx, task.input.to, runtime.taskId));
         // Its run is over, so its place is free: its next run asks for one, also when the limit was lowered meanwhile.
@@ -1376,7 +1558,8 @@ export function createRoamEngine(
       const note = stays !== undefined ? "\n\n" + OPEN_ASK_NOTE : more ? "" : await closeCopy(helper, context);
       if (over) return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       await readPerson(context);
-      const teller = reporting(helper, stays === undefined ? runtime : staying(runtime, toldPollMs, { ...task.state.checkpoint, told: stays }), newest, note, failure, told !== undefined);
+      const quietly = unlessStopped(runtime, helper);
+      const teller = reporting(helper, stays === undefined ? quietly : staying(quietly, toldPollMs, { ...task.state.checkpoint, told: stays }), newest, note, failure, told !== undefined);
       const settled = await teller.readSignal(SubmissionSettled, "settled-1", context);
       const stopped = settled?.kind === "value" && settled.value.status === "unanswered" && settled.value.reason === "aborted";
       if ((stopped || told !== undefined) && rows[helper]?.stoppedByOwner === true) return tellStop(task, teller, parent, context);
@@ -1447,8 +1630,9 @@ export function createRoamEngine(
           : {
               status: "stopped",
               error: undefined,
-              stoppedBy: nested ? { agentId: owner } : ("main" as const),
-              ...(nested ? { parentAgentId: owner } : {}),
+              ...(row.stoppedByPerson === true
+                ? {}
+                : { stoppedBy: nested ? { agentId: owner } : ("main" as const), ...(nested ? { parentAgentId: owner } : {}) }),
             };
       const named = type.toLowerCase() === IMPLICIT_FALLBACK || getAgentConfigIn(registry, type) !== undefined;
       const unread = await unreadAfterStop(tx, idOf(helper), settled);
@@ -2491,51 +2675,25 @@ export function createRoamEngine(
           );
         const { conversation: helper, run: status = "completed" } = addressed.record;
         const target = { label: agentLabelOf(addressed.record), id: helper, owner: ownerOf(addressed.record, records) };
-        if (!startedBy(me, addressed.record, records)) return refused(notYoursToStopText(target));
-        if (status !== "running" && status !== "queued") return refused(notRunningText({ ...target, status }));
-        // Its own helpers stop with it: the CLI's rule, which one stop does not reach (each helper is its own chat and
-        // its own anchor). Each is named in its own parent's scope, which is the one that can see it.
-        const victims = [
-          { owner: me, conversation: addressed.record.conversation, name: addressed.record.name },
-          ...descendantsOf(rows, addressed.record.conversation).flatMap((descendant) => {
-            const row = rows[descendant];
-            return row?.parent === undefined ? [] : [{ owner: row.parent, conversation: descendant, name: row.name }];
-          }),
-        ];
-        // A spawn still waiting for a place has NO run for Roam's stop to reach: its carrier is a background task of the
-        // conversation that spawned it, which a conversation's abort does not cascade to, so a plain stop would let a
-        // queued agent deliver its first message after it was stopped. A queued one is marked stopped: its carrier
-        // drops the message when it wakes, even after a restart, and tells its owner.
-        const copies = victims.filter((victim) => rows[victim.conversation]?.worktree?.open === true);
-        await change(helper, { stoppedByOwner: true }, undefined, context);
-        let waiting = new Set<string>();
-        let wakes = new Map<string, Wake>();
+        // A restart runs this call again: the stop it made then is its own, however far it came.
+        const call = Number((api as unknown as { taskId: unknown }).taskId);
+        let stop: number | undefined;
         await api.commit(async (tx) => {
-          waiting = await queuedIn(tx);
-          wakes = await wakesIn(tx);
+          const made = await stopAsked(tx, call);
+          stop = made?.helper === helper ? made.id : undefined;
         }, context);
-        // A stopped agent's timers go with it, or the first one would start it again.
-        let kept = false;
-        for (const { conversation } of victims) {
-          for (const wake of wakes.get(conversation)?.tasks ?? []) await durableOf()?.abortTask(wake, context).catch(() => undefined);
-          if (wakes.has(conversation)) options.waits?.(conversation, undefined);
-          // Its questions too: their answer would.
-          const back = () => options.asks!.takeBack(conversation, hostContext(context)).then(() => true, () => false);
-          if (options.asks !== undefined && !(await back()) && !(await back())) kept = true;
+        if (stop === undefined) {
+          if (!startedBy(me, addressed.record, records)) return refused(notYoursToStopText(target));
+          if (status !== "running" && status !== "queued") return refused(notRunningText({ ...target, status }));
         }
-        for (const victim of victims)
-          if (waiting.has(victim.conversation)) await change(victim.conversation, { stopped: true }, undefined, context);
-        for (const victim of victims) {
-          goesOn()?.stop(victim.conversation);
-          try {
-            await inner(victim.owner, "stop").execute({ name: victim.name } as never, api as never, context as never);
-          } catch {
-            // Already gone (a person's Stop, or the parent's own abort reaching it first): nothing left to stop.
-          }
-        }
-        // One that never ran has a copy nobody touched; a stopped run's own end cleans up its copy.
-        for (const victim of victims) if (rows[victim.conversation]?.stopped === true) await closeCopy(victim.conversation, context);
-        const branches = copies.flatMap(({ conversation }) => {
+        const copies = [helper, ...descendantsOf(rows, helper)].filter((one) => rows[one]?.worktree?.open === true);
+        if (stop === undefined)
+          await api.commit(async (tx) => {
+            stop = await stopIn(tx, helper, call);
+          }, context);
+        const { state } = (await (api as any).waitForTask(stop, context)) as { state: { outcome: { result?: StopResult } } };
+        const kept = state.outcome.result?.kept === true;
+        const branches = copies.flatMap((conversation) => {
           const copy = rows[conversation]?.worktree;
           return copy === undefined || (!copy.open && copy.kept === undefined) ? [] : ["`" + (copy.kept ?? copy.branch) + "`"];
         });
@@ -2635,7 +2793,7 @@ export function createRoamEngine(
   // (the bundle renames Roam's maker), so a stored carrier resumes under this definition and no other.
   return defineExtension({
     name: "pc.subagents.engine",
-    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never, wrapUp.task as never, RunReport as never],
+    tasks: [Anchor, Carrier, ChatFork as never, Schedule as never, wrapUp.task as never, RunReport as never, Stop as never],
     tools,
     hooks: [
       { task: "pi.tool", handlers: { beforeTool: guard, afterTool: hintOnHostTool } },
