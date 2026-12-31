@@ -51,4 +51,4 @@ export {
 } from "../shared/index.js";
 export { withProjectSettings } from "./pi-settings.js";
 export { PI_TOOL_NAMES } from "./pi-tool-names.js";
-export { accountName, chatModels, modelList, nextPick, type OfferedRow, type ProfilePick, pickedModels, providerName, stepModel } from "./profile-models.js";
+export { accountName, chatModels, isBuiltInProvider, modelList, nextPick, type OfferedRow, type ProfilePick, pickedModels, providerName, stepModel } from "./profile-models.js";

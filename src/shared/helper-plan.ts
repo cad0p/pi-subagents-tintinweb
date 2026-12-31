@@ -12,7 +12,7 @@ import type { Host } from "./host.js";
 import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.js";
 import { DEFAULT_SETTINGS, loadSettings, type SubagentsSettings } from "./settings.js";
-import { modelMissingText, onChatModelText, unknownTypeText } from "./tool-texts.js";
+import { modelMissingText, notItsModelText, unknownTypeText } from "./tool-texts.js";
 import type { AgentConfig, EnvInfo } from "./types.js";
 
 /** The person's settings and agent types, as their files are now. */
@@ -71,18 +71,20 @@ export function helperPlan(
   const tools = formatToolsSuffix(host, config) === "*" ? null : (config.builtinToolNames ?? null);
   const maxTurns = config.maxTurns ?? (typeof call.max_turns === "number" ? call.max_turns : undefined);
   const turns = maxTurns === undefined ? {} : { maxTurns };
-  if (model !== undefined && "missing" in model) {
+  // One the settings name is the host's to refuse: the folder the agent is started for may name another.
+  const missing = model !== undefined && "missing" in model;
+  if (missing && config.model) {
     // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
     if (config.shipped !== true) return { refusal: modelMissingText(type, model.missing) };
     // But nobody here chose the model of a file the host shipped, so a person without that account still gets the agent.
     const { model: _model, thinking: _thinking, ...rest } = config;
-    return { type, config: rest, note: unknown + "Note: " + type + " " + onChatModelText(model.missing.provider) + ".\n", tools, ...turns };
+    return { type, config: rest, note: unknown + "Note: " + type + " " + notItsModelText(model.missing.provider) + ".\n", tools, ...turns };
   }
   return {
     type,
     config,
     note: unknown,
-    ...(model === undefined ? {} : { model }),
+    ...(model === undefined || missing ? {} : { model }),
     tools,
     ...turns,
   };

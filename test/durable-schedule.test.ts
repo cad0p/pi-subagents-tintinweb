@@ -62,7 +62,7 @@ describe("schedule on this engine", { timeout: 40_000 }, () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const open = async (respond: Respond, withMachine = false) => {
+  const open = async (respond: Respond, withMachine = false, enabledModels?: string[]) => {
     const agentDir = join(dir, "agent");
     mkdirSync(join(agentDir, "agents"), { recursive: true });
     const worker = ["---", 'description: "Works."', "prompt_mode: append", "model: faux/helper-model", "---", "Do it."];
@@ -71,6 +71,7 @@ describe("schedule on this engine", { timeout: 40_000 }, () => {
       rules: {
         host: durableHost({ agentDir, builtinToolNames: ["read"] }),
         cwd: dir,
+        ...(enabledModels === undefined ? {} : { models: { providerOf: (name: string) => (name === "faux" ? name : undefined), settings: () => ({ enabledModels }) } }),
         // Only a case whose task names a skill needs the machine: those files are read there, not in this process.
         ...(withMachine ? { machine: async () => machineHere(dir) } : {}),
       },
@@ -94,6 +95,19 @@ describe("schedule on this engine", { timeout: 40_000 }, () => {
     expect(await until(async () => (await said()).includes("round done"))).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 1500));
     expect(await started()).toBe(1);
+  });
+
+  it("says at the head of the report why a job's agent isn't on the first model of the list, or why it couldn't start", async () => {
+    const respond: Respond = (text) => (text === "begin" ? later("+1s", { subagent_type: "general-purpose" }) : text.includes("do the round") ? "round done" : "ok");
+    const b = await open(respond, false, ["nokey/large", "faux/helper-model"]);
+    await b.ask(b.root, "begin");
+    expect(await until(async () => (await said()).includes("round done"))).toBe(true);
+    expect(await said()).toContain("Note: the settings name nokey/large, which isn't available here. It runs on faux/helper-model, the next one that is.\n\nround done");
+    await b.close();
+    rmSync(join(dir, "store"), { recursive: true, force: true });
+    const none = await open(respond, false, ["nokey/large"]);
+    await none.ask(none.root, "begin");
+    expect(await until(async () => (await said()).includes("there is no key for nokey"))).toBe(true);
   });
 
   it("lists an interval job, goes on with it after a restart, and cancels it by its name", async () => {
