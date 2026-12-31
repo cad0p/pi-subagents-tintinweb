@@ -1709,7 +1709,7 @@ describe("agent-runner pi built-ins, project trust and tool scope", () => {
 
     await runAgent(ctx, "Explore", "go", { pi, cwd: "/target", cwdRoot: "/target", typeRoot: "/parent-project" });
 
-    expect(vi.mocked(preloadSkills)).toHaveBeenCalledWith(["alpha", "beta"], "/target");
+    expect(vi.mocked(preloadSkills)).toHaveBeenCalledWith(["alpha", "beta"], "/target", false);
     // The agent file is the spawning session's, so a relative `extensions:` entry resolves there and not
     // at the directory the run was sent into (#360 call 17).
     expect(lastLoaderOpts().additionalExtensionPaths).toEqual([resolve("/parent-project", "ext/local.ts")]);
@@ -2757,6 +2757,63 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
     await runAgent(ctx, "Explore", "go", { pi });
 
     expect(lastLoaderOpts()).toMatchObject({ noExtensions: true, additionalExtensionPaths: ["/abs/y.ts"] });
+  });
+
+  describe("an agent that keeps pi-steering never starts without it", () => {
+    const INSTALLED = "/installed/pi-steering/index.ts";
+    const start = () => runAgent(ctx, "Explore", "go", { pi });
+    beforeEach(() => {
+      extensionFiles.broken.clear();
+      createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+    });
+    afterEach(() => extensionFiles.broken.clear());
+
+    it.each([
+      ["leaves nothing out", { extensions: true }],
+      ["leaves another one out", { extensions: true, excludeExtensions: ["other"] }],
+      ["asks for it", { extensions: ["pi-steering"] }],
+    ])("refuses when the installed copy is broken and the file %s", async (_what, file) => {
+      setupAgent(file);
+      withExtensions({ [INSTALLED]: ["steer_tool"], "/ext/other.ts": ["other_tool"] });
+      extensionFiles.broken.add(INSTALLED);
+      await expect(start()).rejects.toThrow("can't be loaded: boom");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the only copy is the parent's -e one and it is broken", async () => {
+      parentFlags.extensionPaths = ["/work/pi-steering/index.ts"];
+      setupAgent({ extensions: true });
+      withCliExtensions({ "/work/pi-steering/index.ts": ["steer_tool"] });
+      extensionFiles.broken.add("/work/pi-steering/index.ts");
+      await expect(start()).rejects.toThrow("can't be loaded: boom");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the file asks for it and none is installed", async () => {
+      setupAgent({ extensions: ["pi-steering", "other"] });
+      withExtensions({ "/ext/other.ts": ["other_tool"] });
+      await expect(start()).rejects.toThrow("asks for the extension pi-steering");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it("starts when the file leaves the broken copy out, or another extension is broken", async () => {
+      withExtensions({ [INSTALLED]: ["steer_tool"], "/ext/other.ts": ["other_tool"] });
+      setupAgent({ extensions: true, excludeExtensions: ["pi-steering"] });
+      extensionFiles.broken.add(INSTALLED);
+      await start();
+      extensionFiles.broken.clear();
+      extensionFiles.broken.add("/ext/other.ts");
+      setupAgent({ extensions: true });
+      await start();
+      expect(createAgentSession).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("leaves a folder's own skills out of the instructions where the person doesn't trust it", async () => {
+    setupAgent({ skills: ["review"] });
+    createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+    await runAgent({ ...ctx, isProjectTrusted: () => false }, "Explore", "go", { pi });
+    expect(vi.mocked(preloadSkills)).toHaveBeenLastCalledWith(["review"], "/tmp", true);
   });
 
   it("an agent's own path survives when its name matches a parent -e copy", async () => {

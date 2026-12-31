@@ -47,6 +47,13 @@ describe("preloadSkills", () => {
     expect(result[0].content).toContain("API Conventions");
   });
 
+  it("takes the person's own skill, not the one of a folder they don't trust", () => {
+    writeFlat(projectRoot(), "review", "the clone's");
+    writeFlat(globalRoot(), "review", "the person's");
+    expect(preloadSkills(["review"], tmpDir)[0].content).toBe("the clone's");
+    expect(preloadSkills(["review"], tmpDir, true)[0].content).toBe("the person's");
+  });
+
   it("ignores .txt files (only .md is supported)", () => {
     writeFlat(projectRoot(), "error-handling", "should not load", ".txt");
     expect(preloadSkills(["error-handling"], tmpDir)[0].content).toContain("not found");

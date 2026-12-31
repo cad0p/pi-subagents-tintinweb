@@ -5,4 +5,5 @@ import { type PreloadedSkill, preloadSkills as preloadFrom } from "./shared/skil
 
 export type { PreloadedSkill };
 
-export const preloadSkills = (skillNames: string[], cwd: string): PreloadedSkill[] => preloadFrom(ownFiles, getAgentDir(), skillNames, cwd);
+/** `withheld`: the person doesn't trust `cwd`, so its own skills are left out. */
+export const preloadSkills = (skillNames: string[], cwd: string, withheld = false): PreloadedSkill[] => preloadFrom(ownFiles, getAgentDir(), skillNames, cwd, withheld);

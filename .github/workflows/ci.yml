@@ -75,7 +75,10 @@ jobs:
           echo "freeze checker $version"
           pnpm add -D "@cad0p/pi-memory-budget@$version"
       - name: 'Freeze gate: subagent child startup'
+        # The fixture project brings an agent file, which runs only in a folder the person trusts.
         run: |
+          mkdir -p ~/.pi/agent
+          echo "{\"$PWD/test/freeze-fixtures/project\": true}" > ~/.pi/agent/trust.json
           pnpm exec pi-memory-budget freeze \
             --cwd "$PWD/test/freeze-fixtures/project" \
             --fixtures-dir "$PWD/test/freeze-fixtures" \

@@ -1245,9 +1245,18 @@ async function buildChildSession(
   // The child's pi-subagents activation registers the nested tools in its place (`childSessionTools`), where the main
   // session's parent-facing tools sit, so a fork's codemode section lists them where its parent's does.
   await runInChildSessionContext(() => loader.reload(), nestedTools);
-  const broken = loader.getExtensions().errors.find(({ path }) => loads.standIns?.has(path));
+  // An agent never runs without steering rules it should have: an installed copy that is broken counts like one from `-e`,
+  // and so does one the file asks for that isn't there.
+  const keptSteering = (path: string): boolean => {
+    const names = extensionCanonicalNames(path);
+    return names.includes(STEERING) && scope.keeps(names);
+  };
+  const broken = loader.getExtensions().errors.find(({ path }) => loads.standIns?.has(path) || keptSteering(path));
   if (broken !== undefined)
-    throw new Error(`The extension ${broken.path} (from -e) can't be loaded: ${broken.error}. No agent was started, because it would run without that extension.`);
+    throw new Error(`The extension ${broken.path} can't be loaded: ${broken.error}. No agent was started, because it would run without that extension.`);
+  const surviving = new Set(loader.getExtensions().extensions.flatMap((e) => extensionCanonicalNames(e.path)));
+  if (scope.names(STEERING) && !surviving.has(STEERING))
+    throw new Error(`The file of agent "${type}" asks for the extension ${STEERING}, but no extension of that name is installed here. No agent was started, because it would run without those rules.`);
 
   // Plain entries in `tools:` are expected to be built-in names (extension tools
   // go through `ext:`), so an unknown name there is unambiguously a typo. Previously
@@ -1273,7 +1282,6 @@ async function buildChildSession(
   //   - `tools: ext:foo` but foo isn't in the loaded set (because `extensions:`
   //     didn't include it). Since v0.9, `ext:` no longer pulls extensions in;
   //     loading is `extensions:`-authoritative.
-  const surviving = new Set(loader.getExtensions().extensions.flatMap((e) => extensionCanonicalNames(e.path)));
   for (const warning of scope.warnings(type, surviving, loads.discoveredNames))
     options.onToolActivity?.({ type: "end", toolName: `extension-error:${warning}` });
 
@@ -1424,7 +1432,7 @@ export async function resolveChildSettings(
 
   // Skill preloading: when skills is string[], preload their content into prompt
   if (Array.isArray(skills)) {
-    const loaded = preloadSkills(skills, configCwd);
+    const loaded = preloadSkills(skills, configCwd, !projectTrusted);
     if (loaded.length > 0) {
       extras.skillBlocks = loaded;
     }
