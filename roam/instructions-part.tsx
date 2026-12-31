@@ -88,7 +88,7 @@ export function InstructionsPart({ files, place, workspace, focus = false }: Par
         <RowHeading>{say("title")}</RowHeading>
         <div className={styles.text}>
           <span className={styles.line} id={line}>
-            {say(place === "global" ? "globalIs" : "projectIs", shown.file)}
+            {say(place === "global" ? "globalIs" : "projectIs")} <code className={styles.key}>{shown.file}</code>
           </span>
           {shown.held === undefined ? (
             <TextArea
