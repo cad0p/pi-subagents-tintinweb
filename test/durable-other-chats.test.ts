@@ -23,8 +23,8 @@ const refusal = (asked: string, chats = list()) => {
 
 describe("session:<name or id> in Pi Roam", () => {
   it("finds a chat by its title, whatever the capitals, and by the start of its id", () => {
-    expect(findChat("the GARDEN list", list())).toEqual({ kind: "chat", id: GARDEN });
-    expect(findChat("d96c", list())).toEqual({ kind: "chat", id: GARDEN });
+    expect(findChat("the GARDEN list", list())).toEqual({ kind: "chat", id: GARDEN, name: "The garden list" });
+    expect(findChat("d96c", list())).toEqual({ kind: "chat", id: GARDEN, name: "The garden list" });
   });
 
   it("names the ids when several chats have the title or the start of the id", () => {

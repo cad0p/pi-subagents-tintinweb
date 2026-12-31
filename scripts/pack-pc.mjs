@@ -28,7 +28,7 @@ const arg = (name, fallback) => {
   return at === -1 ? fallback : args[at + 1];
 };
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const page = ["web.tsx", "settings.tsx", "profiles.tsx", "waits.tsx", "web.module.css", "agents.ts", "words.ts", "contract.ts"];
+const page = ["web.tsx", "settings.tsx", "profiles.tsx", "waits.tsx", "message-row.tsx", "message-row.module.css", "old-sends.ts", "web.module.css", "agents.ts", "words.ts", "contract.ts"];
 const files = ["plugin.json", "plugin.ts", "worker.ts", "server.ts", "person.ts", "profile-answers.ts", "host.ts", "own-files.ts", ...page];
 const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
 

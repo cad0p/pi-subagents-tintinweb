@@ -231,7 +231,7 @@ export const CHATS_SHOWN = 50;
  * A title is written by a person or a model: one line, without the bar between a line's fields and without the marks that
  * turn the reading direction, so that it can't look like another chat's line.
  */
-const chatTitle = ({ name }: OtherChat): string => {
+export const chatTitle = ({ name }: OtherChat): string => {
   const line = name
     .replace(/\p{Bidi_Control}/gu, "")
     .replace(/\|/g, "/")
@@ -250,7 +250,7 @@ const chatLine = (chat: OtherChat): string => "Name: " + (chatTitle(chat) || "-"
 export function findChat(
   asked: string,
   list: ChatList | undefined,
-): { readonly kind: "chat"; readonly id: string } | { readonly kind: "refused"; readonly message: string } {
+): { readonly kind: "chat"; readonly id: string; readonly name?: string } | { readonly kind: "refused"; readonly message: string } {
   if (asked === "") return { kind: "refused", message: 'Name the chat after "session:", by its title or its id. Nothing was delivered.' };
   if (list === undefined) return { kind: "chat", id: asked };
   const wanted = asked.toLowerCase();
@@ -260,7 +260,7 @@ export function findChat(
       chatTitle(chat).toLowerCase() === wanted ||
       (asked.length >= MIN_AGENT_ID_PREFIX && chat.id.toLowerCase().startsWith(wanted)),
   );
-  if (found.length === 1 && !list.more) return { kind: "chat", id: found[0]!.id };
+  if (found.length === 1 && !list.more) return { kind: "chat", id: found[0]!.id, name: chatTitle(found[0]!) };
   if (found.length > 0)
     return {
       kind: "refused",
@@ -275,6 +275,10 @@ export function findChat(
       `No chat you may write to is called "${asked}"${list.more ? " among the first " + list.chats.length : ""}. Nothing was delivered. ListAgents names them.`,
   };
 }
+
+/** What the sender reads once another chat has its message. */
+export const chatDeliveredText = ({ id, name }: { readonly id: string; readonly name?: string }): string =>
+  `Message delivered to chat ${name ? `"${name}" (${id.slice(0, 8)})` : id}.`;
 
 /** The block `ListAgents` ends with: the CLI's other sessions, here the person's other chats. */
 export function otherChatsText({ chats, more }: ChatList): string {

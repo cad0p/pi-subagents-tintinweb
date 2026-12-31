@@ -84,7 +84,7 @@ The same package gives the agents of a Pi Roam chat the four tools of this page,
 - **A project's agent files.** One that replaces the instructions agents work by (`prompt_mode: replace`), or leaves pi-steering out, runs once you trust the folder, as you do in the pi CLI with `/trust`. Pi Roam can't ask you, so until then the agent is told why it can't start. A folder with nothing in it that the pi CLI asks about, for example one that brings only `.pi/agents`, counts as trusted: the agent files of a repository you cloned then run without a question, as they do in the pi CLI ([#485](https://github.com/cad0p/pi-subagents-tintinweb/issues/485) is to close that in both).
 - **`extensions` and `exclude_extensions`** in an agent file decide which tools the agent may call. What a plugin adds to its instructions, and the rules a plugin like pi-steering applies, stay.
 - `persist_session` and `session_dir` do nothing there: Pi Roam keeps every agent's chat itself.
-- **Another chat** is what another pi session is in the CLI: `ListAgents` names the chats this one may write to, and `SendMessage` reaches one with `session:<title or id>`. Pi Roam decides who may write to whom.
+- **Another chat** is what another pi session is in the CLI: `ListAgents` names the chats this one may write to, and `SendMessage` reaches one with `session:<title or id>`. Pi Roam decides who may write to whom. These two are the only way: an agent isn't offered Pi Roam's own send, list and stop, so it stops only its own agents, as in the CLI. In the chat a sent message is a card with a link to where it went.
 
 **bb:** not supported.
 
