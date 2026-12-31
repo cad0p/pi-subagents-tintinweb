@@ -4,7 +4,7 @@
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { DefaultHere, DefaultsHere } from "./contract.ts";
 import { type Reached, type Saved, wordsOf } from "./profile-files.ts";
-import { type HostModels, modelList, modelSettingsOf, type ModelSettings, type OfferedRow, withProjectSettings } from "./profile-rules.js";
+import { type HostModels, modelList, modelSettingsOf, type ModelSettings, type OfferedRow, projectModels, withProjectSettings } from "./profile-rules.js";
 
 type Values = Readonly<Record<string, unknown>>;
 type Place = { readonly place: "personal"; readonly context: unknown } | { readonly place: "project"; readonly folder: string; readonly env: unknown; readonly home: string; readonly context: unknown };
@@ -62,12 +62,20 @@ export async function defaultsOf({ there, folder, models, offered, dir, context 
   if ("refusal" in own) throw new Error(own.refusal);
   const said = modelSettingsOf(own.values);
   const global = hereOf(said, said, models);
-  const inList = global.models === undefined || global.choice === undefined ? true : await listed(global.models, global.choice, offered, dir);
-  const base = { global, ...(inList === false ? { unlisted: true } : {}) };
+  const outside = async ({ models: list, choice }: DefaultHere) => list !== undefined && choice !== undefined && (await listed(list, choice, offered, dir)) === false;
+  const base = { global, ...((await outside(global)) ? { unlisted: true } : {}) };
   if (project === undefined) return base;
   if ("refusal" in project) return { ...base, held: project.refusal };
   const theirs = modelSettingsOf(project.values);
-  return { ...base, project: hereOf(theirs, withProjectSettings(said, theirs), models), ...(project.waits ? { waits: true } : {}) };
+  const holds = withProjectSettings(said, theirs);
+  const { note } = projectModels(theirs);
+  return {
+    ...base,
+    project: hereOf(theirs, holds, models),
+    ...((await outside(hereOf(holds, holds, models))) ? { projectUnlisted: true } : {}),
+    ...(note === undefined ? {} : { unused: note }),
+    ...(project.waits ? { waits: true } : {}),
+  };
 }
 
 export type DefaultAsked = {
@@ -88,7 +96,7 @@ export async function setDefault({ there, folder, models, offered, dir, context 
   const { place, key, choice } = asked;
   const files = piSettings();
   if (files === undefined || there === undefined) return { refusal: `This piercloud can't change your pi settings now. ${NOTHING}` };
-  if (place === "project" && (folder === "" || key === "models")) return { refusal: `This isn't kept for a project. ${NOTHING}` };
+  if (place === "project" && folder === "") return { refusal: `This isn't kept for a project. ${NOTHING}` };
   const at = placeOf(place, there, folder, context);
   const read = await files.read(at);
   if ("refusal" in read) return read;
@@ -106,7 +114,11 @@ export async function setDefault({ there, folder, models, offered, dir, context 
   const slash = name.indexOf("/");
   const set = { defaultProvider: name.slice(0, slash), defaultModel: name.slice(slash + 1) };
   // As pi's /model saves it: a default outside of the list would never be started on.
-  const list = place === "global" ? (now.enabledModels ?? []) : [];
+  // A project without a list goes by the person's, so it gets that one with the model added.
+  const own = now.enabledModels ?? [];
+  const person = place === "global" || own.length > 0 ? undefined : await files.read(placeOf("global", there, folder, context));
+  if (person !== undefined && "refusal" in person) return person;
+  const list = person === undefined ? own : (modelSettingsOf(person.values).enabledModels ?? []);
   if (list.length === 0 || list.includes(name) || (await listed(list, choice, offered, dir)) !== false) return save(was, set);
   return save({ ...was, enabledModels }, { ...set, enabledModels: [...list, name] });
 }
