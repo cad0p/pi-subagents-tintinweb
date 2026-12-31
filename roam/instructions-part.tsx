@@ -117,7 +117,6 @@ export function InstructionsPart({ files, place, workspace, focus = false, bare 
         </div>
       </div>
       {shown.held === undefined ? null : <RowNote data={{ "data-instructions-held": "" }}>{shown.held}</RowNote>}
-      {shown.late && !dirty ? <RowNote data={{ "data-instructions-late": "" }}>{say("late")}</RowNote> : null}
       {at === undefined ? null : <TurnedOff place={place} workspace={at} />}
       {tooLong ? <ErrorLine text={say("tooLong", MOST.toLocaleString(locale))} /> : null}
       <div ref={conflict ? undefined : told}>

@@ -1,8 +1,6 @@
 // The server's half of the field "Additional instructions" (instructions-part.tsx): the one AGENTS.md the pi CLI and Pi Roam both
 // read for everything the person does here, and the one a project's folder brings. The person's own is the slice's approvals
 // plugin's to read and write (root's door, as for the agent files); a project's is written where the project is.
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { InstructionsAt, InstructionsHere } from "./contract.ts";
 import { asBefore, shownText } from "./instructions-text.ts";
@@ -74,27 +72,14 @@ const hereOf = (found: Found): InstructionsAt => ({
   ...(found.why === undefined ? {} : { held: heldWords(found) }),
 });
 
-/** Pi Roam reads the person's file under this name; on a piercloud it is that one file, bound when Pi Roam started. */
-function stillOld(text: string): boolean {
-  try {
-    return readFileSync(join(homedir(), ".config", "pi", "AGENTS.md"), "utf8") !== text;
-  } catch {
-    return text !== "";
-  }
-}
-
 export async function instructionsOf(there: Reached | undefined, folder: string, by: string, context: unknown): Promise<InstructionsHere> {
   const files = hook();
   if (files === undefined) throw new Error("Your instructions can't be read now. Try again in a moment.");
-  const own = async (): Promise<InstructionsAt> => {
-    const found = await globalNow(files, by);
-    return { ...hereOf(found), ...(found.why === undefined && stillOld(found.text ?? "") ? { late: true } : {}) };
-  };
   const theirs = async (): Promise<InstructionsAt> => {
     const real = await realOf(there, folder, context);
     return there === undefined || real === undefined ? { file: "AGENTS.md", held: "This project's folder can't be read now." } : hereOf(await projectNow(there.env, real, context));
   };
-  const [global, project] = await Promise.all([own(), folder === "" ? undefined : theirs()]);
+  const [global, project] = await Promise.all([globalNow(files, by).then(hereOf), folder === "" ? undefined : theirs()]);
   return { global, ...(project === undefined ? {} : { project }) };
 }
 
