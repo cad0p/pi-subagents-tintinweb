@@ -27,17 +27,20 @@ export type Offers = {
 };
 
 /** The models `patterns` give a chat, of those its agents may use now. */
-export async function modelsOf(patterns: readonly string[], { host, dir, of }: Offers, asked: unknown): Promise<ReturnType<typeof chatModels>> {
+export const modelsOf = async (patterns: readonly string[], offers: Offers, asked: unknown): Promise<ReturnType<typeof chatModels>> =>
+  chatModels(patterns, await offered(offers, asked), offers.dir);
+
+/** The models a chat's agents may use now, by their provider. */
+export async function offered({ host, of }: Offers, asked: unknown): Promise<readonly OfferedRow[]> {
   const { context, cancel } = withCancel(asked as never);
   const timer = setTimeout(cancel, MODELS_MS);
   try {
-    const rows: readonly OfferedRow[] = await host.root(async (as) => {
-      const offered = withTicks(await as.get(SessionModels, of), "worker") as any;
-      if (offered === undefined) return [];
-      await until(offered.complete, (complete) => complete === true, as);
-      return offered.list({}, as);
+    return await host.root(async (as): Promise<readonly OfferedRow[]> => {
+      const models = withTicks(await as.get(SessionModels, of), "worker") as any;
+      if (models === undefined) return [];
+      await until(models.complete, (complete) => complete === true, as);
+      return models.list({}, as);
     }, context);
-    return chatModels(patterns, rows, dir);
   } finally {
     clearTimeout(timer);
     cancel();
