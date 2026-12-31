@@ -444,7 +444,6 @@ const draftKey = ({ from, name }: Edited) => `${from} ${name}`;
 function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere | undefined {
   const { machine, folder } = place ?? {};
   const hold = useHeld(AgentFiles, machine === undefined || folder === undefined ? undefined : { workspace, machine, folder }, NOTHING);
-  (globalThis as any).__hold = hold;
   const held = hold.kind === "ready" ? hold.held : undefined;
   const { overlap } = useAction(held);
   const [rules, setRules] = useState<{ readonly of: unknown; readonly may: boolean; readonly readOnlyTools: string }>();
