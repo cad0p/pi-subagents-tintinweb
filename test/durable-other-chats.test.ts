@@ -89,6 +89,7 @@ describe("why a message to another chat didn't arrive", () => {
   it("gives a person words without an id", () => {
     expect(inWords(`session ${TRIP} takes only replies: it may be written to once it wrote to you.`)).toEqual({ why: "That chat takes only replies." });
     expect(inWords(`agent-to-agent: session ${TRIP} is asleep`)).toEqual({ why: "That chat is asleep" });
+    expect(inWords("Tool SendMessage is not available as a direct tool call: call it from a codemode script, as `await tools.SendMessage(args)`").why).not.toMatch(/switched off/);
     expect(inWords("outcome is unknown").unknown).toBe(true);
     for (const asked of ["Trip", "Kitchen", ""]) {
       const found = findChat(asked, list());
