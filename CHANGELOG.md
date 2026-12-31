@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 4. **Take removed keys out of agent files.** `isolated: true` becomes `extensions: false`, `skills: false` and `scoped_models: false`. `inherit_context` becomes a call with `subagent_type: "fork"`. `output_transcript` goes: the agent's session file is its transcript. pi names a removed key in a warning; with `strictAgentFiles` it skips the file.
 
 5. **Check the models of your agents.**
-   - A `model:` that matches nothing, matches several providers or has no key now stops the agent from starting. Write `provider/model`. One exception: where the host brings agent files of its own, such a file runs on the chat's model while its account isn't connected, and says so, as long as you haven't changed it.
+   - A `model:` that matches nothing, matches several providers or has no key now stops the agent from starting. Write `provider/model`. One exception: where the host brings agent files of its own, an agent of such a file goes by the file's list, the settings or its chat's model while the account isn't connected, and says which one it runs on, as long as you haven't changed it.
    - An agent without a `model:` starts on pi's default model and thinking level, no longer on those of the chat that starts it.
    - `Explore` no longer brings a fast model of its own. Give it one in an `Explore.md` if you want that.
 

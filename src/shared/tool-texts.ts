@@ -159,8 +159,14 @@ const ACCOUNTS: Readonly<Record<string, string>> = { anthropic: "Claude", "openc
 /** Why an agent isn't on the model its shipped file names; its type stands before it. */
 export function notItsModelText(provider: string, unsure = false): string {
   const account = ACCOUNTS[provider] ?? provider;
-  const why = unsure ? `which account here is the ${account} one its file names can't be told` : `the ${account} account its file names isn't available here`;
-  return `runs on the default model of the settings, or without one on the model of the chat that started it: ${why}`;
+  const why = unsure ? `which account here is the ${account} one can't be told` : `the ${account} account isn't available here`;
+  return `isn't on the model its file names: ${why}`;
+}
+
+/** What such an agent is on instead, and who names that; its type stands before it. `now` undefined: its chat's model. */
+export function runsOnText(now: { provider: string; model: string } | undefined, by: "agent file" | "settings"): string {
+  if (now === undefined) return "runs on its chat's model";
+  return `runs on ${toSingleLine(`${now.provider}/${now.model}`)}, which ${by === "settings" ? "the settings name" : "the list in its file names"}`;
 }
 
 /** The refusal of a type no agent file here describes. */

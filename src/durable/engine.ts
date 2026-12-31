@@ -88,6 +88,7 @@ import {
   removedParamError,
   resolveAgentInvocationConfig,
   resolveNestedTypeIn,
+  runsOnText,
   SENT_TO_MAIN,
   SKILLS_WITHHELD,
   SUBAGENT_TOOL_NAMES,
@@ -2216,6 +2217,8 @@ export function createRoamEngine(
         const modelNote =
           (goesBy?.note === undefined || !bySettings ? "" : "Note: " + goesBy.note + "\n") +
           (unsure === undefined ? "" : "Note: " + modelUnsureText(unsure.missing, unsure.by) + "\n") +
+          // The two others say already what it runs on.
+          (plan.lacks !== true || unsure !== undefined || chosen?.gone !== undefined ? "" : "Note: " + type + " " + runsOnText(chosen?.named, chosen?.by ?? "settings") + ".\n") +
           (chosen?.gone === undefined ? "" : "Note: " + modelGoneText(chosen.gone, chosen.named, chosen.by, chosen.goneUnsure) + "\n");
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
         const at = folder ?? cwd;
@@ -2361,7 +2364,7 @@ export function createRoamEngine(
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
           // Nobody reads the answer to a job's call, so its report says it.
-          ...(scheduled === undefined ? {} : { scheduled, ...(modelNote === "" ? {} : { startNote: modelNote.trimEnd() }) }),
+          ...(scheduled === undefined ? {} : { scheduled, ...(modelNote === "" ? {} : { startNote: ((plan.lacks === true ? plan.note : "") + modelNote).trimEnd() }) }),
           ...(turnLimit === undefined ? {} : { turnLimit }),
           // A fork's request starts with its parent's, so it leaves out the same.
           ...((config.name === "fork" ? rows[me]?.ownInstructions === true : config.promptMode === "replace")
