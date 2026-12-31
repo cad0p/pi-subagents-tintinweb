@@ -129,8 +129,8 @@ import {
   CHATS_SHOWN,
   type ChatList,
   chatDeliveredText,
-  chatTitle,
   findChat,
+  hostRefusal,
   isChatId,
   nameRefusal,
   notFoundText,
@@ -141,8 +141,10 @@ import {
   type RunState,
   resolveAddress,
   rosterText,
+  type SentNote,
   spawnResultText,
   startedBy,
+  subjectOf,
 } from "./surface.js";
 import { turnLimit } from "./turn-limit.js";
 import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
@@ -1865,20 +1867,28 @@ export function createRoamEngine(
     },
   });
 
-  /** A result that is a failure the model must see (never a success with sad words in it). */
-  const refused = (message: string): any => ({ isError: true, output: [{ type: "text", text: message }] });
+  /**
+   * A result that is a failure the model must see (never a success with sad words in it). `why` is the reason as the
+   * page's card says it to a person: no advice for the agent, and no chat's title, which not everybody who reads may see.
+   */
+  const refused = (message: string, why?: string): any => ({
+    isError: true,
+    output: [{ type: "text", text: message }],
+    ...(why === undefined ? {} : { details: { why: safeTruncate(why, 2000) } }),
+  });
   /** A result the model reads as an answer. */
   const answered = (text: string): any => ({ output: [{ type: "text", text }] });
   /**
    * SendMessage's answer, with what the page's card says of it (`roam/message-row.tsx`): whom it reached, and in `state`
-   * what came of it when that is more than "it arrived".
+   * what came of it when that is more than "it arrived". A chat is kept by its id alone: the page asks for its title, and
+   * who may not open the chat doesn't read it.
    */
   const sent = (text: string, { name, state, ...whom }: { chat?: string; conversation?: string; name?: string; state?: string }): any => ({
     ...answered(text),
     details: {
       ...whom,
       ...(name === undefined ? {} : { name: safeTruncate(name, 120) }),
-      ...(state === undefined ? {} : { state: safeTruncate(state, 300) }),
+      ...(state === undefined ? {} : { state: safeTruncate(state, 2000) }),
     },
   });
 
@@ -1915,6 +1925,75 @@ export function createRoamEngine(
   };
   const jobsOf = async (api: Pick<Api, "snapshot">, context: Context): Promise<Job[]> =>
     Object.values(((await api.snapshot(JobsDoc, (api as Api).conversationId, context)) as { jobs: Record<string, Job> } | undefined)?.jobs ?? {});
+
+  /** Why the last messages with these arguments weren't delivered, for `subject` right after. */
+  const whyFailed = new Map<string, string>();
+  const sendMessage = async (args: any, api: Api, outer: Context): Promise<any> => {
+    const context = await enter(api, outer);
+    const me = String(api.conversationId);
+    const message = typeof args.message === "string" ? args.message : "";
+    if (message.trim() === "") return refused('The "message" field is empty; say what the agent should know.', "The message was empty.");
+    const records = await recordsOf(api, me, context);
+    const addressed = resolveAddress(String(args.to ?? ""), me, rows[me]?.parent, records);
+    if (addressed.kind === "refused") return refused(addressed.message, addressed.why);
+    if (addressed.kind === "session") return await sendToChat(addressed.query, message, api, context);
+    const send = inner(me, "send");
+    if (addressed.kind === "main") {
+      await send.execute({ to: "main", message } as never, api as never, context as never);
+      const owner = rows[me]?.parent;
+      if (owner !== undefined && rows[owner] === undefined) await reported(me, api, context);
+      return sent(SENT_TO_MAIN, { conversation: above(rows, me).at(-1) ?? me, name: "main" });
+    }
+    const deliver = async (record: Record_): Promise<{ outcome: DeliverOutcome; reason?: string; why?: string }> => {
+      const helper = record.conversation;
+      const outcome = record.run === "queued" ? "queued" : record.run === "running" ? "delivered" : "resumed";
+      if (outcome === "resumed") {
+        // Waking a finished agent is its owner's: the answer goes to whoever wakes it.
+        if (record.parent !== me)
+          return {
+            outcome: false,
+            reason: onlyOwnerResumesText({ label: agentLabelOf(record), id: helper, owner: ownerOf(record, records) }),
+            why: `It has finished, and only ${ownerOf(record, records)}, which started it, can wake it.`,
+          };
+        if (rows[helper]?.stopped === true) return { outcome: false };
+        const why = await folderRefused(helper, context);
+        if (why !== undefined) return { outcome: false, reason: "Cannot resume " + helper + ": " + why };
+      }
+      const { refusal } = rows[helper]?.worktree === undefined ? {} : await openCopy(helper, context);
+      if (refusal !== undefined) return { outcome: false, reason: refusal };
+      if (outcome === "resumed" && rows[helper]?.stoppedByOwner !== undefined)
+        await change(helper, { stoppedByOwner: undefined }, undefined, context);
+      try {
+        await send.execute({ to: record.name, message } as never, api as never, context as never);
+      } catch (error) {
+        // One that can't be reached from here doesn't keep the message from the others.
+        if (context.abortSignal?.aborted === true) throw error;
+        const said = error instanceof Error ? error.message : String(error);
+        return { outcome: false, reason: said.includes("no subagent is named") ? "it can't be reached from here." : said };
+      }
+      if (helper === rows[me]?.parent) await reported(me, api, context);
+      return { outcome };
+    };
+    if (addressed.kind === "wildcard") {
+      const results: { label: string; outcome: DeliverOutcome; reason?: string }[] = [];
+      for (const record of addressed.records) results.push({ label: agentLabelOf(record), ...(await deliver(record)) });
+      const { text, isError } = broadcastAnswer(results);
+      return isError ? refused(text, "None of them has it:" + text.slice(text.indexOf("\n"))) : sent(text, { state: text });
+    }
+    const { conversation: helper } = addressed.record;
+    // Its name, as its tab and its own messages have it.
+    const whom: Parameters<typeof sent>[1] = { conversation: helper, name: addressed.record.name };
+    const { outcome, reason, why } = await deliver(addressed.record);
+    if (outcome === false) return refused(deliveryText(helper, false, reason), why ?? reason ?? "The agent has ended.");
+    if (outcome === "queued") whom.state = "Waiting for the agent to start";
+    if (rows[me] !== undefined) return sent(deliveryText(helper, outcome), whom);
+    // The chat itself also reads what the agent has used so far.
+    let state = "";
+    await api.commit(async (tx) => {
+      state = deliveryStateText(await usedBy(tx, idOf(helper), around(helper, api)));
+    }, context);
+    return sent(deliveryText(helper, outcome) + "\n" + state, whom);
+  };
 
   // THE FOUR ARE THE MODEL'S OWN TOOLS, NOT A CODE-MODE NAMESPACE. Roam's harness installs a tool behind code mode
   // (`deferred`, `callers: ["tools"]`) unless it says `direct`, and the CLI's four are what the model reads and calls
@@ -2325,65 +2404,25 @@ export function createRoamEngine(
       },
       replay: "safe",
       direct: true,
-      // A settled script keeps this of a call, and no details.
-      subject: (_args: any, outcome?: { details?: object }) => ({ ...outcome?.details }),
+      // A settled script keeps this of a call, and no details. Of a failed call it is given the arguments alone.
+      subject: (args: any, outcome?: { details?: SentNote }) => {
+        const key = JSON.stringify(args);
+        const why = whyFailed.get(key);
+        whyFailed.delete(key);
+        return subjectOf(outcome?.details ?? (why === undefined ? {} : { why }));
+      },
       execute: async (args: any, api: Api, outer: Context) => {
-        const context = await enter(api, outer);
-        const me = String(api.conversationId);
-        const message = typeof args.message === "string" ? args.message : "";
-        if (message.trim() === "") return refused('The "message" field is empty; say what the agent should know.');
-        const records = await recordsOf(api, me, context);
-        const addressed = resolveAddress(String(args.to ?? ""), me, rows[me]?.parent, records);
-        if (addressed.kind === "refused") return refused(addressed.message);
-        if (addressed.kind === "session") return await sendToChat(addressed.query, message, api, context);
-        const send = inner(me, "send");
-        if (addressed.kind === "main") {
-          await send.execute({ to: "main", message } as never, api as never, context as never);
-          const owner = rows[me]?.parent;
-          if (owner !== undefined && rows[owner] === undefined) await reported(me, api, context);
-          return sent(SENT_TO_MAIN, { conversation: above(rows, me).at(-1) ?? me, name: "main" });
+        // Before anything can change them: `subject` gets a copy of these.
+        const key = JSON.stringify(args);
+        whyFailed.delete(key);
+        const result = await sendMessage(args, api, outer);
+        const why = result.isError === true ? result.details?.why : undefined;
+        if (why !== undefined) {
+          whyFailed.set(key, why);
+          // A call that is not a script's never asks for its own.
+          if (whyFailed.size > 50) whyFailed.delete(whyFailed.keys().next().value!);
         }
-        const deliver = async (record: Record_): Promise<{ outcome: DeliverOutcome; reason?: string }> => {
-          const helper = record.conversation;
-          const outcome = record.run === "queued" ? "queued" : record.run === "running" ? "delivered" : "resumed";
-          if (outcome === "resumed") {
-            // Waking a finished agent is its owner's: the answer goes to whoever wakes it.
-            if (record.parent !== me)
-              return {
-                outcome: false,
-                reason: onlyOwnerResumesText({ label: agentLabelOf(record), id: helper, owner: ownerOf(record, records) }),
-              };
-            if (rows[helper]?.stopped === true) return { outcome: false };
-            const why = await folderRefused(helper, context);
-            if (why !== undefined) return { outcome: false, reason: "Cannot resume " + helper + ": " + why };
-          }
-          const { refusal } = rows[helper]?.worktree === undefined ? {} : await openCopy(helper, context);
-          if (refusal !== undefined) return { outcome: false, reason: refusal };
-          if (outcome === "resumed" && rows[helper]?.stoppedByOwner !== undefined)
-            await change(helper, { stoppedByOwner: undefined }, undefined, context);
-          await send.execute({ to: record.name, message } as never, api as never, context as never);
-          if (helper === rows[me]?.parent) await reported(me, api, context);
-          return { outcome };
-        };
-        if (addressed.kind === "wildcard") {
-          const results: { label: string; outcome: DeliverOutcome; reason?: string }[] = [];
-          for (const record of addressed.records) results.push({ label: agentLabelOf(record), ...(await deliver(record)) });
-          const { text, isError } = broadcastAnswer(results);
-          return isError ? refused(text) : sent(text, { state: text });
-        }
-        const { conversation: helper } = addressed.record;
-        // Its name, as its tab and its own messages have it.
-        const whom: Parameters<typeof sent>[1] = { conversation: helper, name: addressed.record.name };
-        const { outcome, reason } = await deliver(addressed.record);
-        if (outcome === false) return refused(deliveryText(helper, false, reason));
-        if (outcome === "queued") whom.state = "Waiting for the agent to start";
-        if (rows[me] !== undefined) return sent(deliveryText(helper, outcome), whom);
-        // The chat itself also reads what the agent has used so far.
-        let state = "";
-        await api.commit(async (tx) => {
-          state = deliveryStateText(await usedBy(tx, idOf(helper), around(helper, api)));
-        }, context);
-        return sent(deliveryText(helper, outcome) + "\n" + state, whom);
+        return result;
       },
     },
     {
@@ -2513,10 +2552,13 @@ export function createRoamEngine(
   const hostTool = (api: Api): HostTool | undefined => (api as unknown as { executeTool?: HostTool }).executeTool;
 
   /** Why the host's own send isn't there for `me`: it is the chat's alone, and a person can switch it off. */
-  const unsaid = (me: string): string =>
+  const notOffered = (me: string): { readonly text: string; readonly why: string } =>
     rows[me] === undefined
-      ? "writing to other chats is switched off (Settings, Agent tools, Agent to agent)."
-      : 'only the chat itself writes to other chats, not an agent it started. Send it to "main" and ask for it to be passed on.';
+      ? { text: "writing to other chats is switched off (Settings, Agent tools, Agent to agent).", why: "Writing to other chats is switched off in Settings." }
+      : {
+          text: 'only the chat itself writes to other chats, not an agent it started. Send it to "main" and ask for it to be passed on.',
+          why: "Only the chat itself writes to other chats, not an agent it started.",
+        };
 
   /** How many pages of the host's list are read for one answer, whatever its cursors say. */
   const MAX_CHAT_PAGES = 20;
@@ -2554,32 +2596,36 @@ export function createRoamEngine(
   const sendToChat = async (asked: string, message: string, api: Api, context: Context): Promise<any> => {
     const exec = hostTool(api);
     // A name is looked up in Roam's own list; an id goes on as it is, and Roam decides whether this chat may write to it.
-    const list = await chatsOf(1000, api, context);
-    const listed = list?.chats.find(({ id }) => id === asked.toLowerCase());
-    const chat = isChatId(asked) ? { kind: "chat" as const, id: asked, name: listed && chatTitle(listed) } : findChat(asked, list);
-    if (chat.kind === "refused") return refused(chat.message);
+    const chat: ReturnType<typeof findChat> = isChatId(asked) ? { kind: "chat", id: asked } : findChat(asked, await chatsOf(1000, api, context));
+    if (chat.kind === "refused") return refused(chat.message, chat.why);
     const query = chat.id;
     if (exec === undefined)
       return refused(
         'No chat on this machine matches "' + query + '": this host has no way to reach another chat from inside a tool. Nothing was delivered.',
+        "Other chats can't be reached from here.",
       );
     // `steer`: into the run under way, as the CLI delivers it. Without it an answer waits until this chat's run is over,
     // and a model that keeps working for the answer never reads it.
     const result = (await exec(HOST_SEND, { session: query, message, steer: true }, context)) as {
       isError?: boolean;
       output?: { text?: string }[];
+      diagnostics?: readonly { code?: string; severity?: string; message?: string }[];
     };
-    const text = result.output?.[0]?.text;
-    if (result.isError === true)
+    if (result.isError === true) {
+      const refusal = hostRefusal(result, notOffered(String(api.conversationId)));
       return refused(
-        'Nothing was delivered to chat "' + query + '": ' + (text ?? unsaid(String(api.conversationId))) + " Nothing was delivered.",
+        refusal.unknown
+          ? `It is not known whether chat "${query}" has the message: ${refusal.text}`
+          : `Nothing was delivered to chat "${query}": ${refusal.text}`,
+        refusal.why,
       );
+    }
     // How an answer comes back, or a chat asked to wait for one looks for it elsewhere and reports that as the answer.
     return sent(
       chatDeliveredText(chat) +
       " An answer it sends you comes as a message of its own: end your turn to wait for it. What it said last: await " +
         "tools." + HOST_ANSWER + "({ session: " + JSON.stringify(query) + " }).",
-      { chat: query, name: chat.name },
+      { chat: query },
     );
   };
 

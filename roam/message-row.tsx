@@ -8,10 +8,11 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { navigate, SmartToyIcon, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import * as transcript from "@earendil-works/pi-roam/v1/web/transcript";
-import { type CardArgs, type CardCall, type ItemCall, type ToolCard, toolCard, useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
+import { type CardArgs, type CardCall, type ItemCall, type ToolCall, type ToolCard, toolCard, useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
 import type { ComponentType, ReactNode } from "react";
 import styles from "./message-row.module.css";
 import { OLD_SENDS } from "./old-sends.ts";
+import { inWords } from "./refusals.ts";
 import { messages, SENT } from "./words.ts";
 
 const SEND_MESSAGE = "SendMessage";
@@ -22,7 +23,7 @@ const CHAT_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** Whom a call went to, as far as the call says it. */
 type Whom =
-  | { readonly kind: "chat"; readonly id: string; readonly name?: string }
+  | { readonly kind: "chat"; readonly id?: string }
   | { readonly kind: "agent"; readonly conversation?: string; readonly name?: string; readonly to: string }
   | { readonly kind: "text"; readonly to: string };
 
@@ -33,6 +34,8 @@ type Sent = {
   readonly cut: boolean;
   /** What came of it, when that is more than "it arrived". */
   readonly state?: string;
+  /** Why it didn't arrive, in the engine's words for a person. */
+  readonly why?: string;
 };
 
 const textOf = (value: unknown): string | undefined => (typeof value === "string" && value.trim() !== "" ? value : undefined);
@@ -45,13 +48,14 @@ function argsOf(args: CardArgs): { readonly args: Readonly<Record<string, unknow
   return { args: { ...start, ...(last === undefined ? {} : { [last.name]: last.text }) }, cut: true };
 }
 
-function whomOf(args: Readonly<Record<string, unknown>>, kept: Readonly<Record<string, unknown>>): Whom {
+/** A chat is known by its id alone: whatever else the call says of it may be a title this person may not read. */
+function whomOf(tool: string, args: Readonly<Record<string, unknown>>, kept: Readonly<Record<string, unknown>>): Whom {
   const to = textOf(args.to)?.trim() ?? "";
   const name = textOf(kept.name);
   const named = name === undefined ? {} : { name };
   const session = to.startsWith("session:") ? to.slice("session:".length).trim() : undefined;
-  const chat = textOf(kept.chat) ?? textOf(args.session) ?? session;
-  if (chat !== undefined) return CHAT_ID.test(chat) ? { kind: "chat", id: chat, ...named } : { kind: "text", to: chat };
+  const chat = textOf(kept.chat) ?? (tool === SEND_MESSAGE ? session : textOf(args.session));
+  if (chat !== undefined || tool !== SEND_MESSAGE) return chat !== undefined && CHAT_ID.test(chat) ? { kind: "chat", id: chat } : { kind: "chat" };
   const conversation = textOf(kept.conversation);
   if (conversation !== undefined) return { kind: "agent", conversation, ...named, to };
   return to === "" || to === "main" || to.startsWith("@") || to.includes("*") ? { kind: "text", to } : { kind: "agent", to };
@@ -62,18 +66,24 @@ function sentOf(call: CardCall & Pick<ItemCall, "details">): Sent {
   const { args, cut } = argsOf(call.args);
   // A script's settled call keeps its subject, any other call its details: the engine writes the same into both.
   const kept = { ...fieldsOf((call as { subject?: unknown }).subject), ...fieldsOf(call.details) };
-  const state = textOf(kept.state);
-  return { whom: whomOf(args, kept), message: textOf(args.message) ?? "", cut, ...(state === undefined ? {} : { state }) };
+  const [state, why] = [textOf(kept.state), textOf(kept.why)];
+  return {
+    whom: whomOf(call.name, args, kept),
+    message: textOf(args.message) ?? "",
+    cut,
+    ...(state === undefined ? {} : { state }),
+    ...(why === undefined ? {} : { why }),
+  };
 }
 
 /** Whom it went to in words, before anything is known of the chat or the agent itself. */
-const nameOf = (whom: Whom): string => (whom.kind === "text" ? whom.to || SENT.someone : (whom.name ?? (whom.kind === "chat" ? SENT.chat : whom.to)));
+const nameOf = (whom: Whom): string => (whom.kind === "chat" ? SENT.chat : whom.kind === "text" ? whom.to || SENT.someone : (whom.name ?? whom.to));
 
-/** The chat's name as it is now. One that is deleted, or that this person may not open, has no link. */
-function ChatName({ whom }: { readonly whom: Extract<Whom, { kind: "chat" }> }) {
-  const chat = useWorkspace(whom.id as WorkspaceId, INFO);
-  if (chat.kind !== "ready") return nameOf(whom);
-  const href = `/at/w/${whom.id}`;
+/** The chat's name as it is now. One that is deleted, or that this person may not open, is "another chat", without a link. */
+function ChatName({ id }: { readonly id: string }) {
+  const chat = useWorkspace(id as WorkspaceId, INFO);
+  if (chat.kind !== "ready") return SENT.chat;
+  const href = `/at/w/${id}`;
   return (
     <a
       className={styles.name}
@@ -85,7 +95,7 @@ function ChatName({ whom }: { readonly whom: Extract<Whom, { kind: "chat" }> }) 
         navigate(href);
       }}
     >
-      {chat.held.data.info?.name || nameOf(whom)}
+      {chat.held.data.info?.name || SENT.chat}
     </a>
   );
 }
@@ -104,20 +114,27 @@ function AgentName({ whom, session }: { readonly whom: Extract<Whom, { kind: "ag
   );
 }
 
-/** Why it didn't arrive, without what the answer says to the agent alone: that nothing arrived, and which tool to ask. */
-function whyOf(call: ItemCall): string | undefined {
-  const said = (textOf(call.error) ?? textOf(call.output) ?? "").replace(/^Nothing was delivered to [^:]*: |\s*Nothing was delivered\.|\s*ListAgents names them\./g, "").trim();
-  return said === "" ? undefined : said[0]!.toUpperCase() + said.slice(1);
+/**
+ * That it didn't arrive, and why: as the engine kept it for the card, else as Pi Roam says why a call failed. SendMessage's
+ * own answer is for the agent (which tool to ask, which chats there are): a failed call from before the engine kept a
+ * reason says only that it didn't arrive.
+ */
+function failedWords(call: ItemCall & Partial<Pick<ToolCall, "diagnostics">>, kept: string | undefined): string {
+  const thrown = call.diagnostics?.find(({ severity }) => severity === "error")?.message;
+  const said = kept ?? textOf(thrown) ?? (call.name === SEND_MESSAGE ? undefined : (textOf(call.error) ?? textOf(call.output)));
+  if (said === undefined) return SENT.failed(undefined);
+  const { why, unknown } = inWords(said);
+  return unknown ? why : SENT.failed(why);
 }
 
 /** The chat's own drawing of an answer (patch 0141); a Pi Roam without it shows the text as it was written. */
 const Markdown = (transcript as { AnswerMarkdown?: ComponentType<{ readonly text: string }> }).AnswerMarkdown;
 
 function MessageCard({ call }: { readonly call: ItemCall }) {
-  const { whom, message, cut, state } = sentOf(call);
+  const { whom, message, cut, state, why } = sentOf(call);
   const failed = call.status === "error";
   let name: ReactNode = nameOf(whom);
-  if (whom.kind === "chat") name = <ChatName whom={whom} />;
+  if (whom.kind === "chat" && whom.id !== undefined) name = <ChatName id={whom.id} />;
   else if (whom.kind === "agent") name = <AgentName session={call.session} whom={whom} />;
   return (
     <Message.Root align="start" aria-roledescription={SENT.role} data-pc-message={failed ? "failed" : "sent"}>
@@ -136,7 +153,7 @@ function MessageCard({ call }: { readonly call: ItemCall }) {
         {cut ? <div className={styles.state}>{SENT.cut}</div> : null}
         {failed ? (
           <div className={styles.state} data-failed="">
-            {SENT.failed(whyOf(call))}
+            {failedWords(call, why)}
           </div>
         ) : (
           <div className={state === undefined ? `${styles.state} ${styles.arrived}` : styles.state}>{state ?? SENT.arrived}</div>

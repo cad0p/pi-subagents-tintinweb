@@ -411,6 +411,31 @@ describe("the CLI's four tools on this engine", () => {
     expect(mentioning(lines, 'No agent "nobody" exists in this host')).toHaveLength(1);
   }, 30000);
 
+  // The bench has no session, where main reaches its own agents alone; in Pi Roam it reaches those below them too.
+  it("sends a broadcast past an agent it can't reach, and says who got it and who didn't", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const b = await open(
+      async (text) => {
+        if (text.includes("start one")) return call("Agent", { prompt: "job one", name: "one", description: "first job", subagent_type: "worker" });
+        if (text.includes("tell everybody")) return call("SendMessage", { to: "*", message: "hurry up" });
+        if (text.includes("job one")) return call("Agent", { prompt: "job below", name: "below", description: "a job below", subagent_type: "worker" });
+        if (text.includes("job below")) await gate;
+        return "ok";
+      },
+      { agents: { worker: WORKER } },
+    );
+    await b.ask(b.root, "start one");
+    await until(() => b.requests.some(({ text }) => text.includes("job below")), "the request of the agent below");
+    await b.ask(b.root, "tell everybody");
+    const told = mentioning(await b.transcript(b.root), "- below (worker)").join("\n");
+    release();
+    expect(told).toContain("- below (worker): nothing was delivered: it can't be reached from here.");
+    expect(await b.quiet()).toBe(true);
+  }, 60000);
+
   it("lists the agents with the CLI's fields", async () => {
     const b = await open(
       (text) => {

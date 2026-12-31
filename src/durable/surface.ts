@@ -7,6 +7,7 @@
  * A `Record` here is one agent as this host knows it: its conversation, its name, who started it and what it is doing.
  */
 import { matchesPattern, noMatchText, stopYourselfText } from "../shared/delivery-text.js";
+import { safeTruncate } from "../shared/text-safety.js";
 import { MIN_AGENT_ID_PREFIX, queuedInBackgroundText } from "../shared/tool-texts.js";
 
 /** What an agent is doing, or how its last run ended: the CLI's statuses. */
@@ -47,7 +48,11 @@ export type Addressed =
   | { readonly kind: "parent"; readonly record: Record_ }
   | { readonly kind: "wildcard"; readonly records: readonly Record_[] }
   | { readonly kind: "session"; readonly query: string }
-  | { readonly kind: "refused"; readonly message: string };
+  /** `message` is the agent's, `why` what a person reads on the message's card. */
+  | { readonly kind: "refused"; readonly message: string; readonly why: string };
+
+const NOBODY = "There is no such agent.";
+const TO_ITSELF = "The message was to the writer itself.";
 
 /** The longest id prefix an address may use before it needs more characters. */
 export const shortIdNote = "An id prefix needs at least 4 characters.";
@@ -70,7 +75,7 @@ export function resolveAddress(
   doing: "delivered" | "stopped" = "delivered",
 ): Addressed {
   const asked = query.trim();
-  if (asked === "") return { kind: "refused", message: 'The "to" field is empty; name an agent by name, id or wildcard.' };
+  if (asked === "") return { kind: "refused", message: 'The "to" field is empty; name an agent by name, id or wildcard.', why: "The message named nobody." };
 
   const forced = /^session:(.*)$/is.exec(asked);
   if (forced !== null) return { kind: "session", query: (forced[1] ?? "").trim() };
@@ -80,7 +85,7 @@ export function resolveAddress(
   if (asked.includes("*")) {
     const live = mine.filter((record) => record.run === "running" || record.run === "queued");
     const matched = live.filter((record) => matchesPattern(asked, record.name));
-    if (matched.length === 0) return { kind: "refused", message: noMatchText(asked, live.map(labelOf)) };
+    if (matched.length === 0) return { kind: "refused", message: noMatchText(asked, live.map(labelOf)), why: "No such agent is working." };
     return { kind: "wildcard", records: matched };
   }
 
@@ -89,12 +94,12 @@ export function resolveAddress(
       const record = records.find((one) => one.conversation === parent);
       return record === undefined ? { kind: "main" } : { kind: "parent", record };
     }
-    return { kind: "refused", message: 'The main session has no parent. Address an agent by name or id, or use "*".' };
+    return { kind: "refused", message: 'The main session has no parent. Address an agent by name or id, or use "*".', why: TO_ITSELF };
   }
 
   if (asked.toLowerCase() === "main") {
     if (parent === undefined)
-      return { kind: "refused", message: 'You are main; the message was not delivered. Address an agent by name or id, or use "*".' };
+      return { kind: "refused", message: 'You are main; the message was not delivered. Address an agent by name or id, or use "*".', why: TO_ITSELF };
     return { kind: "main" };
   }
 
@@ -102,13 +107,14 @@ export function resolveAddress(
   if (byName !== undefined) return { kind: "agent", record: byName };
   const byId = mine.find((record) => record.conversation === asked);
   if (byId !== undefined) return { kind: "agent", record: byId };
-  if (asked.length < MIN_AGENT_ID_PREFIX && /^\d+$/.test(asked)) return { kind: "refused", message: `${notFoundText(asked, doing)} ${shortIdNote}` };
+  if (asked.length < MIN_AGENT_ID_PREFIX && /^\d+$/.test(asked)) return { kind: "refused", message: `${notFoundText(asked, doing)} ${shortIdNote}`, why: NOBODY };
   const prefixed = mine.filter((record) => record.conversation.startsWith(asked.toLowerCase()) || record.conversation.startsWith(asked));
   if (prefixed.length === 1) return { kind: "agent", record: prefixed[0]! };
   if (prefixed.length > 1)
     return {
       kind: "refused",
       message: `Agent id "${asked}" matches ${prefixed.length} agents: ${prefixed.map(labelOf).join(", ")}. Use more characters.`,
+      why: "More than one agent has an id that starts so.",
     };
 
   const self = records.find((record) => record.conversation === me);
@@ -119,9 +125,10 @@ export function resolveAddress(
         doing === "stopped"
           ? stopYourselfText(self.name || self.conversation)
           : `"${self.name || self.conversation}" is you; a message to yourself is not delivered.`,
+      why: TO_ITSELF,
     };
 
-  return { kind: "refused", message: notFoundText(asked, doing) };
+  return { kind: "refused", message: notFoundText(asked, doing), why: NOBODY };
 }
 
 /** The CLI's not-found sentence, for this host: no eviction, and no "start a new Agent" that only the CLI needs. */
@@ -250,8 +257,9 @@ const chatLine = (chat: OtherChat): string => "Name: " + (chatTitle(chat) || "-"
 export function findChat(
   asked: string,
   list: ChatList | undefined,
-): { readonly kind: "chat"; readonly id: string; readonly name?: string } | { readonly kind: "refused"; readonly message: string } {
-  if (asked === "") return { kind: "refused", message: 'Name the chat after "session:", by its title or its id. Nothing was delivered.' };
+): { readonly kind: "chat"; readonly id: string; readonly name?: string } | { readonly kind: "refused"; readonly message: string; readonly why: string } {
+  if (asked === "")
+    return { kind: "refused", message: 'Name the chat after "session:", by its title or its id. Nothing was delivered.', why: "The message named no chat." };
   if (list === undefined) return { kind: "chat", id: asked };
   const wanted = asked.toLowerCase();
   const found = list.chats.filter(
@@ -268,11 +276,13 @@ export function findChat(
         `"${asked}" ${found.length === 1 ? "names this chat, and there may be another among those not read" : `names ${found.length} chats`}. ` +
         'Nothing was delivered. Use "session:<id>" with the one you mean:\n' +
         found.slice(0, CHATS_SHOWN).map(chatLine).join("\n"),
+      why: "More than one chat may be meant.",
     };
   return {
     kind: "refused",
     message:
       `No chat you may write to is called "${asked}"${list.more ? " among the first " + list.chats.length : ""}. Nothing was delivered. ListAgents names them.`,
+    why: "No chat with that name takes messages from this one.",
   };
 }
 
@@ -290,4 +300,44 @@ export function otherChatsText({ chats, more }: ChatList): string {
     ...shown.map(chatLine),
     ...(more ? ["There are more chats than these."] : rest > 0 ? [rest + " more."] : []),
   ].join("\n");
+}
+
+/**
+ * Why Roam refused a message to another chat: `text` for the agent, `why` for the page's card, which says it in a
+ * person's words (`roam/refusals.ts`). A refused call has its reason in its diagnostics. `notOffered` is said only when
+ * Roam didn't have the tool at all; `unknown`: the message may have arrived.
+ */
+export function hostRefusal(
+  result: {
+    readonly output?: readonly { readonly text?: string }[];
+    readonly diagnostics?: readonly { readonly code?: string; readonly severity?: string; readonly message?: string }[];
+  },
+  notOffered: { readonly text: string; readonly why: string },
+): { readonly text: string; readonly why: string; readonly unknown: boolean } {
+  const errors = (result.diagnostics ?? []).filter(({ severity }) => severity === undefined || severity === "error");
+  if (errors.some(({ code }) => code === "tool_unavailable")) return { ...notOffered, unknown: false };
+  const said = errors.map(({ message }) => message).find(Boolean) ?? result.output?.[0]?.text ?? "Roam did not say why";
+  const text = said.replace(/^agent-to-agent: /, "").replace(/([^.!?])$/, "$1.");
+  return { text, why: text, unknown: /outcome is unknown/.test(text) };
+}
+
+/** What the page's card says of a sent message (`roam/message-row.tsx`), besides its arguments. */
+export type SentNote = { readonly chat?: string; readonly conversation?: string; readonly name?: string; readonly state?: string; readonly why?: string };
+
+/** Roam drops a script's note of a call whole when its JSON is longer than this. */
+const LONGEST_SUBJECT = 1024;
+
+/** `note` as a script keeps it: the end of its longest text goes when it is too long. */
+export function subjectOf(note: SentNote): SentNote {
+  const over = JSON.stringify(note).length - LONGEST_SUBJECT;
+  const key = note.why !== undefined ? "why" : "state";
+  const text = note[key];
+  if (over <= 0 || text === undefined) return note;
+  // A character can take six in JSON.
+  let keep = text.length - over - 1;
+  for (; keep > 0; keep -= 20) {
+    const cut = { ...note, [key]: safeTruncate(text, keep) + "…" };
+    if (JSON.stringify(cut).length <= LONGEST_SUBJECT) return cut;
+  }
+  return { ...note, [key]: undefined };
 }
