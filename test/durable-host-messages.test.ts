@@ -1,6 +1,6 @@
 /** One way to write to another chat: what an agent with SendMessage and ListAgents sees of Pi Roam's own message tools. */
 import { describe, expect, it } from "vitest";
-import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_SEND, hintOnHostTool, scriptsWriteOurWay, sendersWithOurs, withOneWayToWrite } from "../src/durable/host-messages.js";
+import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_READ, HOST_SEND, hintOnHostTool, scriptsWriteOurWay, sendersWithOurs, withOneWayToWrite } from "../src/durable/host-messages.js";
 
 const tool = (name: string, description = "") => ({ name, description });
 const HOST = [tool(HOST_SEND), tool(HOST_ANSWER, "Its id comes from " + HOST_LIST + "."), tool("pi__agent_to_agent__messages__stop"), tool(HOST_LIST)];
@@ -16,6 +16,19 @@ describe("Pi Roam's own message tools", () => {
     expect(names(view)).toEqual(["SendMessage", "ListAgents", HOST_ANSWER]);
     expect(JSON.stringify(view)).not.toContain(HOST_SEND);
     expect(JSON.stringify(view)).not.toContain(HOST_LIST);
+  });
+
+  it("leaves out answer where Pi Roam's read takes a chat, and only there", async () => {
+    const view = (properties: object) => {
+      const { callable, extensions } = agent("SendMessage", "ListAgents");
+      return { callable: [...callable, { ...tool(HOST_READ), parameters: { type: "object", properties } }], extensions };
+    };
+    expect(names(withOneWayToWrite(view({ mode: {} })))).toContain(HOST_ANSWER);
+    const reads = withOneWayToWrite(view({ mode: {}, chat: {} }));
+    expect(names(reads)).toEqual(["SendMessage", "ListAgents", HOST_READ]);
+    expect(reads.extensions[0].namespace?.instructions).toContain(HOST_READ);
+    const refused = { diagnostics: [{ code: "tool_unavailable", message: "no" }] };
+    expect(JSON.stringify(await hintOnHostTool({ name: HOST_ANSWER }, refused, { agent: async () => view({ chat: {} }) }, {}))).toContain("Use " + HOST_READ);
   });
 
   it("leaves out only stop for an agent that has not both of ours", () => {
