@@ -11,7 +11,7 @@ import { settingsOf, setSetting } from "./agent-settings.ts";
 import { type Asks, defaultsOf, hasDefaults, modelsIn, setDefault } from "./default-settings.ts";
 import { hostModels } from "./person.ts";
 import { labelOf, listOf, offered, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
-import { mayChange, openAgent, reachedOf, saveAgent, turnedOff, typesIn, unsaidOf, whereOf } from "./profile-files.ts";
+import { mayChange, openAgent, ownFolder, reachedOf, saveAgent, turnedOff, typesIn, unsaidOf, whereOf } from "./profile-files.ts";
 import { CUSTOM_PROFILE, DEFAULT_PROFILE, type HostModels, modelList, nextPick, pickedModels, type ProfilePick, READ_ONLY_TOOLS } from "./profile-rules.js";
 
 /** Whoever may use that machine there, with its kind from the server's own answer. */
@@ -101,6 +101,10 @@ export default defineFacet((host) => {
         setDefault: async (asked, context) => {
           await allowed(context);
           return setDefault(await asks(context), asked, person);
+        },
+        own: async (_asked, context) => {
+          await allowed(context);
+          return ownFolder(await there(context), context);
         },
         off: async (_asked, context) => {
           await allowed(context);

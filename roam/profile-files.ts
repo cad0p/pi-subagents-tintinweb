@@ -123,6 +123,15 @@ export async function mayChange(person: string, context: unknown): Promise<boole
   return files.may(person, context).catch(() => false);
 }
 
+/** ~/.pi of the person whose machine it is; "" where there is none. */
+export async function ownFolder(there: Reached | undefined, context: unknown): Promise<string> {
+  if (there === undefined) return "";
+  const { env } = there;
+  const folder = `${personHomeOnSlice(env) ?? there.home}/.pi`;
+  const info = await env.fileInfo(folder, context);
+  return info.ok && info.value.kind === "directory" ? folder : "";
+}
+
 /** The profiles that are turned off, for whoever turns them on again. */
 export async function turnedOff(there: Reached | undefined, folder: string, context: unknown): Promise<{ name: string; from: From }[]> {
   const types = await typesIn(there, folder, context);
