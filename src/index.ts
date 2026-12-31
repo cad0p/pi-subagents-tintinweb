@@ -59,7 +59,7 @@ import { type AgentDto, adoptableSlots, failedSpecDto, fromDto, type HandoverEve
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
-import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
+import { applyAndEmitLoaded, DEFAULT_SHOW_COST, fallbackRow, inRange, loadSettings, NUMBER_RANGES, type NumberSetting, rangeWords, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
 import { agentFolders, agentNameProblem, DISABLED_AGENT_TEXT, disabledAgentText, ejectedAgentText, enabledAgentText, findAgentFile as findAgentFileIn, hasBuiltIn, newAgentText, READ_ONLY_TOOLS } from "./shared/agent-file-edit.js";
 import { FORK_TYPE } from "./shared/default-agents.js";
 import { deliveryStateText, deliveryText } from "./shared/delivery-text.js";
@@ -3073,7 +3073,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
     };
   }
 
-  const NUMERIC_IDS = new Set(["maxConcurrent", "evictAfterMinutes", "defaultMaxTurns", "graceTurns", "maxSubagentDepth", "failurePreviewMaxChars"]);
+  const isNumeric = (id: string): id is NumberSetting => Object.hasOwn(NUMBER_RANGES, id);
 
   async function showSettings(ctx: ExtensionCommandContext) {
     function buildItems(): SettingItem[] {
@@ -3215,46 +3215,35 @@ Write the file using the write tool. Only write the file, nothing else.`;
       ];
     }
 
-    function applyValue(id: string, value: string) {
+    function applyNumber(id: NumberSetting, n: number) {
+      if (!inRange(id, n)) {
+        ctx.ui.notify(`${n} can't be used here: it takes a whole number, ${rangeWords(id)}. Nothing was changed.`, "warning");
+        return;
+      }
       if (id === "maxConcurrent") {
-        const n = parseInt(value, 10);
-        if (n >= 1) {
-          manager.setMaxConcurrent(n);
-          notifyApplied(ctx, id, `Max concurrency set to ${n}`);
-        }
+        manager.setMaxConcurrent(n);
+        notifyApplied(ctx, id, `Max concurrency set to ${n}`);
       } else if (id === "evictAfterMinutes") {
-        const n = parseInt(value, 10);
-        if (n >= 1) {
-          manager.setEvictAfterMinutes(n);
-          notifyApplied(ctx, id, `Evict after minutes set to ${n}`);
-        }
+        manager.setEvictAfterMinutes(n);
+        notifyApplied(ctx, id, `Evict after minutes set to ${n}`);
       } else if (id === "defaultMaxTurns") {
-        const n = parseInt(value, 10);
-        if (n === 0) {
-          setDefaultMaxTurns(undefined);
-          notifyApplied(ctx, id, "Default max turns set to unlimited");
-        } else if (n >= 1) {
-          setDefaultMaxTurns(n);
-          notifyApplied(ctx, id, `Default max turns set to ${n}`);
-        }
+        setDefaultMaxTurns(n === 0 ? undefined : n);
+        notifyApplied(ctx, id, `Default max turns set to ${n === 0 ? "unlimited" : n}`);
       } else if (id === "graceTurns") {
-        const n = parseInt(value, 10);
-        if (n >= 1) {
-          setGraceTurns(n);
-          notifyApplied(ctx, id, `Grace turns set to ${n}`);
-        }
+        setGraceTurns(n);
+        notifyApplied(ctx, id, `Grace turns set to ${n}`);
       } else if (id === "maxSubagentDepth") {
-        const n = parseInt(value, 10);
-        if (n >= 0) {
-          setMaxSubagentDepth(n);
-          notifyApplied(
-            ctx,
-            id,
-            n <= 1
-              ? "Nested delegation disabled"
-              : `Nested depth set to ${n}. Applies to agents started from now on.`,
-          );
-        }
+        setMaxSubagentDepth(n);
+        notifyApplied(ctx, id, n <= 1 ? "Nested delegation disabled" : `Nested depth set to ${n}. Applies to agents started from now on.`);
+      } else {
+        setFailurePreviewMaxChars(n);
+        notifyApplied(ctx, id, `Failure preview max chars set to ${n}`);
+      }
+    }
+
+    function applyValue(id: string, value: string) {
+      if (isNumeric(id)) {
+        applyNumber(id, parseInt(value, 10));
       } else if (id === "schedulingEnabled") {
         const enabled = value === "on";
         if (enabled === isSchedulingEnabled()) {
@@ -3307,12 +3296,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
             ? "Unknown or disabled agent types will now be rejected"
             : `Unknown agent types will fall back to ${value}`,
         );
-      } else if (id === "failurePreviewMaxChars") {
-        const n = parseInt(value, 10);
-        if (n >= 1 && n <= FAILURE_PREVIEW_MAX_CHARS_CEILING) {
-          setFailurePreviewMaxChars(n);
-          notifyApplied(ctx, id, `Failure preview max chars set to ${n}`);
-        }
       } else if (id === "disableDefaultAgents") {
         const enabled = value === "on";
         // The setter re-registers the registry itself, so the next spawn already
@@ -3379,7 +3362,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
           }
 
           // Enter on numeric field → close and prompt for typed input
-          if (matchesKey(data, Key.enter) && NUMERIC_IDS.has(items[currentIndex].id)) {
+          if (matchesKey(data, Key.enter) && isNumeric(items[currentIndex].id)) {
             done(items[currentIndex].id);
             return;
           }
@@ -3389,14 +3372,14 @@ Write the file using the write tool. Only write the file, nothing else.`;
     });
 
     // If a numeric field ID was returned, prompt for typed input
-    if (result && NUMERIC_IDS.has(result)) {
-      const numericPrompt: Record<string, { current: string; label: string }> = {
-        maxConcurrent: { current: String(manager.getMaxConcurrent()), label: "Max concurrency (1+)" },
-        evictAfterMinutes: { current: String(manager.getEvictAfterMinutes()), label: "Evict after minutes (1+)" },
-        defaultMaxTurns: { current: String(getDefaultMaxTurns() ?? 0), label: "Default max turns (0 = unlimited)" },
-        graceTurns: { current: String(getGraceTurns()), label: "Grace turns (1+)" },
-        maxSubagentDepth: { current: String(getMaxSubagentDepth()), label: "Nested depth (0/1 = nesting off)" },
-        failurePreviewMaxChars: { current: String(failurePreviewMaxChars), label: "Failure preview max chars (1+)" },
+    if (result && isNumeric(result)) {
+      const numericPrompt: Record<NumberSetting, { current: string; label: string }> = {
+        maxConcurrent: { current: String(manager.getMaxConcurrent()), label: `Max concurrency (${rangeWords("maxConcurrent")})` },
+        evictAfterMinutes: { current: String(manager.getEvictAfterMinutes()), label: `Evict after minutes (${rangeWords("evictAfterMinutes")})` },
+        defaultMaxTurns: { current: String(getDefaultMaxTurns() ?? 0), label: `Default max turns (${rangeWords("defaultMaxTurns")}, 0 = unlimited)` },
+        graceTurns: { current: String(getGraceTurns()), label: `Grace turns (${rangeWords("graceTurns")})` },
+        maxSubagentDepth: { current: String(getMaxSubagentDepth()), label: `Nested depth (${rangeWords("maxSubagentDepth")}, 0/1 = nesting off)` },
+        failurePreviewMaxChars: { current: String(failurePreviewMaxChars), label: `Failure preview max chars (${rangeWords("failurePreviewMaxChars")})` },
       };
       const { current, label } = numericPrompt[result];
 

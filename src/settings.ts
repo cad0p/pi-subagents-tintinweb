@@ -8,7 +8,7 @@ import { piHost } from "./pi-host.js";
 import { IMPLICIT_FALLBACK } from "./shared/agent-types.js";
 import { DEFAULT_SETTINGS, loadSettings as loadSharedSettings, type SubagentsSettings, saveSettings as saveSharedSettings } from "./shared/settings.js";
 
-export { FAILURE_PREVIEW_MAX_CHARS_CEILING, type SubagentsSettings } from "./shared/settings.js";
+export { FAILURE_PREVIEW_MAX_CHARS_CEILING, inRange, NUMBER_RANGES, type NumberSetting, rangeWords, type SubagentsSettings } from "./shared/settings.js";
 
 /** Shipped default for `showCost`: a file that omits the key applies nothing. */
 export const DEFAULT_SHOW_COST = DEFAULT_SETTINGS.showCost;
