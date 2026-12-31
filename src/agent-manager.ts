@@ -59,7 +59,7 @@ import { detectCacheMiss } from "./cache-miss.js";
 import type { ForkAnchor } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, resumedEntry, SHUTDOWN_NOTICE_ENTRY, spawnedEntry } from "./ledger.js";
-import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
+import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain, type PeerOrigin } from "./message-frame.js";
 import { describeModel } from "./model-resolver.js";
 import { getMaxSubagentDepth } from "./nested-tools.js";
 import { currentOwnerStamp } from "./owner-identity.js";
@@ -439,8 +439,9 @@ export type Sender = "main" | { agentId: string };
 export interface DeliverOptions {
   /** The sender's frame value: `main`, or an agent's name or short id. Absent = an untagged text. */
   from?: string;
-  /** The sending agent's short id, written as the frame's `from-id`; `from` is left out when it repeats this value. */
-  fromId?: string;
+  /** The sending agent's short id, written as the frame's `from-id`; `from` is left out when it repeats this value.
+   *  Of another pi session: that session, and its agent. */
+  fromId?: string | PeerOrigin;
   /** Absent = the human at a UI surface, who may resume unless the record is nested and its parent has ended
    *  (`endedParentText`: a child never runs while its parent is finished, decision 3). */
   sender?: Sender;
@@ -460,7 +461,7 @@ function renderInput(input: QueuedInput): string {
  * before the task. The cost is that pi does not list the message in its queued-input display; the loop still
  * pulls it before the next request.
  */
-function queueCustom(record: AgentRecord, session: AgentSession, text: string, from: string, fromId?: string): void {
+function queueCustom(record: AgentRecord, session: AgentSession, text: string, from: string, fromId?: QueuedInput["fromId"]): void {
   session.agent.steer({
     role: "custom",
     customType: AGENT_MESSAGE_TYPE,
@@ -557,6 +558,8 @@ export class AgentManager {
   private onCompact?: OnAgentCompact;
   private onUsage?: OnAgentUsage;
   private onSteered?: OnAgentSteered;
+  /** Takes another pi session's message for an agent that finished while it was parked: the main session gets it. */
+  onPeerMissed?: (id: string, text: string, from: string, origin: PeerOrigin) => void;
   /**
    * Supplied by the extension: a record is about to be removed. The removal takes its session file with
    * it, so this is the last point at which spend still pending can be booked (#335).
@@ -2093,14 +2096,21 @@ export class AgentManager {
    * Delivers input that was answered "held" earlier, one delivery per item so each keeps its sender: the
    * first resumes a settled record (or steers a running one), the rest steer the run it started. A refusal
    * now cannot reach the sender, so it is reported once for the batch: every item of a hand-over usually dies
-   * of the same cause, and a line per item would repeat the reason without adding one.
+   * of the same cause, and a line per item would repeat the reason without adding one. A message of another pi
+   * session wakes no finished record: `onPeerMissed` gets it (#566).
    */
   private flushParked(id: string, parked: QueuedInput[]): void {
     const reasons: string[] = [];
     const deliveries = parked.map((input) =>
-      this.deliver(id, input.text, { from: input.from, fromId: input.fromId }).then(
+      this.deliver(id, input.text, {
+        from: input.from,
+        fromId: input.fromId,
+        ...(typeof input.fromId === "object" ? { allowResume: false } : {}),
+      }).then(
         (outcome) => {
-          if (outcome === false) reasons.push("refused after the hand-over ended");
+          if (outcome !== false) return;
+          if (typeof input.fromId === "object" && input.from !== undefined && this.onPeerMissed) this.onPeerMissed(id, input.text, input.from, input.fromId);
+          else reasons.push("refused after the hand-over ended");
         },
         (err: unknown) => reasons.push(err instanceof Error ? err.message : String(err)),
       ),
@@ -2919,7 +2929,7 @@ export class AgentManager {
    * (pi queues into the same steering queue there), and an observed `message_start` otherwise: an idle session
    * starts a run, and a send deferred behind `agent_settled` emits the message only when it re-runs.
    */
-  private sendAgentMessage(record: AgentRecord, id: string, session: AgentSession, text: string, from: string, fromId?: string): void {
+  private sendAgentMessage(record: AgentRecord, id: string, session: AgentSession, text: string, from: string, fromId?: QueuedInput["fromId"]): void {
     const release = this.countPreflight(record, id);
     const batch = `${id}:${randomUUID()}`;
     const streaming = session.isStreaming || session.agent.state.isStreaming;

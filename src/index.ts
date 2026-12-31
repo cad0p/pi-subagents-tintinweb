@@ -19,7 +19,7 @@ import { Container, type EditorTheme, Key, matchesKey, type SettingItem, Setting
 import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, normalizeSpawnCwd, readPolicy, type SpawnOptions } from "./agent-manager.js";
-import { freeName } from "./agent-name.js";
+import { agentRef, freeName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, setDefaultMaxTurns, setGraceTurns } from "./agent-runner.js";
 import { createTaskStopTool } from "./agent-stop.js";
@@ -46,7 +46,7 @@ import { type ImplPublication, MANAGER_KEY, publishImpl, retireImpl, retractImpl
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { removedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, type ClosedRun, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, settledRecord, settledRuns, shutdownStops, spawnsOf } from "./ledger.js";
-import { AGENT_MESSAGE_TYPE, MAIN_SENDER } from "./message-frame.js";
+import { AGENT_MESSAGE_TYPE, crossSessionFrame, MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
@@ -1410,6 +1410,14 @@ export default function (pi: ExtensionAPI) {
       // Cross-session messaging (#306): the endpoint binds with the session, before any adoption, so a peer that
       // starts sending now finds it. The settings are read once here, as the registration-time gates are.
       const peerSettings = loadSettings(ctx.cwd);
+      manager.onPeerMissed = (id, text, from, origin) => {
+        const record = manager.getRecord(id);
+        const forAgent = { name: record ? agentRef(record) : shortAgentId(id), finished: true };
+        pi.sendMessage(
+          { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text, { ...origin, forAgent }), display: true, details: { from } },
+          { triggerTurn: true, deliverAs: "steer" },
+        );
+      };
       if (peerSettings.peerMessaging === false) {
         notePeerMessagingOff();
       } else {
@@ -1425,6 +1433,14 @@ export default function (pi: ExtensionAPI) {
             cwd: ctx.cwd,
             policy: peerSettings.peerInbound ?? DEFAULT_SETTINGS.peerInbound,
             isShuttingDown: () => shutDown,
+            agents: {
+              find: (asked) => {
+                const found = manager.resolveRecord(asked);
+                return found && "record" in found ? { id: found.record.id, name: agentRef(found.record) } : undefined;
+              },
+              deliver: async (id, text, from, origin) =>
+                (await manager.deliver(id, text, { from, fromId: origin, allowResume: false })) !== false,
+            },
           });
         });
       }
@@ -2409,7 +2425,7 @@ export default function (pi: ExtensionAPI) {
       });
       if (target.kind === "peer") {
         // Local agents were asked first, so a peer is only ever the fall-through or a forced "session:" address.
-        const outcome = await sendToPeer(target.peer, params.message);
+        const outcome = await sendToPeer(target.peer, params.message, {}, target.agent);
         return sendResult(outcome.text, outcome.ok ? "delivered" : "failed");
       }
       if (target.kind === "wildcard") {

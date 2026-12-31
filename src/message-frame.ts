@@ -40,6 +40,14 @@ export function sendToMain(pi: ExtensionAPI, from: string, text: string, trigger
   );
 }
 
+/** Who wrote a message that came from another pi session: that session, and the agent of it that wrote, if one did. */
+export interface PeerOrigin {
+  session: string;
+  agent?: string;
+  /** That agent's short id: with it, `from-session` is the address an answer reaches the agent at. */
+  agentId?: string;
+}
+
 /** Every character a session id may not keep: pi's own id alphabet, and only that. */
 const DISALLOWED_SESSION_CHARS = /[^A-Za-z0-9._-]/gu;
 
@@ -59,40 +67,48 @@ const MAX_SESSION = 64;
  * (#356); `from` is written unless it repeats the id, so an unnamed agent, whose
  * `from` is its short id, is named by `from-id` alone. A cross-process frame adds
  * `from-session` (the sender's full session id, which is stable across renames and
- * unique by construction) and, when a subagent sent it, `from-agent`.
+ * unique by construction) and, when a subagent sent it, `from-agent`; `from-session` then ends in "/" and that
+ * agent's short id, so an answer to `session:` and that value goes to the agent itself (#566). A message for an agent
+ * of this session that the main session got in its place names it: `for-finished-agent`, or `for-agent` while the
+ * session parks what comes in.
  */
 export function crossSessionFrame(
   from: string,
   text: string,
-  sender?: { id?: string } | { session: string; agent?: string },
+  sender?: { id?: string | PeerOrigin } | (PeerOrigin & { forAgent?: { name: string; finished: boolean } }),
 ): string {
   const normalised = safeTruncate(toSingleLine(from).replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
   const value = normalised.length > 0 ? normalised : "unknown";
-  const peer = sender !== undefined && "session" in sender ? sender : undefined;
-  const local = sender !== undefined && !("session" in sender) ? sender : undefined;
-  const id = local?.id === undefined ? "" : safeTruncate(local.id.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
+  const origin = sender === undefined || "session" in sender ? sender : sender.id;
+  const peer = typeof origin === "object" ? origin : undefined;
+  const attribute = (raw: string | undefined) => raw === undefined ? "" : safeTruncate(raw.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
+  const id = attribute(typeof origin === "string" ? origin : undefined);
   const session = peer === undefined ? "" : safeTruncate(peer.session.replace(DISALLOWED_SESSION_CHARS, "-"), MAX_SESSION);
-  const agent = peer?.agent === undefined ? "" : safeTruncate(peer.agent.replace(DISALLOWED_FROM_CHARS, "-"), MAX_FROM);
+  const agent = attribute(peer?.agent);
+  const agentId = attribute(peer?.agentId);
+  const forAgent = sender !== undefined && "session" in sender ? sender.forAgent : undefined;
   const attributes =
     (id.length > 0 && id === value ? "" : ` from="${value}"`) +
     (id.length > 0 ? ` from-id="${id}"` : "") +
-    (session.length > 0 ? ` from-session="${session}"` : "") +
-    (agent.length > 0 ? ` from-agent="${agent}"` : "");
+    (session.length > 0 ? ` from-session="${session}${agentId.length > 0 ? `/${agentId}` : ""}"` : "") +
+    (agent.length > 0 ? ` from-agent="${agent}"` : "") +
+    (forAgent === undefined ? "" : ` for-${forAgent.finished ? "finished-" : ""}agent="${attribute(forAgent.name)}"`);
   const body = text.replace(FRAME_TAG, (tag) => `&lt;${tag.slice(1)}`);
   return `<cross-session-message${attributes}>\n${body}\n</cross-session-message>`;
 }
 
 /** A frame as `crossSessionFrame` writes it: the attributes in their fixed order and charsets, then the body. */
-const FRAME = /^<cross-session-message(?: from="([A-Za-z0-9_-]{1,64})")?(?: from-id="([A-Za-z0-9_-]{1,64})")?(?: from-session="[A-Za-z0-9._-]{1,64}")?(?: from-agent="[A-Za-z0-9_-]{1,64}")?>\n([\s\S]*)\n<\/cross-session-message>$/;
+const FRAME = /^<cross-session-message(?: from="([A-Za-z0-9_-]{1,64})")?(?: from-id="([A-Za-z0-9_-]{1,64})")?(?: from-session="[A-Za-z0-9._-]{1,64}(?:\/[A-Za-z0-9_-]{1,64})?")?(?: from-agent="[A-Za-z0-9_-]{1,64}")?(?: for-(?:finished-)?agent="([A-Za-z0-9_-]{1,64})")?>\n([\s\S]*)\n<\/cross-session-message>$/;
 
 /**
  * Read back a frame `crossSessionFrame` wrote: the sender a transcript names (`worker · 4d602738` for a named agent,
- * the one value otherwise) and the body between the tags, as framed (a frame tag in the body stays escaped). Anything
+ * the one value otherwise), the agent it was for when the main session got it in its place, and the body between the
+ * tags, as framed (a frame tag in the body stays escaped). Anything
  * else, a frame with neither `from` nor `from-id` and one whose attributes are out of shape included, reads as undefined.
  */
-export function readCrossSessionFrame(content: string): { sender: string; body: string } | undefined {
+export function readCrossSessionFrame(content: string): { sender: string; forAgent?: string; body: string } | undefined {
   const match = FRAME.exec(content);
-  const [, from, id, body] = match ?? [];
+  const [, from, id, forAgent, body] = match ?? [];
   const sender = from !== undefined && id !== undefined ? `${from} · ${id}` : (from ?? id);
-  return sender === undefined || body === undefined ? undefined : { sender, body };
+  return sender === undefined || body === undefined ? undefined : { sender, ...(forAgent === undefined ? {} : { forAgent }), body };
 }

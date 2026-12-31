@@ -58,6 +58,8 @@ export interface PeerSender {
   session: string;
   name?: string;
   agent?: string;
+  /** That agent's short id, which an answer is addressed to. */
+  agentId?: string;
 }
 
 /** The wire's only verb. */
@@ -65,13 +67,21 @@ export interface PeerRequest {
   v: 1;
   kind: "message";
   to: string;
+  /** The agent of that session it is for, by name or id; left out: its main session. An older listener ignores it. */
+  toAgent?: string;
   text: string;
   from: PeerSender;
   sentAt: number;
 }
 
+/** What became of a message to an agent: `works`, it has it; else it had finished, and its main session has it. */
+export interface ReachedPeerAgent {
+  name: string;
+  works: boolean;
+}
+
 /** One answer per connection. */
-export type PeerResponse = { v: 1; ok: true } | { v: 1; ok: false; error: string };
+export type PeerResponse = { v: 1; ok: true; agent?: ReachedPeerAgent } | { v: 1; ok: false; error: string };
 
 /** Longest request line, counted on the UTF-8 bytes of the JSON. */
 export const PEER_MAX_FRAME_BYTES = 65_536;
@@ -255,9 +265,30 @@ export function notListeningText(target: string, reason: string): string {
   return `This pi session is not listening for cross-session messages (${reason}), so nothing can be delivered to "${target}".`;
 }
 
-/** What a sender is told when the peer accepted the frame. */
-export function peerDeliveredText(peer: PeerRef): string {
-  return `Message delivered to pi session "${peerDisplayName(peer)}" (${peerId(peer)}).`;
+/**
+ * What a sender is told when the peer accepted the frame. `asked` is the agent it was for; without `reached` the
+ * answer names none, as an older version's does, or that of a session which parks what comes in.
+ */
+export function peerDeliveredText(peer: PeerRef, asked?: string, reached?: ReachedPeerAgent): string {
+  const session = `pi session "${peerDisplayName(peer)}" (${peerId(peer)})`;
+  if (asked === undefined) return `Message delivered to ${session}.`;
+  if (reached === undefined) {
+    return `Message delivered to the main session of ${session}, not to its agent "${agentName(asked)}": it doesn't pass messages on to its agents now.`;
+  }
+  const name = agentName(reached.name);
+  return reached.works
+    ? `Message delivered to agent "${name}" in ${session}.`
+    : `Agent "${name}" in ${session} has finished and was not woken. Its main session has your message, and was told it was for "${name}".`;
+}
+
+/** An agent's name or id as any text may print it: it comes from a caller or another process. */
+function agentName(name: string): string {
+  return safeTruncate(toSingleLine(name), 64);
+}
+
+/** The refusal a listener answers when none of its agents, or more than one, goes by the name asked for. */
+export function noPeerAgentError(asked: string): string {
+  return `it has no agent "${agentName(asked)}", or more than one that matches.`;
 }
 
 /** Longest peer-written refusal the tool text carries: a peer's prose is not allowed to fill this session's context. */
@@ -357,14 +388,22 @@ export function decodePeerRequest(line: string, ownSessionId: string): { request
   }
   const name = typeof from.name === "string" && from.name.trim().length > 0 ? from.name : undefined;
   const agent = typeof from.agent === "string" && from.agent.trim().length > 0 ? from.agent : undefined;
+  const agentId = typeof from.agentId === "string" && from.agentId.trim().length > 0 ? from.agentId : undefined;
+  const toAgent = typeof parsed.toAgent === "string" && parsed.toAgent.trim().length > 0 ? parsed.toAgent.trim() : undefined;
   if (parsed.sentAt !== undefined && typeof parsed.sentAt !== "number") return { error: "bad request: sentAt is not a number." };
   return {
     request: {
       v: 1,
       kind: "message",
       to,
+      ...(toAgent === undefined ? {} : { toAgent }),
       text: parsed.text,
-      from: { session: from.session, ...(name === undefined ? {} : { name }), ...(agent === undefined ? {} : { agent }) },
+      from: {
+        session: from.session,
+        ...(name === undefined ? {} : { name }),
+        ...(agent === undefined ? {} : { agent }),
+        ...(agentId === undefined ? {} : { agentId }),
+      },
       sentAt: typeof parsed.sentAt === "number" ? parsed.sentAt : Date.now(),
     },
   };
@@ -379,7 +418,13 @@ export function decodePeerResponse(line: string): { response: PeerResponse } | {
     return { error: "the peer answered something that is not JSON." };
   }
   if (!isRecord(parsed) || parsed.v !== 1) return { error: "the peer answered an unsupported protocol version." };
-  if (parsed.ok === true) return { response: { v: 1, ok: true } };
+  if (parsed.ok === true) {
+    const agent = parsed.agent;
+    const reached = isRecord(agent) && typeof agent.name === "string" && typeof agent.works === "boolean"
+      ? { agent: { name: agent.name, works: agent.works } }
+      : {};
+    return { response: { v: 1, ok: true, ...reached } };
+  }
   if (parsed.ok === false) {
     const error = typeof parsed.error === "string" && parsed.error.length > 0 ? parsed.error : "the peer refused without a reason.";
     return { response: { v: 1, ok: false, error } };
@@ -420,8 +465,8 @@ export function createPeerRateLimiter(options: { max?: number; refillMs?: number
   };
 }
 
-/** What a caller's `to` resolved to: a local target, or a peer session. */
-export type Address = Target | { kind: "peer"; peer: PeerRef };
+/** What a caller's `to` resolved to: a local target, or a peer session, or an agent of it by name or id. */
+export type Address = Target | { kind: "peer"; peer: PeerRef; agent?: string };
 
 /** What a resolution reads beyond the local records: the peer snapshot, and how to refresh it. */
 export interface PeerLookup {
@@ -432,12 +477,27 @@ export interface PeerLookup {
   selfSessionId?: string;
 }
 
+/**
+ * `ref` against the peers: a session, else `<session>/<agent>`, an agent of one. A session's name may contain "/", so
+ * the whole is asked first, and then each place it can be cut at.
+ */
+function matchAddress(peers: readonly PeerRef[], ref: string, self?: string): (PeerMatch & { agent?: string }) | undefined {
+  const whole = matchPeer(peers, ref, self);
+  if (whole !== undefined) return whole;
+  for (let at = ref.indexOf("/"); at !== -1; at = ref.indexOf("/", at + 1)) {
+    const agent = ref.slice(at + 1).trim();
+    const match = agent.length === 0 ? undefined : matchPeer(peers, ref.slice(0, at), self);
+    if (match !== undefined) return { ...match, agent };
+  }
+  return undefined;
+}
+
 /** The address one peer match answers, or the refusal that replaces it. */
-function peerAddress(match: PeerMatch | undefined, query: string, peers: readonly PeerRef[], self?: string): Address {
+function peerAddress(match: ReturnType<typeof matchAddress>, query: string, peers: readonly PeerRef[], self?: string): Address {
   if (match === undefined) return { kind: "refused", code: "not-found", reason: addressNotFoundText(query, peers, self) };
   if ("self" in match) return { kind: "refused", code: "self", reason: selfPeerText(query) };
   if ("ambiguous" in match) return { kind: "refused", code: "ambiguous", reason: ambiguousPeerText(query, match.ambiguous) };
-  return { kind: "peer", peer: match.peer };
+  return { kind: "peer", peer: match.peer, ...(match.agent === undefined ? {} : { agent: match.agent }) };
 }
 
 /**
@@ -450,10 +510,10 @@ function peerAddress(match: PeerMatch | undefined, query: string, peers: readonl
 export async function resolveAddress(query: string, context: TargetContext & PeerLookup): Promise<Address> {
   const forced = forcedPeerQuery(query);
   const lookup = async (ref: string): Promise<Address> => {
-    const first = matchPeer(context.peers, ref, context.selfSessionId);
+    const first = matchAddress(context.peers, ref, context.selfSessionId);
     if (first !== undefined) return peerAddress(first, query, context.peers, context.selfSessionId);
     const refreshed = context.refresh ? await context.refresh() : context.peers;
-    return peerAddress(matchPeer(refreshed, ref, context.selfSessionId), query, refreshed, context.selfSessionId);
+    return peerAddress(matchAddress(refreshed, ref, context.selfSessionId), query, refreshed, context.selfSessionId);
   };
   if (forced !== undefined) {
     if (forced.length === 0) {
