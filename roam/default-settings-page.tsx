@@ -13,6 +13,7 @@ import { settingWords } from "./agent-settings-words.ts";
 import { AskPage, nameOnly } from "./ask-page.tsx";
 import type { DefaultsHere } from "./contract.ts";
 import { defaultWords } from "./default-settings-words.ts";
+import { projectOf } from "./folder-path.tsx";
 import { InstructionsPart } from "./instructions-part.tsx";
 import { type ListValue, ModelListPart } from "./model-list.tsx";
 import type { DefaultFiles, FilesHere } from "./profile-editor.tsx";
@@ -32,9 +33,10 @@ type SheetProps = { readonly files: FilesHere & { readonly defaults: DefaultFile
 export function DefaultSheet({ files, workspace, rows, onClose, toInstructions }: SheetProps) {
   const { t } = useMessages(settingWords);
   const { t: ask } = useMessages(settingsTabs);
+  const { t: say } = useMessages(defaultWords);
   const { overlap, error } = useAction(files.owned);
   const [now, setNow] = useState<DefaultsHere>();
-  const { folder, defaults } = files;
+  const { defaults } = files;
   // biome-ignore lint/correctness/useExhaustiveDependencies: read as the sheet opens; each save reads them again.
   useEffect(() => {
     let here = true;
@@ -45,7 +47,6 @@ export function DefaultSheet({ files, workspace, rows, onClose, toInstructions }
       here = false;
     };
   }, []);
-  const label = folder.split("/").findLast((each) => each !== "") ?? folder;
   // Said along with the question: on a piercloud an agent may not open the person's own settings.json. A project's it reads itself:
   // what stands there came with the folder and is never put into the person's mouth.
   const setTo = (place: Place) => {
@@ -64,7 +65,7 @@ export function DefaultSheet({ files, workspace, rows, onClose, toInstructions }
         now === undefined ? (
           error === undefined ? <RowNote>{t("loading")}</RowNote> : <ErrorLine text={error} />
         ) : (
-          <SettingsTabs aside={(place) => <AskPage files={files} page={{ kind: "default", now: setTo(place) }} place={place} />} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
+          <SettingsTabs about={(place) => (place === "global" ? say("globalIs") : now.held === undefined ? say("projectIs") : undefined)} aside={(place) => <AskPage files={files} page={{ kind: "default", now: setTo(place) }} place={place} />} projects={projectOf(files)}>
             {(place) => (
               <>
                 {place === "project" && now.held !== undefined ? <RowNote>{now.held}</RowNote> : <Rows files={files} key={place} now={now} place={place} rows={rows} setNow={setNow} workspace={workspace} />}
@@ -134,7 +135,6 @@ function Rows({ place, now, setNow, files, workspace, rows }: RowsProps) {
   const projects = place === "project" && project?.model !== undefined && now.waits !== true;
   return (
     <>
-      <RowNote>{say(place === "global" ? "globalIs" : "projectIs")}</RowNote>
       {place === "project" && now.waits ? <RowNote>{t("asks")}</RowNote> : null}
       <div className={styles.form} data-default-place={place} data-no-model={said.choice === undefined ? "" : undefined} inert={pending} style={{ "--not-set": JSON.stringify(said.model ?? (place === "project" ? nameOf(global) : undefined) ?? say("notSet")) } as CSSProperties}>
         <RowList>

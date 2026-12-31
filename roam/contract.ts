@@ -294,6 +294,8 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
     setInstructions: method(obj({ place: oneOf("global", "project"), was: opt(str()), text: str() }), obj({ refusal: opt(str()), changed: opt(bool()) })),
     /** For a chat about these pages: the person's own pi folder there, ~/.pi, where one about what counts everywhere works ("": there is none). */
     own: method(obj({}), obj({ folder: str() })),
+    /** The person's home there, which their folders are shown from ("": it can't be read now). */
+    home: method(obj({}), obj({ home: str() })),
     /** The profiles that are turned off, which no list of a chat has. */
     off: method(obj({}), arr(obj({ name: str(), from: From }))),
     /** Which files of `name` there are, the built-in type with them. `held`: the folder brings agents of its own which don't count: turned off, or not yet asked about. */
