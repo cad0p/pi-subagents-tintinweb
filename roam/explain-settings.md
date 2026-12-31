@@ -34,7 +34,9 @@ Say what is different now, from when it counts (most count for new chats, an ope
 | Agent settings | What holds for all agents that a chat starts: how many work at once, how long, how deep. | `~/.pi/agent/subagents.json` | `.pi/subagents.json` |
 
 - Where both have a value, the project's counts in that project.
+- `~` here is the person's home. Yours may be another one, so `~/.pi` may lead you to an empty place. When their message says "Global", this chat works in the person's own `.pi` folder: read `agent/agents/<name>.md` and `agent/subagents.json` from there.
+- When you don't find a file, or can't open it, that doesn't mean nothing is set. Say that you can't see it, and ask what the page shows.
 - The files are there for you to read. `settings.json` may be closed to you: what is set stands in the message, or ask the person what the page shows.
-- Built-in profiles have no file until somebody changes them.
+- A built-in profile has no file until somebody changes it. Say that one is unchanged only when you could look into the folder where its file would be.
 - A project's own files may wait for the person's yes to that folder before they count.
 - Never show a key, a token or a sign-in, and don't open files that hold them.
