@@ -151,7 +151,6 @@ const Fields = {
   allowed_subagents: line(),
   max_subagent_depth: line(),
   max_turns: line(),
-  memory: line(),
   isolation: line(),
   instructions: opt(str()),
 };
