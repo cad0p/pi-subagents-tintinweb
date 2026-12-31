@@ -73,6 +73,11 @@ describe("the model a helper starts on", () => {
     expect(modelChoice(helper({}), roam({ ...person, enabledModels: ["mistral/large"] }))).toMatchObject({ choice: { provider: "id-claude", model: "opus" }, gone: { provider: "mistral", model: "large" } });
     for (const enabledModels of [undefined, [], ["mistral/large"], ["mistral/large", "groq/fast"]])
       expect(modelChoice(helper({}), roam({ ...noKey, enabledModels }))).toEqual({ missing: { provider: "mistral", model: "large" }, by: "settings" });
+    // An account here may be the one that is named: nobody can say that it has no key.
+    const maybe = (settings: ModelSettings) => modelChoice(helper({}), { ...roam(settings), unsure: (name: string) => name === "mistral" });
+    expect(maybe({ ...noKey, enabledModels: [] })).toEqual({ missing: { provider: "mistral", model: "large" }, by: "settings", unsure: true });
+    expect(maybe({ enabledModels: ["groq/fast", "mistral/large"] })).toMatchObject({ missing: { provider: "mistral", model: "large" }, unsure: true });
+    expect(maybe(noKey)).toMatchObject(next);
     // What can't be read here is passed over: a pattern or a bare word of a provider that isn't here.
     expect(modelChoice(helper({}), roam({ enabledModels: ["mistral/*", "mis*/large", "*/x", "large", "opencode-go/flash"] }))).not.toHaveProperty("gone");
     // A model the agent's own file names stays as it is.

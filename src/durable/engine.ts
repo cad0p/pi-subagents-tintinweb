@@ -70,6 +70,7 @@ import {
   modelChoice,
   modelGoneText,
   modelMissingText,
+  modelUnsureText,
   type Nesting,
   nestedMaxDepth,
   nestedTypes,
@@ -185,7 +186,7 @@ export type HelperRow = {
   folder?: string;
   /** The scheduled job that started it: it starts at its time, also past the cap. Woken later it waits like any other, as in the CLI. */
   scheduled?: string;
-  /** Why a job's agent isn't on the model that is named first: at the head of its report. */
+  /** Why a job's agent isn't on the model that is named first: at the head of its first report. */
   startNote?: string;
   /** Another agent may have the place it left when its last run ended: its next run asks for one again. */
   leftPlace?: true;
@@ -557,8 +558,8 @@ export type RulesOptions = {
    * folder that counts for `conversation` (`settledBy`). Left out: only the person's count.
    */
   modelsIn?: (conversation: string, folder: string | undefined, context: Context) => Promise<HostModels>;
-  /** Which models there are now, asked for every agent but a fork. Left out, or undefined: nobody can say. */
-  hasNow?: (context: Context) => Promise<HostModels["has"]>;
+  /** Which accounts and models there are now, asked for every agent but a fork, and put over those it is given. Left out: `models` says it. */
+  hereNow?: (models: HostModels, context: Context) => Promise<Partial<HostModels>>;
   /** The host's clock, for the rows' start times (tests use a fake one). */
   now?: () => number;
 };
@@ -1486,7 +1487,14 @@ export function createRoamEngine(
         after: async () => {
           await dropUnread(tx, idOf(helper), unread);
           const told = (await tx.doc(RowsDoc)).rows[helper];
-          if (row?.stoppedByOwner !== true || told === undefined) return;
+          if (told === undefined) return;
+          if (told.startNote !== undefined) {
+            // Said once: after a later message it may be on another model.
+            delete told.startNote;
+            const { startNote: _said, ...rest } = rows[helper]!;
+            rows = { ...rows, [helper]: rest };
+          }
+          if (row?.stoppedByOwner !== true) return;
           delete told.stoppedByOwner;
           // Stopped between two runs, while it waited: its chat says so until its next run, as after a stopped run.
           const live = await tx.doc(LiveDoc, idOf(helper));
@@ -2183,15 +2191,18 @@ export function createRoamEngine(
         // An agent whose file names no model starts on what the settings say in the folder it was started for, as in the CLI.
         const goesBy = (await options.rules?.modelsIn?.(me, folder, context)) ?? options.rules?.models;
         const bySettings = !config.model && config.name !== "fork";
-        const isThere = config.name !== "fork" ? await options.rules?.hasNow?.(context) : undefined;
-        const chosen = modelChoice(config, goesBy === undefined || isThere === undefined ? goesBy : { ...goesBy, has: isThere });
-        if (chosen !== undefined && "missing" in chosen) return refused(modelMissingText(type, chosen.missing, chosen.by, true));
+        const here = config.name === "fork" || goesBy === undefined ? undefined : await options.rules?.hereNow?.(goesBy, context);
+        const picked = modelChoice(config, goesBy === undefined ? undefined : { ...goesBy, ...here });
+        const unsure = picked !== undefined && "missing" in picked ? picked : undefined;
+        if (unsure !== undefined && unsure.unsure !== true) return refused(modelMissingText(type, unsure.missing, unsure.by, true));
+        const chosen = picked !== undefined && "choice" in picked ? picked : undefined;
         const model = chosen?.choice;
         // Roam would refuse it too, in words that name neither the settings nor the file.
-        if (chosen !== undefined && model !== undefined && isThere?.(model.provider, model.model) === false)
+        if (chosen !== undefined && model !== undefined && here?.has?.(model.provider, model.model) === false)
           return refused(modelMissingText(type, chosen.named, chosen.by));
         const modelNote =
           (goesBy?.note === undefined || !bySettings ? "" : "Note: " + goesBy.note + "\n") +
+          (unsure === undefined ? "" : "Note: " + modelUnsureText(unsure.missing, unsure.by) + "\n") +
           (chosen?.gone === undefined ? "" : "Note: " + modelGoneText(chosen.gone, chosen.named, chosen.by) + "\n");
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
         const at = folder ?? cwd;

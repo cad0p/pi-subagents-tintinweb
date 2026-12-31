@@ -135,6 +135,12 @@ export function modelGoneText(gone: { provider: string; model: string }, now: { 
   return `${by === "settings" ? "the settings name" : "its agent file names"} ${toSingleLine(`${gone.provider}/${gone.model}`)}, which isn't available here. It runs on ${toSingleLine(`${now.provider}/${now.model}`)}, the next one that is.`;
 }
 
+/** Why an agent is on its chat's model though one is named for it: no account here can be told to be that one. */
+export function modelUnsureText(named: { provider: string; model: string }, by: "agent file" | "settings"): string {
+  const provider = toSingleLine(named.provider);
+  return `${by === "settings" ? "the settings name" : "its agent file names"} ${toSingleLine(`${provider}/${named.model}`)}, and which account here is ${provider} can't be told. It runs on its chat's model.`;
+}
+
 /** What a person calls the accounts the shipped agent files name. */
 const ACCOUNTS: Readonly<Record<string, string>> = { anthropic: "Claude", "opencode-go": "OpenCode Go" };
 

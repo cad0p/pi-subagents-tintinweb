@@ -89,6 +89,8 @@ export type HostModels = {
   settings(): ModelSettings;
   /** Whether the provider of the host's own `id` has that model now. Left out: nobody could say, and a name is taken as is. */
   has?(id: string, model: string): boolean;
+  /** Whether an account here may be the one a person calls `name` though `providerOf` can't say so. Left out: none is. */
+  unsure?(name: string): boolean;
   /** What of a project's settings was left out here, for whoever starts an agent there. */
   readonly note?: string;
 };
@@ -146,11 +148,14 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
     const start = startingModel(entries, { provider: defaultProvider, id: defaultModel }) as { model: { provider: string; id: string }; thinkingLevel?: string } | undefined;
     return start && { provider: start.model.provider, model: start.model.id, ...(start.thinkingLevel === undefined ? {} : { thinking: start.thinkingLevel }) };
   };
+  const unsure = ({ provider }: ModelChoice) => host?.providerOf(provider) === undefined && host?.unsure?.(provider) === true;
+  const firstThat = (holds: (one: ModelChoice) => boolean) =>
+    first(scoped.filter(({ model }) => holds({ provider: model.provider, model: model.id }))) ?? (saved !== undefined && holds(saved) ? saved : undefined);
   const listed = first(scoped);
   const wanted = listed ?? saved;
   if (wanted === undefined) return undefined;
   const by = listed !== undefined && Array.isArray(own) ? "agent file" : "settings";
-  const named = first(scoped.filter(({ model }) => has({ provider: model.provider, model: model.id }))) ?? (saved !== undefined && has(saved) ? saved : wanted);
+  const named = firstThat(has) ?? firstThat(unsure) ?? wanted;
   return named.provider === wanted.provider && named.model === wanted.model ? { named, by } : { named, gone: wanted, by };
 }
 
@@ -164,13 +169,14 @@ export type NamedBy = "agent file" | "settings";
 
 /**
  * What `config` starts on: `undefined` leaves the helper on its chat's model (a fork without a model, or a person
- * without a default). `missing` is a model `by` names and this host has no provider for, in their words.
+ * without a default). `missing` is a model `by` names and this host has no provider for, in their words;
+ * `unsure` when one of the accounts here may be it, so nobody can say that it has no key.
  * `gone` is the one the settings name first, when it isn't here and the next of the list is taken.
  */
 export function modelChoice(
   config: AgentConfig,
   host: HostModels | undefined,
-): { choice: ModelChoice; named: ModelChoice; gone?: ModelChoice; by: NamedBy } | { missing: ModelChoice; by: NamedBy } | undefined {
+): { choice: ModelChoice; named: ModelChoice; gone?: ModelChoice; by: NamedBy } | { missing: ModelChoice; by: NamedBy; unsure?: true } | undefined {
   const settings = host?.settings() ?? {};
   const pin = config.model ? modelSpec(config.model) : undefined;
   // A fork is its chat's own request over again: only its own file moves it.
@@ -178,7 +184,7 @@ export function modelChoice(
   if (made === undefined) return undefined;
   const { named } = made;
   const provider = host === undefined ? named.provider : host.providerOf(named.provider);
-  if (provider === undefined) return { missing: named, by: made.by };
+  if (provider === undefined) return { missing: named, by: made.by, ...(pin === undefined && host?.unsure?.(named.provider) === true ? { unsure: true as const } : {}) };
   const thinking =
     levelOf(config, named, settings) ??
     // Pi Roam takes no choice without a level; "medium" is pi's own last word.
