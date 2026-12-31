@@ -108,6 +108,8 @@ function Rows({ place, now, setNow, files, workspace, rows }: RowsProps) {
   const shown = list ?? kept;
   const dirty = list !== undefined && JSON.stringify(list.patterns) !== JSON.stringify(kept.patterns);
   const unfinished = list?.rows?.some((row) => ("text" in row ? row.text.trim() === "" : row.model === "" || (!row.all && row.accounts.length === 0))) === true;
+  // One its account no longer has starts no chat: another does, and nobody chose that one.
+  const starts = global.choice !== undefined && rows.some(({ provider, models }) => provider === global.choice?.provider && models.some(({ model }) => model === global.choice?.model)) ? global.choice : undefined;
   const projects = place === "project" && project?.model !== undefined && now.waits !== true;
   return (
     <>
@@ -140,7 +142,7 @@ function Rows({ place, now, setNow, files, workspace, rows }: RowsProps) {
         {wrong("model")}
         {said.ownLevel === undefined ? null : <RowNote data={{ "data-default-own-level": said.ownLevel }}>{say("ownLevel", said.ownLevel)}</RowNote>}
         {wrong("level")}
-        {projects || now.unlisted || global.choice === undefined ? null : <StartsOn choice={global.choice} savedAt={savedAt} say={(model, than) => say("startsOn", startsOn(model, than))} workspace={workspace} />}
+        {projects || now.unlisted || starts === undefined ? null : <StartsOn choice={starts} savedAt={savedAt} say={(model, than) => say("startsOn", startsOn(model, than))} workspace={workspace} />}
       </div>
       {place === "project" ? null : (
         <div className={styles.form} inert={pending}>
