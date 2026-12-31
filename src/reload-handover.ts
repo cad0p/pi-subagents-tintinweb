@@ -108,6 +108,8 @@ export interface DrainingPool {
    * framed message handed to it would land as a plain user turn. Optional: absent means the older signature.
    */
   deliverTakesSender?: boolean;
+  /** True on a pool whose `deliver` takes a sender of another pi session (#566): an older one throws on it. */
+  deliverTakesPeer?: boolean;
   /** Input for a record this pool owns. Optional: a pool from an older activation has none and takes only a running session's steer. */
   deliver?(id: string, text: string, options?: DeliverOptions): Promise<DeliverOutcome>;
 }

@@ -499,6 +499,8 @@ function interruptionNote(record: AgentRecord, text: string, recreated: boolean)
 export class AgentManager {
   /** Read through a hand-over (`DrainingPool.deliverTakesSender`): this manager's `deliver` takes the sender. */
   readonly deliverTakesSender = true;
+  /** The same for a sender of another pi session (`DrainingPool.deliverTakesPeer`). */
+  readonly deliverTakesPeer = true;
   private agents = new Map<string, AgentRecord>();
   /** In-flight reopens by agent id, so concurrent restores share one session. */
   private reopening = new Map<string, Promise<AgentSession | undefined>>();
@@ -567,6 +569,8 @@ export class AgentManager {
   onRemove?: (record: AgentRecord) => void;
   private maxConcurrent: number;
   private evictAfterMinutes = DEFAULT_SETTINGS.evictAfterMinutes;
+  /** Id and name of each record removed here: an answer from another pi session may still ask for it (#566). */
+  readonly removedAgents = new Map<string, { id: string; name?: string }>();
   /** Base repos worktrees were created from — so dispose() can prune them all,
    *  not just the parent repo (a `cwd` child's own worktree spawns land in its target's repo). */
   private worktreeRepos = new Set<string>();
@@ -2980,7 +2984,8 @@ export class AgentManager {
    */
   private async deliverToDraining(id: string, text: string, options: DeliverOptions): Promise<DeliverOutcome> {
     const pool = this.drainingPools.find((p) => p.ownAgents().some((r) => r.id === id));
-    if (pool?.deliver && (!options.from || pool.deliverTakesSender)) return pool.deliver(id, text, options);
+    const takesSender = typeof options.fromId === "object" ? pool?.deliverTakesPeer : pool?.deliverTakesSender;
+    if (pool?.deliver && (!options.from || takesSender)) return pool.deliver(id, text, options);
     const record = pool?.ownAgents().find((r) => r.id === id);
     if (record?.status !== "running" || !record.session) return false;
     if (options.from) {
@@ -3229,6 +3234,7 @@ export class AgentManager {
     this.onRemove?.(record);
     const retired = this.retireSession(record);
     this.agents.delete(id);
+    this.removedAgents.set(id, { id, name: record.name });
     clearChildUI(id);
     // A refusal names a target that no longer exists: it would live for the process lifetime otherwise.
     this.refusals.delete(id);

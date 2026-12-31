@@ -17,7 +17,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, parseFrontmatter, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
 import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
-import { shortAgentId } from "./agent-id.js";
+import { type AgentResolution, resolveAgentRecord, shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, normalizeSpawnCwd, readPolicy, type SpawnOptions } from "./agent-manager.js";
 import { agentRef, freeName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
@@ -1435,7 +1435,18 @@ export default function (pi: ExtensionAPI) {
             isShuttingDown: () => shutDown,
             agents: {
               find: (asked) => {
-                const found = manager.resolveRecord(asked);
+                let found: AgentResolution<{ id: string; name?: string }> | undefined = manager.resolveRecord(asked);
+                if (!found) {
+                  // No record: a run still handing over after a reload, whose input is parked, or one that ended and was
+                  // removed since (`evictAfterMinutes`, a restart). The main session gets the message for the second.
+                  const known = new Map<string, { id: string; name?: string }>([
+                    ...spawnsOf(ownEntries(ctx.sessionManager.getHeader?.() ?? null, ctx.sessionManager.getEntries?.() ?? [])),
+                    ...manager.removedAgents,
+                  ]);
+                  const adopting = manager.adoptingIdsFor(asked).map((id) => known.get(id) ?? { id });
+                  // Newest first: a name is free again once its agent is removed.
+                  found = resolveAgentRecord(adopting.length > 0 ? adopting : [...known.values()].reverse(), asked);
+                }
                 return found && "record" in found ? { id: found.record.id, name: agentRef(found.record) } : undefined;
               },
               deliver: async (id, text, from, origin) =>
