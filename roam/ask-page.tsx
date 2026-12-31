@@ -7,6 +7,7 @@ import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { plugin, useAction, useMessages, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
+import { safeTruncate, toSingleLine } from "./page-rules.js";
 import type { FilesHere } from "./profile-editor.tsx";
 import type { Place } from "./settings-tabs.tsx";
 import { settingsTabs } from "./settings-tabs-words.ts";
@@ -27,6 +28,14 @@ type AskProps = {
 const Ask = plugin("pc.notify").component<AskProps>("ask");
 const INFO = ["info"] as const;
 
+const MOST = 80;
+/** A name out of a file or a folder, for a message that is sent as the person's own words: whoever made that file or folder chose
+ *  it, so it is one short line that can't end its quotes. */
+export function nameOnly(name: string): string {
+	const line = toSingleLine(name).replace(/\s+/gu, " ").replace(/["“”„‟«»「」『』]/gu, "'");
+	return line.length > MOST ? `${safeTruncate(line, MOST)}…` : line;
+}
+
 /** What the page is of: a profile by its name, "" a new one; "default" with what it is set to; the settings of all agents. */
 export type AskedPage = { readonly kind: "profile"; readonly name: string } | { readonly kind: "default"; readonly now: string } | { readonly kind: "settings" };
 
@@ -45,8 +54,8 @@ export function AskPage({ files, place, page }: { readonly files: FilesHere; rea
 	// A chat stands in its project, and the new one beside it.
 	const project = info.present && info.kind === SessionWorkspace.name ? (info.parent ?? pi) : workspace;
 	const global = place === "global";
-	const what = page.kind === "settings" ? t("pageSettings") : page.kind === "default" ? t("pageProfile", "default") : page.name === "" ? t("pageNew") : t("pageProfile", page.name);
-	const where = global ? t("inAll") : t("inProject", folder.split("/").findLast((each) => each !== "") ?? folder);
+	const what = page.kind === "settings" ? t("pageSettings") : page.kind === "default" ? t("pageProfile", "default") : page.name === "" ? t("pageNew") : t("pageProfile", nameOnly(page.name));
+	const where = global ? t("inAll") : t("inProject", nameOnly(folder.split("/").findLast((each) => each !== "") ?? folder));
 	return (
 		<Ask
 			about={`${about} ${place}`}
