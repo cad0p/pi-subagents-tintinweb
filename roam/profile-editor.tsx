@@ -213,7 +213,6 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
               value={values.to}
             />
           ) : null}
-          <InputRow data={{ "data-profile-description": "" }} label={EDIT.description} onChange={(description) => set({ description })} placeholder={EDIT.descriptionHint} value={values.description} />
           <ModelPicker models={rows} onChange={(model) => set({ model })} onNone={() => set({ model: null })} value={values.model} variant="rows" />
           <PickRow
             data={{ "data-profile-thinking": values.thinking }}
@@ -237,6 +236,12 @@ function Form({ edited: { name, from }, files, rows, draft, put, kept, close, on
         </RowList>
       )}
       {!asText && values.model === null && file?.fields.model !== undefined && file.choice === undefined ? <RowNote>{EDIT.unknownModel(file.fields.model)}</RowNote> : null}
+      {asText ? null : (
+        <label className={styles.text}>
+          <span>{EDIT.description}</span>
+          <TextArea className={styles.short} data-profile-description="" onValueChange={(description: string) => set({ description })} placeholder={EDIT.descriptionHint} rows={3} value={values.description} />
+        </label>
+      )}
       <label className={styles.text}>
         <span>{asText ? EDIT.wholeFile : EDIT.instructions}</span>
         <TextArea

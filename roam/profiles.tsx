@@ -533,14 +533,9 @@ function ProfileMenu({ label, current, list, rows, onPick, onRefused, onEdit, fo
               const nowhere = (at === null || at === document.body) && getSelection()?.isCollapsed !== false;
               return nowhere || box.current?.contains(at) ? !toText() : false;
             }}
+            className={styles.popup}
             ref={box}
           >
-            {onEdit === undefined ? null : (
-              <button className={styles.add} data-profile-new="" onClick={() => edit({ name: "", from: "new" })} type="button">
-                <AddIcon />
-                <span>{EDIT.add}</span>
-              </button>
-            )}
             <Dropdown.List>
               {profiles.map((profile) => {
                 const { name, from } = profile;
@@ -566,6 +561,13 @@ function ProfileMenu({ label, current, list, rows, onPick, onRefused, onEdit, fo
                 );
               })}
             </Dropdown.List>
+            {/* Drawn above the list. After it here, or it would take the focus from the profile the chat is on. */}
+            {onEdit === undefined ? null : (
+              <button className={styles.add} data-profile-new="" onClick={() => edit({ name: "", from: "new" })} type="button">
+                <AddIcon />
+                <span>{EDIT.add}</span>
+              </button>
+            )}
           </Dropdown.Popup>
         </Dropdown.Positioner>
       </Dropdown.Portal>

@@ -19,12 +19,16 @@
 	font: var(--semantic-typography-ui-primary);
 }
 
-.area {
+.area,
+.short {
 	inline-size: 100%;
-	min-block-size: 9rem;
 	max-block-size: 45dvh;
 	box-sizing: border-box;
 	resize: vertical;
+}
+
+.area {
+	min-block-size: 9rem;
 }
 
 .changed {

@@ -73,7 +73,7 @@ export const EDIT = {
   wholeFile: "The whole file",
   asText: "Edit the whole file as text",
   asFields: "Back to the fields",
-  unknownModel: (model: string) => `The file names ${model}, which isn't connected here. It stays until you choose another.`,
+  unknownModel: (model: string) => `The file names the model ${model}, which isn't connected here. It stays until you choose another.`,
   kept: "You closed this before saving. What you typed is still here.",
   changed: "This file was changed after you opened it, so nothing was saved. What you typed is still here.",
   load: "Show what is there now",

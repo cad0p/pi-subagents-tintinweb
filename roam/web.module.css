@@ -287,8 +287,13 @@
 	text-overflow: ellipsis;
 }
 
+/* It gives way only to the check: any shrinking at all, a part of a pixel too, draws the three dots. */
+.choice > :first-child {
+	flex-shrink: 0;
+	max-inline-size: calc(100% - 2rem);
+}
+
 .choice > .model {
-	flex-shrink: 1000;
 	color: var(--semantic-color-text-secondary);
 }
 
@@ -328,8 +333,15 @@ button.edit {
 	block-size: var(--semantic-dimension-size-icon);
 }
 
+.popup {
+	display: flex;
+	flex-direction: column;
+}
+
 /* As the model list's own first row ("No model"): outside the list, so with its inset. */
 .add {
+	flex: none;
+	order: -1;
 	display: flex;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-small);
