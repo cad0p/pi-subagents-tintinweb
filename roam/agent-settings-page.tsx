@@ -20,6 +20,11 @@ export function AgentSettingsSheet({ files, onClose }: { readonly files: FilesHe
   const { t } = useMessages(settingWords);
   const { overlap, error } = useAction(files.owned);
   const [now, setNow] = useState<AgentSettings>();
+  /** This page's own save is what the folder now waits with: its rows are gone, and the focus with them. */
+  const [waits, setWaits] = useState(false);
+  useEffect(() => {
+    if (waits) document.querySelector<HTMLElement>("[data-agent-settings] [data-settings-tab=project]")?.focus();
+  }, [waits]);
   const { folder } = files;
   // biome-ignore lint/correctness/useExhaustiveDependencies: read as the sheet opens; each save reads them again.
   useEffect(() => {
@@ -39,7 +44,7 @@ export function AgentSettingsSheet({ files, onClose }: { readonly files: FilesHe
           error === undefined ? <RowNote>{t("loading")}</RowNote> : <ErrorLine text={error} />
         ) : (
           <SettingsTabs projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
-            {(place) => (place === "project" && now.held !== undefined ? <RowNote>{t(now.held === "asks" ? "asks" : "notHere")}</RowNote> : <Rows files={files} key={place} now={now} place={place} setNow={setNow} />)}
+            {(place) => (place === "project" && now.held !== undefined ? <RowNote>{t(now.held === "no" ? "notHere" : waits ? "waits" : "asks")}</RowNote> : <Rows files={files} key={place} now={now} onWaits={() => setWaits(true)} place={place} setNow={setNow} />)}
           </SettingsTabs>
         )
       }
@@ -47,9 +52,9 @@ export function AgentSettingsSheet({ files, onClose }: { readonly files: FilesHe
   );
 }
 
-type RowsProps = { readonly place: Place; readonly now: AgentSettings; readonly setNow: (now: AgentSettings) => void; readonly files: FilesHere };
+type RowsProps = { readonly place: Place; readonly now: AgentSettings; readonly setNow: (now: AgentSettings) => void; readonly files: FilesHere; readonly onWaits: () => void };
 
-function Rows({ place, now, setNow, files }: RowsProps) {
+function Rows({ place, now, setNow, files, onWaits }: RowsProps) {
   const { t } = useMessages(settingWords);
   const { run, pending, error } = useAction(files.owned);
   /** What is typed in a number's field and not saved. */
@@ -70,7 +75,10 @@ function Rows({ place, now, setNow, files }: RowsProps) {
     if (refusal !== undefined) return setTold({ key, refusal });
     if (changed) return setTold({ key, refusal: t("othersChanged") });
     forget(key);
-    if (waits) setTold({ key, note: t("waits") });
+    if (waits) {
+      setTold({ key, note: t("waits") });
+      onWaits();
+    }
   };
 
   const wordsOf = (key: Key, value: string) =>
