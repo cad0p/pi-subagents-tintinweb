@@ -360,8 +360,8 @@ export function settingText(host: Host, text: string | null, key: SettingKey, va
   let file: unknown;
   try {
     file = text === null || text.trim() === "" ? {} : JSON.parse(text);
-  } catch (err) {
-    throw new Error(`The settings file has a mistake in it, so it isn't changed here: ${err instanceof Error ? err.message : String(err)}`);
+  } catch {
+    throw new Error("The settings file isn't valid JSON, so it isn't changed here. Put it right in the terminal.");
   }
   if (typeof file !== "object" || file === null || Array.isArray(file)) throw new Error("The settings file isn't a list of settings, so it isn't changed here.");
   const { [key]: _was, ...rest } = file as Record<string, unknown>;
