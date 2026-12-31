@@ -333,9 +333,8 @@ export function subjectOf(note: SentNote): SentNote {
   const key = note.why !== undefined ? "why" : "state";
   const text = note[key];
   if (over <= 0 || text === undefined) return note;
-  // A character can take six in JSON.
-  let keep = text.length - over - 1;
-  for (; keep > 0; keep -= 20) {
+  // From the top, not from `over`: a character can take up to six in JSON, so that would cut too much.
+  for (let keep = Math.min(text.length, LONGEST_SUBJECT); keep > 0; keep -= 20) {
     const cut = { ...note, [key]: safeTruncate(text, keep) + "…" };
     if (JSON.stringify(cut).length <= LONGEST_SUBJECT) return cut;
   }
