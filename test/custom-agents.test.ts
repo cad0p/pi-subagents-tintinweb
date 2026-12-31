@@ -691,49 +691,27 @@ All tools.`);
     expect(result.get("unrestricted")!.disallowedTools).toBeUndefined();
   });
 
-  it("parses memory scope", () => {
+  // The agent lost nothing it could be held to, so strict doesn't refuse the file as it does for "isolated".
+  it.each([false, true])("ignores memory: with one warning and loads the file (strict: %s)", (strict) => {
     writeAgent("rememberer", `---
-description: Agent with memory
+description: Had notes of its own
+tools: grep
 memory: project
 ---
 
 Remember things.`);
 
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get("rememberer")!.memory).toBe("project");
-  });
-
-  it("parses memory: user scope", () => {
-    writeAgent("global-mem", `---
-memory: user
----
-
-User memory.`);
-
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get("global-mem")!.memory).toBe("user");
-  });
-
-  it("memory defaults to undefined when omitted", () => {
-    writeAgent("no-mem", `---
-description: No memory
----
-
-Stateless.`);
-
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get("no-mem")!.memory).toBeUndefined();
-  });
-
-  it("rejects invalid memory scope", () => {
-    writeAgent("bad-mem", `---
-memory: invalid
----
-
-Bad memory.`);
-
-    const result = loadCustomAgents(tmpDir);
-    expect(result.get("bad-mem")!.memory).toBeUndefined();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const loaded = loadCustomAgents(tmpDir, strict).get("rememberer");
+      loadCustomAgents(tmpDir, strict);
+      expect(loaded?.builtinToolNames).toEqual(["grep"]);
+      expect(loaded).not.toHaveProperty("memory");
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/"memory" in .*rememberer\.md.*pi-napkin/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("parses isolation: worktree", () => {
@@ -1115,7 +1093,7 @@ Hermetic.`);
       writeAgent("mention", `---
 description: Mentions only
 # isolated: true
-memory:
+model:
   isolated: true
 ---
 
@@ -1229,7 +1207,6 @@ session_dir: .seams/sessions
 allowed_subagents: general-purpose, Explore
 max_subagent_depth: 2
 prompt_mode: append
-memory: project
 isolation: off
 enabled: true
 ---

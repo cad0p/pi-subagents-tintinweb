@@ -95,7 +95,7 @@ export function helperInstructions(
   env: EnvInfo | undefined,
   parentRef?: string,
   worktree?: { path: string; parentCwd: string },
-  extras: Pick<PromptExtras, "memoryBlock" | "skillBlocks"> = {},
+  extras: Pick<PromptExtras, "skillBlocks"> = {},
 ): string {
   return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { ...extras, parentRef, worktree });
 }

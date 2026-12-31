@@ -44,7 +44,14 @@ function shipped(name: string, text: string): boolean {
   }
 }
 
-const warn = (message: string) => reportWarning(message);
+const warned = new Set<string>();
+
+/** The files are read again for every question, and the server's log needs each problem once. */
+const warn = (message: string) => {
+  if (warned.has(message)) return;
+  warned.add(message);
+  reportWarning(message);
+};
 
 /** The person's own agent files, on the machine their Pi runs on. */
 export const filesHere = () => durableHost({ agentDir: (process.env.HOME ?? "") + "/.pi/agent", builtinToolNames: BUILTIN_TOOL_NAMES, warn });

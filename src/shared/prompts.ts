@@ -4,10 +4,8 @@
 
 import type { AgentConfig, EnvInfo } from "./types.js";
 
-/** Extra sections to inject into the system prompt (memory, skills, etc.). */
+/** Extra sections to inject into the system prompt (skills, etc.). */
 export interface PromptExtras {
-  /** Persistent memory content to inject (first 200 lines of MEMORY.md + instructions). */
-  memoryBlock?: string;
   /** Preloaded skill contents to inject. */
   skillBlocks?: { name: string; content: string }[];
   /**
@@ -31,7 +29,7 @@ export interface PromptExtras {
  *
  * - "replace" mode: the whole system prompt — env header + config.systemPrompt (full control).
  * - "append" mode: only the child block — sub-agent context, `<active_agent>`, env,
- *   config.systemPrompt, memory and preloaded skills. pi renders the rest of the prompt
+ *   config.systemPrompt and preloaded skills. pi renders the rest of the prompt
  *   for the child's own session (its model, tools, rules, AGENTS.md, skills), as it does
  *   for the main session, and the runner adds this block as the prompt's last section,
  *   so a child on the parent's model and tools shares the parent's prefix.
@@ -40,7 +38,7 @@ export interface PromptExtras {
  * extensions (e.g. permission/policy systems) can resolve per-agent policy
  * inside the child session by parsing the system prompt.
  *
- * @param extras  Optional extra sections to inject (memory, preloaded skills).
+ * @param extras  Optional extra sections to inject (preloaded skills).
  */
 export function buildAgentPrompt(
   config: AgentConfig,
@@ -56,9 +54,6 @@ export function buildAgentPrompt(
 
   // Build optional extras suffix
   const extraSections: string[] = [];
-  if (extras?.memoryBlock) {
-    extraSections.push(extras.memoryBlock);
-  }
   if (extras?.skillBlocks?.length) {
     for (const skill of extras.skillBlocks) {
       extraSections.push(`\n# Preloaded Skill: ${skill.name}\n${skill.content}`);

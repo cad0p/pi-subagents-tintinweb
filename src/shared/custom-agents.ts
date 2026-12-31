@@ -5,7 +5,7 @@
 import { basename, join } from "node:path";
 import { FORK_TYPE } from "./default-agents.js";
 import type { Host } from "./host.js";
-import type { AgentConfig, IsolationMode, MemoryScope, ThinkingLevel } from "./types.js";
+import type { AgentConfig, IsolationMode, ThinkingLevel } from "./types.js";
 
 /**
  * Scan for custom agent .md files from multiple locations.
@@ -122,7 +122,6 @@ function loadFromDir(
       maxSubagentDepth: nonNegativeInt(fm.max_subagent_depth),
       systemPrompt: body.trim(),
       promptMode: fm.prompt_mode === "replace" ? "replace" : "append",
-      memory: parseMemory(fm.memory),
       isolation: parseIsolation(fm.isolation),
       enabled: fm.enabled !== false,  // default true; explicitly false disables
       source,
@@ -201,7 +200,6 @@ const KNOWN_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
   "allowed_subagents",
   "max_subagent_depth",
   "prompt_mode",
-  "memory",
   "isolation",
   "enabled",
 ]);
@@ -229,6 +227,12 @@ const REMOVED_FRONTMATTER_KEYS: ReadonlyMap<string, string> = new Map([
   ["inherit_context", 'to fork the conversation, the caller starts Agent with subagent_type: "fork"'],
 ]);
 
+/**
+ * What a file is told that still sets `memory` (an agent file) or `userMemoryDir` (`subagents.json`). `memory` isn't one of
+ * the keys above: an agent without it can do nothing more than its file says, so the file loads under `strictAgentFiles` too.
+ */
+export const MEMORY_REMOVED = "agents no longer keep notes of their own; use pi-napkin for notes. Notes already written stay where they are";
+
 /** Removed keys present in `fields`, each with the recipe that replaces it. */
 export function removedKeyEntries(fields: Record<string, unknown>): Array<[string, string]> {
   return [...REMOVED_FRONTMATTER_KEYS].filter(([key]) => key in fields);
@@ -251,6 +255,10 @@ function refusedKeyMessage(path: string, key: string, migration: string): string
 
 function warnUnknownKeys(host: Host, path: string, frontmatter: Record<string, unknown>): void {
   for (const key of Object.keys(frontmatter)) {
+    if (key === "memory") {
+      host.warn(removedKeyMessage(path, key, MEMORY_REMOVED));
+      continue;
+    }
     if (KNOWN_FRONTMATTER_KEYS.has(key) || CLI_FRONTMATTER_KEYS.has(key) || REMOVED_FRONTMATTER_KEYS.has(key)) continue;
     host.warn(`Ignoring unknown frontmatter key "${key}" in ${path}`);
   }
@@ -330,15 +338,6 @@ function parseToolsField(val: unknown, builtins: string[]): { builtinToolNames: 
  */
 function csvListOptional(val: unknown): string[] | undefined {
   return parseCsvField(val);
-}
-
-/**
- * Parse a memory scope field.
- * omitted → undefined; "user"/"project"/"local" → MemoryScope.
- */
-function parseMemory(val: unknown): MemoryScope | undefined {
-  if (val === "user" || val === "project" || val === "local") return val;
-  return undefined;
 }
 
 /**
