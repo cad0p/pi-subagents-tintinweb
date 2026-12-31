@@ -18,6 +18,7 @@ import styles from "./web.module.css";
 import { settingWords } from "./agent-settings-words.ts";
 import { defaultWords } from "./default-settings-words.ts";
 import { fieldWords } from "./profile-fields-words.ts";
+import { sentWords } from "./sent-words.ts";
 import { settingsTabs } from "./settings-tabs-words.ts";
 import { countWords, messages, SHOWN, stepWords, WORDS } from "./words.ts";
 
@@ -240,7 +241,7 @@ const indent = (depth: number) => ({ "--agent-depth": depth }) as CSSProperties;
 
 export default defineFacet((_host, self) => {
   self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView), costFigure]);
-  self.contribute(Translations, [...messages.translations, ...settingsTabs.translations, ...fieldWords.translations, ...settingWords.translations, ...defaultWords.translations]);
+  self.contribute(Translations, [...messages.translations, ...settingsTabs.translations, ...fieldWords.translations, ...settingWords.translations, ...defaultWords.translations, ...sentWords.translations]);
   messageRows(self);
   ownSettings(self);
   command(self, ChooseAgent);

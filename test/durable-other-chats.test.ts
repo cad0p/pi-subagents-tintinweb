@@ -3,7 +3,7 @@
  * shows that list.
  */
 import { describe, expect, it } from "vitest";
-import { inWords } from "../roam/refusals.js";
+import { whyOf } from "../roam/refusals.js";
 import { findChat, hostRefusal, isChatId, nowhereText, otherChatsText, type Record_, resolveAddress, subjectOf } from "../src/durable/surface.js";
 
 const GARDEN = "d96c63b3-3b4d-5ebb-afa6-80b3b7095014";
@@ -123,15 +123,15 @@ describe("why a message to another chat didn't arrive", () => {
       expect(said("Tool was interrupted and may have partially run", code)).toMatchObject({ unknown: true, why: "The outcome is unknown." });
     expect(said("the connection was lost").unknown).toBe(true);
     expect(hostRefusal({}, off).unknown).toBe(true);
-    expect(inWords(said("the connection was lost").why).unknown).toBe(true);
+    expect(whyOf(said("the connection was lost").why)).toEqual({ kind: "maybe" });
     expect(said("agent-to-agent: rate limited: up to 30 messages a minute per sender; try again in 2 s.").unknown).toBe(false);
   });
 
   it("gives a person words without an id", () => {
-    expect(inWords(`session ${TRIP} takes only replies: it may be written to once it wrote to you.`)).toEqual({ why: "That chat takes only replies." });
-    expect(inWords(`agent-to-agent: session ${TRIP} is asleep`)).toEqual({ why: "That chat is asleep" });
-    expect(inWords("Tool SendMessage is not available as a direct tool call: call it from a codemode script, as `await tools.SendMessage(args)`").why).not.toMatch(/switched off/);
-    expect(inWords("outcome is unknown").unknown).toBe(true);
+    expect(whyOf(`session ${TRIP} takes only replies: it may be written to once it wrote to you.`)).toEqual({ kind: "reason", reason: "repliesOnly" });
+    expect(whyOf(`agent-to-agent: session ${TRIP} is asleep`)).toEqual({ kind: "said", text: "That chat is asleep" });
+    expect(whyOf("Tool SendMessage is not available as a direct tool call: call it from a codemode script, as `await tools.SendMessage(args)`")).toEqual({ kind: "reason", reason: "fromScript" });
+    expect(whyOf("outcome is unknown")).toEqual({ kind: "maybe" });
     for (const asked of ["Trip", "Kitchen", ""]) {
       const found = findChat(asked, list());
       expect(found.kind === "refused" && !/[0-9a-f]{8}-|ListAgents|session:/.test(found.why)).toBe(true);
