@@ -22,6 +22,7 @@ vi.mock("../src/agent-runner.js", async () => {
 import { runAgent } from "../src/agent-runner.js";
 import { getAllTypes, getAvailableTypes, NO_FALLBACK, registerAgents, setFallbackSubagent } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
+import "./helpers/folder-trusted.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
 import { pendingRun } from "./helpers/subagents-harness.js";
 

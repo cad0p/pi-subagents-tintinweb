@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AgentSession, initTheme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "./helpers/folder-trusted.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
 
 vi.mock("../src/agent-runner.js", async () => {

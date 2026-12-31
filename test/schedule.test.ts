@@ -21,6 +21,7 @@ import { SubagentScheduler } from "../src/schedule.js";
 import { ScheduleStore } from "../src/schedule-store.js";
 import type { ScheduledSubagent } from "../src/types.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
+import "./helpers/folder-trusted.js";
 import { fakeModelRegistry } from "./helpers/model-registry.js";
 import { makePi, spawnCtx, textOf } from "./helpers/subagents-harness.js";
 
