@@ -8,7 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
-import { type AgentConfig, type Host, type OwnReason, ownReasons as sharedReasons } from "../shared/index.js";
+import { type AgentConfig, FORK_TYPE, type Host, type OwnReason, ownReasons as sharedReasons } from "../shared/index.js";
 import { STEERING_NAMES } from "./parts.js";
 
 export type { OwnReason };
@@ -39,12 +39,15 @@ export type OwnRefusal = { readonly refusal: string };
 /** Why this file is the person's to allow (the shared rule), by the names Pi Roam's steering answers to. */
 export const ownReasons = (config: AgentConfig): OwnReason[] => sharedReasons(config, [STEERING_NAMES]);
 
-/** The file whose instructions an agent would have in place of the session's; the refusal to ask about it; or none. */
-export function ownInstructions(type: string, config: AgentConfig, host: Host): OwnQuestion | OwnRefusal | undefined {
+/**
+ * The file whose instructions an agent would have in place of the session's; the refusal to ask about it; or none.
+ * `projectFiles`: also a project's file that does neither.
+ */
+export function ownInstructions(type: string, config: AgentConfig, host: Host, projectFiles = false): OwnQuestion | OwnRefusal | undefined {
   // A type the CLI ships has no file of its own: there is nothing to show the person, and nothing to fingerprint.
   if (config.sourcePath === undefined) return undefined;
   const why = ownReasons(config);
-  if (why.length === 0) return undefined;
+  if (why.length === 0 && !(projectFiles && config.source === "project" && config.name !== FORK_TYPE)) return undefined;
   const file = config.sourcePath;
   // THE BYTES THE AGENT STARTS FROM: one read of the machine, the one the file's own instructions were parsed from.
   const text = host.files.read(file);
@@ -59,7 +62,7 @@ const WHY_WORDS: Readonly<Record<OwnReason, string>> = {
   steering: "it runs without your rules",
 };
 
-const whyText = (why: readonly OwnReason[]) => why.map((one) => WHY_WORDS[one]).join(" and ");
+const whyText = (why: readonly OwnReason[]) => (why.length === 0 ? "it comes with the project" : why.map((one) => WHY_WORDS[one]).join(" and "));
 
 export function notAllowedText({ type, file, why }: OwnQuestion): string {
   // WHAT IS TRUE WHEN THIS IS READ (escalation-2, 2026-12-25): the yes is not there NOW — because nobody pressed, because

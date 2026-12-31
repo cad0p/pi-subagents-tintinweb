@@ -9,7 +9,7 @@ import { dirname } from "node:path";
 import { type ExtensionContext, getAgentDir, ProjectTrustStore, type ProjectTrustUpdate, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { parentExtensionFlags } from "./parent-cli.js";
 import { piHost } from "./pi-host.js";
-import { type AgentFileCase, type AgentFileQuestion, agentFileQuestion, agentFileRefusalText, agentFileWhy, agentFileRefusal as sharedRefusal } from "./shared/agent-file-trust.js";
+import { type AgentFileCase, type AgentFileQuestion, agentFileQuestion, agentFileRefusalText, agentFileWhy, agentTypeText, folderText, agentFileRefusal as sharedRefusal } from "./shared/agent-file-trust.js";
 import { realOrSelf } from "./shared/spawn-cwd.js";
 import type { AgentConfig } from "./types.js";
 
@@ -60,14 +60,17 @@ const caseOf = (type: string, config: AgentConfig | undefined, steering: readonl
 const saidNo = (folder: string): boolean =>
   parentExtensionFlags.projectTrustOverride === false || new ProjectTrustStore(getAgentDir()).get(folder) === false;
 
+/** What pi does with a folder nobody decided about. */
+const byDefault = (folder: string) => SettingsManager.create(folder, getAgentDir(), { projectTrusted: false }).getDefaultProjectTrust();
+
 /** Whether pi would ask about this folder at all. */
-const mayAsk = (folder: string): boolean =>
-  !saidNo(folder) && SettingsManager.create(folder, getAgentDir(), { projectTrusted: false }).getDefaultProjectTrust() === "ask";
+const mayAsk = (folder: string): boolean => !saidNo(folder) && byDefault(folder) === "ask";
 
 /** The end of a refusal: who can say yes, and where. */
 function howToAllow(folder: string, asked: boolean): string {
   if (asked) return "The user was asked just now and didn't say yes. Call it again only when they ask for that: the question comes back then.";
   if (saidNo(folder)) return "The user said no to it, or to a folder above it. Don't ask again; only they change that, with /trust in a pi session in that folder.";
+  if (byDefault(folder) === "never") return 'pi asks about no folder here: its setting defaultProjectTrust is "never". The user allows this one with /trust in a pi session in that folder.';
   return "Nobody can be asked from here. The user allows it with /trust in a pi session in that folder, or by calling this agent from an interactive pi session, which asks.";
 }
 
@@ -90,7 +93,7 @@ function choices(folder: string): { label: string; trusted: boolean; updates: Pr
     { label: "Trust", trusted: true, updates: [{ path, decision: true }] },
     ...(parent === path
       ? []
-      : [{ label: `Trust parent folder (${parent})`, trusted: true, updates: [{ path: parent, decision: true }, { path, decision: null }] }]),
+      : [{ label: `Trust parent folder (${folderText(parent)})`, trusted: true, updates: [{ path: parent, decision: true }, { path, decision: null }] }]),
     { label: "Trust (this session only)", trusted: true, updates: [] },
     { label: "Do not trust", trusted: false, updates: [{ path, decision: false }] },
   ];
@@ -99,8 +102,8 @@ function choices(folder: string): { label: string; trusted: boolean; updates: Pr
 async function ask(ctx: ExtensionContext, { type, file, folder, why }: AgentFileQuestion, signal: AbortSignal | undefined): Promise<void> {
   const options = choices(folder);
   const title =
-    `Trust project folder?\n${folder}\n\nThe agent "${type}" comes from a file of this project that ${agentFileWhy(why)}:\n${file}\n\n` +
-    "It runs only in a folder you trust. Trusting it also allows pi to load .pi settings and resources there, install missing project packages, and execute project extensions.";
+    `Trust project folder?\n${folderText(folder)}\n\nThe agent "${agentTypeText(type)}" comes from a file of this project${agentFileWhy(why)}:\n${folderText(file)}\n\n` +
+    "It runs only in a folder you trust. Your yes covers every agent file there, also ones that come later. Trusting it also allows pi to load .pi settings and resources there, install missing project packages, and execute project extensions.";
   const label = await ctx.ui.select(title, options.map((one) => one.label), { blockedKind: "permission", signal });
   const chosen = options.find((one) => one.label === label);
   if (chosen === undefined) return;

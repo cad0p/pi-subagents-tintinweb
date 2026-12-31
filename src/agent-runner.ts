@@ -165,6 +165,8 @@ type ChildExtensions = {
   discoveredNames?: Set<string>;
   /** The names each copy of the steering extension answers to. */
   steering: string[][];
+  /** The parent's `-e` files an installed copy was left out for: without them the child lacks that extension. */
+  standIns?: ReadonlySet<string>;
 };
 
 /**
@@ -172,7 +174,8 @@ type ChildExtensions = {
  * out never runs in the child, so nothing of it is there — no tool, prompt text, hook, command, provider or listener.
  *
  * #92: the child follows the parent's CLI `-e` paths unless the agent says `extensions: false`. A discovered copy of
- * an extension the parent loaded with `-e` yields to it. Pi dedupes by realpath only; this one goes by name.
+ * an extension the parent loaded with `-e` yields to it. Pi dedupes by realpath only; this one goes by the package's name,
+ * or by the path's where there is none: `src/index.ts` of two packages are two extensions.
  */
 async function childExtensions(
   scope: ExtensionScope,
@@ -192,7 +195,6 @@ async function childExtensions(
     };
   }
   const named = [...parent, ...(await resolveSources(packageManager, scope.paths))];
-  const parentNames = new Set([...parentFiles].flatMap(extensionCanonicalNames));
   const discovered = parentExtensionFlags.noExtensions
     ? []
     : (await packageManager.resolve()).extensions
@@ -208,6 +210,10 @@ async function childExtensions(
     seen.add(real);
   };
   const keeps = (path: string): boolean => scope.keeps(extensionCanonicalNames(path));
+  const ownName = (path: string) => extensionCanonicalNames(path).at(-1);
+  /** The parent's `-e` copies the child keeps: only one that is there can stand in for an installed one. */
+  const parentCopies = new Map([...parentFiles].filter(keeps).map((path) => [ownName(path), path]));
+  const standIns = new Set<string>();
   for (const { source, files, skills } of named) {
     // A source without files goes on as it is: pi says what is wrong with it.
     if (files.every(keeps)) {
@@ -221,7 +227,11 @@ async function childExtensions(
   const ownFiles = new Set(named.flatMap(({ files }) => files));
   for (const path of discovered) {
     if (!keeps(path)) continue;
-    if (!ownFiles.has(path) && extensionCanonicalNames(path).some((name) => parentNames.has(name))) continue;
+    const copy = ownFiles.has(path) ? undefined : parentCopies.get(ownName(path));
+    if (copy !== undefined) {
+      standIns.add(copy);
+      continue;
+    }
     add(path);
   }
   const names = [...ownFiles, ...discovered].map(extensionCanonicalNames);
@@ -231,6 +241,7 @@ async function childExtensions(
     skillPaths,
     discoveredNames: new Set(names.flat()),
     steering: names.filter((one) => one.includes(STEERING)),
+    standIns,
   };
 }
 
@@ -1234,6 +1245,9 @@ async function buildChildSession(
   // The child's pi-subagents activation registers the nested tools in its place (`childSessionTools`), where the main
   // session's parent-facing tools sit, so a fork's codemode section lists them where its parent's does.
   await runInChildSessionContext(() => loader.reload(), nestedTools);
+  const broken = loader.getExtensions().errors.find(({ path }) => loads.standIns?.has(path));
+  if (broken !== undefined)
+    throw new Error(`The extension ${broken.path} (from -e) can't be loaded: ${broken.error}. No agent was started, because it would run without that extension.`);
 
   // Plain entries in `tools:` are expected to be built-in names (extension tools
   // go through `ext:`), so an unknown name there is unambiguously a typo. Previously

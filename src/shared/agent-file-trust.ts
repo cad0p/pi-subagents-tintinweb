@@ -2,15 +2,16 @@
  * agent-file-trust.ts — which agent files are the person's to allow before an agent runs with them, and whether the
  * folder a project's file lies in has their yes. One rule for the pi CLI and for Pi Roam.
  *
- * A repository somebody else wrote can bring `.pi/agents` or `.agents/agents`. A file there that takes the place of
- * the person's instructions, or leaves their steering rules out, runs only in a folder the person trusts. pi's own
- * check for what a folder needs a yes for doesn't name agent files, so here a folder without any decision has no yes,
- * also when it brings nothing else.
+ * A repository somebody else wrote can bring `.pi/agents` or `.agents/agents`, and a file there can take the place of
+ * the person's own agent of that name. So every one of them runs only in a folder the person trusts. pi's own check for
+ * what a folder needs a yes for doesn't name agent files, so here a folder without any decision has no yes, also when it
+ * brings nothing else.
  */
 import { dirname, join } from "node:path";
 import { FORK_TYPE } from "./default-agents.js";
 import { extensionScope } from "./extension-scope.js";
 import type { TrustHost } from "./project-trust.js";
+import { safeTruncate, toSingleLine } from "./text-safety.js";
 import type { AgentConfig } from "./types.js";
 
 /** What a file does to the person's rules: it replaces the whole prompt, or it runs without their steering rules. */
@@ -41,6 +42,7 @@ export type AgentFileQuestion = {
   readonly file: string;
   /** The folder the yes is for. */
   readonly folder: string;
+  /** What the file does beyond bringing an agent; empty when that is all. */
   readonly why: readonly (OwnReason | "code")[];
 };
 
@@ -80,8 +82,9 @@ export function folderWithoutYes(host: FileHost, file: string, one: Pick<AgentFi
   const at = projectOfAgentFile(file);
   if (at === undefined) return file;
   const folder = projectFolder(host, at, one.copies);
-  // The person's own home, opened as a project.
-  if (host.files.real(join(folder, ".pi", "agent")) === host.files.real(host.agentDir())) return undefined;
+  // The person's own home, opened as a project. The folder itself is compared: a clone can bring `.pi/agent` as a link to theirs.
+  const home = /^(.*)[\\/]\.pi[\\/]agent[\\/]?$/s.exec(host.agentDir())?.[1];
+  if (home !== undefined && host.files.real(folder) === host.files.real(home || "/")) return undefined;
   const { trust } = host;
   // No decision at all is no yes, whatever the folder brings.
   const yes = trust.override() ?? trust.decision(folder) ?? (one.sessionYes?.(folder) === true || trust.trustedByDefault(folder));
@@ -96,7 +99,8 @@ export function agentFileQuestion(host: FileHost, one: AgentFileCase): AgentFile
     ...ownReasons(config, one.steering),
     ...(one.loadsPaths === true && extensionScope(config, "/").paths.length > 0 ? (["code"] as const) : []),
   ];
-  if (why.length === 0) return undefined;
+  // A fork is its caller, whatever a file of that name says.
+  if (why.length === 0 && config.name === FORK_TYPE) return undefined;
   const folder = folderWithoutYes(host, config.sourcePath, one);
   return folder === undefined ? undefined : { type, file: config.sourcePath, folder, why };
 }
@@ -107,13 +111,21 @@ const WHY_WORDS: Readonly<Record<AgentFileQuestion["why"][number], string>> = {
   code: "loads extension files of its own",
 };
 
-/** What the file does, in words: "replaces ... and leaves ... out". */
-export const agentFileWhy = (why: AgentFileQuestion["why"]): string => why.map((one) => WHY_WORDS[one]).join(" and ");
+/** What the file does, in words: " that replaces ... and leaves ... out", or nothing. */
+export const agentFileWhy = (why: AgentFileQuestion["why"]): string =>
+  why.length === 0 ? "" : ` that ${why.map((one) => WHY_WORDS[one]).join(" and ")}`;
+
+/** A name or path that came with the folder, for a line a person or a model reads: it can't add lines, codes or a page of text. */
+export const folderText = (text: string | undefined, most = 1000): string => {
+  const line = toSingleLine(text);
+  return line.length > most ? `${safeTruncate(line, most)}…` : line;
+};
+export const agentTypeText = (type: string): string => folderText(type, 80);
 
 /** The refusal of an agent whose folder has no yes. `how` is the host's: who can say it, and where. */
 export const agentFileRefusalText = ({ type, file, folder, why }: AgentFileQuestion, how: string): string =>
-  `Agent type "${type}" comes from a file of this project (${file}) that ${agentFileWhy(why)}. It runs only in a folder the user ` +
-  `trusts, and "${folder}" isn't one, so no agent was started. ${how} Without that, use another type or do the work yourself.`;
+  `Agent type "${agentTypeText(type)}" comes from a file of this project (${folderText(file)})${agentFileWhy(why)}. It runs only in a folder the user ` +
+  `trusts, and "${folderText(folder)}" isn't one, so no agent was started. ${how} Without that, use another type or do the work yourself.`;
 
 /** `agentFileQuestion` as a refusal, for a place that can't ask. A list that can't be read is a refusal too. */
 export function agentFileRefusal(
@@ -125,6 +137,6 @@ export function agentFileRefusal(
     const question = agentFileQuestion(host, one);
     return question === undefined ? undefined : agentFileRefusalText(question, how(question.folder));
   } catch (err) {
-    return `Agent type "${one.type}" comes from a file of this project (${one.config?.sourcePath}), and whether the user trusts its folder cannot be checked: ${err instanceof Error ? err.message : String(err)}`;
+    return `Agent type "${agentTypeText(one.type)}" comes from a file of this project (${folderText(one.config?.sourcePath)}), and whether the user trusts its folder cannot be checked: ${folderText(err instanceof Error ? err.message : String(err))}`;
   }
 }

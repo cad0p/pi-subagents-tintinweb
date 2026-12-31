@@ -611,6 +611,7 @@ export default defineFacet((host, self) => {
         cwd: () => process.env.HOME ?? "/",
         machine,
         ownInstructions: {
+          projectFiles: ownRule !== undefined,
           // THE METHOD IS ASKED, NEVER A FILE READ HERE: whether the person already said yes to these exact bytes.
           allowed: async (asked: NeedsAYes, context: unknown, copies) => {
             if (ownRule !== undefined) return await ownRule.allowed(asked, context, copies);
