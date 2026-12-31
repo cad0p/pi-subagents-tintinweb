@@ -43,6 +43,7 @@ export {
   settingPatch,
   settingsFiles,
   settingText,
+  startingModel,
   toSingleLine,
   withAgentFields,
   withAgentModels,
