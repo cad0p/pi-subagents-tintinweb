@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { inWords } from "../roam/refusals.js";
-import { findChat, hostRefusal, isChatId, otherChatsText, subjectOf } from "../src/durable/surface.js";
+import { findChat, hostRefusal, isChatId, nowhereText, otherChatsText, type Record_, resolveAddress, subjectOf } from "../src/durable/surface.js";
 
 const GARDEN = "d96c63b3-3b4d-5ebb-afa6-80b3b7095014";
 const TRIP = "0671a447-ca83-507f-b02e-f679f2f8ee05";
@@ -67,6 +67,33 @@ describe("session:<name or id> in Pi Roam", () => {
     expect(text).toContain("| Session: " + GARDEN);
     expect(otherChatsText({ chats: [{ id: GARDEN, name: "a\u202Eb" }], more: false })).toContain("Name: ab |");
     expect(otherChatsText({ chats: [], more: false })).toBe("No other chat takes messages from this one.");
+  });
+});
+
+describe("an address without \"session:\"", () => {
+  const ferry = { conversation: "42", name: "ferry", type: "general-purpose", parent: undefined } as unknown as Record_;
+
+  it("is an agent first, and may be a chat only when no agent answers to it", () => {
+    expect(resolveAddress("ferry", "7", undefined, [ferry])).toEqual({ kind: "agent", record: ferry });
+    for (const asked of ["The garden list", GARDEN, "99"])
+      expect(resolveAddress(asked, "7", undefined, [ferry])).toMatchObject({ kind: "refused", unknown: true });
+  });
+
+  it("never makes a chat of the writer itself", () => {
+    const itself = resolveAddress("ferry", "42", undefined, [ferry]);
+    expect(itself.kind).toBe("refused");
+    expect(itself).not.toHaveProperty("unknown");
+  });
+
+  it("is refused with the chats it could be, and goes to none of several", () => {
+    expect(findChat("Kitchen", list())).toMatchObject({ kind: "refused", unknown: true });
+    expect(findChat("Trip", list())).not.toHaveProperty("unknown");
+    expect(nowhereText("Kitchen", list())).toBe(
+      'No agent or chat matches "Kitchen". Other chats: "The garden list" (d96c63b3), "Trip" (0671a447), "trip" (0671ffff). Nothing was delivered.',
+    );
+    expect(nowhereText("Kitchen", list(true))).toContain(", and more.");
+    expect(nowhereText("Kitchen", { chats: [], more: false })).toBeUndefined();
+    expect(nowhereText("Kitchen", undefined)).toBeUndefined();
   });
 });
 
