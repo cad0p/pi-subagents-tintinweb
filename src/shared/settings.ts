@@ -4,10 +4,10 @@
  */
 
 // Persistence for pi-subagents operational settings.
-// - Global:  ~/.pi/agent/subagents.json (via getAgentDir()) — manual defaults, never written here
-// - Project: <cwd>/.pi/subagents.json — written by /agents → Settings; overrides global on load
+// - Global:  ~/.pi/agent/subagents.json (via getAgentDir()) — the defaults for every project; changed by hand or on Pi Roam's page, never by /agents
+// - Project: <cwd>/.pi/subagents.json — written by /agents → Settings, one setting at a time; overrides global on load
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NO_FALLBACK } from "./agent-types.js";
 import { MEMORY_REMOVED } from "./custom-agents.js";
@@ -351,12 +351,20 @@ export function settingsFiles(host: Host, cwd: string): Record<"global" | "proje
   return { global: file(globalPath(host)), project: file(projectPath(cwd)) };
 }
 
+/** A page's words for a setting as `settingText` takes it: digits, "true" or "false", a name; undefined takes it out. */
+export function settingPatch(key: SettingKey, words: string | undefined): SubagentsSettings {
+  if (words === undefined) return { [key]: undefined };
+  if (key === "fallbackSubagent") return { [key]: words.trim() };
+  if (typeof DEFAULT_SETTINGS[key] === "number") return { [key]: /^\d+$/.test(words) ? Number(words) : Number.NaN };
+  return { [key]: words === "true" ? true : words === "false" ? false : words };
+}
+
 /**
- * A settings file's text with one value set, or taken out (undefined); `text` is null where there is no file. Every other
- * key stays, also one nobody knows. Throws, in words for the person, where the file is no JSON or the value isn't one the
- * loader takes.
+ * A settings file's text with the named settings set, or taken out (undefined); `text` is null where there is no file.
+ * Every other key stays, also one nobody knows. Throws, in words for the person, where the file isn't a JSON object or
+ * the loader would drop a value.
  */
-export function settingText(host: Host, text: string | null, key: SettingKey, value: string | undefined): string {
+export function settingText(host: Host, text: string | null, patch: SubagentsSettings): string {
   let file: unknown;
   try {
     file = text === null || text.trim() === "" ? {} : JSON.parse(text);
@@ -364,29 +372,36 @@ export function settingText(host: Host, text: string | null, key: SettingKey, va
     throw new Error("The settings file isn't valid JSON, so it isn't changed here. Put it right in the terminal.");
   }
   if (typeof file !== "object" || file === null || Array.isArray(file)) throw new Error("The settings file isn't a list of settings, so it isn't changed here.");
-  const { [key]: _was, ...rest } = file as Record<string, unknown>;
-  let next: Record<string, unknown> = rest;
-  if (value !== undefined) {
-    const like = key === "fallbackSubagent" ? "string" : typeof DEFAULT_SETTINGS[key];
-    const said = like === "string" ? value.trim() : like === "boolean" ? ({ true: true, false: false } as Record<string, boolean>)[value] : /^\d+$/.test(value) ? Number(value) : undefined;
-    if (said === undefined || sanitize(host, { [key]: said })[key] !== said) throw new Error("This value can't be used here.");
-    // Where it stood, or last.
-    next = { ...(file as Record<string, unknown>), [key]: said };
+  const next = new Map(Object.entries(file));
+  const taken = sanitize(host, patch);
+  for (const key of Object.keys(patch) as (keyof SubagentsSettings)[]) {
+    if (patch[key] === undefined) next.delete(key);
+    else if (taken[key] === undefined) throw new Error("This value can't be used here.");
+    else next.set(key, taken[key]);
   }
   const indent = /^\s*\{\r?\n([ \t]+)"/.exec(text ?? "")?.[1] ?? 2;
-  return JSON.stringify(next, null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
+  return JSON.stringify(Object.fromEntries(next), null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
+}
+
+function textOf(path: string): string | null {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 /**
- * Write project-local settings. Global is never touched from code.
- * Returns `true` on success, `false` if the write (or mkdir) failed so the
- * caller can surface a warning — persistence isn't fatal but isn't silent.
+ * Change the named settings in the project's file; what else it says stays, so a setting the person never touched keeps
+ * following the global file and the defaults. Returns `false` when that failed, also for a file that can't be read or
+ * isn't JSON, which is left as it is: the caller says so, since the change then lasts only for this session.
  */
-export function saveSettings(s: SubagentsSettings, cwd: string): boolean {
+export function saveSettings(host: Host, patch: SubagentsSettings, cwd: string): boolean {
   const path = projectPath(cwd);
   try {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(s, null, 2), "utf-8");
+    writeFileSync(path, settingText(host, textOf(path), patch), "utf-8");
     return true;
   } catch {
     return false;

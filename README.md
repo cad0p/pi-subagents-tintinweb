@@ -570,8 +570,8 @@ An agent config (`.pi/agents/<name>.md`, or a default type) is also a *profile* 
 Runtime tuning values set via `/agents` → Settings (max concurrency, evict after minutes, default max turns, grace turns, nested depth, scheduling on/off, scope models on/off, strict agent files on/off, fallback agent, disable defaults on/off, worktree isolation on/off, show cost on/off, show model on/off, program status on/off, failure preview max chars) persist across pi restarts. One setting is file-only — `fleetKeys` below has no `/agents` row. Two files, merged on load:
 
 - **Global:** `~/.pi/agent/subagents.json` — your machine-wide defaults. Edit by hand; the `/agents` menu never writes here.
-- **Project:** `<cwd>/.pi/subagents.json` — per-project overrides. Written by `/agents` → Settings.
-- **In Pi Roam** both are changed on a page: the profile's name below the message box, then the gear beside New profile. It has the settings that count there, a tab for each file, and changes only the one you press. `/agents` writes all of them into the project's file at each change.
+- **Project:** `<cwd>/.pi/subagents.json` — per-project overrides. Written by `/agents` → Settings, which changes only the setting you change; the others keep following the global file. A file from 0.23.0 or older may name every setting: take out the lines that should follow the global file.
+- **In Pi Roam** both are changed on a page: the profile's name below the message box, then the gear beside New profile. It has the settings that count there, a tab for each file, and changes only the one you press.
 
 **Precedence:** project overrides global on any field present in both. Missing fields fall back to the hardcoded defaults (max concurrency `4`, default max turns unlimited, grace turns `5`, defaults enabled).
 

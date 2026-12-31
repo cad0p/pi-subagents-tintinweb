@@ -3,7 +3,7 @@
 import { AGENT_FILE, type OwnersFiles, projectWord, type Reached, type Saved, typesIn } from "./profile-files.ts";
 import type { AgentSettings } from "./contract.ts";
 import { filesThere, onASlice, personHomeOnSlice } from "./person.ts";
-import { agentPlace, DEFAULT_SETTINGS, FORK_TYPE, IMPLICIT_FALLBACK, type PersonEnv, SETTING_KEYS, type SettingKey, settingsFiles, settingText, toSingleLine } from "./profile-rules.js";
+import { agentPlace, DEFAULT_SETTINGS, FORK_TYPE, IMPLICIT_FALLBACK, type PersonEnv, SETTING_KEYS, type SettingKey, settingPatch, settingsFiles, settingText, toSingleLine } from "./profile-rules.js";
 import { type FileEnv, putFile } from "./project-file.ts";
 
 const NOTHING = "Nothing was changed.";
@@ -50,20 +50,20 @@ export async function setSetting(there: Reached | undefined, folder: string, { p
   const now = files.files.read(path);
   // Bytes that aren't UTF-8 were read as this sign, and would be written back as it.
   if (now?.includes("\uFFFD")) return { refusal: `The settings file has characters that can't be read here. Change it in the terminal. ${NOTHING}` };
+  const patch = settingPatch(key, value);
   let text: string;
   try {
-    text = settingText(filesThere(files), now, key, value);
+    text = settingText(filesThere(files), now, patch);
   } catch (error) {
     return { refusal: `${error instanceof Error ? error.message : String(error)} ${NOTHING}` };
   }
-  const before = now ?? undefined;
   if (place === "global" && personHomeOnSlice(there.env) !== undefined) {
     // The agents' user and this server only read that file, so root's door writes it, as the person.
     const door = (globalThis as Record<symbol, unknown>)[AGENT_FILE] as OwnersFiles | undefined;
-    return (await door?.saveSettings?.({ by, text, ...(before === undefined ? {} : { was: before }) })) ?? { refusal: `This piercloud can't change your agent settings now. ${NOTHING}` };
+    return (await door?.saveSetting?.({ by, key, was: says[key], value: patch[key] })) ?? { refusal: `This piercloud can't change your agent settings now. ${NOTHING}` };
   }
   const inside = place === "global" ? undefined : files.cwd;
-  const answer = await putFile(there.env as PersonEnv & FileEnv, path, { text, was: before, inside }, context);
+  const answer = await putFile(there.env as PersonEnv & FileEnv, path, { text, was: now ?? undefined, inside }, context);
   switch (answer.is) {
     case "changed":
     case "exists":

@@ -116,8 +116,8 @@ describe("settings persistence", () => {
     saveSettings({ schedulingEnabled: true }, projectDir);
     expect(loadSettings(projectDir)).toEqual({ schedulingEnabled: true });
 
-    // Absence — caller's "use default" signal — must not become a stored false.
-    saveSettings({}, projectDir);
+    // Unset takes the line out: the setting then follows the global file and the default, and isn't a stored false.
+    saveSettings({ schedulingEnabled: undefined }, projectDir);
     expect(loadSettings(projectDir)).toEqual({});
   });
 
@@ -222,6 +222,26 @@ describe("settings persistence", () => {
     expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual({ maxConcurrent: 2 });
     // Global file unchanged
     expect(JSON.parse(readFileSync(globalFile(), "utf-8"))).toEqual({ maxConcurrent: 16 });
+  });
+
+  it("saveSettings changes the named setting and leaves the rest of the file, also a key nobody knows", () => {
+    writeProject({ maxConcurrent: 4, somebodys: "own", showCost: true });
+    expect(saveSettings({ maxConcurrent: 2 }, projectDir)).toBe(true);
+    expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual({ maxConcurrent: 2, somebodys: "own", showCost: true });
+  });
+
+  it("a setting the project's file doesn't name keeps following the global file", () => {
+    writeGlobal({ maxConcurrent: 16 });
+    saveSettings({ graceTurns: 7 }, projectDir);
+    writeGlobal({ maxConcurrent: 3 });
+    expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 3, graceTurns: 7 });
+  });
+
+  it.each(["not valid json {{{", "[1]"])("saveSettings leaves a file that says %s as it is", (text) => {
+    writeProject({});
+    writeFileSync(projectFile(), text);
+    expect(saveSettings({ maxConcurrent: 2 }, projectDir)).toBe(false);
+    expect(readFileSync(projectFile(), "utf-8")).toBe(text);
   });
 
   it("saveSettings creates <cwd>/.pi/ when missing", () => {
@@ -679,7 +699,7 @@ describe("settings persistence", () => {
       const emit = vi.fn();
       const snapshot = { maxConcurrent: 5, graceTurns: 2 };
 
-      const toast = saveAndEmitChanged(snapshot, "Max concurrency set to 5", emit, projectDir);
+      const toast = saveAndEmitChanged({ maxConcurrent: 5 }, snapshot, "Max concurrency set to 5", emit, projectDir);
 
       expect(emit).toHaveBeenCalledTimes(1);
       expect(emit).toHaveBeenCalledWith("subagents:settings_changed", {
@@ -687,8 +707,8 @@ describe("settings persistence", () => {
         persisted: true,
       });
       expect(toast).toEqual({ message: "Max concurrency set to 5", level: "info" });
-      // File actually written
-      expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual(snapshot);
+      // Listeners get every setting, the file only the one that was changed.
+      expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual({ maxConcurrent: 5 });
     });
 
     it("emits with persisted=false and returns warning toast on save failure", () => {
@@ -697,6 +717,7 @@ describe("settings persistence", () => {
       const emit = vi.fn();
       try {
         const toast = saveAndEmitChanged(
+          { maxConcurrent: 5 },
           { maxConcurrent: 5 },
           "Max concurrency set to 5",
           emit,

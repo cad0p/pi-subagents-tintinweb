@@ -35,6 +35,7 @@ export {
   READ_ONLY_TOOLS,
   readPersonFiles,
   SETTING_KEYS,
+  settingPatch,
   settingsFiles,
   settingText,
   toSingleLine,

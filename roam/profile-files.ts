@@ -46,8 +46,8 @@ export const AGENT_FILE = Symbol.for("pc.approvals.agent-file");
 export type OwnersFiles = {
   may(person: string, context: unknown): Promise<boolean>;
   save(asked: { by: string; name: string; was?: string; text?: string }): Promise<{ refusal?: string; changed?: true }>;
-  /** The owner's own subagents.json; a piercloud from before the settings page hasn't it. */
-  saveSettings?(asked: { by: string; was?: string; text: string }): Promise<{ refusal?: string; changed?: true }>;
+  /** One setting in the owner's own subagents.json, taken out without `value`; a piercloud from before the settings page hasn't it. */
+  saveSetting?(asked: { by: string; key: string; was?: unknown; value?: unknown }): Promise<{ refusal?: string; changed?: true }>;
 };
 const ownersFiles = () => (globalThis as Record<symbol, unknown>)[AGENT_FILE] as OwnersFiles | undefined;
 
