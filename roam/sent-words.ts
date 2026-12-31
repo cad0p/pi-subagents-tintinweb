@@ -154,8 +154,8 @@ export const sentWords = subagentsPlugin.messages(
       onlyOwner: (owner: string) => `Il a terminé, et seul ${owner}, qui l’a lancé, peut le réveiller.`,
     },
     ja: {
-      to: (name: string) => `${name}へ`,
-      toIn: (agent: string, chat: string) => `${chat}の${agent}へ`,
+      to: (name: string) => `宛先：${name}`,
+      toIn: (agent: string, chat: string) => `宛先：${chat}の${agent}`,
       anAgent: "他のエージェント",
       anotherChat: "他のセッション",
       role: "メッセージ",

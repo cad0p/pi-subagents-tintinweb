@@ -98,7 +98,7 @@ const nameOf = (whom: Whom, t: Say): string => namedIn(whom) ?? t(whom.kind === 
 const FIRST = "\uE000";
 const SECOND = "\uE001";
 const around = (line: string, first: ReactNode, second?: ReactNode): ReactNode =>
-  line.split(/([\uE000\uE001])/).map((part) => <Fragment key={part}>{part === FIRST ? first : part === SECOND ? second : part}</Fragment>);
+  line.split(/([\uE000\uE001])/).filter((part) => part !== "").map((part) => <Fragment key={part}>{part === FIRST ? first : part === SECOND ? second : part}</Fragment>);
 
 /** A link to another chat, or to one of its agents, in this tab. */
 function PageLink({ href, children }: { readonly href: string; readonly children: ReactNode }) {
