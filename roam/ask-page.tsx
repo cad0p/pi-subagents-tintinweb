@@ -60,7 +60,7 @@ export function AskPage({ files, place, page }: { readonly files: FilesHere; rea
 			key={place}
 			label={t("ask")}
 			mine
-			name={what}
+			name={t("chatName", what)}
 			place={global ? pi : project}
 			question={() => [t("question", what, where), ...(page.kind === "default" && page.now !== "" ? [page.now] : [])].join("\n\n")}
 			small
