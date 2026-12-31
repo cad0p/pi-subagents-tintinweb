@@ -6,10 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { modelListOf, offList, walkOf } from "../dist/durable/engine.js";
+import { modelListOf, offList, settledBy, walkOf } from "../dist/durable/engine.js";
 import { call, openBench, type Respond, sleep } from "./helpers/roam-engine-bench.js";
 
 type Bench = Awaited<ReturnType<typeof openBench>>;
+
+it("takes the settings of the other folder an agent was started in, else of the chat's", () => {
+  const rows = { there: { parent: "chat", folder: "/other" }, under: { parent: "there" }, copy: { parent: "chat", worktree: {} }, deep: { parent: "copy" } } as never;
+  expect(["chat", "there", "under", "copy", "deep"].map((one) => settledBy(rows, one))).toEqual(["chat", "there", "there", "chat", "chat"]);
+});
 
 describe("a fork of a chat that a host's own job asks for", () => {
   let dir: string;
