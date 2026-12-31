@@ -160,6 +160,8 @@ export function ProfileEditor({ edited, files, rows, drafts, onSaved, onClose }:
   const [where, setWhere] = useState<Where | undefined>(from === "new" ? { has: [] } : undefined);
   // Read as the sheet opens, and again once a file was copied.
   const [copies, setCopies] = useState(0);
+  // A project's file on its way to Global, where it counts in every project: its text is shown, and saved from there.
+  const [global, setGlobal] = useState<string>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: not each time the functions are made anew.
   useEffect(() => {
     let here = true;
@@ -182,13 +184,14 @@ export function ProfileEditor({ edited, files, rows, drafts, onSaved, onClose }:
         ) : (
           <SettingsTabs first={from !== "new" && isProjects(from) ? "project" : "global"} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
             {(place) => {
-              const shown = from === "new" ? "new" : shownIn(place, where.has);
+              const shown = from === "new" || (place === "global" && global !== undefined) ? "new" : shownIn(place, where.has);
               if (shown === undefined)
                 return (
                   <NotHere
                     files={files}
                     key={place}
                     name={name}
+                    onShow={(text) => setGlobal(text)}
                     onCopied={(waits) => {
                       onSaved(waits ? EDIT.waits(name) : EDIT.copied[place](name), waits);
                       setCopies(copies + 1);
@@ -200,6 +203,7 @@ export function ProfileEditor({ edited, files, rows, drafts, onSaved, onClose }:
               return (
                 <OneFile
                   close={close}
+                  copied={from === "new" ? undefined : global}
                   drafts={drafts}
                   files={files}
                   from={shown}
@@ -223,14 +227,15 @@ export function ProfileEditor({ edited, files, rows, drafts, onSaved, onClose }:
 const setIn = ({ has }: Where) => ({ global: has.includes("personal"), project: has.some(isProjects) });
 
 /** A tab whose place has no file of this name: which one is used, and a copy of it for here, as /agents ejects a built-in one. */
-function NotHere({ name, place, where: { has, held }, files, onCopied }: { readonly name: string; readonly place: Place; readonly where: Where; readonly files: FilesHere; readonly onCopied: (waits: boolean) => void }) {
+function NotHere({ name, place, where: { has, held }, files, onShow, onCopied }: { readonly name: string; readonly place: Place; readonly where: Where; readonly files: FilesHere; readonly onShow: (text: string) => void; readonly onCopied: (waits: boolean) => void }) {
   const action = useAction(files.owned);
   const other = shownIn(place === "global" ? "project" : "global", has);
   const copy = () =>
     action.run(async (ctx) => {
       if (other === undefined) return;
       const { text } = await files.open({ name, from: other }, ctx);
-      const { refusal, waits = false } = await files.save({ name, from: "new", to: place === "global" ? "personal" : "project", change: { text } }, ctx);
+      if (place === "global") return onShow(text);
+      const { refusal, waits = false } = await files.save({ name, from: "new", to: "project", change: { text } }, ctx);
       if (refusal !== undefined) throw new Error(refusal);
       onCopied(waits);
     });
@@ -253,15 +258,17 @@ type FileProps = Pick<EditorProps, "files" | "rows" | "drafts" | "onSaved"> & {
   readonly place: Place;
   readonly where: Where;
   readonly unsaid: Unsaid;
+  /** The text of another place's file, which this new one starts as. */
+  readonly copied?: string | undefined;
   readonly close: () => void;
 };
 
 /** One file's fields, read as its tab opens. */
-function OneFile({ name, from, place, where, files, rows, drafts, unsaid, close, onSaved }: FileProps) {
+function OneFile({ name, from, place, where, files, rows, drafts, unsaid, copied, close, onSaved }: FileProps) {
   // What a new one is called and says goes along to the other tab.
   const key = `${from} ${name}`;
   const [kept] = useState(() => drafts.get(key));
-  const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: valuesOf("", NOTHING_YET, files) } : undefined));
+  const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: { ...valuesOf(name, NOTHING_YET, files), ...(copied === undefined ? {} : { text: copied }) } } : undefined));
   const reading = useAction(files.owned);
   const { overlap } = reading;
   // biome-ignore lint/correctness/useExhaustiveDependencies: read once: what is typed is over that text.
@@ -338,7 +345,7 @@ function Form({ name, from, place, files, rows, draft, put, unsaid: holds, kept,
   // A list that is chosen and has no name in it yet, or a model that isn't chosen: the page says which.
   const unsaid = asText ? undefined : listProblem(values.models);
   const unnamed = !asText && LIST_KEYS.some((key) => values.lists[key].is === "custom" && values.lists[key].named.trim() === "");
-  const missing = called === "" || unsaid !== undefined || unnamed || (from === "new" && values.description.trim() === "");
+  const missing = called === "" || unsaid !== undefined || unnamed || (from === "new" && !asText && values.description.trim() === "");
   const narrow = useNarrowViewport();
   const [more, setMore] = useState(!narrow);
   const plain = (key: Plain) => (next: string) => set({ plain: { ...values.plain, [key]: next } });

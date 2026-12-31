@@ -36,6 +36,7 @@ import {
   withAgentFields,
   withAgentModels,
 } from "./profile-rules.js";
+import { type FileEnv, type PutAnswer, putFile } from "./project-file.ts";
 
 type Word = "yes" | "no" | "unknown";
 /** Answered by the slice's approvals plugin on the server: whether the person let a folder bring agents and settings of its own. */
@@ -51,12 +52,6 @@ const ownersFiles = () => (globalThis as Record<symbol, unknown>)[AGENT_FILE] as
 /** The largest agent file a page opens or writes, in characters. */
 export const MOST_TEXT = 200_000;
 
-/** What of pi-env's environment a write needs besides PersonEnv. */
-type WritesEnv = PersonEnv & {
-  writeFile(path: string, content: string, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
-  remove(path: string, options: { force: false }, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
-  createDir(path: string, options: { recursive: true }, context: unknown): Promise<{ ok: true } | { ok: false; error: { code: string; message?: string } }>;
-};
 export type Reached = { readonly env: PersonEnv; readonly home: string };
 
 /** What the person said about `folder` (its real path). Nobody to ask, or a store that can't be read: "no". */
@@ -283,6 +278,8 @@ export async function saveAgent(there: Reached | undefined, folder: string, aske
     } else {
       const { path: kept, text: now } = fileOf(types, name, from);
       if (was !== now) return { changed: true };
+      // Bytes that aren't UTF-8 were read as this sign, and would be written back as it.
+      if (change.turn !== "gone" && now.includes("\uFFFD")) return { refusal: "This profile's file has characters that can't be read here, so it can't be changed here. Change that file in the terminal." };
       path = kept ?? join(folders[place], `${name}.md`);
       // A built-in type has no file yet: one that only turns it off keeps none of its words, so enabling it takes it away.
       text = from === "built-in" && change.turn === "off" ? DISABLED_AGENT_TEXT : changed(now, change, models);
@@ -303,52 +300,30 @@ export async function saveAgent(there: Reached | undefined, folder: string, aske
     return answer ?? { refusal: "This piercloud can't write your agent files now. Nothing was changed." };
   }
   const inside = place === "personal" ? undefined : files.cwd;
-  const answer = await inTurn(path, () => write(there.env as WritesEnv, path, text, before, inside, context));
+  const answer = savedOf(await putFile(there.env as PersonEnv & FileEnv, path, { text, was: before, inside }, context), text);
   if (answer.refusal !== undefined || answer.changed || inside === undefined || !onASlice()) return answer;
   // The folder's own agents count once the person let the folder bring some, which its first chat asks for.
   const now = word === "yes" ? await folderWord(there.env, personHomeOnSlice(there.env) ?? there.home, files.cwd, context) : word;
   return now === "yes" ? answer : { waits: true };
 }
 
-/** One write of a file after the other: the second finds what the first one wrote. */
-const turns = new Map<string, Promise<unknown>>();
-async function inTurn<T>(path: string, act: () => Promise<T>): Promise<T> {
-  const mine = (turns.get(path) ?? Promise.resolve()).then(act, act);
-  turns.set(path, mine);
-  try {
-    return await mine;
-  } finally {
-    if (turns.get(path) === mine) turns.delete(path);
+const NOTHING = "Nothing was changed.";
+
+function savedOf(answer: PutAnswer, text: string | undefined): Saved {
+  switch (answer.is) {
+    case "done":
+      return {};
+    case "changed":
+      return { changed: true };
+    case "exists":
+      return { refusal: "There is already a profile with this name there. Choose another name, or edit that one." };
+    case "outside":
+      return { refusal: `This folder's agents are kept outside of it, so they can't be changed here. ${NOTHING}` };
+    case "failed":
+      return { refusal: `The file couldn't be ${text === undefined ? "deleted" : "written"}: ${answer.why}. ${NOTHING}` };
+    case "unsure":
+      return { refusal: "I don't know whether that was done: the answer did not come. Open the list again before you change this profile." };
   }
-}
-
-const below = (folder: string, path: string) => path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
-
-/** No `text`: the file goes. `inside`: the folder a project's file must really lie in, wherever a link in it points. */
-async function write(env: WritesEnv, path: string, text: string | undefined, was: string | undefined, inside: string | undefined, context: unknown): Promise<Saved> {
-  const cant = (error: { message?: string; code: string }): Saved => ({ refusal: `The file couldn't be ${text === undefined ? "deleted" : "written"}: ${error.message ?? error.code}. Nothing was changed.` });
-  const outside: Saved = { refusal: "This folder's agents are kept outside of it, so they can't be changed here." };
-  const root = inside === undefined ? undefined : await env.canonicalPath(inside, context);
-  if (root?.ok === false) return cant(root.error);
-  const stays = async (each: string): Promise<boolean | undefined> => {
-    const real = await env.canonicalPath(each, context);
-    if (!real.ok) return real.error.code === "not_found" ? undefined : false;
-    return root === undefined || below(root.value, real.value);
-  };
-  const folder = dirname(path);
-  if (inside !== undefined) for (const each of [dirname(folder), folder, path]) if ((await stays(each)) === false) return outside;
-
-  const now = await env.readTextFile(path, context);
-  if (!now.ok && now.error.code !== "not_found" && now.error.code !== "not_directory") return cant(now.error);
-  if (was === undefined && (now.ok || (await env.fileInfo(path, context)).ok)) return { refusal: "There is already a profile with this name there. Choose another name, or edit that one." };
-  if (was !== undefined && (!now.ok || now.value !== was)) return { changed: true };
-  if (was === undefined) {
-    const made = await env.createDir(folder, { recursive: true }, context);
-    if (!made.ok) return cant(made.error);
-    if ((await stays(folder)) !== true) return outside;
-  }
-  const done = text === undefined ? await env.remove(path, { force: false }, context) : await env.writeFile(path, text, context);
-  return done.ok ? {} : cant(done.error);
 }
 
 export const reachedOf = (there: { readonly env: unknown; readonly home: string } | undefined): Reached | undefined =>
