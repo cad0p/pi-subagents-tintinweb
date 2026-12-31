@@ -10,7 +10,7 @@
  *   /agents                 — Interactive agent management menu
  */
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Model } from "@earendil-works/pi-ai";
@@ -60,8 +60,10 @@ import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
 import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
+import { agentFolders, agentNameProblem, ejectedAgentText, findAgentFile as findAgentFileIn, newAgentText, READ_ONLY_TOOLS } from "./shared/agent-file-edit.js";
 import { FORK_TYPE } from "./shared/default-agents.js";
 import { deliveryStateText, deliveryText } from "./shared/delivery-text.js";
+import { nodeFiles } from "./shared/node-files.js";
 import { completionReport, isValidFailurePreviewCap } from "./shared/report.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { toSingleLine } from "./shared/text-safety.js";
@@ -2485,18 +2487,24 @@ export default function (pi: ExtensionAPI) {
 
   // ---- /agents interactive menu ----
 
-  const projectAgentsDir = () => join(process.cwd(), ".pi", "agents");
-  const workspaceAgentsDir = () => join(process.cwd(), ".agents", "agents");
-  const personalAgentsDir = () => join(getAgentDir(), "agents");
+  const agentDirs = () => agentFolders(getAgentDir(), process.cwd());
+  const findAgentFile = (name: string) => findAgentFileIn(nodeFiles, agentDirs(), name);
 
-  /** Find the file path of a custom agent by name, in discovery-precedence order (project, workspace, then global). */
-  function findAgentFile(name: string): { path: string; location: "project" | "workspace" | "personal" } | undefined {
-    const projectPath = join(projectAgentsDir(), `${name}.md`);
-    if (existsSync(projectPath)) return { path: projectPath, location: "project" };
-    const workspacePath = join(workspaceAgentsDir(), `${name}.md`);
-    if (existsSync(workspacePath)) return { path: workspacePath, location: "workspace" };
-    const personalPath = join(personalAgentsDir(), `${name}.md`);
-    if (existsSync(personalPath)) return { path: personalPath, location: "personal" };
+  /** The folder a new agent file goes to, chosen by the person. */
+  async function chooseAgentsDir(ctx: ExtensionCommandContext): Promise<string | undefined> {
+    const { project, personal } = agentDirs();
+    const location = await ctx.ui.select("Choose location", ["Project (.pi/agents/)", `Personal (${personal})`]);
+    if (!location) return undefined;
+    return location.startsWith("Project") ? project : personal;
+  }
+
+  /** A new agent's name, or undefined once the person was told why it can't be one. */
+  async function askAgentName(ctx: ExtensionCommandContext): Promise<string | undefined> {
+    const name = (await ctx.ui.input("Agent name (filename, no spaces)"))?.trim();
+    if (!name) return undefined;
+    const problem = agentNameProblem(name);
+    if (problem === undefined) return name;
+    ctx.ui.notify(problem, "warning");
     return undefined;
   }
 
@@ -2722,9 +2730,13 @@ export default function (pi: ExtensionAPI) {
 
     if (choice === "Edit" && file) {
       const content = readFileSync(file.path, "utf-8");
-      const edited = await ctx.ui.editor(`Edit ${toSingleLine(name)}`, content);
+      let edited = await ctx.ui.editor(`Edit ${toSingleLine(name)}`, content);
+      // A page may have saved the same file meanwhile: a no opens the person's own text again.
+      while (edited !== undefined && edited !== content && nodeFiles.read(file.path) !== content) {
+        if (await ctx.ui.confirm("Overwrite", `${toSingleLine(file.path)} was changed since you opened it. Overwrite?`)) break;
+        edited = await ctx.ui.editor(`Edit ${toSingleLine(name)}`, edited);
+      }
       if (edited !== undefined && edited !== content) {
-        const { writeFileSync } = await import("node:fs");
         writeFileSync(file.path, edited, "utf-8");
         reloadCustomAgents();
         ctx.ui.notify(`Updated ${toSingleLine(file.path)}`, "info");
@@ -2756,13 +2768,8 @@ export default function (pi: ExtensionAPI) {
 
   /** Eject a default agent: write its embedded config as a .md file. */
   async function ejectAgent(ctx: ExtensionCommandContext, name: string, cfg: AgentConfig) {
-    const location = await ctx.ui.select("Choose location", [
-      "Project (.pi/agents/)",
-      `Personal (${personalAgentsDir()})`,
-    ]);
-    if (!location) return;
-
-    const targetDir = location.startsWith("Project") ? projectAgentsDir() : personalAgentsDir();
+    const targetDir = await chooseAgentsDir(ctx);
+    if (!targetDir) return;
     mkdirSync(targetDir, { recursive: true });
 
     const targetPath = join(targetDir, `${name}.md`);
@@ -2771,32 +2778,7 @@ export default function (pi: ExtensionAPI) {
       if (!overwrite) return;
     }
 
-    // Build the .md file content
-    const fmFields: string[] = [];
-    fmFields.push(`description: ${JSON.stringify(cfg.description)}`);
-    if (cfg.displayName) fmFields.push(`display_name: ${cfg.displayName}`);
-    fmFields.push(`tools: ${cfg.builtinToolNames?.join(", ") || "all"}`);
-    if (cfg.model) fmFields.push(`model: ${cfg.model}`);
-    if (cfg.thinking) fmFields.push(`thinking: ${cfg.thinking}`);
-    if (cfg.maxTurns) fmFields.push(`max_turns: ${cfg.maxTurns}`);
-    fmFields.push(`prompt_mode: ${cfg.promptMode}`);
-    if (cfg.extensions === false) fmFields.push("extensions: false");
-    else if (Array.isArray(cfg.extensions)) fmFields.push(`extensions: ${cfg.extensions.join(", ")}`);
-    if (cfg.excludeExtensions?.length) fmFields.push(`exclude_extensions: ${cfg.excludeExtensions.join(", ")}`);
-    if (cfg.skills === false) fmFields.push("skills: false");
-    else if (Array.isArray(cfg.skills)) fmFields.push(`skills: ${cfg.skills.join(", ")}`);
-    if (cfg.disallowedTools?.length) fmFields.push(`disallowed_tools: ${cfg.disallowedTools.join(", ")}`);
-    if (cfg.memory) fmFields.push(`memory: ${cfg.memory}`);
-    if (cfg.isolation) fmFields.push(`isolation: ${cfg.isolation}`);
-    if (cfg.allowedSubagents !== undefined) {
-      fmFields.push(`allowed_subagents: ${cfg.allowedSubagents === "all" ? "all" : cfg.allowedSubagents.join(", ")}`);
-    }
-    if (cfg.maxSubagentDepth !== undefined) fmFields.push(`max_subagent_depth: ${cfg.maxSubagentDepth}`);
-
-    const content = `---\n${fmFields.join("\n")}\n---\n\n${cfg.systemPrompt}\n`;
-
-    const { writeFileSync } = await import("node:fs");
-    writeFileSync(targetPath, content, "utf-8");
+    writeFileSync(targetPath, ejectedAgentText(cfg), "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Ejected ${toSingleLine(name)} to ${toSingleLine(targetPath)}`, "info");
   }
@@ -2812,7 +2794,6 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const updated = content.replace(/^---\n/, "---\nenabled: false\n");
-      const { writeFileSync } = await import("node:fs");
       writeFileSync(file.path, updated, "utf-8");
       reloadCustomAgents();
       ctx.ui.notify(`Disabled ${toSingleLine(name)} (${toSingleLine(file.path)})`, "info");
@@ -2820,17 +2801,11 @@ export default function (pi: ExtensionAPI) {
     }
 
     // No file (built-in default) — create a stub
-    const location = await ctx.ui.select("Choose location", [
-      "Project (.pi/agents/)",
-      `Personal (${personalAgentsDir()})`,
-    ]);
-    if (!location) return;
-
-    const targetDir = location.startsWith("Project") ? projectAgentsDir() : personalAgentsDir();
+    const targetDir = await chooseAgentsDir(ctx);
+    if (!targetDir) return;
     mkdirSync(targetDir, { recursive: true });
 
     const targetPath = join(targetDir, `${name}.md`);
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(targetPath, "---\nenabled: false\n---\n", "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Disabled ${toSingleLine(name)} (${toSingleLine(targetPath)})`, "info");
@@ -2843,7 +2818,6 @@ export default function (pi: ExtensionAPI) {
 
     const content = readFileSync(file.path, "utf-8");
     const updated = content.replace(/^(---\n)enabled: false\n/, "$1");
-    const { writeFileSync } = await import("node:fs");
 
     // If the file was just a stub ("---\n---\n"), delete it to restore the built-in default
     if (updated.trim() === "---\n---" || updated.trim() === "---\n---\n") {
@@ -2858,13 +2832,8 @@ export default function (pi: ExtensionAPI) {
   }
 
   async function showCreateWizard(ctx: ExtensionCommandContext) {
-    const location = await ctx.ui.select("Choose location", [
-      "Project (.pi/agents/)",
-      `Personal (${personalAgentsDir()})`,
-    ]);
-    if (!location) return;
-
-    const targetDir = location.startsWith("Project") ? projectAgentsDir() : personalAgentsDir();
+    const targetDir = await chooseAgentsDir(ctx);
+    if (!targetDir) return;
 
     const method = await ctx.ui.select("Creation method", [
       "Generate with Claude (recommended)",
@@ -2898,7 +2867,7 @@ export default function (pi: ExtensionAPI) {
     const description = await ctx.ui.input("Describe what this agent should do");
     if (!description) return;
 
-    const name = await ctx.ui.input("Agent name (filename, no spaces)");
+    const name = await askAgentName(ctx);
     if (!name) return;
 
     mkdirSync(targetDir, { recursive: true });
@@ -2998,7 +2967,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 
   async function showManualWizard(ctx: ExtensionCommandContext, targetDir: string) {
     // 1. Name
-    const name = await ctx.ui.input("Agent name (filename, no spaces)");
+    const name = await askAgentName(ctx);
     if (!name) return;
 
     // 2. Description
@@ -3006,7 +2975,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
     if (!description) return;
 
     // 3. Tools
-    const toolChoice = await ctx.ui.select("Tools", ["all", "none", "read-only (read, bash, grep, find, ls)", "custom..."]);
+    const toolChoice = await ctx.ui.select("Tools", ["all", "none", `read-only (${READ_ONLY_TOOLS})`, "custom..."]);
     if (!toolChoice) return;
 
     let tools: string;
@@ -3015,7 +2984,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
     } else if (toolChoice === "none") {
       tools = "none";
     } else if (toolChoice.startsWith("read-only")) {
-      tools = "read, bash, grep, find, ls";
+      tools = READ_ONLY_TOOLS;
     } else {
       const customTools = await ctx.ui.input("Tools (comma-separated)", BUILTIN_TOOL_NAMES.join(", "));
       if (!customTools) return;
@@ -3032,13 +3001,12 @@ Write the file using the write tool. Only write the file, nothing else.`;
     ]);
     if (!modelChoice) return;
 
-    let modelLine = "";
-    if (modelChoice === "haiku") modelLine = "\nmodel: anthropic/claude-haiku-4-5";
-    else if (modelChoice === "sonnet") modelLine = "\nmodel: anthropic/claude-sonnet-4-6";
-    else if (modelChoice === "opus") modelLine = "\nmodel: anthropic/claude-opus-4-6";
+    let model: string | undefined;
+    if (modelChoice === "haiku") model = "anthropic/claude-haiku-4-5";
+    else if (modelChoice === "sonnet") model = "anthropic/claude-sonnet-4-6";
+    else if (modelChoice === "opus") model = "anthropic/claude-opus-4-6";
     else if (modelChoice === "custom...") {
-      const customModel = await ctx.ui.input("Model (provider/modelId)");
-      if (customModel) modelLine = `\nmodel: ${customModel}`;
+      model = await ctx.ui.input("Model (provider/modelId)");
     }
 
     // 5. Thinking
@@ -3046,22 +3014,14 @@ Write the file using the write tool. Only write the file, nothing else.`;
     const thinkingChoice = await ctx.ui.select("Thinking level", ["settings default", ...THINKING_LEVELS]);
     if (!thinkingChoice) return;
 
-    let thinkingLine = "";
-    if (thinkingChoice !== "settings default") thinkingLine = `\nthinking: ${thinkingChoice}`;
+    const thinking = thinkingChoice === "settings default" ? undefined : thinkingChoice;
 
     // 6. System prompt
     const systemPrompt = await ctx.ui.editor("System prompt", "");
     if (systemPrompt === undefined) return;
 
     // Build the file
-    const content = `---
-description: ${description}
-tools: ${tools}${modelLine}${thinkingLine}
-prompt_mode: replace
----
-
-${systemPrompt}
-`;
+    const content = newAgentText({ description, tools, model, thinking, instructions: systemPrompt });
 
     mkdirSync(targetDir, { recursive: true });
     const targetPath = join(targetDir, `${name}.md`);
@@ -3071,7 +3031,6 @@ ${systemPrompt}
       if (!overwrite) return;
     }
 
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(targetPath, content, "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Created ${toSingleLine(targetPath)}`, "info");
