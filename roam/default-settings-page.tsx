@@ -14,6 +14,7 @@ import { AskPage, nameOnly } from "./ask-page.tsx";
 import type { DefaultsHere } from "./contract.ts";
 import { defaultWords } from "./default-settings-words.ts";
 import { projectOf } from "./folder-path.tsx";
+import { InstructionsPart } from "./instructions-part.tsx";
 import { type ListValue, ModelListPart } from "./model-list.tsx";
 import type { DefaultFiles, FilesHere } from "./profile-editor.tsx";
 import styles from "./profile-editor.module.css";
@@ -27,9 +28,9 @@ const LEVEL = "medium";
 const FOLLOWS_MS = 15_000;
 const DEFAULTS = ["defaults"] as const;
 
-type SheetProps = { readonly files: FilesHere & { readonly defaults: DefaultFiles }; readonly workspace: WorkspaceId; readonly rows: readonly ProviderRows[]; readonly onClose: () => void };
+type SheetProps = { readonly files: FilesHere & { readonly defaults: DefaultFiles }; readonly workspace: WorkspaceId; readonly rows: readonly ProviderRows[]; readonly onClose: () => void; /** Opens at the additional instructions. */ readonly toInstructions?: boolean | undefined };
 
-export function DefaultSheet({ files, workspace, rows, onClose }: SheetProps) {
+export function DefaultSheet({ files, workspace, rows, onClose, toInstructions }: SheetProps) {
   const { t } = useMessages(settingWords);
   const { t: ask } = useMessages(settingsTabs);
   const { t: say } = useMessages(defaultWords);
@@ -65,7 +66,12 @@ export function DefaultSheet({ files, workspace, rows, onClose }: SheetProps) {
           error === undefined ? <RowNote>{t("loading")}</RowNote> : <ErrorLine text={error} />
         ) : (
           <SettingsTabs about={(place) => (place === "global" ? say("globalIs") : now.held === undefined ? say("projectIs") : undefined)} aside={(place) => <AskPage files={files} page={{ kind: "default", now: setTo(place) }} place={place} />} projects={projectOf(files)}>
-            {(place) => (place === "project" && now.held !== undefined ? <RowNote>{now.held}</RowNote> : <Rows files={files} key={place} now={now} place={place} rows={rows} setNow={setNow} workspace={workspace} />)}
+            {(place) => (
+              <>
+                {place === "project" && now.held !== undefined ? <RowNote>{now.held}</RowNote> : <Rows files={files} key={place} now={now} place={place} rows={rows} setNow={setNow} workspace={workspace} />}
+                {files.instructions === undefined ? null : <InstructionsPart files={{ ...files, instructions: files.instructions }} focus={toInstructions} key={`instructions-${place}`} place={place} workspace={workspace} />}
+              </>
+            )}
           </SettingsTabs>
         )
       }

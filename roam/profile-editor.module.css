@@ -83,6 +83,16 @@
 	margin-block-start: calc(-1 * var(--semantic-dimension-space-gap-medium));
 }
 
+/* What somebody else saved, beside what the person typed. */
+.theirs {
+	max-block-size: 30dvh;
+	margin: 0;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+	font: var(--semantic-typography-ui-secondary);
+}
+
 /* A list that stands in the other tab's file. */
 .part [data-setting-elsewhere] {
 	color: var(--semantic-color-text-secondary);

@@ -9,7 +9,7 @@ import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowL
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { AskPage } from "./ask-page.tsx";
-import type { AgentChange, AgentFile, AgentSettings, DefaultsHere, From, ModelsMean, Unsaid } from "./contract.ts";
+import type { AgentChange, AgentFile, AgentSettings, DefaultsHere, From, InstructionsHere, ModelsMean, Unsaid } from "./contract.ts";
 import { projectOf } from "./folder-path.tsx";
 import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
@@ -26,6 +26,12 @@ export type DefaultFiles = {
     asked: { place: Place; key: "model" | "level" | "models"; was?: string; wasModels?: string[]; choice?: ModelChoice; level?: ModelChoice["thinking"]; models?: string[] },
     context: Context,
   ): Promise<{ readonly refusal?: string; readonly changed?: boolean }>;
+};
+
+/** The two AGENTS.md of "Additional instructions" (instructions-part.tsx). */
+export type InstructionFiles = {
+  read(context: Context): Promise<InstructionsHere>;
+  set(asked: { place: Place; was?: string; text: string }, context: Context): Promise<{ readonly refusal?: string; readonly changed?: boolean }>;
 };
 
 /** AgentFiles as this page calls it, for one folder. */
@@ -50,6 +56,8 @@ export type FilesHere = {
   set(asked: { place: Place; key: string; was?: string; value?: string }, context: Context): Promise<{ readonly refusal?: string; readonly changed?: boolean; readonly waits?: boolean }>;
   /** None where this Pi Roam can't change pi's settings. */
   readonly defaults?: DefaultFiles;
+  /** None where this Pi Roam can't write AGENTS.md. */
+  readonly instructions?: InstructionFiles;
   /** What a list of models matches now. */
   models(patterns: string[], context: Context): Promise<ModelsMean>;
   save(
