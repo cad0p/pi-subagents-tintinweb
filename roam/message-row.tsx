@@ -5,20 +5,22 @@
 import { Message } from "@earendil-works/elanor-react";
 import type { FacetSelf, JsonObject, SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { navigate, SmartToyIcon, useWorkspace } from "@earendil-works/pi-roam/v1/web";
+import { navigate, SmartToyIcon, useMessages, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import * as transcript from "@earendil-works/pi-roam/v1/web/transcript";
 import { type CardArgs, type CardCall, type ItemCall, type ToolCall, type ToolCard, toolCard, useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
-import type { ComponentType, ReactNode } from "react";
+import { type ComponentType, Fragment, type ReactNode } from "react";
 import styles from "./message-row.module.css";
 import { OLD_SENDS } from "./old-sends.ts";
-import { inWords } from "./refusals.ts";
-import { messages, SENT } from "./words.ts";
+import { whyOf } from "./refusals.ts";
+import { sentWords } from "./sent-words.ts";
 
 const SEND_MESSAGE = "SendMessage";
 
 const INFO = ["info"] as const;
 const AGENTS = ["subagents"] as const;
+/** What the engine keeps when the agent it was for had finished. Of a message to many agents it keeps the list, as it is. */
+const HAD_FINISHED = /^The agent had finished:/;
 const CHAT_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** An agent of another chat, as that chat named it when the message came. */
@@ -84,8 +86,19 @@ function sentOf(call: CardCall & Pick<ItemCall, "details">): Sent {
   };
 }
 
-/** Whom it went to in words, before anything is known of the chat or the agent itself. */
-const nameOf = (whom: Whom): string => (whom.kind === "chat" ? SENT.chat : whom.kind === "text" ? whom.to || SENT.someone : (whom.name ?? whom.to));
+/** This card's words in the reader's language. */
+const useWords = () => useMessages(sentWords).t;
+type Say = ReturnType<typeof useWords>;
+
+/** Whom it went to as the call names them, before anything is known of the agent itself; a chat is never named so. */
+const namedIn = (whom: Whom): string | undefined => (whom.kind === "chat" ? undefined : whom.kind === "text" ? whom.to || undefined : (whom.name ?? whom.to));
+const nameOf = (whom: Whom, t: Say): string => namedIn(whom) ?? t(whom.kind === "chat" ? "anotherChat" : "anAgent");
+
+/** What stands for a name in a line until the name itself is put there: the language decides the place. */
+const FIRST = "\uE000";
+const SECOND = "\uE001";
+const around = (line: string, first: ReactNode, second?: ReactNode): ReactNode =>
+  line.split(/([\uE000\uE001])/).map((part) => <Fragment key={part}>{part === FIRST ? first : part === SECOND ? second : part}</Fragment>);
 
 /** A link to another chat, or to one of its agents, in this tab. */
 function PageLink({ href, children }: { readonly href: string; readonly children: ReactNode }) {
@@ -106,32 +119,31 @@ function PageLink({ href, children }: { readonly href: string; readonly children
 }
 
 /**
- * The chat's name as it is now, after the agent of it the message was for. One that is deleted, or that this person may
- * not open, is "another chat", without a link and without its agent's name.
+ * "To" and the chat's name as it is now, after the agent of it the message was for. One that is deleted, or that this
+ * person may not open, is "another chat", without a link and without its agent's name.
  */
-function ChatName({ id, agent }: { readonly id: string; readonly agent?: OtherAgent | undefined }) {
+function ToChat({ id, agent }: { readonly id: string; readonly agent?: OtherAgent | undefined }) {
+  const t = useWords();
   const chat = useWorkspace(id as WorkspaceId, INFO);
-  if (chat.kind !== "ready") return SENT.chat;
+  if (chat.kind !== "ready") return t("to", t("anotherChat"));
   const href = `/at/w/${id}`;
-  const link = <PageLink href={href}>{chat.held.data.info?.name || SENT.chat}</PageLink>;
-  if (agent === undefined) return link;
-  return (
-    <>
-      <PageLink href={`${href}/-/~side/pi.subagents.pane/${encodeURIComponent(agent.conversation)}`}>{agent.name}</PageLink> {SENT.in} {link}
-    </>
-  );
+  const link = <PageLink href={href}>{chat.held.data.info?.name || t("anotherChat")}</PageLink>;
+  if (agent === undefined) return around(t("to", FIRST), link);
+  const name = <PageLink href={`${href}/-/~side/pi.subagents.pane/${encodeURIComponent(agent.conversation)}`}>{agent.name}</PageLink>;
+  return around(t("toIn", FIRST, SECOND), name, link);
 }
 
 /** An agent of this chat, which opens in its own tab. */
 function AgentName({ whom, session }: { readonly whom: Extract<Whom, { kind: "agent" }>; readonly session: SessionId }) {
+  const t = useWords();
   const open = useOpenConversation();
   const agent = useSessionAgent(session, AGENTS);
   const rows = agent.kind === "ready" ? agent.held.data.subagents.rows : [];
   const conversation = whom.conversation ?? rows.find((row) => row.name === whom.to || String(row.conversation) === whom.to)?.conversation;
-  if (open === undefined || conversation === undefined) return nameOf(whom);
+  if (open === undefined || conversation === undefined) return nameOf(whom, t);
   return (
     <button className={styles.name} onClick={() => open(conversation as ConversationKey)} type="button">
-      {nameOf(whom)}
+      {nameOf(whom, t)}
     </button>
   );
 }
@@ -141,56 +153,60 @@ function AgentName({ whom, session }: { readonly whom: Extract<Whom, { kind: "ag
  * own answer is for the agent (which tool to ask, which chats there are): a failed call from before the engine kept a
  * reason says only that it didn't arrive.
  */
-function failedWords(call: ItemCall & Partial<Pick<ToolCall, "diagnostics">>, kept: string | undefined): string {
+function failedWords(call: ItemCall & Partial<Pick<ToolCall, "diagnostics">>, kept: string | undefined, t: Say): string {
   const thrown = call.diagnostics?.find(({ severity }) => severity === "error")?.message;
   const said = kept ?? textOf(thrown) ?? (call.name === SEND_MESSAGE ? undefined : (textOf(call.error) ?? textOf(call.output)));
-  if (said === undefined) return SENT.failed(undefined);
-  const { why, unknown } = inWords(said);
-  return unknown ? why : SENT.failed(why);
+  if (said === undefined) return t("failed");
+  const why = whyOf(said);
+  if (why.kind === "maybe") return t("maybe");
+  return t("failedWhy", why.kind === "reason" ? t(why.reason) : why.kind === "onlyOwner" ? t("onlyOwner", why.owner) : why.text);
 }
 
 /** The chat's own drawing of an answer (patch 0141); a Pi Roam without it shows the text as it was written. */
 const Markdown = (transcript as { AnswerMarkdown?: ComponentType<{ readonly text: string }> }).AnswerMarkdown;
 
 function MessageCard({ call }: { readonly call: ItemCall }) {
+  const t = useWords();
   const { whom, message, cut, state, why } = sentOf(call);
   const failed = call.status === "error";
-  let name: ReactNode = nameOf(whom);
-  if (whom.kind === "chat" && whom.id !== undefined) name = <ChatName agent={whom.agent} id={whom.id} />;
-  else if (whom.kind === "agent") name = <AgentName session={call.session} whom={whom} />;
+  let to: ReactNode = t("to", nameOf(whom, t));
+  if (whom.kind === "chat" && whom.id !== undefined) to = <ToChat agent={whom.agent} id={whom.id} />;
+  else if (whom.kind === "agent") to = around(t("to", FIRST), <AgentName session={call.session} whom={whom} />);
   return (
-    <Message.Root align="start" aria-roledescription={SENT.role} data-pc-message={failed ? "failed" : "sent"}>
+    <Message.Root align="start" aria-roledescription={t("role")} data-pc-message={failed ? "failed" : "sent"}>
       <Message.Bubble className={styles.bubble}>
         <Message.Sender>
           <SmartToyIcon aria-hidden />
-          <span className={styles.to}>
-            {SENT.to} {name}
-          </span>
+          <span className={styles.to}>{to}</span>
         </Message.Sender>
         {message === "" ? null : (
-          <Message.Text className={styles.text} showLessLabel={SENT.less} showMoreLabel={SENT.more}>
+          <Message.Text className={styles.text} showLessLabel={t("less")} showMoreLabel={t("more")}>
             {Markdown === undefined ? <p className={styles.plain}>{message}</p> : <Markdown text={message} />}
           </Message.Text>
         )}
-        {cut ? <div className={styles.state}>{SENT.cut}</div> : null}
+        {cut ? <div className={styles.state}>{t("cut")}</div> : null}
         {failed ? (
           <div className={styles.state} data-failed="">
-            {failedWords(call, why)}
+            {failedWords(call, why, t)}
           </div>
         ) : (
-          <div className={state === undefined ? `${styles.state} ${styles.arrived}` : styles.state}>{state ?? SENT.arrived}</div>
+          <div className={state === undefined ? `${styles.state} ${styles.arrived}` : styles.state}>{state === undefined ? t("arrived") : HAD_FINISHED.test(state) ? t("hadFinished") : state}</div>
         )}
       </Message.Bubble>
     </Message.Root>
   );
 }
 
-const label = (verb: string) => (call: CardCall) => ({ kind: "agent" as const, verb: messages.message("words", verb), object: nameOf(sentOf(call).whom) });
+/** A call's line. The language places the name, and a chat has none here. */
+const label = (named: "sent" | "sending", away: "sentAway" | "sendingAway") => (call: CardCall) => {
+  const object = namedIn(sentOf(call).whom);
+  return object === undefined ? { kind: "agent" as const, verb: sentWords.message(away) } : { kind: "agent" as const, verb: sentWords.message(named, object), object };
+};
 
 /** While it runs Pi Roam draws the call's line with these words. */
 const card: ToolCard & { readonly itemWhenFailed: true } = {
-  describe: label(SENT.sent),
-  running: label(SENT.sending),
+  describe: label("sent", "sentAway"),
+  running: label("sending", "sendingAway"),
   standalone: true,
   item: MessageCard,
   // The reason stands on the card (patch 0168; elsewhere Pi Roam's own line says that it failed).
