@@ -120,7 +120,7 @@ import { chatFork } from "./chat-fork.js";
 import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_SEND, hintOnHostTool, scriptsWriteOurWay, withOneWayToWrite } from "./host-messages.js";
 import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
-import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
+import { type Around, dropUnread, endedRun, lately, unreadAfterStop, usedBy } from "./report.js";
 import { maxBackgroundWait, runReportTask } from "./run-report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, folderToAsk, spawnFolder, type TrustFiles } from "./spawn-folder.js";
@@ -1177,18 +1177,23 @@ export function createRoamEngine(
    * report every so often. One to a helper that is still at work belongs to the life it is in.
    */
   const beginLife = async (helper: string, carrierId: number, runtime: Api, context: Context): Promise<void> => {
+    let startedAt: number | undefined;
     await runtime.commit(async (tx) => {
+      startedAt = undefined;
       const row = (await tx.doc(RowsDoc)).rows[helper];
       if (row === undefined || row.allow !== undefined || row.life === carrierId) return undefined;
       if (await messageUnderWay(tx, (task, to) => Number(task.id) !== carrierId && to === helper && phaseOf(task) === "settled")) return undefined;
       row.life = carrierId;
-      await tx.createTask(RunReport as never, { life: carrierId, from: now() } as never, {
+      // As in the CLI, its time counts from when it got its place, or was woken.
+      row.startedAt = startedAt = now();
+      await tx.createTask(RunReport as never, { life: carrierId, from: startedAt } as never, {
         ownership: { kind: "conversation" },
         conversationId: idOf(helper),
         background: true,
       });
       return undefined;
     }, context);
+    if (startedAt !== undefined && rows[helper] !== undefined) rows = { ...rows, [helper]: { ...rows[helper], startedAt } };
   };
   const RunReport = runReportTask({
     now,
@@ -2002,6 +2007,16 @@ export function createRoamEngine(
     return records.map((record) => (record.run === "completed" && working.has(record.conversation) ? { ...record, run: "running" } : record));
   };
 
+  /** The records with what each agent does, or came to. */
+  const withLately = async (records: readonly Record_[], api: Api, context: Context): Promise<Record_[]> => {
+    let known: Record_[] = [];
+    await api.commit(async (tx) => {
+      known = [];
+      for (const record of records) known.push({ ...record, ...(await lately(tx, idOf(record.conversation), record.run !== "running" && record.run !== "queued")) });
+    }, context);
+    return known;
+  };
+
   /** An agent may work in another folder: the session keeps where each chat works, and its machine can be asked. */
   const otherFolders = options.session !== undefined && options.rules?.machine !== undefined;
 
@@ -2617,7 +2632,7 @@ export function createRoamEngine(
       direct: true,
       execute: async (_args: any, api: Api, outer: Context) => {
         const context = await enter(api, outer);
-        const records = (await recordsOf(api, String(api.conversationId), context)).filter(({ archived }) => archived !== true);
+        const records = await withLately((await recordsOf(api, String(api.conversationId), context)).filter(({ archived }) => archived !== true), api, context);
         const jobs = await jobsOf(api, context);
         const chats = await chatsOf(CHATS_SHOWN, api, context);
         return answered(

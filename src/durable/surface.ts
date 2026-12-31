@@ -2,16 +2,20 @@
  * surface.ts — the parts of the CLI's four tools that are only words and arithmetic: which agent an address names, how
  * a roster line reads, what a spawn answers, what a name may be. The engine in `engine.ts` decides what to do; this
  * file decides only what the model is told, so the sentences match the CLI's (`src/agent-access.ts`,
- * `src/agent-roster.ts`, `src/agent-name.ts`) without a second copy drifting.
+ * `src/agent-name.ts`) without a second copy drifting.
  *
  * A `Record` here is one agent as this host knows it: its conversation, its name, who started it and what it is doing.
  */
 import { matchesPattern, noMatchText, stopYourselfText } from "../shared/delivery-text.js";
+import { type RosterEntry, rosterLine } from "../shared/roster.js";
 import { safeTruncate } from "../shared/text-safety.js";
 import { MIN_AGENT_ID_PREFIX, queuedInBackgroundText } from "../shared/tool-texts.js";
 
 /** What an agent is doing, or how its last run ended: the CLI's statuses. */
 export type RunState = "running" | "queued" | "completed" | "error" | "stopped";
+
+/** What an agent does now, or how its last run ended and what it said: for the list alone. */
+export type Lately = Pick<RosterEntry, "completedAt" | "currentTool" | "result" | "error">;
 
 /** One agent, as this host knows it. */
 export type Record_ = {
@@ -23,10 +27,7 @@ export type Record_ = {
   readonly type?: string;
   readonly description?: string;
   readonly startedAt?: number;
-  readonly endedAt?: number;
-  readonly tool?: string;
-  readonly last?: string;
-};
+} & Lately;
 
 /** A name may never look like an id, nor take one of the special addresses (the CLI's `assertAgentName`). */
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
@@ -161,38 +162,12 @@ export function labelOf(record: Pick<Record_, "conversation" | "name">): string 
   return record.name === "" ? record.conversation : `"${record.name}" (${record.conversation})`;
 }
 
-/** How long a record has been going, as the roster prints it: seconds, minutes and hours alike. */
-export function elapsedText(record: Record_, now: number): string {
-  const from = record.startedAt;
-  if (from === undefined) return "-";
-  const until = record.endedAt ?? now;
-  const seconds = Math.max(0, Math.round((until - from) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-/** One roster line, the CLI's `rosterLine` word for word: the fields a person reads before interrupting anyone. */
-export function rosterLine(record: Record_, records: readonly Record_[], now: number): string {
-  return [
-    `Name: ${record.name === "" ? "-" : record.name}`,
-    `Id: ${record.conversation}`,
-    `Owner: ${ownerOf(record, records)}`,
-    `Type: ${record.type ?? "-"}`,
-    `Status: ${record.run ?? "completed"}`,
-    `Elapsed: ${elapsedText(record, now)}`,
-    `Tool: ${record.tool ?? "-"}`,
-    `Last: ${record.last ?? record.description ?? "-"}`,
-  ].join(" | ");
-}
-
 /** The roster: newest first, one line each, or the CLI's empty line. */
 export function rosterText(records: readonly Record_[], now: number): string {
   if (records.length === 0) return "No agents in this process.";
   return [...records]
     .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-    .map((record) => rosterLine(record, records, now))
+    .map((record) => rosterLine({ ...record, id: record.conversation, owner: ownerOf(record, records), status: record.run ?? "completed" }, now))
     .join("\n");
 }
 

@@ -9,65 +9,17 @@ import { Type } from "@sinclair/typebox";
 import { ownerRef } from "./agent-access.js";
 import { LIST_AGENTS_TOOL, SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
 import { type PeerRef, type PeerRoster, peerName } from "./peer-protocol.js";
+import { formatMs } from "./shared/report.js";
+import { MAX_REPORT_LINE, rosterLine } from "./shared/roster.js";
 import { safeTruncate, toSingleLine } from "./shared/text-safety.js";
 import type { AgentRecord } from "./types.js";
-import { formatDuration, formatMs } from "./ui/agent-display.js";
 
-/** Longest last-report line the roster carries. */
-const MAX_REPORT_LINE = 160;
-
-/**
- * The tail a worktree run appends to its result, which is the extension's words,
- * not the agent's: the branch it kept and how to merge it, or — when git could not
- * save its changes — where the copy stayed. Stripped, so a failed run's line is
- * still its error, not the sentence about the copy.
- */
-const WORKTREE_TAIL = /\n\n---\n(?:Changes saved to branch|No new changes;|Its changes could not be saved to a branch)[\s\S]*$/;
-
-/** The last non-empty line of `text`, single-lined; "" when it has none. */
-function lastLine(text: string | undefined): string {
-  if (!text) return "";
-  const lines = text.split("\n").map(toSingleLine).filter((line) => line.length > 0);
-  return lines.at(-1) ?? "";
-}
-
-/**
- * What the agent said last: its result line with the worktree tail stripped, else
- * its error line, else what it was asked to do.
- */
-export function lastReportLine(record: AgentRecord): string {
-  const said =
-    lastLine((record.result ?? "").replace(WORKTREE_TAIL, "")) ||
-    lastLine(record.error) ||
-    toSingleLine(record.description);
-  return safeTruncate(said, MAX_REPORT_LINE);
-}
-
-/** Elapsed time: settled reads start-to-end, a running run counts up, a queued one has waited since spawn. */
-function elapsedText(record: AgentRecord): string {
-  if (record.status === "queued") return formatMs(Date.now() - record.startedAt);
-  return formatDuration(record.startedAt, record.completedAt);
-}
-
-/** One agent's roster line, fields in the order the tool's description names them. */
-function rosterLine(record: AgentRecord, records: readonly AgentRecord[]): string {
-  return [
-    `Name: ${record.name ?? "-"}`,
-    `Id: ${record.id}`,
-    `Owner: ${ownerRef(record, records)}`,
-    // The type id, not its display name: it is the value `subagent_type` takes back.
-    `Type: ${toSingleLine(record.type)}`,
-    `Status: ${record.status}`,
-    `Elapsed: ${elapsedText(record)}`,
-    `Tool: ${record.currentTool ? toSingleLine(record.currentTool) : "-"}`,
-    `Last: ${lastReportLine(record)}`,
-  ].join(" | ");
-}
+export { lastReportLine } from "./shared/roster.js";
 
 /** The whole roster: one line per record, newest first as `listAgents()` returns them. */
 export function renderRoster(records: readonly AgentRecord[]): string {
   if (records.length === 0) return "No agents in this process.";
-  return records.map((record) => rosterLine(record, records)).join("\n");
+  return records.map((record) => rosterLine({ ...record, owner: ownerRef(record, records) }, Date.now())).join("\n");
 }
 
 /**

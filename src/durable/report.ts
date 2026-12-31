@@ -8,6 +8,7 @@ import {
   type ConversationId,
   type EntryRecord,
   InboxDoc,
+  LiveDoc,
   type SettledSubmissionRecord,
   type SubmissionId,
   ToolResultEntry,
@@ -16,6 +17,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { formatContext, type ReportedRun } from "../shared/report.js";
 import { WRAP_UP_TEXT } from "../shared/turn-limit.js";
+import type { Lately } from "./surface.js";
 
 type Message = NonNullable<EntryRecord["model"]>[number];
 type Words = { readonly content: string | readonly { readonly type: string; readonly text?: string }[] };
@@ -135,6 +137,40 @@ export async function dropUnread(tx: Tx, helper: ConversationId, unread: readonl
     inbox.items.splice(at, 1);
     tx.settleSubmission(id, { status: "unanswered", reason: "aborted" });
   }
+}
+
+/**
+ * What `ListAgents` says of `helper` beside its row, as the CLI's record has it: the tool it runs, or when its last run
+ * ended and what came of it. `done`: neither it nor one below it works.
+ */
+export async function lately(tx: Tx, helper: ConversationId, done: boolean): Promise<Lately> {
+  const { tools, runFailure } = await tx.doc(LiveDoc, helper);
+  if (!done) {
+    const currentTool = tools?.filter(({ status }) => status !== "pending" && status !== "done").at(-1)?.name;
+    return currentTool === undefined ? {} : { currentTool };
+  }
+  let completedAt: number | undefined;
+  let result: string | undefined;
+  let cursor: Parameters<Tx["scanEntries"]>[2];
+  do {
+    const page = await tx.scanEntries({ conversationId: helper, order: "descending" }, 20, cursor);
+    cursor = page.next;
+    for (const entry of page.items) {
+      const message = entry.model?.[0];
+      // A fork's copied history is not its own, and what came before its last message is another run's.
+      if (entry.conversationId !== helper || message?.role === "user") {
+        cursor = undefined;
+        break;
+      }
+      completedAt ??= message?.timestamp;
+      if (!AssistantEntry.is(entry) || message?.role !== "assistant" || textOf(message).trim() === "") continue;
+      result = textOf(message);
+      cursor = undefined;
+      break;
+    }
+  } while (cursor !== undefined);
+  const error = runFailure === undefined || runFailure.reason === "aborted" ? undefined : (runFailure.detail ?? runFailure.reason);
+  return { ...(completedAt === undefined ? {} : { completedAt }), ...(result === undefined ? {} : { result }), ...(error === undefined ? {} : { error }) };
 }
 
 /**

@@ -454,6 +454,30 @@ describe("the CLI's four tools on this engine", () => {
     for (const field of ["Id: ", "Owner: ", "Type: worker", "Elapsed: ", "Tool: ", "Last: "]) expect(roster).toContain(field);
   }, 30000);
 
+  it("lists what a finished agent said last, and its time stands still", async () => {
+    const b = await open(
+      (text) => {
+        if (text.includes("start one")) return call("Agent", { prompt: "wait here", description: "one helper", subagent_type: "worker" });
+        if (text.includes("who is there")) return call("ListAgents", {});
+        if (text.includes("wait here")) return "I looked.\nThe docs agree.";
+        return "ok";
+      },
+      { agents: { worker: WORKER } },
+    );
+    await b.ask(b.root, "start one");
+    await until(async () => mentioning(await b.transcript(b.root), "The docs agree.").length > 0, "the report");
+    expect(await b.quiet()).toBe(true);
+    const line = async () => {
+      await b.ask(b.root, "who is there");
+      return mentioning(await b.transcript(b.root), "Name: worker").at(-1)!;
+    };
+    const first = await line();
+    expect(first).toContain("Status: completed");
+    expect(first).toContain("Last: The docs agree.");
+    await sleep(1200);
+    expect(/Elapsed: [\d.]+s \|/.exec(await line())?.[0]).toBe(/Elapsed: [\d.]+s \|/.exec(first)?.[0]);
+  }, 30000);
+
   it("stops a helper and the helpers it started, and says so once", async () => {
     const b = await open(
       async (text) => {
