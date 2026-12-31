@@ -5,13 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Changed
-
-- **Pi Roam: an answer from another chat reaches the agent that asked.** An agent's message to another chat carries the agent's own address (`<chat>/<agent>`), and `SendMessage` takes such an address, also as `session:<chat's name>/<agent's name>`. The agent gets the answer as long as it works, also while it waits for its own agents or a timer. One that has finished isn't woken: its chat's main conversation gets the message and is told which agent it was for, and the sender reads the same. A chat that takes only replies can be answered at the agent that wrote to it, at no other one. It needs cad0p/pc-tenant's patch 0175; without it Pi Roam refuses such an address and nothing is delivered.
-- **Pi Roam: an agent that a chat started writes to other chats and lists them, as in the CLI.** `SendMessage` takes `session:<name or id>` from an agent too, at any depth, and a bare name or id that no agent answers to is looked up among the other chats. `ListAgents` shows them. Pi Roam decides by the chat, so an agent reaches what its chat may write to and never more; the receiver reads which agent of which chat wrote, and an answer goes to the chat's main conversation. An agent whose file takes `SendMessage` away has no way to write to another chat, also not Pi Roam's own. It needs a Pi Roam that gives its `send` and `list` to agents (cad0p/pc-tenant's patch 0172); on another one the message is refused as before, now with the words for "switched off".
-
 ## [0.23.0] - 2026-12-29
 
 **What you must change if you come from 0.22.0.**

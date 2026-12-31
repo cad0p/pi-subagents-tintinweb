@@ -70,17 +70,17 @@ describe("settings persistence", () => {
     expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 16, graceTurns: 10 });
   });
 
-  it("takes userMemoryDir from the global file only", () => {
-    writeGlobal({ userMemoryDir: "~/notes/agent-memory" });
-    writeProject({ userMemoryDir: "~/elsewhere", maxConcurrent: 8 });
-    expect(loadSettings(projectDir)).toEqual({ userMemoryDir: "~/notes/agent-memory", maxConcurrent: 8 });
-  });
-
-  it("never loses a userMemoryDir it can't use: the notes are refused, not kept elsewhere", () => {
-    writeGlobal({ userMemoryDir: 5 });
-    expect(loadSettings(projectDir)).toEqual({ userMemoryDir: "5" });
-    writeFileSync(globalFile(), '{"userMemoryDir": "~/notes",}');
-    expect(loadSettings(projectDir).userMemoryDir).toContain("malformed");
+  it("ignores userMemoryDir with one warning for each file", () => {
+    writeGlobal({ userMemoryDir: "~/notes/agent-memory", maxConcurrent: 8 });
+    writeProject({ userMemoryDir: 5 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(loadSettings(projectDir)).toEqual({ maxConcurrent: 8 });
+      loadSettings(projectDir);
+      expect(warn.mock.calls.map(([message]) => String(message))).toEqual([expect.stringContaining(globalFile()), expect.stringContaining(projectFile())]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("loads from project when no global file", () => {

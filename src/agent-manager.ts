@@ -366,7 +366,7 @@ export interface SpawnOptions {
   isolation?: IsolationMode;
   /**
    * Directory to run the agent in, as if pi had started there (#360): its tools,
-   * config (extensions, settings, skills, memory, MCP) and AGENTS.md are that
+   * config (extensions, settings, skills, MCP) and AGENTS.md are that
    * directory's. A relative path resolves against the parent session's cwd.
    * `normalizeSpawnCwd` refuses a directory pi would not trust without asking,
    * the parent's own directory, worktree isolation and a fork. Default: the
@@ -938,7 +938,7 @@ export class AgentManager {
       // A `cwd` and a worktree never meet (`normalizeSpawnCwd` refuses the pair). A `cwd` run loads its target's
       // config, as a pi started there would (#360): no inherited config root, at any depth. Otherwise the root
       // stays undefined unless a nested caller set one, so plain worktree runs keep resolving config (incl.
-      // relative extension paths and memory) inside the worktree copy.
+      // relative extension paths) inside the worktree copy.
       cwd: worktreeCwd ?? customCwd,
       worktree: worktreePromptInfo,
       configCwd: customCwd !== undefined ? undefined : options.configCwd,

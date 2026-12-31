@@ -149,8 +149,6 @@ vi.mock("../src/agent-types.js", () => ({
     systemPrompt: "You are Explore.",
     promptMode: "replace",
   })),
-  getMemoryToolNames: vi.fn(() => []),
-  getReadOnlyMemoryToolNames: vi.fn(() => []),
   getToolNamesForType: vi.fn(() => ["read"]),
 }));
 
@@ -179,11 +177,6 @@ vi.mock("../src/shared/prompts.js", () => ({
   buildAgentPrompt: vi.fn(() => "system prompt"),
   // The identity block a fork's first prompt opens with; its text is unit-tested in prompts.test.ts.
   forkIdentity: vi.fn(() => "fork identity"),
-}));
-
-vi.mock("../src/memory.js", () => ({
-  buildMemoryBlock: vi.fn(() => ""),
-  buildReadOnlyMemoryBlock: vi.fn(() => ""),
 }));
 
 vi.mock("../src/skill-loader.js", () => ({

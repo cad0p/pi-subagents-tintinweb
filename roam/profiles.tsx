@@ -10,18 +10,19 @@ import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/ha
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ConversationChoice, type LocationChoiceOrNull } from "@earendil-works/pi-roam/v1/sessions";
-import { type Command, createPortal, plugin, type Result, SmartToyIcon, slotOf, useAction, useCommand, useHeld, useHost, usePageSlot, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
+import { AddIcon, type Command, createPortal, EditIcon, plugin, type Result, SmartToyIcon, slotOf, useAction, useCommand, useHeld, useHost, usePageSlot, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
-import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
+import { useConversationLocation, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import * as transcript from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { profileNamed } from "./agents.ts";
-import { AgentProfiles, NewChatProfiles, type Profile } from "./contract.ts";
+import { AgentFiles, AgentProfiles, NewChatProfiles, type Profile } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
+import { type Draft, type Edited, type FilesHere, ProfileEditor } from "./profile-editor.tsx";
 import styles from "./web.module.css";
-import { goneWords, lostWords, messages } from "./words.ts";
+import { EDIT, goneWords, lostWords, messages } from "./words.ts";
 
 /** A page of the agent types. */
 export const ChooseAgent: Command = { id: subagentsPlugin.id("agent"), title: messages.message("agent"), icon: SmartToyIcon };
@@ -89,11 +90,16 @@ const useStartChoice = (transcript as { useStartChoice?: () => StartChoice | und
 /** What was picked in a new chat, by the chat its first message made, until that chat keeps it. */
 const Handed = plugin("pc.subagents").pageSlot<readonly string[]>("start-picks", { initial: [], stored: { version: 1, schema: arr(str()) } });
 
+/** The folder a chat's agent files are in, and its machine. */
+type Place = { readonly machine: MachineId; readonly folder: string };
 type Said = { readonly name: string; readonly label: string; readonly said?: string };
 
 /** The chat a message box is for, made or not yet: what it is on, what is offered there, and how a pick gets into it. */
 type Chat = {
   readonly key: string;
+  readonly workspace: WorkspaceId;
+  /** Undefined until it is known. */
+  readonly place?: Place;
   /** Its calls may start: all of it is known, and the person may change it. */
   readonly ready: boolean;
   readonly here: { readonly model: ModelChoice | null; readonly name: string | null } | undefined;
@@ -117,7 +123,7 @@ const on = (now: ModelChoice | null) => (now === null ? {} : { now });
 const NEVER = () => Promise.reject(new Error("not ready"));
 
 type PartProps = { readonly focus: () => void };
-type MadeProps = PartProps & { readonly session: SessionId; readonly conversation: ConversationKey };
+type MadeProps = PartProps & { readonly workspace: WorkspaceId; readonly session: SessionId; readonly conversation: ConversationKey };
 type StartProps = PartProps & { readonly start: StartChoice; readonly workspace: WorkspaceId };
 
 /** Part of the message box, so it changes the chat the box is for. */
@@ -126,14 +132,20 @@ export function ProfilePart({ where: { workspace, session, conversation }, focus
   const shown = usePaneShown();
   const start = useStartChoice();
   if (!shown) return null;
-  if (session !== undefined && conversation !== undefined) return <MadeChat conversation={conversation} focus={focus} key={`${session}/${conversation}`} session={session} />;
+  if (session !== undefined && conversation !== undefined) return <MadeChat conversation={conversation} focus={focus} key={`${session}/${conversation}`} session={session} workspace={workspace} />;
   return start === undefined ? null : <StartChat focus={focus} key={start.place} start={start} workspace={workspace} />;
 }
 
-const MadeChat = ({ session, conversation, focus }: MadeProps) => <ProfileCommands chat={useMadeChat(session, conversation)} focus={focus} />;
+const MadeChat = ({ workspace, session, conversation, focus }: MadeProps) => <ProfileCommands chat={useMadeChat(workspace, session, conversation)} focus={focus} />;
 const StartChat = ({ start, workspace, focus }: StartProps) => <ProfileCommands chat={useStartChat(start, workspace)} focus={focus} />;
 
-function useMadeChat(session: SessionId, conversation: ConversationKey): Chat {
+/** Where a chat without a folder works. */
+function useThisDevice(workspace: WorkspaceId): MachineId | undefined {
+  const devices = useThings(workspace, { kind: ThisDevice });
+  return devices.kind === "ready" ? (devices.rows[0]?.thing as MachineId | undefined) : undefined;
+}
+
+function useMadeChat(workspace: WorkspaceId, session: SessionId, conversation: ConversationKey): Chat {
   const profiles = useHeld(AgentProfiles, { session }, PICKS);
   const reader = profiles.kind === "ready" ? profiles.held.can.configure : undefined;
   const picked = profiles.kind === "ready" ? profiles.held.data.picks?.find((each) => each.conversation === conversation)?.name : undefined;
@@ -143,6 +155,11 @@ function useMadeChat(session: SessionId, conversation: ConversationKey): Chat {
   const here = choice.kind === "ready" ? choice.held.data : undefined;
   const offered = useSessionModels(session, "own");
   const rows = offered.kind === "ready" ? offered.rows : undefined;
+  // A subagent is offered the types of the chat it began in, so the files are that chat's too.
+  const where = useConversationLocation(session, undefined);
+  const chosen = where.kind === "ready" ? where.chosen : undefined;
+  const device = useThisDevice(workspace);
+  const machine = chosen === null ? device : chosen?.machine;
   const { handing, lost } = useHandedPicks(session, conversation, here?.name === null, reader, picked);
   const label = useCallback<NonNullable<Chat["label"]>>(
     async (now, ctx) => {
@@ -155,6 +172,8 @@ function useMadeChat(session: SessionId, conversation: ConversationKey): Chat {
   );
   return {
     key: `${session}/${conversation}`,
+    workspace,
+    ...(machine === undefined ? {} : { place: { machine, folder: chosen?.folder ?? "" } }),
     ready: reader !== undefined && configure !== undefined && rows !== undefined && here !== undefined && !handing,
     here,
     rows,
@@ -214,8 +233,7 @@ function startPicks(place: string): readonly string[] {
 }
 
 function useStartChat({ place, model, chooseModel, location, onSend }: StartChoice, workspace: WorkspaceId): Chat {
-  const devices = useThings(workspace, { kind: ThisDevice });
-  const device = devices.kind === "ready" ? (devices.rows[0]?.thing as MachineId | undefined) : undefined;
+  const device = useThisDevice(workspace);
   const machine = location === null ? device : location?.kind === "folder" ? location.location.machine : location?.machine;
   // A scratch folder is made with the chat, and empty.
   const folder = location?.kind === "folder" ? location.location.folder : "";
@@ -263,6 +281,8 @@ function useStartChat({ place, model, chooseModel, location, onSend }: StartChoi
   );
   return {
     key: place,
+    workspace,
+    ...(machine === undefined || location === undefined ? {} : { place: { machine, folder } }),
     ready: plain !== undefined && rows !== undefined && model !== undefined,
     here: model === undefined ? undefined : { model, name: null },
     rows,
@@ -298,7 +318,12 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
     queue.current = result.catch(() => {});
     return result;
   };
-  const { name: runsAs, label } = useLabel(chat, setNotice) ?? {};
+  // A saved file changes what the name stands for, as a pick does.
+  const [saves, setSaves] = useState(0);
+  const { name: runsAs, label } = useLabel(chat, saves, setNotice) ?? {};
+  const files = useFiles(chat.workspace, chat.place);
+  const [edited, setEdited] = useState<Edited>();
+  const drafts = useRef(new Map<string, Draft>());
   useEffect(() => {
     if (notice === undefined) return;
     const timer = setTimeout(() => setNotice(undefined), notice.ms);
@@ -385,6 +410,8 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           key={chat.key}
           label={label}
           list={ready ? list : undefined}
+          onEdit={files === undefined ? undefined : setEdited}
+          off={files === undefined ? undefined : () => reading.overlap(files.off)}
           onPick={async (profile) => {
             const outcome = await pick(profile);
             if (outcome.kind === "failed") setSaid(outcome.error);
@@ -393,6 +420,22 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           rows={rows ?? NOTHING}
         />
       ) : null}
+      {edited === undefined || files === undefined ? null : (
+        <ProfileEditor
+          drafts={drafts.current}
+          edited={edited}
+          files={files}
+          onClose={() => {
+            setEdited(undefined);
+            if (!matchMedia("(pointer: coarse)").matches) focus();
+          }}
+          onSaved={(said, waits) => {
+            setSaves((count) => count + 1);
+            setNotice({ said, ms: waits ? TOLD_MS : SAID_MS });
+          }}
+          rows={rows ?? NOTHING}
+        />
+      )}
       {notice === undefined
         ? null
         : createPortal(
@@ -405,6 +448,30 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   );
 }
 
+/** The agent files of that folder, for whoever may change them; undefined for everybody else, and until that is known. */
+function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere | undefined {
+  const { machine, folder } = place ?? {};
+  const hold = useHeld(AgentFiles, machine === undefined || folder === undefined ? undefined : { workspace, machine, folder }, NOTHING);
+  const held = hold.kind === "ready" ? hold.held : undefined;
+  const { overlap } = useAction(held);
+  const [rules, setRules] = useState<{ readonly of: unknown; readonly may: boolean; readonly readOnlyTools: string }>();
+  useEffect(() => {
+    if (held === undefined) return;
+    let here = true;
+    void overlap((ctx) => held.plain.rules({}, ctx)).then((answer) => {
+      if (here && answer.kind === "done") setRules({ of: held, ...answer.value });
+    });
+    return () => {
+      here = false;
+    };
+  }, [held, overlap]);
+  if (held === undefined || rules?.of !== held || !rules.may) return undefined;
+  const { plain } = held;
+  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+}
+
+type Off = Awaited<ReturnType<FilesHere["off"]>>[number];
+
 type MenuProps = {
   readonly label: string;
   /** The profile to check; none once the chat left what its profile allows, so a pick of that one puts it back. */
@@ -413,6 +480,10 @@ type MenuProps = {
   readonly rows: readonly ProviderRows[];
   readonly onPick: (profile: Profile) => void;
   readonly onRefused: (why: string) => void;
+  /** Opens a profile's page, or a new one's; none for who may not change them. */
+  readonly onEdit: ((edited: Edited) => void) | undefined;
+  /** The profiles that are turned off, for whoever may turn them on. */
+  readonly off: (() => Promise<Result<readonly Off[]>>) | undefined;
   readonly focus: () => void;
 };
 
@@ -420,16 +491,26 @@ type MenuProps = {
 const BACK_TO_TEXT: ReadonlySet<DropdownRootChangeEventReason> = new Set<DropdownRootChangeEventReason>(["item-press", "escape-key", "trigger-press"]);
 
 /** The name below the message box and its list: Pi Roam's own dropdown, as the thinking level's beside it. */
-function ProfileMenu({ label, current, list, rows, onPick, onRefused, focus }: MenuProps) {
+function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, focus }: MenuProps) {
   const popup = usePopup();
+  // The page that opens takes the focus the list leaves.
+  const editing = useRef(false);
+  const edit = (edited: Edited) => {
+    editing.current = true;
+    popup.onOpenChange(false);
+    onEdit?.(edited);
+  };
   const box = useRef<HTMLDivElement>(null);
   const [profiles, setProfiles] = useState<readonly Profile[]>(NOTHING);
+  const [disabled, setDisabled] = useState<readonly Off[]>(NOTHING);
   // The files are read at each press, and the list opens with what they say now.
   const open = async () => {
-    const answer = await list?.();
+    const [answer, others] = await Promise.all([list?.(), off?.()]);
     if (answer?.kind === "failed") onRefused(answer.error);
     if (answer?.kind !== "done") return;
     setProfiles(answer.value);
+    setDisabled(others?.kind === "done" ? others.value : NOTHING);
+    editing.current = false;
     popup.onOpenChange(true);
   };
   // Not on a touch screen, where the focus in the text raises the keyboard: there it goes back to the name.
@@ -461,22 +542,61 @@ function ProfileMenu({ label, current, list, rows, onPick, onRefused, focus }: M
         <Dropdown.Positioner>
           <Dropdown.Popup
             finalFocus={() => {
+              if (editing.current) return false;
               const at = document.activeElement;
               // Something else has the focus by now, or the person selected text: it stays.
               const nowhere = (at === null || at === document.body) && getSelection()?.isCollapsed !== false;
               return nowhere || box.current?.contains(at) ? !toText() : false;
             }}
+            className={styles.popup}
             ref={box}
           >
             <Dropdown.List>
-              {profiles.map((profile) => (
-                <Dropdown.Item className={styles.choice} key={profile.name} value={profile.name}>
-                  <Dropdown.ItemText>{profile.name}</Dropdown.ItemText>
-                  <span className={styles.model}>{modelWords(profile, rows)}</span>
-                  <Dropdown.ItemIndicator />
-                </Dropdown.Item>
-              ))}
+              {profiles.map((profile) => {
+                const { name, from } = profile;
+                const item = (
+                  <Dropdown.Item className={styles.choice} key={name} value={name}>
+                    <Dropdown.ItemText>{name}</Dropdown.ItemText>
+                    <span className={styles.model}>{modelWords(profile, rows)}</span>
+                    <Dropdown.ItemIndicator />
+                  </Dropdown.Item>
+                );
+                if (onEdit === undefined) return item;
+                return (
+                  <div className={styles.editable} key={name} role="presentation">
+                    {item}
+                    {from === undefined ? (
+                      <span className={styles.edit} />
+                    ) : (
+                      <button aria-label={EDIT.edit(name)} className={styles.edit} data-profile-edit={name} onClick={() => edit({ name, from })} type="button">
+                        <EditIcon />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </Dropdown.List>
+            {onEdit === undefined || disabled.length === 0 ? null : (
+              <div className={styles.off}>
+                {disabled.map(({ name, from }) => (
+                  <div className={styles.editable} key={name}>
+                    <span>
+                      <span>{name}</span> <span>{EDIT.off}</span>
+                    </span>
+                    <button aria-label={EDIT.edit(name)} className={styles.edit} data-profile-edit={name} onClick={() => edit({ name, from })} type="button">
+                      <EditIcon />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {/* Drawn above the list. After it here, or it would take the focus from the profile the chat is on. */}
+            {onEdit === undefined ? null : (
+              <button className={styles.add} data-profile-new="" onClick={() => edit({ name: "", from: "new" })} type="button">
+                <AddIcon />
+                <span>{EDIT.add}</span>
+              </button>
+            )}
           </Dropdown.Popup>
         </Dropdown.Positioner>
       </Dropdown.Portal>
@@ -490,12 +610,12 @@ function modelWords({ choice, model, thinking }: Profile, rows: readonly Provide
 }
 
 /** The chat's name at the message box: asked again when its model or its pick changes, the last one standing meanwhile. */
-function useLabel({ label: ask, here, reads, picks }: Chat, tell: (notice: { said: string; ms: number }) => void): Said | undefined {
+function useLabel({ label: ask, here, reads, picks }: Chat, saves: number, tell: (notice: { said: string; ms: number }) => void): Said | undefined {
   const [label, setLabel] = useState<Said>();
   const { overlap } = useAction(reads);
   const now = here?.model;
   const { provider, model, thinking } = now ?? {};
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a pick changes the answer, not the question.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a pick and a saved file change the answer, not the question.
   useEffect(() => {
     if (ask === undefined || now === undefined) return;
     let asking = true;
@@ -510,7 +630,7 @@ function useLabel({ label: ask, here, reads, picks }: Chat, tell: (notice: { sai
       asking = false;
       clearTimeout(timer);
     };
-  }, [ask, overlap, provider, model, thinking, picks]);
+  }, [ask, overlap, provider, model, thinking, picks, saves]);
   return label;
 }
 
