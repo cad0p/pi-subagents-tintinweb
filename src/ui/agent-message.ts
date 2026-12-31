@@ -24,6 +24,8 @@ export const renderAgentMessage: MessageRenderer = (message, options, theme) => 
   if (!frame) return undefined;
   const box = new Box(options.outputPad, 1, (text) => theme.bg("customMessageBg", text));
   box.addChild(new Text(theme.fg("customMessageLabel", theme.bold(`[Message from ${frame.sender}]`)), 0, 0));
+  // An agent that had finished isn't woken: its main session has the message, and this says for whom it was.
+  if (frame.forAgent !== undefined) box.addChild(new Text(theme.fg("customMessageLabel", `[To ${frame.forAgent}]`), 0, 0));
   box.addChild(new Spacer(1));
   // pi's settings-aware theme (`markdown.codeBlockIndent`), as its default box uses; the plain theme without the capture.
   const markdownTheme = capturedInteractiveMode()?.getMarkdownThemeWithSettings() ?? getMarkdownTheme();

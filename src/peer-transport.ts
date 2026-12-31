@@ -15,13 +15,14 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { connect, createServer, type Socket } from "node:net";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { AGENT_MESSAGE_TYPE, crossSessionFrame, MAIN_SENDER } from "./message-frame.js";
+import { AGENT_MESSAGE_TYPE, crossSessionFrame, MAIN_SENDER, type PeerOrigin } from "./message-frame.js";
 import {
   addressablePeers,
   createPeerRateLimiter,
   decodePeerRequest,
   decodePeerResponse,
   encodePeerLine,
+  noPeerAgentError,
   notListeningText,
   PEER_BUSY_ERROR,
   PEER_CONNECT_TIMEOUT_MS,
@@ -465,6 +466,13 @@ export interface PeerListenerHost {
   policy: PeerInbound;
   /** The activation's shutdown flag: a frame that arrives after it is refused, never delivered. */
   isShuttingDown: () => boolean;
+  /** This session's agents, for a message to one of them. */
+  agents: {
+    /** The one agent of that name or id; undefined: none, or several. */
+    find(asked: string): { id: string; name: string } | undefined;
+    /** Hands the message to it while it works; false: it has finished, and it is never woken. */
+    deliver(id: string, text: string, from: string, origin: PeerOrigin): Promise<boolean>;
+  };
 }
 
 /** One root session's endpoint. */
@@ -577,12 +585,15 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     if (!listening) server.close(() => {});
   };
 
-  const deliver = (request: PeerRequest): void => {
+  const originOf = ({ from }: PeerRequest): PeerOrigin => ({ session: from.session, agent: from.agent, agentId: from.agentId });
+
+  /** To the main session; `forAgent` is the agent it was for, which didn't get it. */
+  const deliver = (request: PeerRequest, forAgent?: { name: string; finished: boolean }): void => {
     const from = peerFromValue(request.from.session, request.from.name, cachedPeers);
     host.pi.sendMessage(
       {
         customType: AGENT_MESSAGE_TYPE,
-        content: crossSessionFrame(from, request.text, { session: request.from.session, agent: request.from.agent }),
+        content: crossSessionFrame(from, request.text, { ...originOf(request), forAgent }),
         display: true,
         details: { from },
       },
@@ -650,8 +661,27 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
       });
       return;
     }
-    deliver(decoded.request);
-    answer(socket, { v: 1, ok: true });
+    const { request } = decoded;
+    if (request.toAgent === undefined) {
+      deliver(request);
+      answer(socket, { v: 1, ok: true });
+      return;
+    }
+    const agent = host.agents.find(request.toAgent);
+    if (agent === undefined) {
+      answer(socket, { v: 1, ok: false, error: noPeerAgentError(request.toAgent) });
+      return;
+    }
+    // `hold` parks what comes in, and a working agent can't park: the main session's owner sees it first.
+    if (policy === "hold") {
+      deliver(request, { name: agent.name, finished: false });
+      answer(socket, { v: 1, ok: true });
+      return;
+    }
+    const from = peerFromValue(request.from.session, request.from.name, cachedPeers);
+    const works = await host.agents.deliver(agent.id, request.text, from, originOf(request));
+    if (!works) deliver(request, { name: agent.name, finished: true });
+    answer(socket, { v: 1, ok: true, agent: { name: agent.name, works } });
   };
 
   const server = createServer((socket) => {
@@ -819,7 +849,8 @@ function exchange(socketPath: string, line: string): Promise<{ answer?: string; 
 export async function sendToPeer(
   peer: PeerRef,
   text: string,
-  sender: { agent?: string } = {},
+  sender: { agent?: string; agentId?: string } = {},
+  toAgent?: string,
 ): Promise<{ text: string; ok: boolean }> {
   if (process.platform === "win32") return { text: PEER_UNSUPPORTED_TEXT, ok: false };
   const me = active;
@@ -829,11 +860,13 @@ export async function sendToPeer(
     v: 1,
     kind: "message",
     to: peer.sessionId,
+    ...(toAgent === undefined ? {} : { toAgent }),
     text,
     from: {
       session: me.sessionId,
       ...(me.name === undefined ? {} : { name: me.name }),
       ...(sender.agent === undefined ? {} : { agent: sender.agent }),
+      ...(sender.agentId === undefined ? {} : { agentId: sender.agentId }),
     },
     sentAt: Date.now(),
   };
@@ -847,5 +880,5 @@ export async function sendToPeer(
   // The peer answered, so it has the frame; only a decoded refusal may claim nothing was delivered.
   if ("error" in decoded) return { text: peerUnreadableAnswerText(peer, decoded.error), ok: false };
   if (!decoded.response.ok) return { text: peerRefusedText(peer, decoded.response.error), ok: false };
-  return { text: peerDeliveredText(peer), ok: true };
+  return { text: peerDeliveredText(peer, toAgent, decoded.response.agent), ok: true };
 }

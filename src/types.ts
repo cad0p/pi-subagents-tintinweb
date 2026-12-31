@@ -4,6 +4,7 @@
 
 import type { AgentSession, FileEntry } from "@earendil-works/pi-coding-agent";
 import type { ChildSessionSettings, SessionLifecycle, TurnBudget } from "./agent-runner.js";
+import type { PeerOrigin } from "./message-frame.js";
 import type { IsolationMode, AgentConfig as SharedAgentConfig, SubagentType, ThinkingLevel } from "./shared/types.js";
 import type { LifetimeUsage, SessionLike } from "./usage.js";
 import type { WorktreeRecord } from "./worktree.js";
@@ -27,8 +28,9 @@ export interface AgentConfig extends SharedAgentConfig {
   persistSession?: boolean;
 }
 
-/** One input parked for later: the text, who sent it (absent = the owner), and the sending agent's short id. */
-export type QueuedInput = { text: string; from?: string; fromId?: string };
+/** One input parked for later: the text, who sent it (absent = the owner), and the sending agent's short id, or its
+ *  session and address when it came from another pi session. */
+export type QueuedInput = { text: string; from?: string; fromId?: string | PeerOrigin };
 
 export interface AgentRecord {
   id: string;

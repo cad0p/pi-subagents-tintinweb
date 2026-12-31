@@ -188,7 +188,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       if (target.kind === "peer") {
         // Another pi session, not an agent in this orchestration: the frame names this agent, and the run cap is not
         // reported to, because a cross-session message is not a report to this agent's owner (#305).
-        const outcome = await sendToPeer(target.peer, params.message, { agent: from });
+        const outcome = await sendToPeer(target.peer, params.message, { agent: from, agentId: fromId }, target.agent);
         return textResult(outcome.text, !outcome.ok);
       }
       if (target.kind === "wildcard") {
