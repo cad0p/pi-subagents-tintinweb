@@ -206,7 +206,7 @@ export function resolveSpawnTypeIn(
   // Unset: the implicit fallback is general-purpose, held to the same rule as a
   // configured one: a registered general-purpose that is disabled, or that two
   // case-variants claim, is refused (#142). Dispatching it would build a hybrid
-  // child — the file's prompt, model and memory on the built-in tier's tools and
+  // child — the file's prompt and model on the built-in tier's tools and
   // extensions, and with two case-variants whichever key came first. This also
   // covers an explicit "general-purpose" request, which lands here once it fails
   // the enabled check. A name nothing claims still resolves to the hardcoded
