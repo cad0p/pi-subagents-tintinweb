@@ -48,8 +48,11 @@ export type Addressed =
   | { readonly kind: "parent"; readonly record: Record_ }
   | { readonly kind: "wildcard"; readonly records: readonly Record_[] }
   | { readonly kind: "session"; readonly query: string }
-  /** `message` is the agent's, `why` what a person reads on the message's card. */
-  | { readonly kind: "refused"; readonly message: string; readonly why: string };
+  /**
+   * `message` is the agent's, `why` what a person reads on the message's card. `unknown`: no agent answers to it, so it
+   * may be a chat.
+   */
+  | { readonly kind: "refused"; readonly message: string; readonly why: string; readonly unknown?: true };
 
 const NOBODY = "There is no such agent.";
 const TO_ITSELF = "The message was to the writer itself.";
@@ -107,7 +110,7 @@ export function resolveAddress(
   if (byName !== undefined) return { kind: "agent", record: byName };
   const byId = mine.find((record) => record.conversation === asked);
   if (byId !== undefined) return { kind: "agent", record: byId };
-  if (asked.length < MIN_AGENT_ID_PREFIX && /^\d+$/.test(asked)) return { kind: "refused", message: `${notFoundText(asked, doing)} ${shortIdNote}`, why: NOBODY };
+  if (asked.length < MIN_AGENT_ID_PREFIX && /^\d+$/.test(asked)) return { kind: "refused", message: `${notFoundText(asked, doing)} ${shortIdNote}`, why: NOBODY, unknown: true };
   const prefixed = mine.filter((record) => record.conversation.startsWith(asked.toLowerCase()) || record.conversation.startsWith(asked));
   if (prefixed.length === 1) return { kind: "agent", record: prefixed[0]! };
   if (prefixed.length > 1)
@@ -128,7 +131,7 @@ export function resolveAddress(
       why: TO_ITSELF,
     };
 
-  return { kind: "refused", message: notFoundText(asked, doing), why: NOBODY };
+  return { kind: "refused", message: notFoundText(asked, doing), why: NOBODY, unknown: true };
 }
 
 /** The CLI's not-found sentence, for this host: no eviction, and no "start a new Agent" that only the CLI needs. */
@@ -257,7 +260,9 @@ const chatLine = (chat: OtherChat): string => "Name: " + (chatTitle(chat) || "-"
 export function findChat(
   asked: string,
   list: ChatList | undefined,
-): { readonly kind: "chat"; readonly id: string; readonly name?: string } | { readonly kind: "refused"; readonly message: string; readonly why: string } {
+):
+  | { readonly kind: "chat"; readonly id: string; readonly name?: string }
+  | { readonly kind: "refused"; readonly message: string; readonly why: string; readonly unknown?: true } {
   if (asked === "")
     return { kind: "refused", message: 'Name the chat after "session:", by its title or its id. Nothing was delivered.', why: "The message named no chat." };
   if (list === undefined) return { kind: "chat", id: asked };
@@ -283,8 +288,18 @@ export function findChat(
     message:
       `No chat you may write to is called "${asked}"${list.more ? " among the first " + list.chats.length : ""}. Nothing was delivered. ListAgents names them.`,
     why: "No chat with that name takes messages from this one.",
+    unknown: true,
   };
 }
+
+/** The CLI's sentence for an address that is no agent and no chat, with the chats it could be; none: there are none. */
+export const nowhereText = (asked: string, list: ChatList | undefined): string | undefined =>
+  list === undefined || list.chats.length === 0
+    ? undefined
+    : `No agent or chat matches "${asked.trim()}". Other chats: ${list.chats
+        .slice(0, CHATS_SHOWN)
+        .map((chat) => `"${chatTitle(chat)}" (${chat.id.slice(0, 8)})`)
+        .join(", ")}${list.more || list.chats.length > CHATS_SHOWN ? ", and more" : ""}. Nothing was delivered.`;
 
 /** What the sender reads once another chat has its message. */
 export const chatDeliveredText = ({ id, name }: { readonly id: string; readonly name?: string }): string =>
