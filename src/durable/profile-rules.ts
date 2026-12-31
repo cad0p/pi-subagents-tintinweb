@@ -3,7 +3,7 @@
  * may not import what the engine does (`/v1/worker`), and a chat that isn't made yet has no worker to ask.
  */
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
-export type { AgentConfig, AgentFields, HostModels, ModelList, ModelRow, PersonEnv, PersonFiles } from "../shared/index.js";
+export type { AgentConfig, AgentFields, HostModels, ModelList, ModelRow, PersonEnv, PersonFiles, SettingKey } from "../shared/index.js";
 export {
   agentFields,
   agentFolders,
@@ -15,6 +15,7 @@ export {
   CUSTOM_PROFILE,
   DEFAULT_AGENTS,
   DEFAULT_PROFILE,
+  DEFAULT_SETTINGS,
   DISABLED_AGENT_TEXT,
   disabledAgentText,
   durableHost,
@@ -23,14 +24,19 @@ export {
   FORK_TYPE,
   findAgentFile,
   hasBuiltIn,
+  IMPLICIT_FALLBACK,
   isLevel,
   modelSpec,
+  NO_FALLBACK,
   newAgentText,
   parseFrontmatter,
   personRules,
   profilePins,
   READ_ONLY_TOOLS,
   readPersonFiles,
+  SETTING_KEYS,
+  settingsFiles,
+  settingText,
   toSingleLine,
   withAgentFields,
   withAgentModels,

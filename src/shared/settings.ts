@@ -328,6 +328,56 @@ export function loadSettings(host: Host, cwd: string): SubagentsSettings {
 }
 
 /**
+ * The rows of /agents → Settings that count outside a terminal, for a page that shows both files (`settingText` changes
+ * one). The others are about pi's own list of agents, its start and its check of a pinned model.
+ */
+export const SETTING_KEYS = [
+  "maxConcurrent",
+  "maxSubagentDepth",
+  "defaultMaxTurns",
+  "graceTurns",
+  "schedulingEnabled",
+  "worktreeIsolation",
+  "disableDefaultAgents",
+  "fallbackSubagent",
+  "showCost",
+  "failurePreviewMaxChars",
+] as const satisfies readonly (keyof SubagentsSettings)[];
+export type SettingKey = (typeof SETTING_KEYS)[number];
+
+/** Where the two files are, and what each says by itself. */
+export function settingsFiles(host: Host, cwd: string): Record<"global" | "project", { readonly path: string; readonly says: SubagentsSettings }> {
+  const file = (path: string) => ({ path, says: readSettingsFile(host, path) });
+  return { global: file(globalPath(host)), project: file(projectPath(cwd)) };
+}
+
+/**
+ * A settings file's text with one value set, or taken out (undefined); `text` is null where there is no file. Every other
+ * key stays, also one nobody knows. Throws, in words for the person, where the file is no JSON or the value isn't one the
+ * loader takes.
+ */
+export function settingText(host: Host, text: string | null, key: SettingKey, value: string | undefined): string {
+  let file: unknown;
+  try {
+    file = text === null || text.trim() === "" ? {} : JSON.parse(text);
+  } catch (err) {
+    throw new Error(`The settings file has a mistake in it, so it isn't changed here: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (typeof file !== "object" || file === null || Array.isArray(file)) throw new Error("The settings file isn't a list of settings, so it isn't changed here.");
+  const { [key]: _was, ...rest } = file as Record<string, unknown>;
+  let next: Record<string, unknown> = rest;
+  if (value !== undefined) {
+    const like = key === "fallbackSubagent" ? "string" : typeof DEFAULT_SETTINGS[key];
+    const said = like === "string" ? value.trim() : like === "boolean" ? ({ true: true, false: false } as Record<string, boolean>)[value] : /^\d+$/.test(value) ? Number(value) : undefined;
+    if (said === undefined || sanitize(host, { [key]: said })[key] !== said) throw new Error("This value can't be used here.");
+    // Where it stood, or last.
+    next = { ...(file as Record<string, unknown>), [key]: said };
+  }
+  const indent = /^\s*\{\r?\n([ \t]+)"/.exec(text ?? "")?.[1] ?? 2;
+  return JSON.stringify(next, null, indent) + (text === null || text.endsWith("\n") ? "\n" : "");
+}
+
+/**
  * Write project-local settings. Global is never touched from code.
  * Returns `true` on success, `false` if the write (or mkdir) failed so the
  * caller can surface a warning — persistence isn't fatal but isn't silent.

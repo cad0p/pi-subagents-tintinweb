@@ -6,7 +6,7 @@ import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useMessages, useNarrowViewport, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import type { AgentChange, AgentFile, From, ModelsMean, Unsaid } from "./contract.ts";
+import type { AgentChange, AgentFile, AgentSettings, From, ModelsMean, Unsaid } from "./contract.ts";
 import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
 import { fieldWords } from "./profile-fields-words.ts";
@@ -27,6 +27,9 @@ export type FilesHere = {
   open(asked: { name: string; from: From }, context: Context): Promise<AgentFile>;
   /** What holds where a file says nothing. */
   unsaid(context: Context): Promise<Unsaid>;
+  /** /agents → Settings, and one value of it changed. */
+  settings(context: Context): Promise<AgentSettings>;
+  set(asked: { place: Place; key: string; was?: string; value?: string }, context: Context): Promise<{ readonly refusal?: string; readonly changed?: boolean; readonly waits?: boolean }>;
   /** What a list of models matches now. */
   models(patterns: string[], context: Context): Promise<ModelsMean>;
   save(

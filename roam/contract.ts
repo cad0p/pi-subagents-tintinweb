@@ -182,6 +182,17 @@ const Unsaid = obj({
 });
 export type Unsaid = Static<typeof Unsaid>;
 
+/** The rows of /agents → Settings that count here (`SETTING_KEYS` in src/shared/settings.ts), as the two files say them: numbers, "true" and "false" as words too. */
+const SettingRow = obj({ key: str(), global: opt(str()), project: opt(str()), otherwise: str() });
+const AgentSettings = obj({
+  rows: arr(SettingRow),
+  /** The profiles that can stand in for one that isn't found; `from` a project's counts there only. */
+  profiles: arr(obj({ name: str(), from: From })),
+  /** The folder brings settings of its own which don't count: turned off, or not yet asked about. */
+  held: opt(oneOf("no", "asks")),
+});
+export type AgentSettings = Static<typeof AgentSettings>;
+
 /** The files behind the profiles of a chat in `folder`, as /agents of the CLI changes them. */
 export const AgentFiles = subagentsPlugin.remote("agent-files", {
   version: 1,
@@ -197,6 +208,12 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
     where: method(obj({ name: str({ max: 200 }) }), obj({ has: arr(From), held: opt(oneOf("no", "asks")) })),
     open: method(obj({ name: str({ max: 200 }), from: From }), AgentFile),
     unsaid: method(obj({}), Unsaid),
+    settings: method(obj({}), AgentSettings),
+    /** `was`: what the page showed there. No `value`: the line goes. The answer as for `save`. */
+    set: method(
+      obj({ place: oneOf("global", "project"), key: str({ max: 40 }), was: opt(str({ max: 200 })), value: opt(str({ max: 200 })) }),
+      obj({ refusal: opt(str()), changed: opt(bool()), waits: opt(bool()) }),
+    ),
     models: method(obj({ patterns: arr(str({ max: 400 }), { max: 200 }) }), ModelsMean),
     /**
      * `was`: the text it was opened with. `refusal`: why nothing was written. `changed`: somebody else saved it meanwhile.

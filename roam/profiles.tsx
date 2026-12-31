@@ -10,13 +10,15 @@ import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/ha
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ConversationChoice, type LocationChoiceOrNull } from "@earendil-works/pi-roam/v1/sessions";
-import { AddIcon, type Command, createPortal, EditIcon, plugin, type Result, SmartToyIcon, slotOf, useAction, useCommand, useHeld, useHost, usePageSlot, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
+import { AddIcon, type Command, createPortal, EditIcon, plugin, type Result, SettingsIcon, SmartToyIcon, slotOf, useAction, useCommand, useHeld, useHost, useMessages, usePageSlot, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useConversationLocation, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import * as transcript from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AgentSettingsSheet } from "./agent-settings-page.tsx";
+import { settingWords } from "./agent-settings-words.ts";
 import { profileNamed } from "./agents.ts";
 import { AgentFiles, AgentProfiles, NewChatProfiles, type Profile } from "./contract.ts";
 import { subagentsPlugin } from "./plugin.ts";
@@ -323,6 +325,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   const { name: runsAs, label } = useLabel(chat, saves, setNotice) ?? {};
   const files = useFiles(chat.workspace, chat.place);
   const [edited, setEdited] = useState<Edited>();
+  const [settings, setSettings] = useState(false);
   const drafts = useRef(new Map<string, Draft>());
   useEffect(() => {
     if (notice === undefined) return;
@@ -411,6 +414,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           label={label}
           list={ready ? list : undefined}
           onEdit={files === undefined ? undefined : setEdited}
+          onSettings={() => setSettings(true)}
           off={files === undefined ? undefined : () => reading.overlap(files.off)}
           onPick={async (profile) => {
             const outcome = await pick(profile);
@@ -436,6 +440,17 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           rows={rows ?? NOTHING}
         />
       )}
+      {settings && files !== undefined ? (
+        <AgentSettingsSheet
+          files={files}
+          onClose={() => {
+            setSettings(false);
+            // The built-in profiles may be hidden now, or back.
+            setSaves((count) => count + 1);
+            if (!matchMedia("(pointer: coarse)").matches) focus();
+          }}
+        />
+      ) : null}
       {notice === undefined
         ? null
         : createPortal(
@@ -467,7 +482,7 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   }, [held, overlap]);
   if (held === undefined || rules?.of !== held || !rules.may) return undefined;
   const { plain } = held;
-  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
 }
 
 type Off = Awaited<ReturnType<FilesHere["off"]>>[number];
@@ -482,6 +497,8 @@ type MenuProps = {
   readonly onRefused: (why: string) => void;
   /** Opens a profile's page, or a new one's; none for who may not change them. */
   readonly onEdit: ((edited: Edited) => void) | undefined;
+  /** Opens the settings of /agents, for the same people. */
+  readonly onSettings: () => void;
   /** The profiles that are turned off, for whoever may turn them on. */
   readonly off: (() => Promise<Result<readonly Off[]>>) | undefined;
   readonly focus: () => void;
@@ -491,15 +508,17 @@ type MenuProps = {
 const BACK_TO_TEXT: ReadonlySet<DropdownRootChangeEventReason> = new Set<DropdownRootChangeEventReason>(["item-press", "escape-key", "trigger-press"]);
 
 /** The name below the message box and its list: Pi Roam's own dropdown, as the thinking level's beside it. */
-function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, focus }: MenuProps) {
+function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, onSettings, focus }: MenuProps) {
+  const { t } = useMessages(settingWords);
   const popup = usePopup();
   // The page that opens takes the focus the list leaves.
   const editing = useRef(false);
-  const edit = (edited: Edited) => {
+  const leaveFor = (open: () => void) => {
     editing.current = true;
     popup.onOpenChange(false);
-    onEdit?.(edited);
+    open();
   };
+  const edit = (edited: Edited) => leaveFor(() => onEdit?.(edited));
   const box = useRef<HTMLDivElement>(null);
   const [profiles, setProfiles] = useState<readonly Profile[]>(NOTHING);
   const [disabled, setDisabled] = useState<readonly Off[]>(NOTHING);
@@ -592,10 +611,15 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
             )}
             {/* Drawn above the list. After it here, or it would take the focus from the profile the chat is on. */}
             {onEdit === undefined ? null : (
-              <button className={styles.add} data-profile-new="" onClick={() => edit({ name: "", from: "new" })} type="button">
-                <AddIcon />
-                <span>{EDIT.add}</span>
-              </button>
+              <div className={styles.top}>
+                <button className={styles.add} data-profile-new="" onClick={() => edit({ name: "", from: "new" })} type="button">
+                  <AddIcon />
+                  <span>{EDIT.add}</span>
+                </button>
+                <button aria-label={t("settings")} className={styles.edit} data-agent-settings-open="" onClick={() => leaveFor(onSettings)} title={t("settings")} type="button">
+                  <SettingsIcon />
+                </button>
+              </div>
             )}
           </Dropdown.Popup>
         </Dropdown.Positioner>
