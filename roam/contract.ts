@@ -220,6 +220,31 @@ const AgentSettings = obj({
 });
 export type AgentSettings = Static<typeof AgentSettings>;
 
+/** What one of pi's two settings files says a new chat starts on. */
+const DefaultHere = obj({
+  /** In the file's words, "provider/model". */
+  model: opt(str()),
+  /** That model, where this Pi Roam has its provider. */
+  choice: opt(ModelChoice),
+  level: opt(str()),
+  /** The level kept for the model that counts there, before `level`. */
+  ownLevel: opt(str()),
+  /** The models to go on with, none: every model. */
+  models: opt(arr(str())),
+});
+export type DefaultHere = Static<typeof DefaultHere>;
+const DefaultsHere = obj({
+  global: DefaultHere,
+  project: opt(DefaultHere),
+  /** The default model isn't one of the list, so pi starts on the list's first. */
+  unlisted: opt(bool()),
+  /** The project's file waits for the person's yes. */
+  waits: opt(bool()),
+  /** Why the project's file can't be changed. */
+  held: opt(str()),
+});
+export type DefaultsHere = Static<typeof DefaultsHere>;
+
 /** The files behind the profiles of a chat in `folder`, as /agents of the CLI changes them. */
 export const AgentFiles = subagentsPlugin.remote("agent-files", {
   version: 1,
@@ -228,7 +253,22 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
   admission: obj({ kind: str(), person: str() }),
   methods: {
     /** `may`: whether this person changes them: on a piercloud only its owner. Without it the page draws no button, and a save asks again. */
-    rules: method(obj({}), obj({ may: bool(), readOnlyTools: str() })),
+    rules: method(obj({}), obj({ may: bool(), readOnlyTools: str(), defaults: opt(bool()) })),
+    /** The profile "default", which is pi's settings.json and no agent file; `rules` says whether it can be changed here. */
+    defaults: method(obj({}), DefaultsHere),
+    /** One row of it, taken out of that file without its value. `was`: what the page showed there. */
+    setDefault: method(
+      obj({
+        place: oneOf("global", "project"),
+        key: oneOf("model", "level", "models"),
+        was: opt(str({ max: 700 })),
+        wasModels: opt(arr(str({ max: 400 }), { max: 500 })),
+        choice: opt(ModelChoice),
+        level: opt(ThinkingLevel),
+        models: opt(arr(str({ max: 400 }), { max: 200 })),
+      }),
+      obj({ refusal: opt(str()), changed: opt(bool()) }),
+    ),
     /** The profiles that are turned off, which no list of a chat has. */
     off: method(obj({}), arr(obj({ name: str(), from: From }))),
     /** Which files of `name` there are, the built-in type with them. `held`: the folder brings agents of its own which don't count: turned off, or not yet asked about. */

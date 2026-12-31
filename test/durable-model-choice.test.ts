@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig } from "../src/shared/index.js";
-import { type ModelSettings, modelChoice } from "../src/shared/model-choice.js";
+import { type ModelSettings, modelChoice, modelSettingsOf, withProjectSettings } from "../src/shared/model-choice.js";
 
 const helper = (fields: Partial<AgentConfig>) => ({ name: "worker", ...fields }) as AgentConfig;
 const roam = (settings: ModelSettings = {}) => ({
@@ -54,5 +54,23 @@ describe("the model a helper starts on", () => {
   it("is the file's own words on a host that names providers as the person does", () => {
     expect(modelChoice(helper({ model: "anthropic-2/opus" }), undefined)).toMatchObject({ choice: { provider: "anthropic-2", model: "opus" } });
     expect(modelChoice(helper({}), undefined)).toBeUndefined();
+  });
+});
+
+describe("the settings a new chat starts on", () => {
+  it("are the person's, with what the project's file says over them", () => {
+    const own = { ...person, enabledModels: ["anthropic/opus"], modelThinkingLevels: { "anthropic/opus": "low", "opencode-go/flash": "off" } };
+    const project = { defaultProvider: "opencode-go", defaultModel: "flash", modelThinkingLevels: { "opencode-go/flash": "max" }, enabledModels: ["opencode-go/flash"] };
+    expect(withProjectSettings(own, project)).toEqual({ ...own, defaultProvider: "opencode-go", defaultModel: "flash", modelThinkingLevels: { "anthropic/opus": "low", "opencode-go/flash": "max" } });
+    expect(withProjectSettings(own, { defaultModel: "flash", defaultThinkingLevel: "max" })).toEqual({ ...own, defaultThinkingLevel: "max" });
+    expect(withProjectSettings(own, undefined)).toBe(own);
+  });
+
+  it("leave out what pi would not take", () => {
+    expect(modelSettingsOf({ defaultProvider: "anthropic", defaultModel: "", defaultThinkingLevel: "huge", modelThinkingLevels: { "a/b": "high", "a/c": 3 }, enabledModels: ["a/b", 4, ""], theme: "dark" })).toEqual({
+      defaultProvider: "anthropic",
+      modelThinkingLevels: { "a/b": "high" },
+      enabledModels: ["a/b"],
+    });
   });
 });

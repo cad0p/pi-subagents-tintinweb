@@ -3,7 +3,7 @@
 import { AGENT_FILE, type OwnersFiles, projectWord, type Reached, type Saved, typesIn } from "./profile-files.ts";
 import type { AgentSettings } from "./contract.ts";
 import { filesThere, onASlice, personHomeOnSlice } from "./person.ts";
-import { agentPlace, DEFAULT_SETTINGS, FORK_TYPE, IMPLICIT_FALLBACK, isFallbackResolvableIn, NO_FALLBACK, NUMBER_RANGES, type PersonEnv, SETTING_KEYS, type SettingKey, settingPatch, settingsFiles, settingText, toSingleLine } from "./profile-rules.js";
+import { agentPlace, DEFAULT_SETTINGS, FORK_TYPE, IMPLICIT_FALLBACK, implicitFallbackProblem, isFallbackResolvableIn, NO_FALLBACK, NUMBER_RANGES, type PersonEnv, SETTING_KEYS, type SettingKey, settingPatch, settingsFiles, settingText, toSingleLine } from "./profile-rules.js";
 import { type FileEnv, putFile } from "./project-file.ts";
 
 const NOTHING = "Nothing was changed.";
@@ -25,8 +25,10 @@ const said = (value: unknown) => (value === undefined ? undefined : String(value
 export async function settingsOf(there: Reached | undefined, folder: string, context: unknown): Promise<AgentSettings> {
   const { both, registry, files, word } = await read(there, folder, context);
   const gone = (place: "global" | "project") => {
-    const named = both[place].says.fallbackSubagent;
-    return named !== undefined && named.toLowerCase() !== NO_FALLBACK && !isFallbackResolvableIn(registry, named);
+    const named = both[place].says.fallbackSubagent ?? both.global.says.fallbackSubagent;
+    // Nothing said is general-purpose, which can be turned off.
+    if (named === undefined) return implicitFallbackProblem(registry) !== undefined;
+    return named.toLowerCase() !== NO_FALLBACK && !isFallbackResolvableIn(registry, named);
   };
   return {
     rows: SETTING_KEYS.map((key) => {
