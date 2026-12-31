@@ -166,7 +166,7 @@ export function ProfileEditor({ edited, files, rows, drafts, onSaved, onClose }:
   // biome-ignore lint/correctness/useExhaustiveDependencies: not each time the functions are made anew.
   useEffect(() => {
     let here = true;
-    void overlap(async (ctx) => [await files.unsaid(ctx), from === "new" ? undefined : await files.where(name, ctx)] as const).then((answer) => {
+    void overlap((ctx) => Promise.all([files.unsaid(ctx), from === "new" ? undefined : files.where(name, ctx)])).then((answer) => {
       if (!here || answer.kind !== "done") return;
       setUnsaid(answer.value[0]);
       if (answer.value[1] !== undefined) setWhere(answer.value[1]);

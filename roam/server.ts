@@ -60,7 +60,8 @@ export default defineFacet((host) => {
         },
         label: async ({ picks, now: on }, context) => {
           const now = await chat(picks, context);
-          if ("refusal" in now) return { name: "", label: "" };
+          // The name stays, and a press on it says why the files can't be read.
+          if ("refusal" in now) return { name: picks.at(-1) ?? DEFAULT_PROFILE, label: picks.at(-1) ?? DEFAULT_PROFILE };
           return { ...(await labelOf(now, on, models, offers(), context)), ...(now.gone === undefined ? {} : { gone: now.gone }) };
         },
         step: async ({ picks, now: on, back }, context) => {
