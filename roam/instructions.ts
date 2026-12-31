@@ -36,8 +36,8 @@ const readAs = (file: string, text: string): Found => {
   return why === undefined ? { file, text } : { file, why };
 };
 
-async function globalNow(files: Hook): Promise<Found> {
-  const { text, held } = await files.instructions();
+async function globalNow(files: Hook, by: string): Promise<Found> {
+  const { text, held } = await files.instructions({ by });
   if (held !== undefined) return { file: GLOBAL, why: held };
   return text === undefined ? { file: GLOBAL } : readAs(GLOBAL, text);
 }
@@ -83,11 +83,11 @@ function stillOld(text: string): boolean {
   }
 }
 
-export async function instructionsOf(there: Reached | undefined, folder: string, context: unknown): Promise<InstructionsHere> {
+export async function instructionsOf(there: Reached | undefined, folder: string, by: string, context: unknown): Promise<InstructionsHere> {
   const files = hook();
   if (files === undefined) throw new Error("Your instructions can't be read now. Try again in a moment.");
   const own = async (): Promise<InstructionsAt> => {
-    const found = await globalNow(files);
+    const found = await globalNow(files, by);
     return { ...hereOf(found), ...(found.why === undefined && stillOld(found.text ?? "") ? { late: true } : {}) };
   };
   const theirs = async (): Promise<InstructionsAt> => {
@@ -111,7 +111,7 @@ export async function saveInstructions(there: Reached | undefined, folder: strin
   if (files === undefined) return { refusal: `This piercloud can't write your instructions now. ${NOTHING}` };
   const real = place === "project" && folder !== "" ? await realOf(there, folder, context) : undefined;
   if (place === "project" && (there === undefined || real === undefined)) return { refusal: `This project's folder can't be reached now. ${NOTHING}` };
-  const found = there === undefined || real === undefined ? await globalNow(files) : await projectNow(there.env, real, context);
+  const found = there === undefined || real === undefined ? await globalNow(files, by) : await projectNow(there.env, real, context);
   if (found.why !== undefined) return { refusal: `${heldWords(found)} ${NOTHING}` };
   if ((found.text === undefined ? undefined : shownText(found.text)) !== was) return { changed: true };
   // No file stays no file until there is something to say.

@@ -105,7 +105,7 @@ export default defineFacet((host) => {
         },
         instructions: async (_asked, context) => {
           await allowed(context);
-          return instructionsOf(await there(context), folder, context);
+          return instructionsOf(await there(context), folder, person, context);
         },
         setInstructions: async (asked, context) => {
           await allowed(context);
