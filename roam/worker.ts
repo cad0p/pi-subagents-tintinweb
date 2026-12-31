@@ -483,8 +483,7 @@ export default defineFacet((host, self) => {
       const files = await person({ conversationId: first }, context);
       if ("refusal" in files) return { refusal: files.refusal, name };
       const { registry } = personRules(files.host, files.cwd, files.settings);
-      // An agent goes on with the project's list, as in the CLI; a chat still has the person's.
-      const goesBy = first === conversation ? models : await modelsAt(conversation, context);
+      const goesBy = await modelsAt(conversation, context);
       return {
         registry,
         reached: files.env !== undefined,
@@ -682,8 +681,13 @@ export default defineFacet((host, self) => {
     self.open(
       async () =>
         (asked[CHAT_MODELS] = async (conversation: string) => {
-          const { rounds, models: own } = await listNow(conversation);
-          if (rounds || own === undefined) return undefined;
+          const { rounds, models: picked } = await listNow(conversation);
+          if (rounds) return undefined;
+          // Without a list of its profile a chat goes by its project's, as in the CLI. The person's own is read by whoever asks.
+          const theirs = models.settings().enabledModels;
+          const there = picked === undefined ? (await modelsAt(conversation, BACKGROUND_CONTEXT)).settings().enabledModels : undefined;
+          const own = picked ?? (JSON.stringify(there) === JSON.stringify(theirs) ? undefined : there);
+          if (own === undefined || own.length === 0) return undefined;
           // Whoever asks reads "provider/id" and a "*" in the provider. Any wider pattern is worked out here, as for ctrl+p.
           if (own.every((pattern) => /^[^/]+\/[^*?[\]]+$/.test(pattern))) return own;
           // Not told in time which models there are: the exact ones of the list still count.
