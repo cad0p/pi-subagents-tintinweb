@@ -3,7 +3,8 @@
  * shows that list.
  */
 import { describe, expect, it } from "vitest";
-import { findChat, isChatId, otherChatsText } from "../src/durable/surface.js";
+import { inWords } from "../roam/refusals.js";
+import { findChat, hostRefusal, isChatId, otherChatsText, subjectOf } from "../src/durable/surface.js";
 
 const GARDEN = "d96c63b3-3b4d-5ebb-afa6-80b3b7095014";
 const TRIP = "0671a447-ca83-507f-b02e-f679f2f8ee05";
@@ -23,8 +24,8 @@ const refusal = (asked: string, chats = list()) => {
 
 describe("session:<name or id> in Pi Roam", () => {
   it("finds a chat by its title, whatever the capitals, and by the start of its id", () => {
-    expect(findChat("the GARDEN list", list())).toEqual({ kind: "chat", id: GARDEN });
-    expect(findChat("d96c", list())).toEqual({ kind: "chat", id: GARDEN });
+    expect(findChat("the GARDEN list", list())).toEqual({ kind: "chat", id: GARDEN, name: "The garden list" });
+    expect(findChat("d96c", list())).toEqual({ kind: "chat", id: GARDEN, name: "The garden list" });
   });
 
   it("names the ids when several chats have the title or the start of the id", () => {
@@ -66,5 +67,42 @@ describe("session:<name or id> in Pi Roam", () => {
     expect(text).toContain("| Session: " + GARDEN);
     expect(otherChatsText({ chats: [{ id: GARDEN, name: "a\u202Eb" }], more: false })).toContain("Name: ab |");
     expect(otherChatsText({ chats: [], more: false })).toBe("No other chat takes messages from this one.");
+  });
+});
+
+describe("why a message to another chat didn't arrive", () => {
+  const off = { text: "switched off (Settings).", why: "Switched off in Settings." };
+  const said = (message: string, code = "tool_error") => hostRefusal({ diagnostics: [{ severity: "error", code, message }] }, off);
+
+  it("says Roam's own reason, and the switch only when the tool isn't there", () => {
+    expect(said(`agent-to-agent: session ${TRIP} takes only replies: it may be written to once it wrote to you`).text).toBe(
+      `session ${TRIP} takes only replies: it may be written to once it wrote to you.`,
+    );
+    expect(said("no such tool", "tool_unavailable")).toEqual({ ...off, unknown: false });
+    expect(hostRefusal({}, off).text).toBe("Roam did not say why.");
+  });
+
+  it("doesn't call a message undelivered that may have arrived", () => {
+    expect(said(`agent-to-agent: the reply to session ${TRIP} is under way or its outcome is unknown; its grant is spent`).unknown).toBe(true);
+  });
+
+  it("gives a person words without an id", () => {
+    expect(inWords(`session ${TRIP} takes only replies: it may be written to once it wrote to you.`)).toEqual({ why: "That chat takes only replies." });
+    expect(inWords(`agent-to-agent: session ${TRIP} is asleep`)).toEqual({ why: "That chat is asleep" });
+    expect(inWords("outcome is unknown").unknown).toBe(true);
+    for (const asked of ["Trip", "Kitchen", ""]) {
+      const found = findChat(asked, list());
+      expect(found.kind === "refused" && !/[0-9a-f]{8}-|ListAgents|session:/.test(found.why)).toBe(true);
+    }
+  });
+
+  it("keeps a script's note of a call short enough for Roam not to drop it", () => {
+    expect(subjectOf({ why: "gone" })).toEqual({ why: "gone" });
+    for (const text of ["x".repeat(3000), '"\n'.repeat(900)]) {
+      const kept = subjectOf({ conversation: TRIP, state: text });
+      expect(JSON.stringify(kept).length).toBeLessThanOrEqual(1024);
+      expect(kept.conversation).toBe(TRIP);
+      expect(kept.state!.length).toBeGreaterThan(300);
+    }
   });
 });

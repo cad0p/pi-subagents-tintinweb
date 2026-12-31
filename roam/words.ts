@@ -15,6 +15,21 @@ export const messages = subagentsPlugin.messages({
   },
 });
 
+/** A sent message's card. */
+export const SENT = {
+  to: "To",
+  someone: "another agent",
+  chat: "another chat",
+  role: "message",
+  more: "Show more",
+  less: "Show less",
+  arrived: "Delivered",
+  cut: "This is only the start. The whole message is where it was sent.",
+  failed: (why: string | undefined) => (why === undefined ? "Not delivered." : `Not delivered. ${why}`),
+  sent: "Sent a message to",
+  sending: "Sending a message to",
+};
+
 /** The new chat's folder was changed to one that hasn't the profile picked; its model stays. */
 export const goneWords = (name: string, why: "no" | "asks") =>
   why === "no"

@@ -10,6 +10,7 @@ import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from
 import { type AgentLine, countsOf, isLive, linesOf, roundOf } from "./agents.ts";
 import { AgentNotes } from "./contract.ts";
 import { ChooseAgent, ChooseAgentAs, LastModel, NextAgent, NextModel, ProfilePart } from "./profiles.tsx";
+import { messageRows } from "./message-row.tsx";
 import { ownSettings } from "./settings.tsx";
 import { Act, DrawsWaits, Refused, useWaits, WaitCounts, WaitRows } from "./waits.tsx";
 import styles from "./web.module.css";
@@ -236,6 +237,7 @@ const indent = (depth: number) => ({ "--agent-depth": depth }) as CSSProperties;
 export default defineFacet((_host, self) => {
   self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView)]);
   self.contribute(Translations, [...messages.translations, ...settingsTabs.translations]);
+  messageRows(self);
   ownSettings(self);
   command(self, ChooseAgent);
   command(self, ChooseAgentAs);

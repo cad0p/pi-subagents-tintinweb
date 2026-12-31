@@ -1,0 +1,62 @@
+/* A sent message, in the look of the chat's received ones (Pi Roam's transcript, rows.module.css). */
+.bubble {
+	--semantic-dimension-travel-press: 0;
+}
+
+.to {
+	overflow-wrap: anywhere;
+}
+
+.name {
+	display: inline;
+	margin: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	padding: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	text-decoration: underline;
+	cursor: pointer;
+}
+
+.name:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: var(--semantic-dimension-border-width-focus-ring);
+}
+
+.text,
+.state {
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.text > span[aria-hidden]:first-child {
+	block-size: 4lh;
+}
+
+.text[data-truncated]:not([data-expanded]) {
+	max-block-size: 4lh;
+}
+
+.plain {
+	margin: 0;
+	white-space: pre-wrap;
+}
+
+/* Where a received message has its time; a longer one keeps its lines. */
+.state {
+	color: color-mix(in oklab, var(--semantic-color-text-secondary) 88%, var(--semantic-color-background-canvas));
+	font: var(--semantic-typography-ui-tertiary);
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.arrived {
+	text-align: end;
+}
+
+.state[data-failed] {
+	color: var(--semantic-color-text-negative);
+}
