@@ -119,11 +119,11 @@ const matches = (pattern: string, name: string): boolean => matchesStars(pattern
  * What a file that names no model starts on: the person's default when the list has it (or there is no list), else the
  * list's first model here (`startingModel` in ../shared/model-scope.ts). This host has no model list to match a "*"
  * with: in a provider it is read as the provider without it, and an entry with one in the model is passed over. An entry
- * whose provider isn't here (no key), or whose model its provider hasn't got, gives way to the next one that is there, as
- * in the CLI, and `gone` names it. With none there the first stays, and the host refuses a model its provider hasn't got:
- * never the next one of an account the settings don't name.
+ * whose provider isn't here (no key), or whose model its provider hasn't got, gives way to the next one that is there,
+ * last the person's default, as in the CLI, and `gone` names it. With none there the first stays, for the caller to
+ * refuse: never an account nobody chose. `by` is who names the first.
  */
-function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels | undefined): { named: ModelChoice; gone?: ModelChoice } | undefined {
+function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels | undefined): { named: ModelChoice; gone?: ModelChoice; by: NamedBy } | undefined {
   const { defaultProvider, defaultModel } = settings;
   const saved =
     defaultProvider !== undefined && defaultModel !== undefined ? { provider: defaultProvider, model: defaultModel } : undefined;
@@ -133,21 +133,25 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
     const level = thinking === undefined ? {} : { thinkingLevel: thinking };
     if (saved !== undefined && matches(provider, saved.provider) && matches(model, saved.model)) return [{ model: { provider: saved.provider, id: saved.model }, ...level }];
     const named = provider.replaceAll("*", "");
-    return model.includes("*") || (host !== undefined && host.providerOf(named) === undefined) ? [] : [{ model: { provider: named, id: model }, ...level }];
+    // Of a provider that isn't here only a plain name can be told to a person: a pattern or a bare word is passed over.
+    const plain = named === provider && provider !== "" && provider !== model && !/[?[\]]/.test(provider + model);
+    return model.includes("*") || (host !== undefined && host.providerOf(named) === undefined && !plain) ? [] : [{ model: { provider: named, id: model }, ...level }];
   });
-  const has = ({ model }: { model: { provider: string; id: string } }) => {
+  const has = ({ provider, model }: ModelChoice) => {
     if (host === undefined) return true;
-    const id = host.providerOf(model.provider);
-    return id !== undefined && host.has?.(id, model.id) !== false;
+    const id = host.providerOf(provider);
+    return id !== undefined && host.has?.(id, model) !== false;
   };
   const first = (entries: typeof scoped): ModelChoice | undefined => {
     const start = startingModel(entries, { provider: defaultProvider, id: defaultModel }) as { model: { provider: string; id: string }; thinkingLevel?: string } | undefined;
     return start && { provider: start.model.provider, model: start.model.id, ...(start.thinkingLevel === undefined ? {} : { thinking: start.thinkingLevel }) };
   };
-  const wanted = first(scoped) ?? saved;
+  const listed = first(scoped);
+  const wanted = listed ?? saved;
   if (wanted === undefined) return undefined;
-  const named = first(scoped.filter(has)) ?? wanted;
-  return named.provider === wanted.provider && named.model === wanted.model ? { named } : { named, gone: wanted };
+  const by = listed !== undefined && Array.isArray(own) ? "agent file" : "settings";
+  const named = first(scoped.filter(({ model }) => has({ provider: model.provider, model: model.id }))) ?? (saved !== undefined && has(saved) ? saved : wanted);
+  return named.provider === wanted.provider && named.model === wanted.model ? { named, by } : { named, gone: wanted, by };
 }
 
 /** The level `named` runs at: the file's, the entry's own, else the settings'. Undefined: nobody names one. */
@@ -155,23 +159,26 @@ export function levelOf(config: AgentConfig, named: ModelChoice, settings: Model
   return config.thinking ?? named.thinking ?? settings.modelThinkingLevels?.[`${named.provider}/${named.model}`] ?? settings.defaultThinkingLevel;
 }
 
+/** Who names a model: the agent's own file, or the settings. */
+export type NamedBy = "agent file" | "settings";
+
 /**
  * What `config` starts on: `undefined` leaves the helper on its chat's model (a fork without a model, or a person
- * without a default). `missing` is a model the agent file names and this host has no provider for, in the file's words.
+ * without a default). `missing` is a model `by` names and this host has no provider for, in their words.
  * `gone` is the one the settings name first, when it isn't here and the next of the list is taken.
  */
 export function modelChoice(
   config: AgentConfig,
   host: HostModels | undefined,
-): { choice: ModelChoice; named: ModelChoice; gone?: ModelChoice } | { missing: ModelChoice } | undefined {
+): { choice: ModelChoice; named: ModelChoice; gone?: ModelChoice; by: NamedBy } | { missing: ModelChoice; by: NamedBy } | undefined {
   const settings = host?.settings() ?? {};
   const pin = config.model ? modelSpec(config.model) : undefined;
   // A fork is its chat's own request over again: only its own file moves it.
-  const made = pin !== undefined ? { named: pin } : config.name === "fork" ? undefined : unpinned(config, settings, host);
+  const made = pin !== undefined ? { named: pin, by: "agent file" as const } : config.name === "fork" ? undefined : unpinned(config, settings, host);
   if (made === undefined) return undefined;
   const { named } = made;
   const provider = host === undefined ? named.provider : host.providerOf(named.provider);
-  if (provider === undefined) return pin === undefined ? undefined : { missing: named };
+  if (provider === undefined) return { missing: named, by: made.by };
   const thinking =
     levelOf(config, named, settings) ??
     // Pi Roam takes no choice without a level; "medium" is pi's own last word.

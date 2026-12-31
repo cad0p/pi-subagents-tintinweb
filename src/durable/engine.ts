@@ -185,6 +185,8 @@ export type HelperRow = {
   folder?: string;
   /** The scheduled job that started it: it starts at its time, also past the cap. Woken later it waits like any other, as in the CLI. */
   scheduled?: string;
+  /** Why a job's agent isn't on the model that is named first: at the head of its report. */
+  startNote?: string;
   /** Another agent may have the place it left when its last run ended: its next run asks for one again. */
   leftPlace?: true;
   /** The life it is in, by the message that began it: the reports it is asked for (run-report.ts) stop with it. */
@@ -784,7 +786,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { type: string; agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit; ownInstructions?: true; parts?: HelperParts; noSkills?: boolean }
+    { type: string; agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; startNote?: string; turnLimit?: TurnLimit; ownInstructions?: true; parts?: HelperParts; noSkills?: boolean }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -980,6 +982,7 @@ export function createRoamEngine(
             ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
             ...(first?.folder === undefined ? {} : { folder: first.folder }),
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
+            ...(first?.startNote === undefined ? {} : { startNote: first.startNote }),
             ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
             ...(first?.ownInstructions === undefined ? {} : { ownInstructions: first.ownInstructions }),
             ...(first?.parts === undefined ? {} : { parts: first.parts }),
@@ -1470,7 +1473,9 @@ export function createRoamEngine(
           {
             ...run,
             ...stopped,
-            ...(ends === "" ? {} : { result: (run.result ?? run.error ?? "") + ends }),
+            ...(ends === "" && row?.startNote === undefined
+              ? {}
+              : { result: (row?.startNote === undefined ? "" : row.startNote + "\n\n") + (run.result ?? run.error ?? "") + ends }),
             id: helper,
             agent: named ? getConfigIn(host, registry, type).displayName : type,
             description: row?.description,
@@ -2180,11 +2185,14 @@ export function createRoamEngine(
         const bySettings = !config.model && config.name !== "fork";
         const isThere = config.name !== "fork" ? await options.rules?.hasNow?.(context) : undefined;
         const chosen = modelChoice(config, goesBy === undefined || isThere === undefined ? goesBy : { ...goesBy, has: isThere });
-        if (chosen !== undefined && "missing" in chosen) return refused(modelMissingText(type, chosen.missing));
+        if (chosen !== undefined && "missing" in chosen) return refused(modelMissingText(type, chosen.missing, chosen.by, true));
         const model = chosen?.choice;
         // Roam would refuse it too, in words that name neither the settings nor the file.
         if (chosen !== undefined && model !== undefined && isThere?.(model.provider, model.model) === false)
-          return refused(modelMissingText(type, chosen.named, bySettings ? "settings" : "agent file"));
+          return refused(modelMissingText(type, chosen.named, chosen.by));
+        const modelNote =
+          (goesBy?.note === undefined || !bySettings ? "" : "Note: " + goesBy.note + "\n") +
+          (chosen?.gone === undefined ? "" : "Note: " + modelGoneText(chosen.gone, chosen.named, chosen.by) + "\n");
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
         const at = folder ?? cwd;
         // A fork is its caller: nothing of a file is added to it.
@@ -2328,7 +2336,8 @@ export function createRoamEngine(
             ...(turnLimit === undefined ? {} : { maxTurns: turnLimit.stopAt }),
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
-          ...(scheduled === undefined ? {} : { scheduled }),
+          // Nobody reads the answer to a job's call, so its report says it.
+          ...(scheduled === undefined ? {} : { scheduled, ...(modelNote === "" ? {} : { startNote: modelNote.trimEnd() }) }),
           ...(turnLimit === undefined ? {} : { turnLimit }),
           // A fork's request starts with its parent's, so it leaves out the same.
           ...((config.name === "fork" ? rows[me]?.ownInstructions === true : config.promptMode === "replace")
@@ -2355,7 +2364,7 @@ export function createRoamEngine(
           if (chosen !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
             await change(started, { stopped: true }, undefined, context);
             await inner(me, "stop").execute({ name, archive: true } as never, api as never, context as never);
-            return refused(modelMissingText(type, chosen.named, bySettings ? "settings" : "agent file"));
+            return refused(modelMissingText(type, chosen.named, chosen.by));
           }
           conversation = started;
         } finally {
@@ -2389,8 +2398,7 @@ export function createRoamEngine(
         return answered(
           note +
             skillNote +
-            (goesBy?.note === undefined || !bySettings ? "" : "Note: " + goesBy.note + "\n") +
-            (chosen === undefined || !("gone" in chosen) || chosen.gone === undefined ? "" : "Note: " + modelGoneText(chosen.gone, chosen.named) + "\n") +
+            modelNote +
             spawnResultText({
               id: conversation,
               name,

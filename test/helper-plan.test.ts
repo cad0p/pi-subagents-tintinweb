@@ -53,7 +53,7 @@ describe("what a call starts", () => {
     const now = () =>
       personRules(durableHost({ agentDir: dir, builtinToolNames: ["read"], shipped: (name, text) => name === "here.md" || (name === "gone.md" && text === shipped) }), dir);
     const plan = helperPlan(now(), { subagent_type: "gone" }, models);
-    const why = "runs on the model of the chat that started it: the OpenCode Go account its file names isn't available here";
+    const why = "runs on the default model of the settings, or without one on the model of the chat that started it: the OpenCode Go account its file names isn't available here";
     expect(plan).toMatchObject({ type: "gone", note: "Note: gone " + why + ".\n", maxTurns: 7 });
     if ("refusal" in plan) return;
     expect([plan.model, plan.config.model, plan.config.thinking]).toEqual([undefined, undefined, undefined]);

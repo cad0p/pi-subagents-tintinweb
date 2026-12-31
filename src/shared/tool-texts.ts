@@ -123,22 +123,24 @@ export function scheduleFailedText(job: { name: string; id: string }, error: str
 }
 
 /** The CLI's refusal of a type whose model this host can't run now: it names the model, and nothing was started. */
-export function modelMissingText(type: string, model: { provider: string; model: string }, by: "agent file" | "settings" = "agent file"): string {
+export function modelMissingText(type: string, model: { provider: string; model: string }, by: "agent file" | "settings" = "agent file", noKey = false): string {
   const [who, where] = by === "settings" ? ["the settings name", "settings"] : ["its agent file names", "file"];
-  return `Agent "${type}" refused: ${model.provider}/${model.model}, the model ${who}, isn't available here. Connect an account that serves it, or change the model in the ${where}.`;
+  const provider = toSingleLine(model.provider);
+  const why = noKey ? `: there is no key for ${provider}. Connect that account` : ". Connect an account that serves it";
+  return `Agent "${type}" refused: ${toSingleLine(`${provider}/${model.model}`)}, the model ${who}, isn't available here${why}, or change the model in the ${where}.`;
 }
 
-/** Why an agent whose file names no model isn't on the one the settings name first. */
-export function modelGoneText(gone: { provider: string; model: string }, now: { provider: string; model: string }): string {
-  return `the settings name ${toSingleLine(`${gone.provider}/${gone.model}`)}, which isn't available here. It runs on ${toSingleLine(`${now.provider}/${now.model}`)}, the next in the list of models.`;
+/** Why an agent whose file names no single model isn't on the first one its list or the settings name. */
+export function modelGoneText(gone: { provider: string; model: string }, now: { provider: string; model: string }, by: "agent file" | "settings"): string {
+  return `${by === "settings" ? "the settings name" : "its agent file names"} ${toSingleLine(`${gone.provider}/${gone.model}`)}, which isn't available here. It runs on ${toSingleLine(`${now.provider}/${now.model}`)}, the next one that is.`;
 }
 
 /** What a person calls the accounts the shipped agent files name. */
 const ACCOUNTS: Readonly<Record<string, string>> = { anthropic: "Claude", "opencode-go": "OpenCode Go" };
 
-/** Why an agent isn't on the model its shipped file names; its type or its title stands before it. */
-export function onChatModelText(provider: string): string {
-  return `runs on the model of the chat that started it: the ${ACCOUNTS[provider] ?? provider} account its file names isn't available here`;
+/** Why an agent isn't on the model its shipped file names; its type stands before it. */
+export function notItsModelText(provider: string): string {
+  return `runs on the default model of the settings, or without one on the model of the chat that started it: the ${ACCOUNTS[provider] ?? provider} account its file names isn't available here`;
 }
 
 /** The refusal of a type no agent file here describes. */
