@@ -3,7 +3,7 @@
 import { Button, TextArea } from "@earendil-works/elanor-react";
 import { idOf, PI_WORKSPACE, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { AgentsFilesKind, InstructionsKind } from "@earendil-works/pi-roam/v1/prompt";
-import { DescriptionIcon, ErrorLine, RowHeading, RowList, RowNote, RowSheet, useAction, useLinks, useMessages, useThing, useThings, ValueRow } from "@earendil-works/pi-roam/v1/web";
+import { DescriptionIcon, ErrorLine, RowHeading, RowList, RowNote, RowSheet, useAction, useLinks, useMessages, useThing, useThings, useWorkspace, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useId, useRef, useState } from "react";
 import { settingWords } from "./agent-settings-words.ts";
 import type { InstructionsHere } from "./contract.ts";
@@ -21,6 +21,8 @@ const SETTINGS = { kind: "settings" } as const;
 type Draft = { readonly was: string | undefined; readonly text: string };
 const drafts = new Map<string, Draft>();
 
+const INFO = ["info"] as const;
+
 export type WithInstructions = FilesHere & { readonly instructions: InstructionFiles };
 type PartProps = { readonly files: WithInstructions; readonly place: Place; readonly workspace: WorkspaceId; readonly focus?: boolean | undefined; /** The sheet around it has its title already. */ readonly bare?: boolean };
 
@@ -36,6 +38,10 @@ export function InstructionsPart({ files, place, workspace, focus = false, bare 
   const part = useRef<HTMLDivElement>(null);
   const told = useRef<HTMLDivElement>(null);
   const line = useId();
+  // A thing's address needs the id of the top of this Pi, which its stand-in isn't.
+  const top = useWorkspace(PI_WORKSPACE, INFO);
+  const pi = top.kind === "ready" ? top.held.data.info.workspace : undefined;
+  const at = workspace === PI_WORKSPACE ? pi : workspace;
   const key = place === "global" ? place : [files.machine, files.folder].join("\n");
   const [draft, setDraft] = useState(() => drafts.get(key));
   const type = (next: Draft | undefined) => {
@@ -112,7 +118,7 @@ export function InstructionsPart({ files, place, workspace, focus = false, bare 
       </div>
       {shown.held === undefined ? null : <RowNote data={{ "data-instructions-held": "" }}>{shown.held}</RowNote>}
       {shown.late && !dirty ? <RowNote data={{ "data-instructions-late": "" }}>{say("late")}</RowNote> : null}
-      <TurnedOff place={place} workspace={workspace} />
+      {at === undefined ? null : <TurnedOff place={place} workspace={at} />}
       {tooLong ? <ErrorLine text={say("tooLong", MOST.toLocaleString(locale))} /> : null}
       <div ref={conflict ? undefined : told}>
         <ErrorLine text={refusal ?? saving.error} />
@@ -144,7 +150,7 @@ export function InstructionsPart({ files, place, workspace, focus = false, bare 
           </Button>
         </div>
       ) : null}
-      <RoamsOwn place={place} workspace={workspace} />
+      {at === undefined || pi === undefined ? null : <RoamsOwn pi={pi} place={place} workspace={at} />}
     </div>
   );
 }
@@ -170,12 +176,12 @@ function TurnedOff({ place, workspace }: AtProps) {
 }
 
 /** The instructions Pi Roam keeps itself: they reach its agents beside the file. */
-function RoamsOwn({ place, workspace }: AtProps) {
+function RoamsOwn({ pi, place, workspace }: AtProps & { readonly pi: WorkspaceId }) {
   const { t: say } = useMessages(instructionsWords);
   const links = useLinks();
   const listed = useThings(workspace, { kind: InstructionsKind });
   const from = (row: { readonly from: WorkspaceId | null }) => row.from ?? workspace;
-  const rows = listed.kind === "ready" ? listed.rows.filter((row) => !row.hidden && (from(row) === PI_WORKSPACE) === (place === "global")) : [];
+  const rows = listed.kind === "ready" ? listed.rows.filter((row) => !row.hidden && (from(row) === pi) === (place === "global")) : [];
   if (rows.length === 0) return null;
   return (
     <div data-instructions-own="">
