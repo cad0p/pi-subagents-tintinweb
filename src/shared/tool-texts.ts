@@ -6,6 +6,7 @@
  * type appears here: a surface that declares TypeBox objects takes these strings, one that hands a model plain JSON
  * Schema takes them too.
  */
+import { toSingleLine } from "./text-safety.js";
 
 /** `SendMessage`: the sentence a model reads before it addresses anyone. */
 export const SEND_MESSAGE_DESCRIPTION =
@@ -122,16 +123,50 @@ export function scheduleFailedText(job: { name: string; id: string }, error: str
 }
 
 /** The CLI's refusal of a type whose model this host can't run now: it names the model, and nothing was started. */
-export function modelMissingText(type: string, model: { provider: string; model: string }): string {
-  return `Agent "${type}" refused: ${model.provider}/${model.model}, the model its agent file names, isn't available here. Connect an account that serves it, or change the model in the file.`;
+export function modelMissingText(type: string, model: { provider: string; model: string }, by: "agent file" | "settings" = "agent file", noKey = false): string {
+  const [who, where] = by === "settings" ? ["the settings name", "settings"] : ["its agent file names", "file"];
+  const provider = toSingleLine(model.provider);
+  const why = noKey ? `: there is no key for ${provider}. Connect that account` : ". Connect an account that serves it";
+  return `Agent "${type}" refused: ${toSingleLine(`${provider}/${model.model}`)}, the model ${who}, isn't available here${why}, or change the model in the ${where}.`;
+}
+
+/** Why an agent whose file names no single model isn't on the first one its list or the settings name. */
+export function modelGoneText(gone: { provider: string; model: string }, now: { provider: string; model: string }, by: "agent file" | "settings", unsure = false): string {
+  const why = unsure ? `and which account here is ${toSingleLine(gone.provider)} can't be told` : "which isn't available here";
+  return `${by === "settings" ? "the settings name" : "its agent file names"} ${toSingleLine(`${gone.provider}/${gone.model}`)}, ${why}. It runs on ${toSingleLine(`${now.provider}/${now.model}`)}, the next one that is.`;
+}
+
+/** Why an agent is on its chat's model though one is named for it: no account here can be told to be that one. */
+export function modelUnsureText(named: { provider: string; model: string }, by: "agent file" | "settings"): string {
+  const provider = toSingleLine(named.provider);
+  return `${by === "settings" ? "the settings name" : "its agent file names"} ${toSingleLine(`${provider}/${named.model}`)}, and which account here is ${provider} can't be told. It runs on its chat's model.`;
+}
+
+/** What an agent that goes by the settings is told when a settings.json is there and can't be read; one that isn't there is no fault. */
+export function settingsUnreadText(whose: "person" | "project"): string {
+  return `${whose === "person" ? "The person's" : "This project's"} settings.json can't be read, so no model it names is used.`;
+}
+
+/** The refusal of a type whose file names an account that can't be told from the others here. */
+export function modelUnsureRefusal(type: string, named: { provider: string; model: string }): string {
+  const provider = toSingleLine(named.provider);
+  return `Agent "${type}" refused: its agent file names ${toSingleLine(`${provider}/${named.model}`)}, and which account here is ${provider} can't be told. Name another model in the file, or none: then the settings decide.`;
 }
 
 /** What a person calls the accounts the shipped agent files name. */
 const ACCOUNTS: Readonly<Record<string, string>> = { anthropic: "Claude", "opencode-go": "OpenCode Go" };
 
-/** Why an agent isn't on the model its shipped file names; its type or its title stands before it. */
-export function onChatModelText(provider: string): string {
-  return `runs on the model of the chat that started it: the ${ACCOUNTS[provider] ?? provider} account its file names isn't available here`;
+/** Why an agent isn't on the model its shipped file names; its type stands before it. */
+export function notItsModelText(provider: string, unsure = false): string {
+  const account = ACCOUNTS[provider] ?? provider;
+  const why = unsure ? `which account here is the ${account} one can't be told` : `the ${account} account isn't available here`;
+  return `isn't on the model its file names: ${why}`;
+}
+
+/** What such an agent is on instead, and who names that; its type stands before it. `now` undefined: the model of the chat that started it. */
+export function runsOnText(now: { provider: string; model: string } | undefined, by: "agent file" | "settings"): string {
+  if (now === undefined) return "runs on the model of the chat that started it";
+  return `runs on ${toSingleLine(`${now.provider}/${now.model}`)}, from ${by === "settings" ? "the settings" : "the list in its file"}`;
 }
 
 /** The refusal of a type no agent file here describes. */
@@ -142,6 +177,10 @@ export function unknownTypeText(type: string): string {
 /** The cap's first stage: the report it asks for goes to the owner, and the run continues either way. */
 export const CAP_REPORT_STEER =
   "Time cap: send your report to @parent now with SendMessage. Say what is done, what is left and what you are doing next. Your run continues.";
+
+/** What a report ends with while a question to a person is open, the agent's own or one of an agent below it. */
+export const OPEN_ASK_NOTE =
+  "A question to the person is still open here. The answer reaches this agent by itself, and you get another report when it has acted on it. Go on with what doesn't need it, and don't ask for it again.";
 
 /** The cap's second stage, after the tool in flight was cut: the same report, and the command is not restarted. */
 export const CAP_REPORT_NOTICE =

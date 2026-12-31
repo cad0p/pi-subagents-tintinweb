@@ -1,4 +1,6 @@
-// Bundles src/durable/engine.ts, with the parts of Pi Roam's subagent engine it uses, into dist/durable/engine.js.
+// Bundles src/durable/engine.ts, with the parts of Pi Roam's subagent engine it uses, into dist/durable/engine.js, and
+// src/durable/profile-rules.ts, which Pi Roam's server loads too, into profile-rules.js beside it, and
+// src/durable/page-rules.ts, for its page, into page-rules.js.
 //
 // TWO HOSTS, ONE SOURCE. The bundle is a Pi Roam PLUGIN script (Pi Roam's own worker facet loads it) and, in bb, a
 // Durable extension the server imports. A plugin script may import its own files, node builtins, its declared
@@ -44,14 +46,14 @@ const entry = [
   `export { namespacesOf, withChordHost } from "${host}/v1/worker";`,
 ].join("\n");
 
-// PI'S OWN grep, find AND ls, AND ITS LIST OF TRUSTED FOLDERS come from the CLI's files, which its package's exports
+// PI'S OWN grep, find AND ls, ITS LIST OF TRUSTED FOLDERS AND WHAT A LIST OF MODELS MEANS come from the CLI's files, which its package's exports
 // don't all name. PC_CLI_DIR is the installed CLI to take them from; left out, this repository's dev dependency.
 const cli = process.env.PC_CLI_DIR ?? join(root, "node_modules/@earendil-works/pi-coding-agent");
-const cliTools = ["tools/grep", "tools/find", "tools/ls", "trust-manager"].map((name) => `export * from "./dist/core/${name}.js";`).join("\n");
+const cliTools = ["tools/grep", "tools/find", "tools/ls", "trust-manager", "model-resolver", "settings-manager"].map((name) => `export * from "./dist/core/${name}.js";`).join("\n");
 /** What those files import of Node and of the CLI's program finder: the machine the chat works on. */
 const MACHINE = /^((node:)?(fs(\/promises)?|child_process|os)|.*\/tools-manager\.js)$/;
 /** What they import and never use here: how the terminal draws a result, Windows, and what writes the list of folders. */
-const UNUSED = /(\/renderers\/\w+\.js|\/tool-definition-wrapper\.js|\/child-process\.js|^minimatch|^proper-lockfile|\/config\.js)$/;
+const UNUSED = /(\/renderers\/\w+\.js|\/tool-definition-wrapper\.js|\/child-process\.js|^minimatch|^proper-lockfile|\/config\.js|\/http-dispatcher\.js|^@earendil-works\/pi-ai\/utils\/retry)$/;
 const machine = [
   `export * from ${JSON.stringify(join(root, "src/durable/pi-tools-machine.ts"))};`,
   "export const constants = { F_OK: 0 };",
@@ -65,7 +67,13 @@ const unused = [
   // The list of folders is only read here: no lock is taken, and the folder it lies in isn't made.
   "export default { lockSync: () => () => {} };",
   "export const CONFIG_DIR_NAME = '.pi';",
+  // Of pi's settings only the merge of two texts is used: no folder, no network, no retry.
+  "export const getAgentDir = undefined, DEFAULT_HTTP_IDLE_TIMEOUT_MS = 0, parseHttpIdleTimeoutMs = undefined, DEFAULT_MAX_AGENT_RETRY_DELAY_MS = 0;",
 ].join("\n");
+/** The one thing pi's model resolver takes of the CLI's arguments. */
+const levels = `export { isLevel as isValidThinkingLevel } from ${JSON.stringify(join(root, "src/shared/model-choice.ts"))};`;
+/** And the one thing it takes of pi-ai, which a server script can't reach: every model a chat is offered is a chat model. */
+const models = "export const modelsAreEqual = (a, b) => a !== undefined && b !== undefined && a.id === b.id && a.provider === b.provider;";
 /** The schemas they write, as TypeBox makes them: of the package, half the bundle would be code nobody calls. */
 const schema = [
   "const optional = Symbol();",
@@ -103,6 +111,7 @@ const HOST_OF = [
 /** The npm package's Pi Roam plugin has an entry and a file of its own (scripts/pack-pc.mjs --folder). */
 const entryFile = process.env.PC_ENGINE_ENTRY ?? "src/durable/engine.ts";
 const outfile = join(root, process.env.PC_ENGINE_OUT ?? "dist/durable/engine.js");
+const rulesFile = join(dirname(outfile), "profile-rules.js");
 
 /** The bundle's own names: the app's maker is `pi.subagents` — `pi.` is the app's own and a plugin may not take it. */
 const maker = [
@@ -114,8 +123,12 @@ const maker = [
 const kept = new Set();
 const result = await build({
   absWorkingDir: root,
-  entryPoints: [entryFile],
-  outfile,
+  entryPoints: [
+    { in: entryFile, out: "engine" },
+    { in: "src/durable/profile-rules.ts", out: "profile-rules" },
+    { in: "src/durable/page-rules.ts", out: "page-rules" },
+  ],
+  outdir: dirname(outfile),
   bundle: true,
   format: "esm",
   platform: "node",
@@ -155,6 +168,28 @@ const result = await build({
           }
           return { contents, loader: "ts" };
         });
+        // WHERE THE AGENT TOOL'S FORK STARTS is ours (src/durable/fork-cut.ts): Pi Roam's own cut can stand right behind a
+        // changed system prompt, and the fork's request then isn't the chat's. A source this doesn't match stops the build.
+        b.onLoad({ filter: /\/plugins\/subagents\/tool\.ts$/ }, async (args) => {
+          let contents = await readFile(args.path, "utf8");
+          const forkPoint = [
+            "async function forkPoint(tx: Tx, caller: ConversationId): Promise<EntryId | undefined> {",
+            "\tconst first = (await tx.doc(LiveDoc, caller)).run?.first;",
+            "\tif (first === undefined) return undefined;",
+            "\treturn (await tx.scanEntries({ conversationId: caller, maxEntryId: (first - 1) as EntryId }, 1)).items[0]?.id;",
+            "}\n",
+          ].join("\n");
+          for (const [own, ours] of [
+            [forkPoint, ""],
+            ["const at = fork ? await forkPoint(tx, api.conversationId) : undefined;", "const { at, open } = fork ? await forkPoint(tx, api.conversationId) : {};"],
+            ["tx.forkConversation(api.conversationId, at, ownership)", "forkNow(tx, api.conversationId, at, ownership, open)"],
+          ]) {
+            if (contents.split(own).length !== 2) throw new Error(`${args.path}: a fork isn't made as before; look before you build`);
+            contents = contents.replace(own, ours);
+          }
+          const from = JSON.stringify(join(root, "src/durable/fork-cut.ts"));
+          return { contents: `import { forkNow, forkPoint } from ${from};\n${contents}`, loader: "ts" };
+        });
         // THE HARNESS'S OWN FILES ARE NOT BUNDLED. `harness/tool-allowlist.ts` reads one constant from
         // `harness/reply.ts` (`REPLY_TOOL`), and that file is the built-in harness plugin's own extension: bundled, it
         // would contribute `pi.harness.replies` a second time. The constant is all that is used.
@@ -173,14 +208,19 @@ const result = await build({
           if (!contents.includes(own)) throw new Error(`${args.path}: the home isn't read as before; look before you build`);
           return { contents: contents.replaceAll(own, "homedir()"), loader: "js" };
         });
+        b.onResolve({ filter: /^pi-accounts$/ }, () => ({ path: join(root, "node_modules/@cad0p/pi-fallback-provider/shared/pi.ts") }));
         b.onResolve({ filter: /^pi-cli-tools$/ }, () => ({ path: "cli-tools", namespace: "pi-cli" }));
         b.onResolve({ filter: /.*/ }, (args) => {
           if (!/[/\\]pi-coding-agent[/\\]dist[/\\]/.test(args.importer)) return undefined;
+          // Only the resolver matches names by itself; the tools' own matching is the machine's.
+          if (args.path === "minimatch" && args.importer.endsWith("/model-resolver.js")) return undefined;
+          if (args.path === "@earendil-works/pi-ai" && args.importer.endsWith("/model-resolver.js")) return { path: "models", namespace: "pi-cli", sideEffects: false };
+          if (args.path === "../cli/args.js") return { path: "levels", namespace: "pi-cli", sideEffects: false };
           const path = MACHINE.test(args.path) ? "machine" : UNUSED.test(args.path) ? "unused" : args.path === "typebox" ? "schema" : undefined;
           return path === undefined ? undefined : { path, namespace: "pi-cli", sideEffects: false };
         });
         b.onLoad({ filter: /.*/, namespace: "pi-cli" }, ({ path }) => ({
-          contents: { machine, unused, schema, "cli-tools": cliTools }[path],
+          contents: { machine, unused, schema, levels, models, "cli-tools": cliTools }[path],
           resolveDir: cli,
         }));
         b.onResolve({ filter: /^@earendil-works\// }, (args) => {
@@ -201,10 +241,13 @@ if (kept.size !== 2) throw new Error("the build did not meet the stored tasks (d
 // The same bundle on every machine: a source is named by its package, not by where this machine keeps it. The
 // second form is what a package reached through a pnpm store writes — its path runs through .pnpm/<pkg>@<version>/
 // and would otherwise carry this machine's home directory into a public bundle.
-const built = await readFile(outfile, "utf8");
-const named = built
-  .replace(/^\/\/ .*node_modules\/(@[^/\s]+\/[^/\s]+\/\S+)$/gm, "// $1")
-  .replace(/^\/\/ .*node_modules\/(.pnpm\/\S+)$/gm, "// node_modules/$1");
-await writeFile(outfile, named);
-const { bytes } = Object.values(result.metafile.outputs)[0];
-console.log(`${relative(root, outfile)} ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
+for (const file of [outfile, rulesFile]) {
+  const named = (await readFile(file, "utf8"))
+    .replace(/^\/\/ .*node_modules\/(@[^/\s]+\/[^/\s]+\/\S+)$/gm, "// $1")
+    .replace(/^\/\/ .*node_modules\/(.pnpm\/\S+)$/gm, "// node_modules/$1");
+  // Pi Roam refuses a server script that names the worker's API, and with it the whole plugin.
+  if (file === rulesFile && named.includes(host + "/v1/worker")) throw new Error("profile-rules.js imports the worker's API, which a server script may not");
+  await writeFile(file, named);
+  const { bytes } = result.metafile.outputs[relative(root, file)];
+  console.log(`${relative(root, file)} ${Math.round(bytes / 1024)} KB, ${packageName} ${version} as ${host === "" ? "pi-durable" : host}`);
+}

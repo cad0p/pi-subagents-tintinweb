@@ -45,7 +45,7 @@
     }
   },
   "dependencies": {
-    "@cad0p/pi-background-work": ">=0.0.2 <0.1.0",
+    "@cad0p/pi-background-work": "0.0.2-20261229.1",
     "croner": "^10.0.1",
     "nanoid": "^5.0.0"
   },
@@ -63,7 +63,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.14",
-    "@cad0p/pi-fallback-provider": "0.2.0-20261224.1",
+    "@cad0p/pi-fallback-provider": "0.3.0-20261230.2",
     "@earendil-works/chord": "1.11.0",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-codemode": "1.11.0",

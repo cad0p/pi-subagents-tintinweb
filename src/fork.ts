@@ -10,9 +10,9 @@
  */
 
 import { existsSync } from "node:fs";
-import { SessionManager, type SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import { type SessionEntry, SessionManager, type SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import { SUBAGENT_TOOL_NAMES } from "./agent-tools-text.js";
-import { forkRefusal, NOTHING_TO_FORK } from "./shared/fork-rule.js";
+import { closedCall, forkRefusal, NOTHING_TO_FORK, replyStays } from "./shared/fork-rule.js";
 
 /**
  * The parent's leaf and the id of the tool call that spawns the child, captured synchronously in
@@ -84,7 +84,8 @@ function carriesToolCall(message: SessionMessageEntry["message"], toolCallId: st
 /**
  * The entry a fork ends at: the anchor assistant's parent, so the copy holds everything the parent
  * had said and done before the spawn and neither the spawn call nor a sibling tool result produced
- * after it. A leaf that carries no such call is a settled turn, and the fork ends there.
+ * after it. When that assistant must stay (`replyStays`), the fork ends at it, and `forkProjection`
+ * closes its calls. A leaf that carries no such call is a settled turn, and the fork ends there.
  */
 export function forkPointOf(manager: SessionManager, anchor: ForkAnchor): string {
   const anchorId = anchorEntryId(manager, anchor);
@@ -93,7 +94,23 @@ export function forkPointOf(manager: SessionManager, anchor: ForkAnchor): string
   if (!parentId) {
     throw new Error(NOTHING_TO_FORK);
   }
+  const stays = replyStays();
+  for (const entry of manager.getBranch(parentId).reverse()) {
+    const role = roleOf(entry);
+    const answer = role === undefined ? undefined : stays(role);
+    if (answer !== undefined) return answer ? anchorId : parentId;
+  }
   return parentId;
+}
+
+/** The role an entry has in a request; undefined for one that isn't in it. */
+function roleOf(entry: SessionEntry): string | undefined {
+  // pi sends these three as the user's words.
+  if (entry.type === "custom_message" || entry.type === "branch_summary" || entry.type === "compaction") return "user";
+  if (entry.type !== "message") return undefined;
+  const { message } = entry;
+  // A request cut off half-way is left out of every later one.
+  return message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error") ? undefined : message.role;
 }
 
 /**
@@ -123,7 +140,11 @@ export function forkProjection(
   }
   const forkPointId = forkPointOf(manager, anchor);
   try {
+    const last = manager.getEntry(forkPointId);
     manager.createBranchedSession(forkPointId);
+    if (last?.type === "message" && last.message.role === "assistant")
+      for (const part of last.message.content)
+        if (part.type === "toolCall") manager.appendMessage(closedCall(part, last.message.timestamp));
   } catch (err) {
     throw new Error(forkRefusal(`your session cannot be branched at the spawn point (${err instanceof Error ? err.message : String(err)})`));
   }

@@ -1,0 +1,147 @@
+/* A profile's sheet: Pi Roam's own rows, and below them the text. */
+
+.form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+/* The row above it draws the line between them. */
+.form > ul:first-child {
+	border-block-start: 0;
+}
+
+/* The level has a row of its own here: a profile can have one without a model, which the picker's can't say. */
+.form li:not(.open):has([data-providers-thinking]) {
+	display: none;
+}
+
+.form[data-no-model] [data-providers-model-trigger] [data-providers-name] {
+	font-size: 0;
+}
+
+.form[data-no-model] [data-providers-model-trigger] [data-providers-name]::after {
+	content: var(--not-set);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+/* What the file says is darker than what holds where it says nothing. */
+.form [data-profile-set] span:has(> svg:last-child) > span:first-child,
+.form:not([data-no-model]) [data-providers-model-trigger] [data-providers-name] {
+	color: var(--semantic-color-text-primary);
+}
+
+/* Beside a row's line there is little room, and a value that is cut says nothing. */
+.form li:has(code) span:has(> svg:last-child) > span:first-child {
+	overflow: visible;
+	text-align: end;
+	white-space: normal;
+}
+
+.form input::placeholder {
+	color: var(--semantic-color-text-secondary);
+	opacity: 1;
+}
+
+.text {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	font: var(--semantic-typography-ui-primary);
+}
+
+/* What a field is for, and its key in the file. */
+.line {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.key {
+	font-family: var(--semantic-typography-code-font-family, monospace);
+	font-size: 0.85em;
+	opacity: 0.75;
+	overflow-wrap: anywhere;
+}
+
+.area,
+.short {
+	inline-size: 100%;
+	max-block-size: 45dvh;
+	box-sizing: border-box;
+	resize: vertical;
+}
+
+.area {
+	min-block-size: 9rem;
+}
+
+.part {
+	display: flex;
+	flex-direction: column;
+	/* Its heading brings the room above it. */
+	margin-block-start: calc(-1 * var(--semantic-dimension-space-gap-medium));
+}
+
+/* What somebody else saved, beside what the person typed. */
+.theirs {
+	max-block-size: 30dvh;
+	margin: 0;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+/* A list that stands in the other tab's file. */
+.part [data-setting-elsewhere] {
+	color: var(--semantic-color-text-secondary);
+}
+
+/* A row's own settings, under it. */
+.open {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-block-end: var(--semantic-dimension-space-padding-small);
+	padding-inline-start: var(--semantic-dimension-space-padding-medium);
+	border-inline-start: 2px solid var(--semantic-color-border-primary);
+	list-style: none;
+}
+
+.open > .buttons {
+	justify-content: start;
+	padding-inline: var(--semantic-dimension-space-padding-small);
+}
+
+.changed {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-secondary);
+	font: var(--semantic-typography-ui-primary);
+}
+
+.changed > p {
+	margin: 0;
+}
+
+.buttons {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: end;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+@media (pointer: coarse) {
+	/* The sheet ends at the screen's edge. */
+	.form {
+		padding-block-end: var(--semantic-dimension-space-padding-large);
+	}
+
+	.buttons > button {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+}

@@ -20,6 +20,7 @@
 // through the app's API"), and it never has to here. A Context is an interface of four members, so the one value this
 // file has to carry — the call's api — is carried by the small derivation below, not by chord's own.
 import { dirname } from "node:path";
+import { accountReason, classifyAccountError } from "@cad0p/pi-fallback-provider/classify";
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import {
@@ -40,7 +41,6 @@ import {
 import { Anchor, allowedTools, carrier, messageDraft, namespacesOf, report, subagentTools, withChordHost } from "roam-engine";
 import {
   type AgentConfig,
-  agentMemory,
   agentToolSchema,
   broadcastAnswer,
   buildAgentToolDescription,
@@ -67,8 +67,10 @@ import {
   isForkType,
   loadSettings,
   type ModelChoice,
-  maxBackgroundWait,
+  modelChoice,
+  modelGoneText,
   modelMissingText,
+  modelUnsureText,
   type Nesting,
   nestedMaxDepth,
   nestedTypes,
@@ -78,6 +80,7 @@ import {
   onlyOwnerResumesText,
   type PersonEnv,
   type PersonRules,
+  type PlanRefusal,
   personRules,
   preloadSkills,
   readOn,
@@ -85,11 +88,14 @@ import {
   removedParamError,
   resolveAgentInvocationConfig,
   resolveNestedTypeIn,
+  runsOnText,
   SENT_TO_MAIN,
   SKILLS_WITHHELD,
   SUBAGENT_TOOL_NAMES,
+  safeTruncate,
   stopAcceptedText,
   type TurnLimit,
+  toSingleLine,
   turnLimitOf,
   unreadText,
   validateWorktreeSteps,
@@ -99,7 +105,10 @@ import {
   worktreeNote,
 } from "../shared/index.js";
 import {
+  CAP_REPORT_NOTICE,
+  CAP_REPORT_STEER,
   LIST_AGENTS_DESCRIPTION,
+  OPEN_ASK_NOTE,
   SCHEDULE_FORK_REFUSAL,
   SCHEDULE_NESTED_REFUSAL,
   SCHEDULING_OFF,
@@ -111,23 +120,37 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
+import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_READ, HOST_SEND, hintOnHostTool, readsChats, scriptsWriteOurWay, sendersWithOurs, withOneWayToWrite } from "./host-messages.js";
 import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
-import { runReportTask } from "./run-report.js";
+import { maxBackgroundWait, runReportTask } from "./run-report.js";
 import { addJob, type Job, type JobCall, JobsDoc, jobLines, MANAGE_JOBS, scheduleTask } from "./schedule.js";
 import { folderRefusal, folderToAsk, spawnFolder, type TrustFiles } from "./spawn-folder.js";
 import {
+  agentDeliveredText,
   agentLabelOf,
+  CHATS_SHOWN,
+  type ChatList,
+  chatDeliveredText,
+  findReceiver,
+  hostRefusal,
+  isWholeAddress,
   nameRefusal,
   notFoundText,
+  nowhereText,
+  type OtherChat,
+  otherChatsText,
   ownerOf,
+  type ReachedAgent,
   type Record_,
   type RunState,
   resolveAddress,
   rosterText,
+  type SentNote,
   spawnResultText,
   startedBy,
+  subjectOf,
 } from "./surface.js";
 import { turnLimit } from "./turn-limit.js";
 import { branchLeftBy, existsOn, moveToHead, runOn, tmpOn } from "./worktree.js";
@@ -155,16 +178,18 @@ export type HelperRow = {
   description?: string;
   /** When this host first saw it, in epoch milliseconds. */
   startedAt?: number;
-  /** Why it isn't on the model its shipped file names (helper-plan.ts), for the person's list. */
-  onChatModel?: string;
   /** The only tools it may call (a chat fork's); left out: all it is offered. */
   allow?: string[];
+  /** A chat fork in no list of agents (chat-fork.ts): its row only holds what it may do. */
+  quiet?: true;
   /** Its own copy of the repo (`isolation: "worktree"`); left out: it works in its parent's folder. */
   worktree?: HelperWorktree;
   /** The other folder its call named (`cwd`); left out: it works in its parent's folder. */
   folder?: string;
   /** The scheduled job that started it: it starts at its time, also past the cap. Woken later it waits like any other, as in the CLI. */
   scheduled?: string;
+  /** Why a job's agent isn't on the model that is named first: at the head of its first report. */
+  startNote?: string;
   /** Another agent may have the place it left when its last run ended: its next run asks for one again. */
   leftPlace?: true;
   /** The life it is in, by the message that began it: the reports it is asked for (run-report.ts) stop with it. */
@@ -231,12 +256,15 @@ export function depthOf(rows: HelperRows, conversation: ConversationId | string)
  * type. A helper answers with its own agent file; a fork is its caller (#366 in the CLI), so it answers with the file
  * of the caller it copies. A helper whose own type this engine never wrote into its row — one started before rows
  * carried it — keeps every type too, so a chat that was already running is never left unable to delegate.
+ * `withheld`: files of its folder are left out for want of the person's yes. The missing file may then be one that let
+ * it start nobody, so it starts nobody.
  */
 export function ownNestingIn(
   rows: HelperRows,
   conversation: ConversationId | string,
   registry: Map<string, AgentConfig>,
   inheritedMaxDepth: number,
+  withheld = false,
 ): Nesting | undefined {
   const row = rows[String(conversation)];
   if (row === undefined) return undefined;
@@ -253,16 +281,19 @@ export function ownNestingIn(
   let cap = inheritedMaxDepth;
   for (const one of chain)
     cap = nestedMaxDepth(cap, one.type === undefined ? undefined : getAgentConfigIn(registry, one.type)?.maxSubagentDepth);
+  const missing = (one: HelperRow) => one.type !== undefined && !isForkType(one.type) && getAgentConfigIn(registry, one.type) === undefined;
   return {
     depth,
     maxSubagentDepth: cap,
     // No file speaks for it — its row has no type, or the type is gone from the person's files: every type, as the
     // main chat has, so a running chat is never left unable to delegate.
-    ...(file === undefined
-      ? { allowedSubagents: "all" as const }
-      : file.allowedSubagents === undefined
-        ? {}
-        : { allowedSubagents: file.allowedSubagents }),
+    ...(withheld && chain.some(missing)
+      ? {}
+      : file === undefined
+        ? { allowedSubagents: "all" as const }
+        : file.allowedSubagents === undefined
+          ? {}
+          : { allowedSubagents: file.allowedSubagents }),
     ...(isForkType(row.type ?? "") ? { fork: true } : {}),
   };
 }
@@ -306,6 +337,9 @@ type Api = {
 /** Chord's `ContextKey`: an identity and a type marker, nothing more. */
 type Key<T> = { readonly token: symbol; readonly valueType?: (value: T) => T };
 const ApiKey: Key<Api> = { token: Symbol("pc.subagent-api") };
+/** The context as the host gave it: the engine's own carries a stand-in for the session's worker, which can get nothing. */
+const HostContextKey: Key<Context> = { token: Symbol("pc.subagent-host-context") };
+const hostContext = (context: Context): Context => context.value(HostContextKey) ?? context;
 
 /** Chord's `withContextValue`, for a plugin that may not import Chord: the same four members, the same delegation. */
 function withContextValue<T>(key: Key<T>, value: T, parent: Context): Context {
@@ -367,6 +401,10 @@ const ROW_WAIT_MS = 60_000;
 const HELD_POLL_MS = 500;
 /** How many of those looks one takes while the helper only waits for a timer: at the timer's own time it looks at once. */
 const WAKE_LOOKS = 4;
+/** How late at most a report that was sent while a question of the helper is open looks again. */
+const TOLD_POLL_MAX_MS = 30_000;
+/** How often in a row the host may fail to say which questions are open before a report goes without knowing. */
+const ASKS_TRIES = 20;
 /** A timer or a heartbeat as pi-heartbeat's plugin stores it. Whoever has one armed isn't done: it will be woken. */
 const WAKES = ["pc.timers.timer", "pc.timers.heartbeat"] as const;
 /** pi-durable's task of a request to the model: a conversation in a run has one, also while its tools work. */
@@ -410,6 +448,8 @@ export async function onTimers(durable: Pick<Durable, "commit">, context: Contex
  * of its list (then the failure is no end yet), and a stop for one that waits for its next try. */
 type GoesOn = { asks(conversation: string): boolean; stop(conversation: string): void };
 const goesOn = (): GoesOn | undefined => (globalThis as Record<symbol, unknown>)[Symbol.for("pi.goes-on")] as GoesOn | undefined;
+/** How much of a provider's own words the log has: they can be a whole page. */
+const MAX_WHY = 200;
 /** How often a queued first message looks for a place. */
 const GATE_POLL_MS = 500;
 
@@ -462,10 +502,14 @@ export type PersonNow = {
   cwd: string;
   /** Left out: the machine wasn't reached, and the files are this process's own. */
   env?: EnvInfo;
+  /** The machine the files are on, as the host names it. */
+  machine?: string;
   /** Settings of another folder than `cwd`'s. */
   settings?: ReturnType<typeof loadSettings>;
   /** The person's trust list, where the user the agents' tools run as may not open it. */
   trustFiles?: () => Promise<TrustFiles>;
+  /** Files of the folder's own are left out: the person hasn't said yes to it. */
+  withheld?: boolean;
 };
 
 /** The machine a chat works on, as the host names it, and the real path of the folder there. */
@@ -516,6 +560,13 @@ export type RulesOptions = {
   machine?: (conversation: string, context: Context) => Promise<PersonEnv | undefined>;
   /** How this host names a model's provider, and the person's defaults. */
   models?: HostModels;
+  /**
+   * The same with the settings of a project over the person's, once they let it bring some: of `folder`, else of the
+   * folder that counts for `conversation` (`settledBy`). Left out: only the person's count.
+   */
+  modelsIn?: (conversation: string, folder: string | undefined, context: Context) => Promise<HostModels>;
+  /** Which accounts and models there are now, asked for every agent but a fork, and put over those it is given. Left out: `models` says it. */
+  hereNow?: (models: HostModels, context: Context) => Promise<Partial<HostModels>>;
   /** The host's clock, for the rows' start times (tests use a fake one). */
   now?: () => number;
 };
@@ -561,11 +612,20 @@ export function createRoamEngine(
     /** Called when a helper's own chat doesn't say why it rests: only a timer will wake it, or its run waits for a place.
      *  Undefined: neither any more. After a restart a host asks `onTimers` first. */
     waits?: (helper: string, on: "timer" | "place" | undefined) => void;
+    /** Whether a conversation goes on with a list of models that `model` isn't on. Left out: none has a list. */
+    offList?: (conversation: string, model: { provider: string; modelId: string }, context: Context) => Promise<boolean>;
+    /** The questions a helper asked a person and whose answer hasn't reached its chat yet, and how they are taken back.
+     *  The answer wakes the helper by itself. Left out: no question outlives a run. */
+    asks?: {
+      open(helper: string, context: Context): Promise<readonly string[]>;
+      takeBack(helper: string, context: Context): Promise<void>;
+    };
   } = {},
 ): Extension {
   const rowWaitMs = options.rowWaitMs ?? ROW_WAIT_MS;
   const heldPollMs = options.heldPollMs ?? HELD_POLL_MS;
   const gatePollMs = options.gatePollMs ?? GATE_POLL_MS;
+  const toldPollMs = heldPollMs * WAKE_LOOKS;
   const now = options.rules?.now ?? (() => Date.now());
   /** The person's files as the call being served resolved them (`rules.person`): the host and folder the rules read. */
   let personNow: PersonNow | undefined;
@@ -592,7 +652,7 @@ export function createRoamEngine(
       throw error;
     }
     const root = (run: (context: Context) => unknown, inner: Context) => run(inner);
-    return withContextValue(ApiKey, api, withChordHost({ root }, context));
+    return withContextValue(HostContextKey, hostContext(context), withContextValue(ApiKey, api, withChordHost({ root }, context)));
   };
 
 
@@ -638,9 +698,9 @@ export function createRoamEngine(
     personRules(personNow?.host ?? options.rules?.host ?? fallbackHost(), personNow?.cwd ?? cwdOf(), personNow?.settings);
 
   /** What a call starts. WHAT A HELPER MAY START IS ITS OWN FILE'S WORD, not the type it names (src/shared/nesting.ts). */
-  const planOf = (me: string, args: any, rules: PersonRules): HelperPlan | { refusal: string } => {
-    const plan = (call: object) => helperPlan(rules, call, options.rules?.models, options.rules?.ownInstructions !== undefined);
-    const own = ownNestingIn(rows, me, rules.registry, rules.settings.maxSubagentDepth);
+  const planBy = (models: HostModels | undefined, me: string, args: any, rules: PersonRules, withheld: boolean | undefined): HelperPlan | PlanRefusal => {
+    const plan = (call: object) => helperPlan(rules, call, models, options.rules?.ownInstructions !== undefined);
+    const own = ownNestingIn(rows, me, rules.registry, rules.settings.maxSubagentDepth, withheld);
     // The CLI's main Agent tool has no depth rule: 0/1 leaves a helper no room to nest, not the chat none.
     if (own === undefined) return plan(args);
     const requested = typeof args.subagent_type === "string" ? args.subagent_type : "";
@@ -653,6 +713,13 @@ export function createRoamEngine(
     // Resolved once: the plan may not fall back to a type the caller's file does not allow.
     return "refusal" in nested ? nested : plan({ ...args, subagent_type: nested.type });
   };
+  /** `planBy` with the accounts that are here now, which are only asked for when the known ones lack the one a file names. */
+  const planOf = async (me: string, args: any, rules: PersonRules, withheld: boolean | undefined, context: Context): Promise<HelperPlan | PlanRefusal> => {
+    const models = options.rules?.models;
+    const plan = planBy(models, me, args, rules, withheld);
+    if (plan.lacks !== true || models === undefined || options.rules?.hereNow === undefined) return plan;
+    return planBy({ ...models, ...(await options.rules.hereNow(models, context)) }, me, args, rules, withheld);
+  };
   const said = (text: unknown) => typeof text === "string" && text.trim() !== "";
   // Asked before the call runs, so a call that can't start anything asks nobody.
   options.rules?.ownInstructions?.offer(async (conversation, args, context) => {
@@ -662,7 +729,7 @@ export function createRoamEngine(
     const person = await personOf(conversation, inside);
     if (person === undefined || "refusal" in person || person.env === undefined) return undefined;
     const rules = personRules(person.host, person.cwd, person.settings);
-    const plan = planOf(conversation, args, rules);
+    const plan = await planOf(conversation, args, rules, person.withheld, inside);
     if ("refusal" in plan) return undefined;
     const own = ownInstructions(plan.type, plan.config, rules.host);
     // A file that cannot be read is no question to raise: the call is refused in its own words when it reaches the check.
@@ -696,7 +763,7 @@ export function createRoamEngine(
       const person = await personOf(conversation, inside);
       if (person === undefined || "refusal" in person) return undefined;
       const rules = personRules(person.host, person.cwd, person.settings);
-      const plan = planOf(conversation, args, rules);
+      const plan = await planOf(conversation, args, rules, person.withheld, inside);
       return "refusal" in plan ? undefined : await about(conversation, person, args.cwd, cwdCall(args, plan, rules.settings, person.cwd));
     }
     if (tool !== SUBAGENT_TOOL_NAMES.SEND_MESSAGE || !said(args.message)) return undefined;
@@ -734,7 +801,7 @@ export function createRoamEngine(
    */
   const firsts = new Map<
     string,
-    { agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit; ownInstructions?: true; parts?: HelperParts; noSkills?: boolean }
+    { type: string; agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; startNote?: string; turnLimit?: TurnLimit; ownInstructions?: true; parts?: HelperParts; noSkills?: boolean }
   >();
   const firstKey = (parent: string, name: string) => parent + "\n" + name;
 
@@ -936,10 +1003,13 @@ export function createRoamEngine(
             model: row.model ?? null,
             tools: row.tools ?? null,
             startedAt: now(),
+            // Its first request can fail before the Agent tool has its answer, and what it goes on with is by its type.
+            ...(first === undefined ? {} : { type: first.type }),
             ...(first?.models === undefined ? {} : { models: first.models }),
             ...(first?.worktree === undefined ? {} : { worktree: first.worktree }),
             ...(first?.folder === undefined ? {} : { folder: first.folder }),
             ...(first?.scheduled === undefined ? {} : { scheduled: first.scheduled }),
+            ...(first?.startNote === undefined ? {} : { startNote: first.startNote }),
             ...(first?.turnLimit === undefined ? {} : { turnLimit: first.turnLimit }),
             ...(first?.ownInstructions === undefined ? {} : { ownInstructions: first.ownInstructions }),
             ...(first?.parts === undefined ? {} : { parts: first.parts }),
@@ -957,8 +1027,7 @@ export function createRoamEngine(
         if (session !== undefined) await session.agent.setModel(asked, context);
         await change(
           asked.conversation,
-          // Whoever chose the model just now, it isn't its file's: that line is over.
-          { model: asked.model, onChatModel: undefined },
+          { model: asked.model },
           asked.model === null ? await inherited(main, context) : modelOf(asked.model),
           context,
         );
@@ -1006,7 +1075,7 @@ export function createRoamEngine(
     }
     return made;
   };
-  const childrenOf = (parent: string) => Object.entries(rows).filter(([, row]) => row.parent === parent);
+  const childrenOf = (parent: string) => Object.entries(rows).filter(([, row]) => row.parent === parent && row.quiet !== true);
   const scopeOf = (parent: string) => scoped(parent, () => makeScope(parent, () => childrenOf(parent)));
   /** What a helper lists: its own helpers, and its siblings. */
   const viewOf = (me: string, parent: string) =>
@@ -1014,13 +1083,40 @@ export function createRoamEngine(
 
   /**
    * Whether the answer of helper helper has to wait: it is still in a run, or a message to one of ITS OWN helpers is
-   * under way. A message to a sibling doesn't count: two helpers that write to each other would wait for ever.
+   * under way. A message to a sibling doesn't count: two helpers that write to each other would wait for ever. Nor does
+   * one that was told already and only stays for a person's answer.
    */
   const busy = async (tx: Tx, helper: ConversationId, self: unknown): Promise<boolean> =>
     (await tx.doc(LiveDoc, helper)).run !== undefined ||
-    (await messageUnderWay(tx, (task, to) => task.id !== self && rows[to]?.parent === String(helper)));
+    (await messageUnderWay(tx, (task, to) => task.id !== self && rows[to]?.parent === String(helper) && toldOf(task) === undefined));
 
   const phaseOf = (task: StoredTask) => (task.state.checkpoint as { phase?: string } | undefined)?.phase;
+  const toldOf = (task: StoredTask) => (task.state.checkpoint as { told?: Told } | undefined)?.told;
+
+  /** The helpers that have reported and will again: a question of theirs, or of a helper of theirs, is still open. */
+  const toldIn = async (tx: Tx): Promise<Set<string>> => {
+    const told = new Set<string>();
+    await messageUnderWay(tx, (task, to) => {
+      if (toldOf(task) !== undefined) told.add(to);
+      return false;
+    });
+    return told;
+  };
+
+  const asksFailed = new Map<string, number>();
+  /** Whether a question of helper is open; undefined: the host can't say now, and is asked again. */
+  const asksOpen = async (helper: string, context: Context): Promise<boolean | undefined> => {
+    if (options.asks === undefined) return false;
+    try {
+      const open = (await options.asks.open(helper, hostContext(context))).length > 0;
+      asksFailed.delete(helper);
+      return open;
+    } catch {
+      const failed = (asksFailed.get(helper) ?? 0) + 1;
+      asksFailed.set(helper, failed);
+      return failed < ASKS_TRIES ? undefined : false;
+    }
+  };
 
   /** The conversations that may be in a run now; their LiveDoc says whether they are. */
   const workingIn = async (tx: Tx): Promise<Set<string>> => {
@@ -1141,7 +1237,8 @@ export function createRoamEngine(
       if (row?.life !== life || row.stoppedByOwner === true) return "over";
       if (!(await messageUnderWay(tx, (_task, to) => to === String(helper)))) return "over";
       const works = goesOn()?.asks(String(helper)) === true || (await busy(tx, helper, undefined));
-      return works || (await wakesIn(tx)).has(String(helper)) ? "on" : "ending";
+      if (works || (await wakesIn(tx)).has(String(helper))) return "on";
+      return (await toldIn(tx)).has(String(helper)) ? "told" : "ending";
     },
     reportedAt: async (tx, helper) => (await tx.doc(RowsDoc)).rows[String(helper)]?.reportedAt,
     abortTool: (task, context) => void durableOf()?.abortTask(task, context).catch(() => undefined),
@@ -1238,8 +1335,9 @@ export function createRoamEngine(
       if (phase !== "settled") return scopeOf(parent).phases[phase](task, runtime, context);
       // Only its owner hears what an agent answers; another agent that wrote to it hears back when it writes, as in the
       // CLI. The owner's own message is still under way: nobody else can wake a finished agent.
-      const { from, author, first } = task.input;
-      if (first !== true && author.kind === "conversation" && String(from ?? author.conversation) !== parent)
+      const owners = ({ from, author, first }: any) =>
+        first === true || author.kind !== "conversation" || String(from ?? author.conversation) === parent;
+      if (!owners(task.input))
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       // A helper is done when its own helpers are, when no other model takes its run over, and when no timer will wake it:
       // its report waits for them, and carries its newest answer.
@@ -1248,7 +1346,17 @@ export function createRoamEngine(
       let onTimer = false;
       let held = false;
       let more = false;
-      await runtime.commit(async (tx: Tx) => {
+      // A helper with a question open to a person has reported when it rests, and this carrier stays: the answer wakes the
+      // helper by itself, and what it makes of it would reach nobody without one. `told` is what its owner heard last.
+      const helper = String(task.input.to);
+      const { told } = task.state.checkpoint as { told?: Told };
+      let open: boolean | undefined;
+      let asked = false;
+      let ask = false;
+      let stays: Told | undefined;
+      let over = false;
+      const look = async (tx: Tx) => {
+        ask = onTimer = false;
         const asks = goesOn()?.asks(String(task.input.to)) === true;
         held = asks || (await busy(tx, task.input.to, runtime.taskId));
         // Its run is over, so its place is free: its next run asks for one, also when the limit was lowered meanwhile.
@@ -1262,23 +1370,64 @@ export function createRoamEngine(
           // Not only at the timer's time: it can be cancelled, or another message can wake the helper before.
           if (wake !== undefined) next = Math.max(next, Math.min(wake.at, runtime.now() + heldPollMs * WAKE_LOOKS));
         }
-        if (held) return { status: "sleeping", until: next, checkpoint: task.state.checkpoint };
+        const stopped = row?.stoppedByOwner === true;
+        // The host is asked only for a helper that is done otherwise: a look at one that works costs it nothing.
+        if (!held && !stopped && !asked) {
+          ask = true;
+          return undefined;
+        }
+        if (!held && open === undefined && !stopped) held = true;
+        // An owner that was told waits longer for a host that can't say: its plugin may be loaded anew.
+        const wait = asked && open === undefined ? TOLD_POLL_MAX_MS : toldPollMs;
+        if (held) return { status: "sleeping", until: told === undefined ? next : Math.max(next, runtime.now() + wait), checkpoint: task.state.checkpoint };
         newest = await newestAnswer(tx, task.input.to);
         const last = (await tx.doc(LiveDoc, task.input.to)).runFailure;
-        failure = last === undefined ? undefined : { reason: last.reason, detail: last.detail };
+        failure = runFailureOf({ runFailure: last });
+        // A script that waits for this answer has it now, and nobody hears a second one.
+        const waited = (task.input as { waits?: unknown }).waits !== undefined;
+        if (!waited && !stopped && (open === true || (await messageUnderWay(tx, (one, to) => rows[to]?.parent === helper && toldOf(one) !== undefined))))
+          stays = { answer: newest ?? 0, failed: Number(last?.taskId ?? 0), at: now() };
+        // One carrier stays for a helper: that of the newest message.
+        if (told !== undefined && !stopped && (await messageUnderWay(tx, (one, to) => to === helper && Number(one.id) > Number(runtime.taskId) && phaseOf(one) === "settled" && owners(one.input)))) {
+          held = true;
+          return { status: "terminal", outcome: { status: "completed", result: null } };
+        }
+        if (told !== undefined && !stopped) {
+          const heard = told.answer === (newest ?? 0) && told.failed === Number(last?.taskId ?? 0);
+          // Asked for its report by the time cap, it has sent that itself.
+          const said = !heard && stays !== undefined && (row?.reportedAt ?? 0) >= told.at && (await onlyCapSince(tx, task.input.to, told.answer));
+          if (stays !== undefined && (heard || said)) {
+            held = true;
+            const wait = Math.min(TOLD_POLL_MAX_MS, Math.max(toldPollMs, (now() - told.at) / 20));
+            return { status: "sleeping", until: runtime.now() + wait, checkpoint: { ...task.state.checkpoint, told: heard ? told : stays } };
+          }
+          over = heard;
+        }
         more = rows[String(task.input.to)]?.worktree !== undefined && (await arriving(tx, String(task.input.to), runtime.taskId));
         return undefined;
-      }, context);
+      };
+      await runtime.commit(look, context);
+      if (ask) {
+        open = await asksOpen(helper, context);
+        asked = true;
+        await runtime.commit(look, context);
+      }
       if (onTimer || !held) options.waits?.(String(task.input.to), onTimer ? "timer" : undefined);
       if (held) return;
-      const note = more ? "" : await closeCopy(String(task.input.to), context);
+      // The copy stays for what the answer brings.
+      const note = stays !== undefined ? "\n\n" + OPEN_ASK_NOTE : more ? "" : await closeCopy(helper, context);
+      if (over) return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       await readPerson(context);
-      const told = reporting(String(task.input.to), runtime, newest, note, failure);
-      const settled = await told.readSignal(SubmissionSettled, "settled-1", context);
+      const teller = reporting(helper, stays === undefined ? runtime : staying(runtime, toldPollMs, { ...task.state.checkpoint, told: stays }), newest, note, failure, told !== undefined);
+      const settled = await teller.readSignal(SubmissionSettled, "settled-1", context);
       const stopped = settled?.kind === "value" && settled.value.status === "unanswered" && settled.value.reason === "aborted";
-      if (stopped && rows[String(task.input.to)]?.stoppedByOwner === true) return tellStop(task, told, parent, context);
-      await scopeOf(parent).phases[phase](task, told, context);
-      forgetStop(String(task.input.to));
+      if ((stopped || told !== undefined) && rows[helper]?.stoppedByOwner === true) return tellStop(task, teller, parent, context);
+      await scopeOf(parent).phases[phase](task, teller, context);
+      forgetStop(helper);
+      if (startNoteSaid.delete(helper) && rows[helper] !== undefined) {
+        const { startNote: _said, ...row } = rows[helper];
+        rows = { ...rows, [helper]: row };
+      }
     };
 
   /**
@@ -1300,6 +1449,8 @@ export function createRoamEngine(
     }, context);
     forgetStop(to);
   };
+  /** The agents whose report with the startNote is written; their rows drop it once that is kept. */
+  const startNoteSaid = new Set<string>();
   /** The owner has read of the stop: a later run of the helper is one like any other. */
   const forgetStop = (helper: string): void => {
     if (rows[helper]?.stoppedByOwner === undefined) return;
@@ -1325,8 +1476,8 @@ export function createRoamEngine(
   });
 
   /** runtime, whose report of helper is the CLI's: how it ended, what it took, its answer, then `note`. */
-  const reporting = (helper: string, runtime: any, newest?: number, note = "", failed?: RunFailure): any =>
-    answering(runtime, newest, failed, async (tx, failure, settled) => {
+  const reporting = (helper: string, runtime: any, newest?: number, note = "", failed?: RunFailure, again = false): any =>
+    answering(runtime, newest, failed, again, async (tx, failure, settled) => {
       const { settings, registry, host } = rulesNow();
       const row = rows[helper];
       const type = row?.type ?? "";
@@ -1355,7 +1506,9 @@ export function createRoamEngine(
           {
             ...run,
             ...stopped,
-            ...(ends === "" ? {} : { result: (run.result ?? run.error ?? "") + ends }),
+            ...(ends === "" && row?.startNote === undefined
+              ? {}
+              : { result: (row?.startNote === undefined ? "" : row.startNote + "\n\n") + (run.result ?? run.error ?? "") + ends }),
             id: helper,
             agent: named ? getConfigIn(host, registry, type).displayName : type,
             description: row?.description,
@@ -1366,7 +1519,13 @@ export function createRoamEngine(
         after: async () => {
           await dropUnread(tx, idOf(helper), unread);
           const told = (await tx.doc(RowsDoc)).rows[helper];
-          if (row?.stoppedByOwner !== true || told === undefined) return;
+          if (told === undefined) return;
+          if (told.startNote !== undefined) {
+            // Said once: after a later message it may be on another model.
+            delete told.startNote;
+            startNoteSaid.add(helper);
+          }
+          if (row?.stoppedByOwner !== true) return;
           delete told.stoppedByOwner;
           // Stopped between two runs, while it waited: its chat says so until its next run, as after a stopped run.
           const live = await tx.doc(LiveDoc, idOf(helper));
@@ -1401,7 +1560,14 @@ export function createRoamEngine(
   const ChatFork = chatFork({
     enter: (runtime, context) => enter(runtime as Api, context),
     draft: messageDraft,
-    register: async ({ conversation, parent, at, name, description, allow, model }, context) => {
+    register: async ({ conversation, parent, at, name, description, allow, quiet, model }, context) => {
+      if (quiet === true) {
+        // The session never hears of it: this row is all there is.
+        return change(conversation, { parent, name, type: "fork", description, allow, quiet, startedAt: now() }, undefined, context);
+      }
+      // The caller names the provider as the person does. Looked up first: a fork that can't start is in no list.
+      const provider = model === undefined || options.rules?.models === undefined ? model?.provider : options.rules.models.providerOf(model.provider);
+      if (model !== undefined && provider === undefined) throw new Error("no provider here for " + model.provider + "/" + model.model);
       // After a restart the session may have it already: a second registration would be refused as a name in use. Only
       // a session whose settings are known can say so, and which names its helpers have.
       const end = Date.now() + rowWaitMs;
@@ -1414,22 +1580,76 @@ export function createRoamEngine(
         );
       const known = rows[conversation]?.name ?? sessionRow(conversation)?.name ?? name;
       await change(conversation, { parent, name: known, type: "fork", description, allow, startedAt: now() }, undefined, context);
-      if (model !== undefined) await scopeOf(parent).agent.setModel({ conversation, model }, context);
+      if (model === undefined || provider === undefined) return;
+      const { thinkingLevel } = (await apiOf(context).snapshot(AgentDoc, idOf(conversation), context)) as { thinkingLevel?: string };
+      const choice = { provider, model: model.model, thinking: thinkingLevel ?? "medium" };
+      await scopeOf(parent).agent.setModel({ conversation, model: choice }, context);
     },
     archive: async (conversation, parent, context) => {
       if (rows[conversation] === undefined || rows[conversation].archived === true) return;
+      if (rows[conversation].quiet === true) return change(conversation, { archived: true }, undefined, context);
       await scopeOf(parent).agent.archiveAgent({ conversation, archived: true }, context);
     },
     ready: async (conversation, signal, context) => {
       if (options.session === undefined) return;
       const end = Date.now() + rowWaitMs;
-      while (sessionRow(conversation) === undefined && !signal.aborted) {
+      while (rows[conversation]?.quiet !== true && sessionRow(conversation) === undefined && !signal.aborted) {
         if (Date.now() > end) throw new Error("roam-engine: the session never listed fork " + conversation);
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      await (options.session.harness.value as { ready(context: Context): Promise<void> }).ready(context);
+      await applied(context);
+    },
+    applied: async (context) => {
+      if (options.session !== undefined) await applied(context);
+    },
+    keepToList: async (conversation, context) => {
+      const row = rows[conversation];
+      if (options.offList === undefined || row === undefined || row.quiet === true) return;
+      const agentOf = async (id: string) =>
+        (await apiOf(context).snapshot(AgentDoc, idOf(id), context)) as { model?: { provider: string; modelId: string }; thinkingLevel?: string };
+      const { model } = await agentOf(conversation);
+      // The model the job named stays: that is the choice of whoever asked for the job.
+      if (model === undefined || (row.model?.provider === model.provider && row.model.model === model.modelId)) return;
+      if (!(await options.offList(conversation, model, context))) return;
+      const now = await agentOf(row.parent);
+      if (now.model === undefined) return;
+      const choice = { provider: now.model.provider, model: now.model.modelId, thinking: now.thinkingLevel ?? "medium" };
+      await options.session?.agent.setModel({ conversation, model: choice }, context);
+      await change(conversation, {}, modelOf(choice), context);
+      if (options.session !== undefined) await applied(context);
+    },
+    stoppedBy: async (tx, conversation) => {
+      const row = (await tx.doc(RowsDoc)).rows[conversation];
+      if (row?.stoppedByOwner !== true) return "person";
+      delete row.stoppedByOwner;
+      forgetStop(conversation);
+      return "agent";
+    },
+    onward: {
+      pollMs: heldPollMs,
+      came: async (tx, conversation, taskId, settled) => {
+        // The session can't move a quiet one to another model, so its failure is the end.
+        if (settled.status !== "unanswered" || settled.reason !== "model_error" || rows[conversation]?.quiet === true) return settled;
+        const fork = idOf(conversation);
+        if (goesOn()?.asks(conversation) === true || (await busy(tx, fork, taskId))) return undefined;
+        const newest = await newestAnswer(tx, fork);
+        return cameTo(settled, newest, runFailureOf(await tx.doc(LiveDoc, fork)));
+      },
+      why: async (tx, conversation, settled) => {
+        if (settled.status !== "unanswered") return "no answer";
+        if (settled.reason !== "model_error" || rows[conversation]?.quiet === true) return settled.reason;
+        // The failed message names only the type of its provider; the conversation is still on the account.
+        const { model } = await tx.doc(AgentDoc, idOf(conversation));
+        const account = model === undefined ? "its account" : (options.rules?.models?.nameOf?.(model.provider) ?? model.provider);
+        const detail = typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail ?? "");
+        rulesNow().host.warn("the model of " + (rows[conversation]?.name ?? conversation) + " failed: " + safeTruncate(toSingleLine(detail), MAX_WHY));
+        return account + " " + accountReason(classifyAccountError(detail), detail, Date.now());
+      },
+      stop: (conversation) => goesOn()?.stop(conversation),
     },
   });
+  /** Resolves once the session has applied its settings, such as a model the person just picked. */
+  const applied = (context: Context) => (options.session!.harness.value as { ready(context: Context): Promise<void> }).ready(context);
   /** The session's own rows of its helpers, once its settings are known. */
   const sessionRows = () =>
     (options.session?.settings.value as { conversations?: Map<string, { name?: string; archived?: boolean }> } | undefined)
@@ -1596,16 +1816,20 @@ export function createRoamEngine(
   /** Every agent of this conversation's chat, at any depth, with what each one is doing, for ListAgents and for addressing. */
   const recordsOf = async (api: Api, me: string, context: Context): Promise<Record_[]> => {
     const chat = above(rows, me).at(-1) ?? me;
-    const visible = below(rows, chat).map((id) => [id, rows[id]!] as const);
+    const visible = below(rows, chat)
+      .map((id) => [id, rows[id]!] as const)
+      .filter(([, row]) => row.quiet !== true);
     // Who of them is still waiting for a place: their carrier has not delivered a first message yet. One read for the
     // whole roster, not one per helper.
     let waiting = new Set<string>();
     let wakes = new Map<string, Wake>();
+    let told = new Set<string>();
     // Running again, and before their first request: they wait for a place again.
     const again = new Set<string>();
     await api.commit(async (tx) => {
       waiting = await queuedIn(tx);
       wakes = await wakesIn(tx);
+      told = await toldIn(tx);
       const stored = (await tx.doc(RowsDoc)).rows;
       for (const [conversation] of visible) if (stored[conversation]?.leftPlace === true && stored[conversation].allow === undefined) again.add(conversation);
     }, context);
@@ -1619,7 +1843,7 @@ export function createRoamEngine(
           ? "stopped"
           : live?.run !== undefined && again.has(conversation)
             ? "queued"
-            : live?.run !== undefined || goesOn()?.asks(conversation) === true || (wakes.has(conversation) && row.stoppedByOwner !== true)
+            : live?.run !== undefined || goesOn()?.asks(conversation) === true || ((wakes.has(conversation) || told.has(conversation)) && row.stoppedByOwner !== true)
             ? "running"
             : waiting.has(conversation)
               ? "queued"
@@ -1674,7 +1898,8 @@ export function createRoamEngine(
   /**
    * The person's files are on the machine, and only an answer from it can say which types they have. They are read once,
    * before the chat's first request, as the CLI reads them when a session starts; its agents read the same text. A read
-   * that failed is tried again at the next request.
+   * that failed is tried again at the next request, and so is one that left the folder's own agents out: after the yes the
+   * model reads their names, and until then the text is the same.
    */
   const drawAgentSpec = (conversation: string, context: Context): Promise<void> => {
     const main = (options.session?.settings.value as { main?: string } | undefined)?.main ?? conversation;
@@ -1683,6 +1908,7 @@ export function createRoamEngine(
       if (person === undefined) return;
       if ("refusal" in person) throw new Error(person.refusal);
       agentSpec = agentSpecOf(personRules(person.host, person.cwd));
+      if (person.withheld === true) drawn = undefined;
     })().catch(() => {
       drawn = undefined;
     });
@@ -1693,14 +1919,34 @@ export function createRoamEngine(
     ...section,
     render: async (input: any, context: Context) => {
       await drawAgentSpec(String(input.conversationId), context);
-      return section.render(input, context);
+      return section.render({ ...input, agent: withOneWayToWrite(input.agent) }, context);
     },
   });
 
-  /** A result that is a failure the model must see (never a success with sad words in it). */
-  const refused = (message: string): any => ({ isError: true, output: [{ type: "text", text: message }] });
+  /**
+   * A result that is a failure the model must see (never a success with sad words in it). `why` is the reason as the
+   * page's card says it to a person: no advice for the agent, and no chat's title, which not everybody who reads may see.
+   */
+  const refused = (message: string, why?: string): any => ({
+    isError: true,
+    output: [{ type: "text", text: message }],
+    ...(why === undefined ? {} : { details: { why: safeTruncate(why, 2000) } }),
+  });
   /** A result the model reads as an answer. */
   const answered = (text: string): any => ({ output: [{ type: "text", text }] });
+  /**
+   * SendMessage's answer, with what the page's card says of it (`roam/message-row.tsx`): whom it reached, and in `state`
+   * what came of it when that is more than "it arrived". A chat is kept by its id alone: the page asks for its title, and
+   * who may not open the chat doesn't read it.
+   */
+  const sent = (text: string, { name, state, ...whom }: { chat?: string; conversation?: string; name?: string; state?: string }): any => ({
+    ...answered(text),
+    details: {
+      ...whom,
+      ...(name === undefined ? {} : { name: safeTruncate(name, 120) }),
+      ...(state === undefined ? {} : { state: safeTruncate(state, 2000) }),
+    },
+  });
 
   const Schedule = scheduleTask({
     start: async ({ id, call, missedNote }, runtime, outer) => {
@@ -1735,6 +1981,89 @@ export function createRoamEngine(
   };
   const jobsOf = async (api: Pick<Api, "snapshot">, context: Context): Promise<Job[]> =>
     Object.values(((await api.snapshot(JobsDoc, (api as Api).conversationId, context)) as { jobs: Record<string, Job> } | undefined)?.jobs ?? {});
+
+  /** Why the last messages with these arguments weren't delivered, for `subject` right after. */
+  const whyFailed = new Map<string, string>();
+  const sendMessage = async (args: any, api: Api, outer: Context): Promise<any> => {
+    const context = await enter(api, outer);
+    const me = String(api.conversationId);
+    const message = typeof args.message === "string" ? args.message : "";
+    if (message.trim() === "") return refused('The "message" field is empty; say what the agent should know.', "The message was empty.");
+    const records = await recordsOf(api, me, context);
+    const to = String(args.to ?? "");
+    const addressed = resolveAddress(to, me, rows[me]?.parent, records);
+    if (addressed.kind === "refused") {
+      // As in the CLI, what no agent answers to is looked up among the other chats.
+      const known = addressed.unknown === true && isWholeAddress(to.trim());
+      const chats = addressed.unknown === true && !known ? await chatsOf(1000, api, context) : undefined;
+      const chat = known || chats !== undefined ? findReceiver(to.trim(), chats) : undefined;
+      if (chat === undefined || (chat.kind === "refused" && chat.unknown === true))
+        return refused(nowhereText(to, chats) ?? addressed.message, addressed.why);
+      return chat.kind === "refused" ? refused(chat.message, chat.why) : await sendToChat(chat, message, api, context);
+    }
+    if (addressed.kind === "session") {
+      // A name is looked up in Roam's own list; an id goes on as it is, and Roam decides whether this chat may write to it.
+      const { query } = addressed;
+      const chat = findReceiver(query, isWholeAddress(query) ? undefined : await chatsOf(1000, api, context));
+      return chat.kind === "refused" ? refused(chat.message, chat.why) : await sendToChat(chat, message, api, context);
+    }
+    const send = inner(me, "send");
+    if (addressed.kind === "main") {
+      await send.execute({ to: "main", message } as never, api as never, context as never);
+      const owner = rows[me]?.parent;
+      if (owner !== undefined && rows[owner] === undefined) await reported(me, api, context);
+      return sent(SENT_TO_MAIN, { conversation: above(rows, me).at(-1) ?? me, name: "main" });
+    }
+    const deliver = async (record: Record_): Promise<{ outcome: DeliverOutcome; reason?: string; why?: string }> => {
+      const helper = record.conversation;
+      const outcome = record.run === "queued" ? "queued" : record.run === "running" ? "delivered" : "resumed";
+      if (outcome === "resumed") {
+        // Waking a finished agent is its owner's: the answer goes to whoever wakes it.
+        if (record.parent !== me)
+          return {
+            outcome: false,
+            reason: onlyOwnerResumesText({ label: agentLabelOf(record), id: helper, owner: ownerOf(record, records) }),
+            why: `It has finished, and only ${ownerOf(record, records)}, which started it, can wake it.`,
+          };
+        if (rows[helper]?.stopped === true) return { outcome: false };
+        const why = await folderRefused(helper, context);
+        if (why !== undefined) return { outcome: false, reason: "Cannot resume " + helper + ": " + why };
+      }
+      const { refusal } = rows[helper]?.worktree === undefined ? {} : await openCopy(helper, context);
+      if (refusal !== undefined) return { outcome: false, reason: refusal };
+      if (outcome === "resumed" && rows[helper]?.stoppedByOwner !== undefined)
+        await change(helper, { stoppedByOwner: undefined }, undefined, context);
+      try {
+        await send.execute({ to: record.name, message } as never, api as never, context as never);
+      } catch (error) {
+        // One that can't be reached from here doesn't keep the message from the others.
+        if (context.abortSignal?.aborted === true) throw error;
+        const said = error instanceof Error ? error.message : String(error);
+        return { outcome: false, reason: said.includes("no subagent is named") ? "it can't be reached from here." : said };
+      }
+      if (helper === rows[me]?.parent) await reported(me, api, context);
+      return { outcome };
+    };
+    if (addressed.kind === "wildcard") {
+      const results: { label: string; outcome: DeliverOutcome; reason?: string }[] = [];
+      for (const record of addressed.records) results.push({ label: agentLabelOf(record), ...(await deliver(record)) });
+      const { text, isError } = broadcastAnswer(results);
+      return isError ? refused(text, "None of them has it:" + text.slice(text.indexOf("\n"))) : sent(text, { state: text });
+    }
+    const { conversation: helper } = addressed.record;
+    // Its name, as its tab and its own messages have it.
+    const whom: Parameters<typeof sent>[1] = { conversation: helper, name: addressed.record.name };
+    const { outcome, reason, why } = await deliver(addressed.record);
+    if (outcome === false) return refused(deliveryText(helper, false, reason), why ?? reason ?? "The agent has ended.");
+    if (outcome === "queued") whom.state = "Waiting for the agent to start";
+    if (rows[me] !== undefined) return sent(deliveryText(helper, outcome), whom);
+    // The chat itself also reads what the agent has used so far.
+    let state = "";
+    await api.commit(async (tx) => {
+      state = deliveryStateText(await usedBy(tx, idOf(helper), around(helper, api)));
+    }, context);
+    return sent(deliveryText(helper, outcome) + "\n" + state, whom);
+  };
 
   // THE FOUR ARE THE MODEL'S OWN TOOLS, NOT A CODE-MODE NAMESPACE. Roam's harness installs a tool behind code mode
   // (`deferred`, `callers: ["tools"]`) unless it says `direct`, and the CLI's four are what the model reads and calls
@@ -1797,8 +2126,8 @@ export function createRoamEngine(
         // A helper answers in the CLI's order: a fork never starts a fork, a file that never set `allowed_subagents`
         // starts no one, then the depth, then the type it named. The main chat has no row: it is no fork and names
         // every type, with the person's fallback. So does a helper this engine started before its row carried its type.
-        const own = ownNestingIn(rows, me, rules.registry, settings.maxSubagentDepth);
-        const plan = planOf(me, args, rules);
+        const own = ownNestingIn(rows, me, rules.registry, settings.maxSubagentDepth, mine?.withheld);
+        const plan = await planOf(me, args, rules, mine?.withheld, context);
         if ("refusal" in plan) return refused(plan.refusal);
         const { type, config } = plan;
         const needsYes = ownInstructions(type, config, rules.host);
@@ -1831,7 +2160,7 @@ export function createRoamEngine(
           const chat = above(rows, me).at(-1) ?? me;
           const taken = below(rows, chat)
             .map((id) => [id, rows[id]!] as const)
-            .find(([id, row]) => row.name === named && !(sessionRow(id)?.archived ?? row.archived === true));
+            .find(([id, row]) => row.name === named && row.quiet !== true && !(sessionRow(id)?.archived ?? row.archived === true));
           if (taken !== undefined)
             return refused(
               'Agent name "' + named + '" is already used by agent "' + taken[1].name + '" — id ' + taken[0] + ". Pick another name, or stop that agent first.",
@@ -1854,7 +2183,6 @@ export function createRoamEngine(
           return await spawnFolder({ env, agentDir: rules.host.agentDir(), trustFiles: mine?.trustFiles, asks: asksFolders }, args.cwd, placed, context);
         };
 
-        const model = plan.model?.choice;
         if (settings.schedulingEnabled === false && (scheduled !== undefined || args.schedule !== undefined)) return refused(SCHEDULING_OFF);
         if (args.schedule !== undefined) {
           if (config.name === "fork") return refused(SCHEDULE_FORK_REFUSAL);
@@ -1892,6 +2220,24 @@ export function createRoamEngine(
         } catch (error) {
           return refused(error instanceof Error ? error.message : String(error));
         }
+        // An agent whose file names no model starts on what the settings say in the folder it was started for, as in the CLI.
+        const goesBy = (await options.rules?.modelsIn?.(me, folder, context)) ?? options.rules?.models;
+        const bySettings = !config.model && config.name !== "fork";
+        const here = config.name === "fork" || goesBy === undefined ? undefined : await options.rules?.hereNow?.(goesBy, context);
+        const picked = modelChoice(config, goesBy === undefined ? undefined : { ...goesBy, ...here });
+        const unsure = picked !== undefined && "missing" in picked ? picked : undefined;
+        if (unsure !== undefined && unsure.unsure !== true) return refused(modelMissingText(type, unsure.missing, unsure.by, true));
+        const chosen = picked !== undefined && "choice" in picked ? picked : undefined;
+        const model = chosen?.choice;
+        // Roam would refuse it too, in words that name neither the settings nor the file.
+        if (chosen !== undefined && model !== undefined && here?.has?.(model.provider, model.model) === false)
+          return refused(modelMissingText(type, chosen.named, chosen.by));
+        const modelNote =
+          (goesBy?.note === undefined || !bySettings ? "" : "Note: " + goesBy.note + "\n") +
+          (unsure === undefined ? "" : "Note: " + modelUnsureText(unsure.missing, unsure.by) + "\n") +
+          // The two others say already what it runs on.
+          (plan.lacks !== true || unsure !== undefined || chosen?.gone !== undefined ? "" : "Note: " + type + " " + runsOnText(chosen?.named, chosen?.by ?? "settings") + ".\n") +
+          (chosen?.gone === undefined ? "" : "Note: " + modelGoneText(chosen.gone, chosen.named, chosen.by, chosen.goneUnsure) + "\n");
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
         const at = folder ?? cwd;
         // A fork is its caller: nothing of a file is added to it.
@@ -1936,24 +2282,6 @@ export function createRoamEngine(
             if (blocks.length > 0) extras = { skillBlocks: blocks };
           } catch (error) {
             return refused(error instanceof Error ? error.message : String(error));
-          }
-        }
-        // ITS NOTES, the CLI's own files by the CLI's own code, read and made as the agents' user on their machine.
-        let withMemory: string[] | undefined;
-        if (config.memory !== undefined && config.name !== "fork") {
-          const files = await machineOf(me, context);
-          if (files === undefined)
-            return refused(`Cannot start agent type "${type}" with its memory — the machine this chat works on can't be reached now.`);
-          const offered = offeredHere(api.registry);
-          const named = (plan.tools ?? rules.host.builtinToolNames).filter((tool) => offered.has(tool));
-          try {
-            const memory = await readOn(files, dirname(dirname(rules.host.agentDir())), context, (view) =>
-              agentMemory(view, config, named, at, settings.userMemoryDir),
-            );
-            if (plan.tools !== null) withMemory = [...new Set([...plan.tools, ...memory.toolNames])];
-            if (memory.memoryBlock !== undefined) extras = { ...extras, memoryBlock: memory.memoryBlock };
-          } catch (error) {
-            return refused(`Cannot start agent type "${type}" with its memory — ${error instanceof Error ? error.message : String(error)}`);
           }
         }
         // A RUN THAT STOOD FOR MISSED ONES says so at the head of its task — and says it only here, after the
@@ -2006,7 +2334,7 @@ export function createRoamEngine(
                 ...(config.excludeExtensions === undefined ? {} : { excludeExtensions: config.excludeExtensions }),
                 ...(config.extSelectors === undefined ? {} : { extSelectors: config.extSelectors }),
                 ...(config.disallowedTools === undefined ? {} : { disallowedTools: config.disallowedTools }),
-                tools: withMemory ?? plan.tools,
+                tools: plan.tools,
                 spawns: maySpawn,
               };
         const parts = file !== undefined && narrows(file) ? file : undefined;
@@ -2045,6 +2373,7 @@ export function createRoamEngine(
         const { scopedModels } = config;
         const turnLimit = turnLimitOf(plan.maxTurns, settings);
         firsts.set(starting, {
+          type,
           agent: {
             ...(instructions === undefined ? {} : { instructions }),
             // Its conversation starts as a copy of its owner's, which may have less than this one.
@@ -2052,7 +2381,8 @@ export function createRoamEngine(
             ...(turnLimit === undefined ? {} : { maxTurns: turnLimit.stopAt }),
             ...(copy === undefined || options.session !== undefined ? {} : { cwd: copy.path }),
           } as never,
-          ...(scheduled === undefined ? {} : { scheduled }),
+          // Nobody reads the answer to a job's call, so its report says it.
+          ...(scheduled === undefined ? {} : { scheduled, ...(modelNote === "" ? {} : { startNote: ((plan.lacks === true ? plan.note : "") + modelNote).trimEnd() }) }),
           ...(turnLimit === undefined ? {} : { turnLimit }),
           // A fork's request starts with its parent's, so it leaves out the same.
           ...((config.name === "fork" ? rows[me]?.ownInstructions === true : config.promptMode === "replace")
@@ -2076,10 +2406,10 @@ export function createRoamEngine(
           seenCopies.add(started);
           // The provider is here; whether it serves this model can only be asked now: Roam defines a model the session
           // hasn't used yet while it registers the helper that wants it.
-          if (plan.model !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
+          if (chosen !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
             await change(started, { stopped: true }, undefined, context);
             await inner(me, "stop").execute({ name, archive: true } as never, api as never, context as never);
-            return refused(modelMissingText(type, plan.model.named));
+            return refused(modelMissingText(type, chosen.named, chosen.by));
           }
           conversation = started;
         } finally {
@@ -2106,7 +2436,6 @@ export function createRoamEngine(
             type,
             description: String(args.description).trim(),
             startedAt: now(),
-            ...(plan.onChatModel === undefined ? {} : { onChatModel: plan.onChatModel }),
           },
           undefined,
           context,
@@ -2114,6 +2443,7 @@ export function createRoamEngine(
         return answered(
           note +
             skillNote +
+            modelNote +
             spawnResultText({
               id: conversation,
               name,
@@ -2139,60 +2469,25 @@ export function createRoamEngine(
       },
       replay: "safe",
       direct: true,
+      // A settled script keeps this of a call, and no details. Of a failed call it is given the arguments alone.
+      subject: (args: any, outcome?: { details?: SentNote }) => {
+        const key = JSON.stringify(args);
+        const why = whyFailed.get(key);
+        whyFailed.delete(key);
+        return subjectOf(outcome?.details ?? (why === undefined ? {} : { why }));
+      },
       execute: async (args: any, api: Api, outer: Context) => {
-        const context = await enter(api, outer);
-        const me = String(api.conversationId);
-        const message = typeof args.message === "string" ? args.message : "";
-        if (message.trim() === "") return refused('The "message" field is empty; say what the agent should know.');
-        const records = await recordsOf(api, me, context);
-        const addressed = resolveAddress(String(args.to ?? ""), me, rows[me]?.parent, records);
-        if (addressed.kind === "refused") return refused(addressed.message);
-        if (addressed.kind === "session") return await sendToChat(addressed.query, message, api, context);
-        const send = inner(me, "send");
-        if (addressed.kind === "main") {
-          await send.execute({ to: "main", message } as never, api as never, context as never);
-          const owner = rows[me]?.parent;
-          if (owner !== undefined && rows[owner] === undefined) await reported(me, api, context);
-          return answered(SENT_TO_MAIN);
+        // Before anything can change them: `subject` gets a copy of these.
+        const key = JSON.stringify(args);
+        whyFailed.delete(key);
+        const result = await sendMessage(args, api, outer);
+        const why = result.isError === true ? result.details?.why : undefined;
+        if (why !== undefined) {
+          whyFailed.set(key, why);
+          // A call that is not a script's never asks for its own.
+          if (whyFailed.size > 50) whyFailed.delete(whyFailed.keys().next().value!);
         }
-        const deliver = async (record: Record_): Promise<{ outcome: DeliverOutcome; reason?: string }> => {
-          const helper = record.conversation;
-          const outcome = record.run === "queued" ? "queued" : record.run === "running" ? "delivered" : "resumed";
-          if (outcome === "resumed") {
-            // Waking a finished agent is its owner's: the answer goes to whoever wakes it.
-            if (record.parent !== me)
-              return {
-                outcome: false,
-                reason: onlyOwnerResumesText({ label: agentLabelOf(record), id: helper, owner: ownerOf(record, records) }),
-              };
-            if (rows[helper]?.stopped === true) return { outcome: false };
-            const why = await folderRefused(helper, context);
-            if (why !== undefined) return { outcome: false, reason: "Cannot resume " + helper + ": " + why };
-          }
-          const { refusal } = rows[helper]?.worktree === undefined ? {} : await openCopy(helper, context);
-          if (refusal !== undefined) return { outcome: false, reason: refusal };
-          if (outcome === "resumed" && rows[helper]?.stoppedByOwner !== undefined)
-            await change(helper, { stoppedByOwner: undefined }, undefined, context);
-          await send.execute({ to: record.name, message } as never, api as never, context as never);
-          if (helper === rows[me]?.parent) await reported(me, api, context);
-          return { outcome };
-        };
-        if (addressed.kind === "wildcard") {
-          const results: { label: string; outcome: DeliverOutcome; reason?: string }[] = [];
-          for (const record of addressed.records) results.push({ label: agentLabelOf(record), ...(await deliver(record)) });
-          const { text, isError } = broadcastAnswer(results);
-          return isError ? refused(text) : answered(text);
-        }
-        const { conversation: helper } = addressed.record;
-        const { outcome, reason } = await deliver(addressed.record);
-        if (outcome === false) return refused(deliveryText(helper, false, reason));
-        if (rows[me] !== undefined) return answered(deliveryText(helper, outcome));
-        // The chat itself also reads what the agent has used so far.
-        let state = "";
-        await api.commit(async (tx) => {
-          state = deliveryStateText(await usedBy(tx, idOf(helper), around(helper, api)));
-        }, context);
-        return answered(deliveryText(helper, outcome) + "\n" + state);
+        return result;
       },
     },
     {
@@ -2205,7 +2500,12 @@ export function createRoamEngine(
         const context = await enter(api, outer);
         const records = (await recordsOf(api, String(api.conversationId), context)).filter(({ archived }) => archived !== true);
         const jobs = await jobsOf(api, context);
-        return answered(rosterText(records, now()) + (jobs.length === 0 ? "" : "\n" + jobLines(jobs)));
+        const chats = await chatsOf(CHATS_SHOWN, api, context);
+        return answered(
+          rosterText(records, now()) +
+            (jobs.length === 0 ? "" : "\n" + jobLines(jobs)) +
+            (chats === undefined ? "" : "\n\n" + otherChatsText(chats)),
+        );
       },
     },
     {
@@ -2280,9 +2580,13 @@ export function createRoamEngine(
           wakes = await wakesIn(tx);
         }, context);
         // A stopped agent's timers go with it, or the first one would start it again.
+        let kept = false;
         for (const { conversation } of victims) {
           for (const wake of wakes.get(conversation)?.tasks ?? []) await durableOf()?.abortTask(wake, context).catch(() => undefined);
           if (wakes.has(conversation)) options.waits?.(conversation, undefined);
+          // Its questions too: their answer would.
+          const back = () => options.asks!.takeBack(conversation, hostContext(context)).then(() => true, () => false);
+          if (options.asks !== undefined && !(await back()) && !(await back())) kept = true;
         }
         for (const victim of victims)
           if (waiting.has(victim.conversation)) await change(victim.conversation, { stopped: true }, undefined, context);
@@ -2302,34 +2606,106 @@ export function createRoamEngine(
         });
         return answered(
           stopAcceptedText(target) +
-            (branches.length === 0 ? "" : " Changes in its own copy of the repo, if any, are saved to branch " + branches.join(", ") + "."),
+            (branches.length === 0 ? "" : " Changes in its own copy of the repo, if any, are saved to branch " + branches.join(", ") + ".") +
+            (kept ? " A question it had asked the person could not be taken back: the answer to it would start the agent again." : ""),
         );
       },
     },
   ];
 
+  type HostTool = (name: string, args: Record<string, unknown>, context: Context) => Promise<unknown>;
+  const hostTool = (api: Api): HostTool | undefined => (api as unknown as { executeTool?: HostTool }).executeTool;
+
+  /** Why the host's own send isn't there: a person can switch it off, for the chat and its agents alike. */
+  const NOT_OFFERED = {
+    text: "writing to other chats is switched off (Settings, Agent tools, Agent to agent).",
+    why: "Writing to other chats is switched off in Settings.",
+  };
+
+  /** How many pages of the host's list are read for one answer, whatever its cursors say. */
+  const MAX_CHAT_PAGES = 20;
+  /**
+   * The chats this one may write to, from Roam's `pi.agent-to-agent` list, until `enough` are known; `undefined` where
+   * the host has no such list or refuses it (the tool is off here).
+   */
+  const chatsOf = async (enough: number, api: Api, context: Context): Promise<ChatList | undefined> => {
+    const exec = hostTool(api);
+    if (exec === undefined) return undefined;
+    const chats = new Map<string, OtherChat>();
+    let cursor: string | undefined;
+    for (let pages = 0; pages < MAX_CHAT_PAGES && chats.size < enough; pages++) {
+      let page: { isError?: boolean; structuredOutput?: unknown };
+      try {
+        page = (await exec(HOST_LIST, cursor === undefined ? {} : { cursor }, context)) as typeof page;
+      } catch (error) {
+        if (context.abortSignal?.aborted === true) throw error;
+        return undefined;
+      }
+      const list = page.structuredOutput as { sessions?: { session?: unknown; name?: unknown }[]; next?: unknown } | undefined;
+      if (page.isError === true || !Array.isArray(list?.sessions)) return undefined;
+      for (const { session, name } of list.sessions)
+        if (typeof session === "string") chats.set(session, { id: session, name: typeof name === "string" ? name : "" });
+      if (typeof list.next !== "string") return { chats: [...chats.values()], more: false };
+      cursor = list.next;
+    }
+    return { chats: [...chats.values()], more: true };
+  };
+
   /**
    * A message to another chat of the person's, on this machine: Roam's own \`pi.agent-to-agent\` send, which frames it
-   * with the sender the person's page draws. A chat this host cannot reach is refused in plain words.
+   * with the sender the person's page draws: the chat, and the agent of it that calls. A chat this host cannot reach is
+   * refused in plain words. `chat.agent`: an agent of that chat, which gets it while it works; Roam's side of that chat
+   * finds it there.
    */
-  const sendToChat = async (query: string, message: string, api: Api, context: Context): Promise<any> => {
-    const exec = (api as unknown as { executeTool?: (name: string, args: Record<string, unknown>, context: Context) => Promise<unknown> })
-      .executeTool;
+  const sendToChat = async (
+    chat: { readonly id: string; readonly name?: string; readonly agent?: string },
+    message: string,
+    api: Api,
+    context: Context,
+  ): Promise<any> => {
+    const exec = hostTool(api);
+    const query = chat.id;
     if (exec === undefined)
       return refused(
         'No chat on this machine matches "' + query + '": this host has no way to reach another chat from inside a tool. Nothing was delivered.',
+        "Other chats can't be reached from here.",
       );
-    const result = (await exec("pi__agent_to_agent__messages__send", { session: query, message }, context)) as {
+    // `steer`: into the run under way, as the CLI delivers it. Without it an answer waits until this chat's run is over,
+    // and a model that keeps working for the answer never reads it.
+    const result = (await exec(HOST_SEND, { session: chat.agent === undefined ? query : query + "/" + chat.agent, message, steer: true }, context)) as {
+      structuredOutput?: { agent?: ReachedAgent };
       isError?: boolean;
       output?: { text?: string }[];
-      structuredOutput?: unknown;
+      diagnostics?: readonly { code?: string; severity?: string; message?: string }[];
     };
-    const text = result.output?.[0]?.text;
-    if (result.isError === true)
+    if (result.isError === true) {
+      const refusal = hostRefusal(result, NOT_OFFERED);
       return refused(
-        'Nothing was delivered to chat "' + query + '": ' + (text ?? "the host did not say why") + " Nothing was delivered.",
+        refusal.unknown
+          ? `It is not known whether chat "${query}" has the message: ${refusal.text}`
+          : `Nothing was delivered to chat "${query}": ${refusal.text}`,
+        refusal.why,
       );
-    return answered(text ?? "Message delivered to chat " + query + ".");
+    }
+    // How an answer comes back, or a chat asked to wait for one looks for it elsewhere and reports that as the answer.
+    const reached = result.structuredOutput?.agent;
+    const text = reached === undefined ? chatDeliveredText(chat) : agentDeliveredText(chat, reached);
+    const whom: Parameters<typeof sent>[1] = { chat: query };
+    if (reached !== undefined) Object.assign(whom, { conversation: reached.conversation, name: reached.name });
+    if (reached?.works === false) whom.state = "The agent had finished: its chat has the message.";
+    // An agent's message has its own address, so the answer comes to the agent, as long as it works.
+    if (rows[String(api.conversationId)] !== undefined)
+      return sent(text + ' An answer reaches you as a message of its own while you work. Once you have finished, "main" gets it and is told it was for you.', whom);
+    // What an agent said last isn't there to read: only a chat's own answers are.
+    if (reached?.works === true) return sent(text + " An answer it sends you comes as a message of its own: end your turn to wait for it.", whom);
+    const mine = await (api as unknown as { agent?: (context: Context) => Promise<Parameters<typeof readsChats>[0]> }).agent?.(context);
+    const last = mine !== undefined && readsChats(mine)
+      ? HOST_READ + "({ chat: " + JSON.stringify("session:" + query) + ', mode: "tail" })'
+      : HOST_ANSWER + "({ session: " + JSON.stringify(query) + " })";
+    return sent(
+      text + " An answer it sends you comes as a message of its own: end your turn to wait for it. What it said last: await tools." + last + ".",
+      whom,
+    );
   };
 
   // THE EXTENSION'S NAME IS THIS PACKAGE'S. Roam's own subagents plugin is on in Pi Roam (its bar, its list and each
@@ -2341,7 +2717,7 @@ export function createRoamEngine(
     tasks: [Anchor, Carrier, ChatFork as never, Schedule as never, wrapUp.task as never, RunReport as never],
     tools,
     hooks: [
-      { task: "pi.tool", handlers: { beforeTool: guard } },
+      { task: "pi.tool", handlers: { beforeTool: guard, afterTool: hintOnHostTool } },
       { task: "pi.generation", handlers: {
           beforeRequest,
           afterRun: ownRunEnded,
@@ -2359,9 +2735,12 @@ export function createRoamEngine(
     ] as never,
     sections: [drawsFirst({ key: "pc_agent_types", render: () => undefined })] as never,
     wraps: [
+      answersWithOurs,
+      sendersWithOurs,
       keepsShown("a2a"),
       listsSkills,
       { kind: "section", section: "codemode", wrap: drawsFirst },
+      scriptsWriteOurWay,
       {
         kind: "tool",
         tool: SUBAGENT_TOOL_NAMES.AGENT,
@@ -2380,9 +2759,10 @@ export function createRoamEngine(
 }
 
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
-export type { AgentProfile, HostModels, PersonEnv, PersonFiles } from "../shared/index.js";
-export { agentProfiles, durableHost, envOf, homeOf, parseFrontmatter, personRules, readPersonFiles } from "../shared/index.js";
-export { PI_TOOL_NAMES, piTools } from "./pi-tools.js";
+export type { HostModels, PersonEnv, PersonFiles, ProjectBrings } from "../shared/index.js";
+export { durableHost, envOf, homeOf, parseFrontmatter, personRules, readFolderFile, readPersonFiles } from "../shared/index.js";
+export { keepPick, modelListOf, offList, readPicks, settledBy, walkOf } from "./chat-profile.js";
+export { piTools } from "./pi-tools.js";
 
 function idOf(conversation: string): ConversationId {
   return Number(conversation) as ConversationId;
@@ -2499,7 +2879,7 @@ function autoName(type: string, rows: HelperRows, parent: string, starting: (nam
   const base = type.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 40) || "agent";
   const taken = new Set(
     Object.values(rows)
-      .filter((row) => row.parent === parent && row.archived !== true)
+      .filter((row) => row.parent === parent && row.archived !== true && row.quiet !== true)
       .map((row) => row.name),
   );
   const free = (name: string) => !taken.has(name) && !starting(name);
@@ -2520,19 +2900,78 @@ async function newestAnswer(tx: Tx, conversation: ConversationId): Promise<numbe
   return undefined;
 }
 
+/** What a helper's owner heard last: the entry of the answer, the task of the failed run, and when (epoch milliseconds). */
+type Told = { readonly answer: number; readonly failed: number; readonly at: number };
+
+/** Whether helper was given nothing since entry `since` but the time cap's word to report. */
+async function onlyCapSince(tx: Tx, conversation: ConversationId, since: number): Promise<boolean> {
+  let asked = false;
+  let cursor: Parameters<Tx["scanEntries"]>[2];
+  do {
+    const page = await tx.scanEntries({ conversationId: conversation, order: "descending" }, 100, cursor);
+    for (const entry of page.items) {
+      if (entry.id <= since) return asked;
+      for (const message of entry.model ?? []) {
+        if (message.role !== "user") continue;
+        const text = typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+        if (text !== CAP_REPORT_STEER && text !== CAP_REPORT_NOTICE) return false;
+        asked = true;
+      }
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return asked;
+}
+
+/** runtime, whose task sleeps on as `checkpoint` says where it would end. */
+function staying(runtime: any, ms: number, checkpoint: object): any {
+  return new Proxy(runtime, {
+    get(target, key) {
+      const value = target[key];
+      if (typeof value !== "function") return value;
+      if (key !== "commit") return value.bind(target);
+      return (write: (tx: Tx) => unknown, ...rest: unknown[]) =>
+        target.commit(async (tx: Tx) => {
+          const next = (await write(tx)) as { status?: string; outcome?: { status?: string } } | undefined;
+          const ends = next?.status === "terminal" && next.outcome?.status === "completed";
+          return ends ? { status: "sleeping", until: runtime.now() + ms, checkpoint } : next;
+        }, ...rest);
+    },
+  });
+}
+
 /** How a helper's newest run failed. */
 type RunFailure = { readonly reason: string; readonly detail?: string };
+const runFailureOf = ({ runFailure }: { runFailure?: RunFailure }): RunFailure | undefined =>
+  runFailure === undefined ? undefined : { reason: runFailure.reason, detail: runFailure.detail };
 
 /**
- * runtime, whose settled answer is newest when that came later than the one that settled the message, and whose report
- * is what `words` makes of the engine's own, in the commit that sends it. A message whose run failed on its model settles
- * there and then; when the helper went on with another model, what came of it is its newest answer, or how the last run
- * failed (`failure`). `after` is done once the report is sent.
+ * What a message that settled as `signal` came to once nobody goes on with it. One whose run failed on its model settles
+ * there and then; when another model took over, what came of it is the `newest` answer, or how the last run failed
+ * (`failure`). `again`: the message was reported before, and only what came after it counts.
+ */
+function cameTo(signal: SettledSubmissionRecord, newest: number | undefined, failure: RunFailure | undefined, again = false): SettledSubmissionRecord {
+  if (again && (failure ?? newest) !== undefined) {
+    const { status: _status, answer: _answer, reason: _reason, detail: _detail, ...message } = signal as any;
+    return (failure !== undefined ? { ...message, status: "unanswered", ...failure } : { ...message, status: "done", answer: newest }) as SettledSubmissionRecord;
+  }
+  if (signal.status === "unanswered" && signal.reason === "model_error") {
+    const { reason: _reason, detail, ...message } = signal as any;
+    if (failure !== undefined) return { ...signal, detail, ...failure } as SettledSubmissionRecord;
+    if (newest !== undefined) return { ...message, status: "done", answer: newest } as SettledSubmissionRecord;
+  }
+  return signal.status === "done" && newest !== undefined && newest > signal.answer! ? ({ ...signal, answer: newest } as SettledSubmissionRecord) : signal;
+}
+
+/**
+ * runtime, whose settled message is what it came to (`cameTo`), and whose report is what `words` makes of the engine's
+ * own, in the commit that sends it. `after` is done once the report is sent.
  */
 function answering(
   runtime: any,
   newest: number | undefined,
   failure: RunFailure | undefined,
+  again: boolean,
   words: (tx: Tx, text: string, settled: SettledSubmissionRecord | undefined) => Promise<{ text: string; after(): Promise<void> }>,
 ): unknown {
   let settled: SettledSubmissionRecord | undefined;
@@ -2564,12 +3003,7 @@ function answering(
         const read = await value.apply(target, args);
         const signal = read?.kind === "value" ? read.value : undefined;
         if (signal?.status !== "done" && signal?.status !== "unanswered") return read;
-        settled = signal;
-        if (signal.status === "unanswered" && signal.reason === "model_error") {
-          const { reason, detail, ...message } = signal;
-          if (failure !== undefined) settled = { ...signal, detail, ...failure };
-          else if (newest !== undefined) settled = { ...message, status: "done", answer: newest };
-        } else if (signal.status === "done" && newest !== undefined && newest > signal.answer) settled = { ...signal, answer: newest };
+        settled = cameTo(signal, newest, failure, again);
         return { ...read, value: settled };
       };
     },

@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@cad0p/pi-background-work':
-        specifier: '>=0.0.2 <0.1.0'
-        version: 0.0.2(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))
+        specifier: 0.0.2-20261229.1
+        version: 0.0.2-20261229.1(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))
       '@sinclair/typebox':
         specifier: '*'
         version: 0.34.49
@@ -25,8 +25,8 @@ importers:
         specifier: ^2.4.14
         version: 2.5.3
       '@cad0p/pi-fallback-provider':
-        specifier: 0.2.0-20261224.1
-        version: 0.2.0-20261224.1
+        specifier: 0.3.0-20261230.2
+        version: 0.3.0-20261230.2
       '@earendil-works/chord':
         specifier: 1.11.0
         version: 1.11.0(esbuild@0.28.2)(react@19.3.0)(ws@8.23.2)
@@ -246,14 +246,14 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@cad0p/pi-background-work@0.0.2':
-    resolution: {integrity: sha512-nxDW5qiUl2euPLd60dclimAYos+rpvK3iMRl4FVh+z2NI6VED0Emm0Et8oc/xEtlkOpTP81ew983FoKSgGNZWQ==}
+  '@cad0p/pi-background-work@0.0.2-20261229.1':
+    resolution: {integrity: sha512-VNn/FXKuphGGyvONX5clBpjHVkX0XF7iK4tk5qhI7+3URjHFUGodsyz3SXZDOyH4l+Na3l8OPMvoJJNk9RYsOg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
       '@earendil-works/pi-coding-agent': '*'
 
-  '@cad0p/pi-fallback-provider@0.2.0-20261224.1':
-    resolution: {integrity: sha512-FX1KNQ0WWPxMxeDxRmDKkRRihB5RFAZZXTBvUnHNw6zAXb0Z12DgoM9WnMiHo8h0n3k6A/kij+S3k9P+fsXdtQ==}
+  '@cad0p/pi-fallback-provider@0.3.0-20261230.2':
+    resolution: {integrity: sha512-Nyre9XyMI4RNflBwBSBVKV+TcCHgRa9B1eJrvYh3LEBYhfONe7um8C0fm426dPIG3Ep/SFPImiDgj3DacZErNQ==}
     engines: {node: '>=22.19.0'}
 
   '@codemirror/autocomplete@6.20.4':
@@ -1994,11 +1994,11 @@ snapshots:
   '@biomejs/cli-win32-x64@2.5.3':
     optional: true
 
-  '@cad0p/pi-background-work@0.0.2(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))':
+  '@cad0p/pi-background-work@0.0.2-20261229.1(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2))':
     dependencies:
       '@earendil-works/pi-coding-agent': 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.0)(ws@8.23.2)
 
-  '@cad0p/pi-fallback-provider@0.2.0-20261224.1': {}
+  '@cad0p/pi-fallback-provider@0.3.0-20261230.2': {}
 
   '@codemirror/autocomplete@6.20.4':
     dependencies:

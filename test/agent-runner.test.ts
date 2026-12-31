@@ -99,7 +99,11 @@ vi.mock("@earendil-works/pi-coding-agent", async () => ({
       for (const extension of [...additional, ...discovered]) {
         if (!byPath.has(extension.path)) byPath.set(extension.path, extension);
       }
-      loaderExtensionsRef.current = { extensions: [...byPath.values()], errors: [], runtime: {} };
+      loaderExtensionsRef.current = {
+        extensions: [...byPath.values()].filter(({ path }) => !extensionFiles.broken.has(path)),
+        errors: [...byPath.keys()].filter((path) => extensionFiles.broken.has(path)).map((path) => ({ path, error: "boom" })),
+        runtime: {},
+      };
       this.systemPrompt = this.opts.systemPromptOverride?.(undefined);
     }
 
@@ -149,8 +153,6 @@ vi.mock("../src/agent-types.js", () => ({
     systemPrompt: "You are Explore.",
     promptMode: "replace",
   })),
-  getMemoryToolNames: vi.fn(() => []),
-  getReadOnlyMemoryToolNames: vi.fn(() => []),
   getToolNamesForType: vi.fn(() => ["read"]),
 }));
 
@@ -166,6 +168,8 @@ type MockExtension = { path: string; tools: Map<string, unknown> };
 const extensionFiles = vi.hoisted(() => ({
   cli: new Map<string, MockExtension>(),
   discovered: new Map<string, MockExtension>(),
+  /** Paths that can't be loaded. */
+  broken: new Set<string>(),
 }));
 // The parent's extension flags (#92), mutated per test and reset in beforeEach.
 const parentFlags = vi.hoisted(() => ({ noExtensions: false, noMcp: false, extensionPaths: [] as string[] }));
@@ -179,11 +183,6 @@ vi.mock("../src/shared/prompts.js", () => ({
   buildAgentPrompt: vi.fn(() => "system prompt"),
   // The identity block a fork's first prompt opens with; its text is unit-tested in prompts.test.ts.
   forkIdentity: vi.fn(() => "fork identity"),
-}));
-
-vi.mock("../src/memory.js", () => ({
-  buildMemoryBlock: vi.fn(() => ""),
-  buildReadOnlyMemoryBlock: vi.fn(() => ""),
 }));
 
 vi.mock("../src/skill-loader.js", () => ({
@@ -2166,6 +2165,7 @@ describe("agent-runner fork spawn (#267, #366)", () => {
     vi.mocked(forkProjection).mockReturnValueOnce({
       manager: {
         buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        buildSessionProjection: () => ({ messages: [] }),
         getEntries: () => [],
         appendCustomEntry: vi.fn(),
         getSessionFile: () => undefined,
@@ -2214,6 +2214,7 @@ describe("agent-runner fork spawn (#267, #366)", () => {
     vi.mocked(forkProjection).mockReturnValueOnce({
       manager: {
         buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }], model: { provider: "faux", modelId: "m1" }, thinkingLevel: "medium" }),
+        buildSessionProjection: () => ({ messages: [] }),
         getEntries: () => [],
         appendCustomEntry: vi.fn(),
         getSessionFile: () => copy,
@@ -2288,6 +2289,7 @@ describe("agent-runner fork child session (#267)", () => {
 
   const manager = () => ({
     buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+    buildSessionProjection: () => ({ messages: [] }),
     getEntries: () => [],
     appendCustomEntry: vi.fn(),
   }) as any;
@@ -2325,6 +2327,57 @@ describe("agent-runner fork child session (#267)", () => {
     expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("tools");
     expect(createAgentSession.mock.calls[0][0]).not.toHaveProperty("thinkingLevel");
     expect(resumed.fork).toEqual({ noSkills: true, noContextFiles: false });
+  });
+
+  /** A copied transcript whose prompt carries `codemode`, recorded as pi renders a section. */
+  const managerWithCodemode = (codemode: string) => ({
+    ...manager(),
+    buildSessionProjection: () => ({
+      messages: [{ role: "system", content: "P", sections: { preamble: "P", codemode }, timestamp: 0 }],
+    }),
+  }) as any;
+
+  it("keeps the copied codemode section on its first run only, so its own MCP timing cannot change the prefix", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+
+    await createChildSession(
+      settings({ fork: forkSettings, extensions: ["mcp"] }),
+      managerWithCodemode("<codemode>\nPARENT TOOLS\n</codemode>"),
+      {},
+    );
+
+    const opts = lastLoaderOpts() as {
+      extensionFactories: { name: string; factory: (ext: unknown) => void }[];
+    };
+    const last = opts.extensionFactories.at(-1);
+    expect(last?.name).toBe("pi-subagents-fork-codemode");
+    const handlers = new Map<string, (event: unknown) => void>();
+    last?.factory({ on: (name: string, handler: (event: unknown) => void) => handlers.set(name, handler) });
+    const run = (codemode: string | undefined) => {
+      const event = { systemPromptOptions: { sections: { ...(codemode === undefined ? {} : { codemode }) } as Record<string, string> } };
+      handlers.get("before_agent_start")?.(event);
+      return event.systemPromptOptions.sections.codemode;
+    };
+    // The first run reads as the parent's; later runs write the fork's own.
+    expect(run("CHILD TOOLS, mcp connecting")).toBe("PARENT TOOLS");
+    expect(run("CHILD TOOLS")).toBe("CHILD TOOLS");
+  });
+
+  it("adds no codemode section when the copied prompt has none, or is not a fork", async () => {
+    const { session } = createSession("FORKED");
+    createAgentSession.mockResolvedValue({ session });
+    await createChildSession(settings({ fork: forkSettings }), manager(), {});
+    const forkFactories = (lastLoaderOpts() as { extensionFactories: { name: string }[] }).extensionFactories;
+    expect(forkFactories.map((f) => f.name)).not.toContain("pi-subagents-fork-codemode");
+
+    const second = createSession("PLAIN");
+    createAgentSession.mockResolvedValue({ session: second.session });
+    await createChildSession(settings(), managerWithCodemode("<codemode>\nPARENT TOOLS\n</codemode>"), {});
+    const plainOpts = defaultResourceLoaderCtor.mock.calls.at(-1)?.[0] as { extensionFactories: { name: string }[] } | undefined;
+    const plainFactories = plainOpts?.extensionFactories ?? [];
+    expect(plainFactories.length).toBeGreaterThan(0);
+    expect(plainFactories.map((f) => f.name)).not.toContain("pi-subagents-fork-codemode");
   });
 });
 
@@ -2559,6 +2612,50 @@ describe("agent-runner follows the parent's extension flags (#92)", () => {
     const tools = lastToolsPassed();
     expect(tools).toContain("steer_tool");
     expect(tools).not.toContain("steer_installed");
+  });
+
+  /** A package at `dir` whose extension is `src/index.ts`: its path alone says no more than "src". */
+  const packageAt = (dir: string, name: string): string => {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, pi: { extensions: ["./src/index.ts"] } }));
+    const entry = join(dir, "src", "index.ts");
+    writeFileSync(entry, "");
+    return entry;
+  };
+
+  it("a parent -e package leaves an installed package alone whose file is at the same path in it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-two-"));
+    try {
+      const mine = packageAt(join(root, "mine"), "pi-mine");
+      const steering = packageAt(join(root, "steering"), "@cad0p/pi-steering");
+      parentFlags.extensionPaths = [mine];
+      setupAgent({ extensions: true });
+      withCliExtensions({ [mine]: ["mine_tool"] });
+      withExtensions({ [steering]: ["steer_tool"] });
+      const { session } = createSession("OK");
+      createAgentSession.mockResolvedValue({ session });
+
+      await runAgent(ctx, "Explore", "go", { pi });
+
+      expect(lastLoaderOpts().additionalExtensionPaths).toEqual([mine, steering]);
+      expect(lastToolsPassed()).toEqual(expect.arrayContaining(["mine_tool", "steer_tool"]));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("starts no agent when the parent's -e copy it would run instead of the installed one can't be loaded", async () => {
+    parentFlags.extensionPaths = ["/work/pi-steering/index.ts"];
+    setupAgent({ extensions: true });
+    withCliExtensions({ "/work/pi-steering/index.ts": ["steer_tool"] });
+    withExtensions({ "/installed/pi-steering/index.ts": ["steer_installed"] });
+    extensionFiles.broken.add("/work/pi-steering/index.ts");
+    try {
+      await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow("can't be loaded: boom");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    } finally {
+      extensionFiles.broken.clear();
+    }
   });
 
   it("a parent -e directory package drops the discovered copy of its entry, by package name", async () => {
@@ -3217,6 +3314,22 @@ describe("agent-runner model scope", () => {
     expect(passed).not.toEqual(parentScoped);
   });
 
+  it("keeps a fork to the parent session's scope, and no other agent", async () => {
+    const models = [{ provider: "acme", id: "m1", name: "m1" }, { provider: "acme", id: "m2", name: "m2" }];
+    settingsManagerGetEnabledModels.mockReturnValue(["acme/m1", "acme/m2"]);
+    const held = {
+      ...ctx,
+      scopedModels: [parentScoped[1]],
+      modelRegistry: { find: vi.fn(), getAll: () => models, getAvailable: () => models },
+      sessionManager: { getSessionFile: () => undefined, buildSessionProjection: () => ({ messages: [] }) },
+    } as any;
+    const scopeOf = async (inheritContext: boolean) =>
+      (await resolveChildSettings(held, "Explore", { pi, inheritContext })).scopedModels?.map(({ model }) => model.id);
+
+    expect(await scopeOf(true)).toEqual(["m2"]);
+    expect(await scopeOf(false)).toEqual(["m1", "m2"]);
+  });
+
   it("passes an explicit scoped_models list instead of the settings scope", async () => {
     const { session } = createSession("EXPLICIT");
     createAgentSession.mockResolvedValue({ session });
@@ -3452,6 +3565,7 @@ describe("nested tool set split (#304)", () => {
     expect(settings.nestedTools.map((tool) => tool.name)).toEqual(["Agent", "ListAgents", "SendMessage", "TaskStop"]);
     await createChildSession(settings, {
       buildSessionContext: () => ({ messages: [{ role: "user", content: "copied" }] }),
+      buildSessionProjection: () => ({ messages: [] }),
       getEntries: () => [],
       appendCustomEntry: vi.fn(),
     } as never, {});

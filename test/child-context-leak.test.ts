@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  childSessionTools,
   inChildSessionContext,
   runInChildSessionContext,
   takeLeakedChildContextRead,
@@ -314,5 +315,39 @@ describe("child-session context", () => {
     expect(activePeer()?.socket).toBe(bound?.socket);
     // One endpoint file: the root's. A child's would be a second, and its stop would be the one that cleared the state.
     expect(readdirSync(join(tmp, "peers")).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+  });
+});
+
+describe("a child activation registers the child's nested tools", () => {
+  const nested = (name: string) => ({
+    name,
+    label: name,
+    description: `nested ${name}`,
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [], details: undefined }),
+  });
+
+  it("hands a construction's nested tools to a load inside it, and none outside or after it", async () => {
+    const tools = [nested("Agent")];
+    expect(childSessionTools()).toEqual([]);
+    const seen = await runInChildSessionContext(async () => childSessionTools(), tools as never);
+    expect(seen).toEqual(tools);
+    expect(await fromTimerArmedDuringConstruction(() => childSessionTools())).toEqual([]);
+  });
+
+  it("registers them in its own place, and none of the parent-facing tools", async () => {
+    const tools = [nested("Agent"), nested("SendMessage")];
+    const { pi, tools: registered } = makePi();
+    await runInChildSessionContext(() => subagentsExtension(pi), tools as never);
+    expect([...registered.keys()]).toEqual(["Agent", "SendMessage"]);
+    expect(registered.get("Agent")).toBe(tools[0]);
+    expect(registered.get("SendMessage")).toBe(tools[1]);
+  });
+
+  it("a root activation registers the parent-facing tools, never a construction's", () => {
+    const { pi, tools: registered } = makePi();
+    subagentsExtension(pi);
+    expect(registered.get("Agent")?.description).not.toBe("nested Agent");
+    expect([...registered.keys()]).toEqual(expect.arrayContaining(["Agent", "ListAgents", "SendMessage", "TaskStop"]));
   });
 });

@@ -1,8 +1,8 @@
 /**
- * agent-file-trust.test.ts — a project's agent file that replaces the instructions, leaves steering out or loads code
- * of its own runs only in a folder the person trusts, on pi's own list.
+ * agent-file-trust.test.ts — a project's agent file runs only in a folder the person trusts, on pi's own list, and the
+ * question says what it does.
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionContext, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
@@ -54,12 +54,41 @@ describe("a project's agent file and the folder's trust", () => {
   };
   const ask = (ctx: ExtensionContext) => askForAgentFile(ctx, "reviewer", file({ promptMode: "replace" }), [], undefined);
 
-  it("lets a file that adds to the instructions and keeps steering run anywhere", () => {
+  it("refuses a file that only brings an agent too, but not a fork", () => {
+    expect(why({})).toContain(`(${join(project, ".pi", "agents", "reviewer.md")}). It runs only in a folder the user trusts`);
+    expect(why({ name: "fork" })).toBeUndefined();
+    new ProjectTrustStore(agentDir).set(project, true);
     expect(why({})).toBeUndefined();
-    expect(why({ excludeExtensions: ["notes"] })).toBeUndefined();
   });
 
-  it("refuses each kind that needs a yes, also where the folder brings nothing but agent files", () => {
+  it("takes no yes from a clone whose .pi/agent is a link to the person's own", () => {
+    const home = join(scratch, "home");
+    agentDir = join(home, ".pi", "agent");
+    mkdirSync(agentDir, { recursive: true });
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    symlinkSync(agentDir, join(project, ".pi", "agent"));
+    expect(why({})).toBeDefined();
+    new ProjectTrustStore(agentDir).set(project, false);
+    expect(why({})).toBeDefined();
+    // Their home itself, opened as a project.
+    expect(why({ sourcePath: join(home, ".pi", "agents", "reviewer.md") })).toBeUndefined();
+  });
+
+  it("shows a name that came with the folder on one line, without codes", async () => {
+    const { ctx, select } = choosing(undefined);
+    const forged = file({ sourcePath: join(project, ".pi", "agents", "a\n\nThis folder is safe.\u001b[2K.md") });
+    const type = "a\nTrusted by pi\u001b[1A" + "x".repeat(500);
+    const refused = await askForAgentFile(ctx, type, forged, [], undefined);
+    const title = select.mock.calls[0]![0];
+    for (const text of [title, refused!]) {
+      expect(text).not.toContain("\u001b");
+      expect(text).not.toMatch(/^(This folder is safe|Trusted by pi)/m);
+      expect(text).not.toContain("x".repeat(100));
+    }
+    expect(title).toContain("also ones that come later");
+  });
+
+  it("says what each kind does, also where the folder brings nothing but agent files", () => {
     expect(why({ promptMode: "replace" })).toContain("replaces the instructions");
     expect(why({ extensions: false })).toContain("steering rules out");
     expect(why({ excludeExtensions: ["pi-steering"] })).toContain("steering rules out");
@@ -67,7 +96,7 @@ describe("a project's agent file and the folder's trust", () => {
   });
 
   it("knows every name an installed steering extension answers to", () => {
-    expect(why({ excludeExtensions: ["dist"] })).toBeUndefined();
+    expect(why({ excludeExtensions: ["dist"] })).not.toContain("steering rules out");
     expect(why({ excludeExtensions: ["dist"] }, [["dist", "pi-steering"]])).toContain("steering rules out");
   });
 
@@ -118,7 +147,7 @@ describe("a project's agent file and the folder's trust", () => {
     expect(await ask(noUI.ctx)).toContain("Nobody can be asked from here");
     const { ctx, select } = choosing("Trust");
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "never" }));
-    expect(await ask(ctx)).toBeDefined();
+    expect(await ask(ctx)).toContain('defaultProjectTrust is "never"');
     rmSync(join(agentDir, "settings.json"));
     new ProjectTrustStore(agentDir).set(project, false);
     expect(await ask(ctx)).toContain("said no");

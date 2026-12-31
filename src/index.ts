@@ -10,17 +10,17 @@
  *   /agents                 — Interactive agent management menu
  */
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type CrashRecoveryDecision, crashRecoveryDecision, sessionKey } from "@cad0p/pi-background-work";
 import type { Model } from "@earendil-works/pi-ai";
-import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, keyText, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
+import { defineTool, type EntryRenderer, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, getSettingsListTheme, InteractiveMode, type KeybindingsManager, parseFrontmatter, type SessionStartEvent, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Container, type EditorTheme, Key, matchesKey, type SettingItem, SettingsList, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
 import { type BroadcastResult, broadcastText, wildcardNoMatchText } from "./agent-access.js";
 import { askForAgentFile, noteStartTrust } from "./agent-file-trust.js";
-import { shortAgentId } from "./agent-id.js";
+import { type AgentResolution, resolveAgentRecord, shortAgentId } from "./agent-id.js";
 import { AgentManager, NUDGE_HOLD_MS, normalizeSpawnCwd, readPolicy, type SpawnOptions } from "./agent-manager.js";
-import { freeName } from "./agent-name.js";
+import { agentRef, freeName } from "./agent-name.js";
 import { createListAgentsTool } from "./agent-roster.js";
 import { type ChildSessionSettings, getDefaultMaxTurns, getGraceTurns, isDiagnosticActivity, normalizeMaxTurns, resolveChildSettings, setDefaultMaxTurns, setGraceTurns, steeringCopies } from "./agent-runner.js";
 import { createTaskStopTool } from "./agent-stop.js";
@@ -37,7 +37,7 @@ import {
 } from "./agent-tools-text.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes, getAvailableTypes, getFallbackSubagent, getSelectableTypes, IMPLICIT_FALLBACK, implicitFallbackProblem, isDefaultsDisabled, isFallbackResolvable, NO_FALLBACK, registerAgents, resolveEnabledType, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent } from "./agent-types.js";
 import { type BackgroundWorkSource, registerSubagentDisplayProvider, registerSubagentProvider } from "./background-work.js";
-import { inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
+import { childSessionTools, inChildSessionContext, takeLeakedChildContextRead } from "./child-context.js";
 import { isChildSession } from "./child-sessions.js";
 import { type RpcHandle, registerRpcHandlers, type SpawnOutcome } from "./cross-extension-rpc.js";
 import { isStrictAgentFilesEnabled, loadCustomAgents, setStrictAgentFiles } from "./custom-agents.js";
@@ -47,7 +47,7 @@ import { type ImplPublication, MANAGER_KEY, publishImpl, retireImpl, retractImpl
 import { guardInitAsync, guardInitVoid, recordInitFailure, takeInitFailures } from "./init-guard.js";
 import { removedParamError, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { type AccountedTotal, type ClosedRun, isNewerLedgerEntry, LEDGER_VERSION, lastActivityOf, openChildSession, type ReplayOptions, readAccounted, replayLedger, SHUTDOWN_NOTICE_ENTRY, type ShutdownStop, sessionSelection, settledRecord, settledRuns, shutdownStops, spawnsOf } from "./ledger.js";
-import { AGENT_MESSAGE_TYPE, MAIN_SENDER } from "./message-frame.js";
+import { AGENT_MESSAGE_TYPE, crossSessionFrame, MAIN_SENDER } from "./message-frame.js";
 import { describeModel, type ModelRegistry, modelRuntimeOf, noApiKeyMessage, resolveModelPin, resolveSpawnModel } from "./model-resolver.js";
 import { isScopeModelsEnabled, modelScopeWarning, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
@@ -60,23 +60,28 @@ import { type AgentDto, adoptableSlots, failedSpecDto, fromDto, type HandoverEve
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { ownEntries, readForkEntry } from "./session-role.js";
-import { applyAndEmitLoaded, DEFAULT_SHOW_COST, FAILURE_PREVIEW_MAX_CHARS_CEILING, fallbackRow, loadSettings, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
+import { applyAndEmitLoaded, DEFAULT_SHOW_COST, fallbackRow, inRange, loadSettings, NUMBER_RANGES, type NumberSetting, rangeWords, type SubagentsSettings, saveAndEmitChanged } from "./settings.js";
+import { agentFolders, agentNameProblem, DISABLED_AGENT_TEXT, disabledAgentText, ejectedAgentText, enabledAgentText, findAgentFile as findAgentFileIn, hasBuiltIn, newAgentText, READ_ONLY_TOOLS } from "./shared/agent-file-edit.js";
 import { FORK_TYPE } from "./shared/default-agents.js";
 import { deliveryStateText, deliveryText } from "./shared/delivery-text.js";
-import { completionReport, headerPreview, isValidFailurePreviewCap } from "./shared/report.js";
+import { nodeFiles } from "./shared/node-files.js";
+import { completionReport, isValidFailurePreviewCap } from "./shared/report.js";
 import { DEFAULT_SETTINGS } from "./shared/settings.js";
-import { safeTruncate, stripControlChars, toSingleLine } from "./shared/text-safety.js";
+import { toSingleLine } from "./shared/text-safety.js";
 import { SCHEDULE_FORK_REFUSAL, SCHEDULING_OFF, scheduledText, scheduleFailedText, scheduleNoFolderText } from "./shared/tool-texts.js";
-import { type AgentConfig, type AgentInvocation, type AgentRecord, type DeliverOutcome, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
-import { type AgentActivity, type AgentDetails, agentModelLabel, buildInvocationTags, fgPreservingNestedStyles, formatDuration, formatTurns, getDisplayName, type Theme } from "./ui/agent-display.js";
+import { type AgentConfig, type AgentInvocation, type AgentRecord, type SubagentType, THINKING_LEVELS, type ThinkingLevel } from "./types.js";
+import { type AgentActivity, agentModelLabel, buildInvocationTags, formatDuration, getDisplayName, type Theme } from "./ui/agent-display.js";
 import { renderAgentMessage } from "./ui/agent-message.js";
 import { FleetList, type FleetUICtx, nestIndent, treeOrder } from "./ui/fleet-list.js";
 import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, type NativeViewContext } from "./ui/native-view.js";
 import { isProfileEditorFactory, markProfileEditorFactory, ProfileEditor, profilePicker } from "./ui/profile-editor.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
+import { agentRenderers, type SendOutcome, sendMessageRenderers } from "./ui/tool-renderers.js";
 import { addUsage, bookedSubagentUsage, excessUsage, formatSessionContext, getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, SUBAGENT_USAGE_KIND, toReportedByModel, toReportedUsage, UNATTRIBUTED_NOTE, UNATTRIBUTED_USAGE_KEY } from "./usage.js";
 import { isLegacyUsageFile, legacySeeds, walkUsageTotals } from "./usage-recovery.js";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
+
+export { formatInstructionHint } from "./ui/tool-renderers.js";
 
 // ---- Shared helpers ----
 
@@ -163,28 +168,6 @@ function dim(theme: Pick<Theme, "fg">, line: string): string {
 }
 
 const DEFAULT_FAILURE_PREVIEW_MAX_CHARS = DEFAULT_SETTINGS.failurePreviewMaxChars;
-const INSTRUCTION_PREVIEW_SCAN_CHARS = 512;   // per-render sanitizer window for the steer preview
-const INSTRUCTION_PREVIEW_COLS = 80;          // column budget for the steer preview
-
-/** Expanded body copy of a parent→child instruction — full text, no caps. */
-function instructionBody(raw: string, theme: Pick<Theme, "fg">): string {
-  const text = stripControlChars(raw).trimEnd();
-  if (!text.trim()) return "";   // whitespace-only → no stray blank line
-  return text
-    .split("\n")
-    .map((l) => theme.fg("dim", `  ${l}`))
-    .join("\n");
-}
-
-/** Pure hint formatter — no global keybinding dependency, exported for tests. */
-export function formatInstructionHint(key: string, theme: Pick<Theme, "fg">): string {
-  return key ? theme.fg("dim", ` (${key} to expand)`) : "";
-}
-
-/** ` (ctrl+o to expand)` for the user's current binding — omitted when unbound/headless. */
-function instructionHint(theme: Pick<Theme, "fg">): string {
-  return formatInstructionHint(keyText("app.tools.expand"), theme);
-}
 
 /**
  * @internal Coerce the in-memory failure preview cap for the send path:
@@ -263,6 +246,10 @@ export default function (pi: ExtensionAPI) {
   // Read once, while the factory runs: only a child session's construction sets the context, and it ends before
   // this activation's later callbacks run.
   const isRoot = !inChildSessionContext();
+  // A child activation registers the child's nested tools, so they hold this extension's place in the child's tool
+  // registry, where the parent-facing tools sit in the main session. pi's codemode section lists tools in registry
+  // order, and a fork's has to read as its parent's.
+  for (const tool of childSessionTools()) pi.registerTool(tool);
   // Root only, and at factory time so it runs before pi's first `renderInitialMessages`: the probe
   // captures the live InteractiveMode and restores the original method on that first call. If it
   // never fires, the view stays unavailable and FleetView keeps opening the overlay.
@@ -1217,9 +1204,9 @@ export default function (pi: ExtensionAPI) {
    *
    * A subagent session re-activates this extension in the same process, and its
    * local manager is empty: an `Agent` registered there could only spawn into a
-   * manager nobody reads. Worse, an opted-in child receives the nested `Agent`
-   * as an SDK custom tool, so registering ours too would put two definitions of
-   * the same name in one registry and leave the survivor to pi's precedence.
+   * manager nobody reads. Worse, the child activation registers the child's nested
+   * `Agent` (`childSessionTools`), so ours would be a second definition of the same
+   * name in one registry, leaving the survivor to pi's precedence.
    * Skipping the child activation makes the child's single `Agent` a
    * construction-time guarantee. Every other child has these names stripped from
    * its allowlist (EXCLUDED_TOOL_NAMES), so nothing changes for them.
@@ -1425,6 +1412,14 @@ export default function (pi: ExtensionAPI) {
       // Cross-session messaging (#306): the endpoint binds with the session, before any adoption, so a peer that
       // starts sending now finds it. The settings are read once here, as the registration-time gates are.
       const peerSettings = loadSettings(ctx.cwd);
+      manager.onPeerMissed = (id, text, from, origin) => {
+        const record = manager.getRecord(id);
+        const forAgent = { name: record ? agentRef(record) : shortAgentId(id), finished: true };
+        pi.sendMessage(
+          { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text, { ...origin, forAgent }), display: true, details: { from } },
+          { triggerTurn: true, deliverAs: "steer" },
+        );
+      };
       if (peerSettings.peerMessaging === false) {
         notePeerMessagingOff();
       } else {
@@ -1440,6 +1435,25 @@ export default function (pi: ExtensionAPI) {
             cwd: ctx.cwd,
             policy: peerSettings.peerInbound ?? DEFAULT_SETTINGS.peerInbound,
             isShuttingDown: () => shutDown,
+            agents: {
+              find: (asked) => {
+                let found: AgentResolution<{ id: string; name?: string }> | undefined = manager.resolveRecord(asked);
+                if (!found) {
+                  // No record: a run still handing over after a reload, whose input is parked, or one that ended and was
+                  // removed since (`evictAfterMinutes`, a restart). The main session gets the message for the second.
+                  const known = new Map<string, { id: string; name?: string }>([
+                    ...spawnsOf(ownEntries(ctx.sessionManager.getHeader?.() ?? null, ctx.sessionManager.getEntries?.() ?? [])),
+                    ...manager.removedAgents,
+                  ]);
+                  const adopting = manager.adoptingIdsFor(asked).map((id) => known.get(id) ?? { id });
+                  // Newest first: a name is free again once its agent is removed.
+                  found = resolveAgentRecord(adopting.length > 0 ? adopting : [...known.values()].reverse(), asked);
+                }
+                return found && "record" in found ? { id: found.record.id, name: agentRef(found.record) } : undefined;
+              },
+              deliver: async (id, text, from, origin) =>
+                (await manager.deliver(id, text, { from, fromId: origin, allowResume: false })) !== false,
+            },
           });
         });
       }
@@ -2124,69 +2138,7 @@ export default function (pi: ExtensionAPI) {
   registerParentTool(defineTool({
     ...agentToolSpec,
 
-    // ---- Custom rendering: Claude Code style ----
-
-    renderCall(args, theme, context) {
-      const displayName = typeof args.subagent_type === "string" ? toSingleLine(getDisplayName(args.subagent_type)) : "Agent";
-      const desc = typeof args.description === "string" ? headerPreview(toSingleLine(args.description)) : "";
-      const marker = context.expanded ? "▾" : "▸";
-      let head = marker + " " + theme.fg("toolTitle", theme.bold(displayName));
-      if (desc) head += "  " + theme.fg("muted", desc);
-
-      if (context.expanded) {
-        const raw = typeof (args as { prompt?: unknown })?.prompt === "string" ? (args as { prompt: string }).prompt : "";
-        const body = instructionBody(raw, theme);
-        if (body) return new Text(head + "\n" + body, 0, 0);
-      }
-      return new Text(head, 0, 0);
-    },
-
-    renderResult(result, { expanded }, theme, context) {
-      const details = result.details as AgentDetails | undefined;
-      // Display copies only: `execute` hands the model the raw child text.
-      if (!details) {
-        const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-        const body = typeof text === "string" ? stripControlChars(text) : "";
-        // A refusal carries no details: paint it with the error colour so the row
-        // matches the failed tool result pi records for it.
-        return new Text(context.isError ? theme.fg("error", body) : body, 0, 0);
-      }
-
-      // Helper: build "haiku · thinking: high · ↻5≤30 · 3 tool uses · 33.8k tokens" stats string
-      const stats = (d: AgentDetails) => {
-        const parts: string[] = [];
-        if (d.modelName) parts.push(toSingleLine(d.modelName));
-        if (d.tags) parts.push(...d.tags.map(t => toSingleLine(t)));
-        if (d.turnCount != null && d.turnCount > 0) {
-          parts.push(formatTurns(d.turnCount, d.maxTurns));
-        }
-        if (d.toolUses > 0) parts.push(`${d.toolUses} tool use${d.toolUses === 1 ? "" : "s"}`);
-        if (d.tokens) parts.push(d.tokens);
-        return parts.map(p => fgPreservingNestedStyles(theme, "dim", p)).join(" " + theme.fg("dim", "·") + " ");
-      };
-
-      // ---- Background agent launched ----
-      if (details.status === "background") {
-        const hint = !expanded && typeof (context.args as { prompt?: unknown })?.prompt === "string"
-          ? instructionHint(theme)
-          : "";
-        return new Text(theme.fg("dim", `  ⎿  Running in background (ID: ${details.agentId})${hint}`), 0, 0);
-      }
-
-      // ---- Error / Aborted (hard max_turns) ----
-      // Legacy fallthrough: a replayed pre-change row carrying a retired inline
-      // status (running/completed/steered/stopped) lands here.
-      const s = stats(details);
-      let line = theme.fg("error", "✗") + (s ? " " + s : "");
-
-      if (details.status === "error") {
-        line += "\n" + theme.fg("error", `  ⎿  Error: ${toSingleLine(String(details.error ?? "")) || "unknown"}`);
-      } else {
-        line += "\n" + theme.fg("warning", "  ⎿  Aborted (max turns exceeded)");
-      }
-
-      return new Text(line, 0, 0);
-    },
+    ...agentRenderers(getDisplayName),
 
     // ---- Execute ----
 
@@ -2460,7 +2412,6 @@ export default function (pi: ExtensionAPI) {
 
   // ---- SendMessage tool ----
 
-  type SendOutcome = Exclude<DeliverOutcome, false> | "not-found" | "failed";
   // A refusal is a failed tool result: inside codemode a non-error result resolves instead of rejecting, so a
   // not-found or refused SendMessage would end the script as a success and the model would never learn. `sendOutcome`
   // stays for the renderer's colour. The nested twin answers its refusals this way too.
@@ -2476,66 +2427,12 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: SEND_MESSAGE_TOOL.snippet,
     parameters: SEND_MESSAGE_TOOL.parameters,
 
-    renderCall(args, theme, context) {
-      const a = (args ?? {}) as { to?: unknown; message?: unknown };
-      const agentId = typeof a.to === "string" ? a.to : "";
-      const raw = typeof a.message === "string" ? a.message : "";
-      const state = context.state as { sendDesc?: string };
-
-      // Freeze the first resolved description so record eviction cannot flip the row.
-      if (!state.sendDesc && agentId) {
-        // Resolve, like every other path that takes a caller's id: a row keyed by the 8
-        // characters the transcript prints must still freeze the agent's description.
-        const resolved = manager.resolveRecord(agentId);
-        const desc = toSingleLine(resolved && "record" in resolved ? resolved.record.description : undefined);
-        if (desc) state.sendDesc = desc;
-      }
-      // Both header parts are display copies: sanitize + cap.
-      const target = headerPreview(state.sendDesc ?? "") || headerPreview(toSingleLine(agentId));
-
-      const marker = context.expanded ? "▾" : "▸";
-      let head = marker + " " + theme.fg("toolTitle", theme.bold("SendMessage"));
-      if (target) head += "  " + theme.fg("muted", target);
-
-      // Expanded: the result renderer owns the body once a result exists; while the
-      // call is still pending (no result applied, e.g. replay after an abort) the
-      // call shows it so the instruction is never invisible. The body is
-      // built only when it can be shown, so collapsed renders stay O(preview window).
-      if (context.expanded) {
-        const body = context.isPartial ? instructionBody(raw, theme) : "";
-        return new Text(body ? head + "\n" + body : head, 0, 0);
-      }
-
-      const plain = toSingleLine(safeTruncate(raw, INSTRUCTION_PREVIEW_SCAN_CHARS));
-      // `plain` carries no escapes, so the full SGR reset pi-tui puts around a cut's ellipsis is dropped: mid-row it
-      // would clear the tool row's background for the ellipsis and the expand hint after it.
-      const shown = truncateToWidth(plain, INSTRUCTION_PREVIEW_COLS, "…").replaceAll("\u001b[0m", "");
-      // A blind 512-unit cut hides content without changing `plain`.
-      const hidden = shown !== plain || raw.length > INSTRUCTION_PREVIEW_SCAN_CHARS || /[\n\r\t]/.test(raw);
-      if (!shown) return new Text(head + (hidden ? instructionHint(theme) : ""), 0, 0);
-      const hint = hidden ? instructionHint(theme) : "";
-      return new Text(head + "  " + theme.fg("muted", shown) + hint, 0, 0);
-    },
-
-    renderResult(result, { expanded }, theme, context) {
-      const outcome = (result.details as { sendOutcome?: SendOutcome } | undefined)?.sendOutcome;
-      const failure = outcome === "not-found" || outcome === "failed";
-      // A synthetic abort/error result carries no details.
-      const color = context.isError || failure ? "error" : "dim";
-      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-      const cleaned = typeof text === "string" ? stripControlChars(text).trimEnd() : "";
-      const status = cleaned.trim()
-        ? cleaned.split("\n").map((l) => theme.fg(color, `  ⎿  ${l}`)).join("\n")
-        : "";
-      const raw = typeof (context.args as { message?: unknown })?.message === "string"
-        ? (context.args as { message: string }).message
-        : "";
-      const body = instructionBody(raw, theme);
-      if (expanded && body) {
-        return new Text(body + (status ? "\n" + status : ""), 0, 0);
-      }
-      return new Text(status, 0, 0);
-    },
+    // Resolved like every other path that takes a caller's id: a row keyed by the 8 characters the transcript prints
+    // must name the agent too.
+    ...sendMessageRenderers((to) => {
+      const found = manager.resolveRecord(to);
+      return found && "record" in found ? found.record.description : undefined;
+    }),
 
     execute: async (_toolCallId, params) => {
       const target = await resolveAddress(params.to, {
@@ -2547,7 +2444,7 @@ export default function (pi: ExtensionAPI) {
       });
       if (target.kind === "peer") {
         // Local agents were asked first, so a peer is only ever the fall-through or a forced "session:" address.
-        const outcome = await sendToPeer(target.peer, params.message);
+        const outcome = await sendToPeer(target.peer, params.message, {}, target.agent);
         return sendResult(outcome.text, outcome.ok ? "delivered" : "failed");
       }
       if (target.kind === "wildcard") {
@@ -2625,18 +2522,24 @@ export default function (pi: ExtensionAPI) {
 
   // ---- /agents interactive menu ----
 
-  const projectAgentsDir = () => join(process.cwd(), ".pi", "agents");
-  const workspaceAgentsDir = () => join(process.cwd(), ".agents", "agents");
-  const personalAgentsDir = () => join(getAgentDir(), "agents");
+  const agentDirs = () => agentFolders(getAgentDir(), process.cwd());
+  const findAgentFile = (name: string) => findAgentFileIn(nodeFiles, agentDirs(), name);
 
-  /** Find the file path of a custom agent by name, in discovery-precedence order (project, workspace, then global). */
-  function findAgentFile(name: string): { path: string; location: "project" | "workspace" | "personal" } | undefined {
-    const projectPath = join(projectAgentsDir(), `${name}.md`);
-    if (existsSync(projectPath)) return { path: projectPath, location: "project" };
-    const workspacePath = join(workspaceAgentsDir(), `${name}.md`);
-    if (existsSync(workspacePath)) return { path: workspacePath, location: "workspace" };
-    const personalPath = join(personalAgentsDir(), `${name}.md`);
-    if (existsSync(personalPath)) return { path: personalPath, location: "personal" };
+  /** The folder a new agent file goes to, chosen by the person. */
+  async function chooseAgentsDir(ctx: ExtensionCommandContext): Promise<string | undefined> {
+    const { project, personal } = agentDirs();
+    const location = await ctx.ui.select("Choose location", ["Project (.pi/agents/)", `Personal (${personal})`]);
+    if (!location) return undefined;
+    return location.startsWith("Project") ? project : personal;
+  }
+
+  /** A new agent's name, or undefined once the person was told why it can't be one. */
+  async function askAgentName(ctx: ExtensionCommandContext): Promise<string | undefined> {
+    const name = (await ctx.ui.input("Agent name (filename, no spaces)"))?.trim();
+    if (!name) return undefined;
+    const problem = agentNameProblem(name);
+    if (problem === undefined) return name;
+    ctx.ui.notify(problem, "warning");
     return undefined;
   }
 
@@ -2837,7 +2740,8 @@ export default function (pi: ExtensionAPI) {
     }
 
     const file = findAgentFile(name);
-    const isDefault = cfg.isDefault === true;
+    // By its name: a file in a built-in's place no longer says that it stands in one.
+    const isDefault = hasBuiltIn(name, isDefaultsDisabled());
     const disabled = cfg.enabled === false;
 
     let menuOptions: string[];
@@ -2862,9 +2766,13 @@ export default function (pi: ExtensionAPI) {
 
     if (choice === "Edit" && file) {
       const content = readFileSync(file.path, "utf-8");
-      const edited = await ctx.ui.editor(`Edit ${toSingleLine(name)}`, content);
+      let edited = await ctx.ui.editor(`Edit ${toSingleLine(name)}`, content);
+      // A page may have saved the same file meanwhile: a no opens the person's own text again.
+      while (edited !== undefined && edited !== content && nodeFiles.read(file.path) !== content) {
+        if (await ctx.ui.confirm("Overwrite", `${toSingleLine(file.path)} was changed since you opened it. Overwrite?`)) break;
+        edited = await ctx.ui.editor(`Edit ${toSingleLine(name)}`, edited);
+      }
       if (edited !== undefined && edited !== content) {
-        const { writeFileSync } = await import("node:fs");
         writeFileSync(file.path, edited, "utf-8");
         reloadCustomAgents();
         ctx.ui.notify(`Updated ${toSingleLine(file.path)}`, "info");
@@ -2896,13 +2804,8 @@ export default function (pi: ExtensionAPI) {
 
   /** Eject a default agent: write its embedded config as a .md file. */
   async function ejectAgent(ctx: ExtensionCommandContext, name: string, cfg: AgentConfig) {
-    const location = await ctx.ui.select("Choose location", [
-      "Project (.pi/agents/)",
-      `Personal (${personalAgentsDir()})`,
-    ]);
-    if (!location) return;
-
-    const targetDir = location.startsWith("Project") ? projectAgentsDir() : personalAgentsDir();
+    const targetDir = await chooseAgentsDir(ctx);
+    if (!targetDir) return;
     mkdirSync(targetDir, { recursive: true });
 
     const targetPath = join(targetDir, `${name}.md`);
@@ -2911,34 +2814,19 @@ export default function (pi: ExtensionAPI) {
       if (!overwrite) return;
     }
 
-    // Build the .md file content
-    const fmFields: string[] = [];
-    fmFields.push(`description: ${JSON.stringify(cfg.description)}`);
-    if (cfg.displayName) fmFields.push(`display_name: ${cfg.displayName}`);
-    fmFields.push(`tools: ${cfg.builtinToolNames?.join(", ") || "all"}`);
-    if (cfg.model) fmFields.push(`model: ${cfg.model}`);
-    if (cfg.thinking) fmFields.push(`thinking: ${cfg.thinking}`);
-    if (cfg.maxTurns) fmFields.push(`max_turns: ${cfg.maxTurns}`);
-    fmFields.push(`prompt_mode: ${cfg.promptMode}`);
-    if (cfg.extensions === false) fmFields.push("extensions: false");
-    else if (Array.isArray(cfg.extensions)) fmFields.push(`extensions: ${cfg.extensions.join(", ")}`);
-    if (cfg.excludeExtensions?.length) fmFields.push(`exclude_extensions: ${cfg.excludeExtensions.join(", ")}`);
-    if (cfg.skills === false) fmFields.push("skills: false");
-    else if (Array.isArray(cfg.skills)) fmFields.push(`skills: ${cfg.skills.join(", ")}`);
-    if (cfg.disallowedTools?.length) fmFields.push(`disallowed_tools: ${cfg.disallowedTools.join(", ")}`);
-    if (cfg.memory) fmFields.push(`memory: ${cfg.memory}`);
-    if (cfg.isolation) fmFields.push(`isolation: ${cfg.isolation}`);
-    if (cfg.allowedSubagents !== undefined) {
-      fmFields.push(`allowed_subagents: ${cfg.allowedSubagents === "all" ? "all" : cfg.allowedSubagents.join(", ")}`);
-    }
-    if (cfg.maxSubagentDepth !== undefined) fmFields.push(`max_subagent_depth: ${cfg.maxSubagentDepth}`);
-
-    const content = `---\n${fmFields.join("\n")}\n---\n\n${cfg.systemPrompt}\n`;
-
-    const { writeFileSync } = await import("node:fs");
-    writeFileSync(targetPath, content, "utf-8");
+    writeFileSync(targetPath, ejectedAgentText(cfg), "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Ejected ${toSingleLine(name)} to ${toSingleLine(targetPath)}`, "info");
+  }
+
+  /** What `change` makes of a file, or undefined once the person was told why it can't. */
+  function changedText<T extends string | undefined>(ctx: ExtensionCommandContext, change: () => T): { text: T } | undefined {
+    try {
+      return { text: change() };
+    } catch (error) {
+      ctx.ui.notify(toSingleLine(error instanceof Error ? error.message : String(error)), "warning");
+      return undefined;
+    }
   }
 
   /** Disable an agent: set enabled: false in its .md file, or create a stub for built-in defaults. */
@@ -2947,31 +2835,25 @@ export default function (pi: ExtensionAPI) {
     if (file) {
       // Existing file — set enabled: false in frontmatter (idempotent)
       const content = readFileSync(file.path, "utf-8");
-      if (content.includes("\nenabled: false\n")) {
+      const updated = changedText(ctx, () => disabledAgentText(content, parseFrontmatter));
+      if (updated === undefined) return;
+      if (updated.text === content) {
         ctx.ui.notify(`${toSingleLine(name)} is already disabled.`, "info");
         return;
       }
-      const updated = content.replace(/^---\n/, "---\nenabled: false\n");
-      const { writeFileSync } = await import("node:fs");
-      writeFileSync(file.path, updated, "utf-8");
+      writeFileSync(file.path, updated.text, "utf-8");
       reloadCustomAgents();
       ctx.ui.notify(`Disabled ${toSingleLine(name)} (${toSingleLine(file.path)})`, "info");
       return;
     }
 
     // No file (built-in default) — create a stub
-    const location = await ctx.ui.select("Choose location", [
-      "Project (.pi/agents/)",
-      `Personal (${personalAgentsDir()})`,
-    ]);
-    if (!location) return;
-
-    const targetDir = location.startsWith("Project") ? projectAgentsDir() : personalAgentsDir();
+    const targetDir = await chooseAgentsDir(ctx);
+    if (!targetDir) return;
     mkdirSync(targetDir, { recursive: true });
 
     const targetPath = join(targetDir, `${name}.md`);
-    const { writeFileSync } = await import("node:fs");
-    writeFileSync(targetPath, "---\nenabled: false\n---\n", "utf-8");
+    writeFileSync(targetPath, DISABLED_AGENT_TEXT, "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Disabled ${toSingleLine(name)} (${toSingleLine(targetPath)})`, "info");
   }
@@ -2982,29 +2864,24 @@ export default function (pi: ExtensionAPI) {
     if (!file) return;
 
     const content = readFileSync(file.path, "utf-8");
-    const updated = content.replace(/^(---\n)enabled: false\n/, "$1");
-    const { writeFileSync } = await import("node:fs");
+    const updated = changedText(ctx, () => enabledAgentText(content, parseFrontmatter));
+    if (updated === undefined) return;
 
-    // If the file was just a stub ("---\n---\n"), delete it to restore the built-in default
-    if (updated.trim() === "---\n---" || updated.trim() === "---\n---\n") {
+    // Nothing else was in the file: without it the built-in default is back.
+    if (updated.text === undefined) {
       unlinkSync(file.path);
       reloadCustomAgents();
       ctx.ui.notify(`Enabled ${toSingleLine(name)} (removed ${toSingleLine(file.path)})`, "info");
     } else {
-      writeFileSync(file.path, updated, "utf-8");
+      writeFileSync(file.path, updated.text, "utf-8");
       reloadCustomAgents();
       ctx.ui.notify(`Enabled ${toSingleLine(name)} (${toSingleLine(file.path)})`, "info");
     }
   }
 
   async function showCreateWizard(ctx: ExtensionCommandContext) {
-    const location = await ctx.ui.select("Choose location", [
-      "Project (.pi/agents/)",
-      `Personal (${personalAgentsDir()})`,
-    ]);
-    if (!location) return;
-
-    const targetDir = location.startsWith("Project") ? projectAgentsDir() : personalAgentsDir();
+    const targetDir = await chooseAgentsDir(ctx);
+    if (!targetDir) return;
 
     const method = await ctx.ui.select("Creation method", [
       "Generate with Claude (recommended)",
@@ -3038,7 +2915,7 @@ export default function (pi: ExtensionAPI) {
     const description = await ctx.ui.input("Describe what this agent should do");
     if (!description) return;
 
-    const name = await ctx.ui.input("Agent name (filename, no spaces)");
+    const name = await askAgentName(ctx);
     if (!name) return;
 
     mkdirSync(targetDir, { recursive: true });
@@ -3067,8 +2944,7 @@ max_turns: <optional max agentic turns. 0 or omit for unlimited (default)>
 prompt_mode: <"append" (body is appended to pi's default prompt, with AGENTS.md and skills) or "replace" (body IS the full system prompt). Default: append>
 extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
-disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
-memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
+disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
       // request that is refused at spawn time into a file that outlives the
       // session. Built per invocation, so this read is live.
@@ -3138,7 +3014,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 
   async function showManualWizard(ctx: ExtensionCommandContext, targetDir: string) {
     // 1. Name
-    const name = await ctx.ui.input("Agent name (filename, no spaces)");
+    const name = await askAgentName(ctx);
     if (!name) return;
 
     // 2. Description
@@ -3146,7 +3022,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
     if (!description) return;
 
     // 3. Tools
-    const toolChoice = await ctx.ui.select("Tools", ["all", "none", "read-only (read, bash, grep, find, ls)", "custom..."]);
+    const toolChoice = await ctx.ui.select("Tools", ["all", "none", `read-only (${READ_ONLY_TOOLS})`, "custom..."]);
     if (!toolChoice) return;
 
     let tools: string;
@@ -3155,7 +3031,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
     } else if (toolChoice === "none") {
       tools = "none";
     } else if (toolChoice.startsWith("read-only")) {
-      tools = "read, bash, grep, find, ls";
+      tools = READ_ONLY_TOOLS;
     } else {
       const customTools = await ctx.ui.input("Tools (comma-separated)", BUILTIN_TOOL_NAMES.join(", "));
       if (!customTools) return;
@@ -3172,13 +3048,12 @@ Write the file using the write tool. Only write the file, nothing else.`;
     ]);
     if (!modelChoice) return;
 
-    let modelLine = "";
-    if (modelChoice === "haiku") modelLine = "\nmodel: anthropic/claude-haiku-4-5";
-    else if (modelChoice === "sonnet") modelLine = "\nmodel: anthropic/claude-sonnet-4-6";
-    else if (modelChoice === "opus") modelLine = "\nmodel: anthropic/claude-opus-4-6";
+    let model: string | undefined;
+    if (modelChoice === "haiku") model = "anthropic/claude-haiku-4-5";
+    else if (modelChoice === "sonnet") model = "anthropic/claude-sonnet-4-6";
+    else if (modelChoice === "opus") model = "anthropic/claude-opus-4-6";
     else if (modelChoice === "custom...") {
-      const customModel = await ctx.ui.input("Model (provider/modelId)");
-      if (customModel) modelLine = `\nmodel: ${customModel}`;
+      model = await ctx.ui.input("Model (provider/modelId)");
     }
 
     // 5. Thinking
@@ -3186,22 +3061,14 @@ Write the file using the write tool. Only write the file, nothing else.`;
     const thinkingChoice = await ctx.ui.select("Thinking level", ["settings default", ...THINKING_LEVELS]);
     if (!thinkingChoice) return;
 
-    let thinkingLine = "";
-    if (thinkingChoice !== "settings default") thinkingLine = `\nthinking: ${thinkingChoice}`;
+    const thinking = thinkingChoice === "settings default" ? undefined : thinkingChoice;
 
     // 6. System prompt
     const systemPrompt = await ctx.ui.editor("System prompt", "");
     if (systemPrompt === undefined) return;
 
     // Build the file
-    const content = `---
-description: ${description}
-tools: ${tools}${modelLine}${thinkingLine}
-prompt_mode: replace
----
-
-${systemPrompt}
-`;
+    const content = newAgentText({ description, tools, model, thinking, instructions: systemPrompt });
 
     mkdirSync(targetDir, { recursive: true });
     const targetPath = join(targetDir, `${name}.md`);
@@ -3211,7 +3078,6 @@ ${systemPrompt}
       if (!overwrite) return;
     }
 
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(targetPath, content, "utf-8");
     reloadCustomAgents();
     ctx.ui.notify(`Created ${toSingleLine(targetPath)}`, "info");
@@ -3232,21 +3098,17 @@ ${systemPrompt}
       failurePreviewMaxChars,
       disableDefaultAgents: isDefaultsDisabled(),
       worktreeIsolation: isWorktreeIsolationEnabled(),
-      // Deliberately NOT `?? "general-purpose"`: every settings change writes the
-      // whole snapshot, and materializing the implicit default would turn it into
-      // explicit configuration — which then fails loudly if general-purpose later
-      // goes away. undefined is dropped by JSON.stringify.
+      // Not `?? "general-purpose"`: unset is a meaning of its own, and listeners get this snapshot.
       fallbackSubagent: getFallbackSubagent(),
       showCost: isShowCostEnabled(),
       showModel: isShowModelEnabled(),
       programStatus: isProgramStatusEnabled(),
-      // Same implicit-default rule as fallbackSubagent: absent means shipped defaults, and a menu
-      // save must not materialize them — or a hand-edited value must not be rewritten away.
+      // Absent means the shipped keys, as with fallbackSubagent.
       ...(fleetKeysConfig ? { fleetKeys: fleetKeysConfig } : {}),
     };
   }
 
-  const NUMERIC_IDS = new Set(["maxConcurrent", "evictAfterMinutes", "defaultMaxTurns", "graceTurns", "maxSubagentDepth", "failurePreviewMaxChars"]);
+  const isNumeric = (id: string): id is NumberSetting => Object.hasOwn(NUMBER_RANGES, id);
 
   async function showSettings(ctx: ExtensionCommandContext) {
     function buildItems(): SettingItem[] {
@@ -3388,45 +3250,35 @@ ${systemPrompt}
       ];
     }
 
-    function applyValue(id: string, value: string) {
+    function applyNumber(id: NumberSetting, n: number) {
+      if (!inRange(id, n)) {
+        ctx.ui.notify(`${n} can't be used here: it takes a whole number, ${rangeWords(id)}. Nothing was changed.`, "warning");
+        return;
+      }
       if (id === "maxConcurrent") {
-        const n = parseInt(value, 10);
-        if (n >= 1) {
-          manager.setMaxConcurrent(n);
-          notifyApplied(ctx, `Max concurrency set to ${n}`);
-        }
+        manager.setMaxConcurrent(n);
+        notifyApplied(ctx, id, `Max concurrency set to ${n}`);
       } else if (id === "evictAfterMinutes") {
-        const n = parseInt(value, 10);
-        if (n >= 1) {
-          manager.setEvictAfterMinutes(n);
-          notifyApplied(ctx, `Evict after minutes set to ${n}`);
-        }
+        manager.setEvictAfterMinutes(n);
+        notifyApplied(ctx, id, `Evict after minutes set to ${n}`);
       } else if (id === "defaultMaxTurns") {
-        const n = parseInt(value, 10);
-        if (n === 0) {
-          setDefaultMaxTurns(undefined);
-          notifyApplied(ctx, "Default max turns set to unlimited");
-        } else if (n >= 1) {
-          setDefaultMaxTurns(n);
-          notifyApplied(ctx, `Default max turns set to ${n}`);
-        }
+        setDefaultMaxTurns(n === 0 ? undefined : n);
+        notifyApplied(ctx, id, `Default max turns set to ${n === 0 ? "unlimited" : n}`);
       } else if (id === "graceTurns") {
-        const n = parseInt(value, 10);
-        if (n >= 1) {
-          setGraceTurns(n);
-          notifyApplied(ctx, `Grace turns set to ${n}`);
-        }
+        setGraceTurns(n);
+        notifyApplied(ctx, id, `Grace turns set to ${n}`);
       } else if (id === "maxSubagentDepth") {
-        const n = parseInt(value, 10);
-        if (n >= 0) {
-          setMaxSubagentDepth(n);
-          notifyApplied(
-            ctx,
-            n <= 1
-              ? "Nested delegation disabled"
-              : `Nested depth set to ${n}. Applies to agents started from now on.`,
-          );
-        }
+        setMaxSubagentDepth(n);
+        notifyApplied(ctx, id, n <= 1 ? "Nested delegation disabled" : `Nested depth set to ${n}. Applies to agents started from now on.`);
+      } else {
+        setFailurePreviewMaxChars(n);
+        notifyApplied(ctx, id, `Failure preview max chars set to ${n}`);
+      }
+    }
+
+    function applyValue(id: string, value: string) {
+      if (isNumeric(id)) {
+        applyNumber(id, parseInt(value, 10));
       } else if (id === "schedulingEnabled") {
         const enabled = value === "on";
         if (enabled === isSchedulingEnabled()) {
@@ -3436,17 +3288,18 @@ ${systemPrompt}
           if (!enabled) scheduler.stop();  // immediate kill — outstanding fires stop ticking
           notifyApplied(
             ctx,
+            id,
             `Scheduling ${enabled ? "enabled" : "disabled"}. Tool spec change takes effect on next pi session.`,
           );
         }
       } else if (id === "scopeModels") {
         const enabled = value === "on";
         setScopeModelsEnabled(enabled);
-        notifyApplied(ctx, `Scope models ${enabled ? "enabled" : "disabled"}`);
+        notifyApplied(ctx, id, `Scope models ${enabled ? "enabled" : "disabled"}`);
       } else if (id === "strictAgentFiles") {
         const enabled = value === "on";
         setStrictAgentFiles(enabled);
-        notifyApplied(ctx, `Strict agent files ${enabled ? "enabled" : "disabled"}. Takes effect on next pi session.`);
+        notifyApplied(ctx, id, `Strict agent files ${enabled ? "enabled" : "disabled"}. Takes effect on next pi session.`);
       } else if (id === "worktreeIsolation") {
         const enabled = value === "on";
         setWorktreeIsolationEnabled(enabled);
@@ -3454,6 +3307,7 @@ ${systemPrompt}
         // the isolation parameter only appears/disappears next session.
         notifyApplied(
           ctx,
+          id,
           `Worktree isolation ${enabled ? "enabled" : "disabled"}. Tool parameter updates on next pi session.`,
         );
       } else if (id === "fallbackSubagent") {
@@ -3472,16 +3326,11 @@ ${systemPrompt}
         setFallbackSubagent(value);
         notifyApplied(
           ctx,
+          id,
           value === NO_FALLBACK
             ? "Unknown or disabled agent types will now be rejected"
             : `Unknown agent types will fall back to ${value}`,
         );
-      } else if (id === "failurePreviewMaxChars") {
-        const n = parseInt(value, 10);
-        if (n >= 1 && n <= FAILURE_PREVIEW_MAX_CHARS_CEILING) {
-          setFailurePreviewMaxChars(n);
-          notifyApplied(ctx, `Failure preview max chars set to ${n}`);
-        }
       } else if (id === "disableDefaultAgents") {
         const enabled = value === "on";
         // The setter re-registers the registry itself, so the next spawn already
@@ -3492,6 +3341,7 @@ ${systemPrompt}
           .unresolvable;
         notifyApplied(
           ctx,
+          id,
           `Default agents ${enabled ? "disabled" : "enabled"}. Tool spec change takes effect on next pi session.` +
             (orphaned
               ? ` Fallback agent "${fallback}" no longer resolves — unknown agent types will be refused until it is changed.`
@@ -3500,15 +3350,15 @@ ${systemPrompt}
       } else if (id === "showCost") {
         const enabled = value === "on";
         setShowCost(enabled);
-        notifyApplied(ctx, `Cost display ${enabled ? "enabled" : "disabled"}`);
+        notifyApplied(ctx, id, `Cost display ${enabled ? "enabled" : "disabled"}`);
       } else if (id === "showModel") {
         const enabled = value === "on";
         setShowModel(enabled);
-        notifyApplied(ctx, `Model display ${enabled ? "enabled" : "disabled"}`);
+        notifyApplied(ctx, id, `Model display ${enabled ? "enabled" : "disabled"}`);
       } else if (id === "programStatus") {
         const enabled = value === "on";
         setProgramStatus(enabled);
-        notifyApplied(ctx, `Program status reporting ${enabled ? "enabled" : "disabled"}`);
+        notifyApplied(ctx, id, `Program status reporting ${enabled ? "enabled" : "disabled"}`);
       }
     }
 
@@ -3547,7 +3397,7 @@ ${systemPrompt}
           }
 
           // Enter on numeric field → close and prompt for typed input
-          if (matchesKey(data, Key.enter) && NUMERIC_IDS.has(items[currentIndex].id)) {
+          if (matchesKey(data, Key.enter) && isNumeric(items[currentIndex].id)) {
             done(items[currentIndex].id);
             return;
           }
@@ -3557,14 +3407,14 @@ ${systemPrompt}
     });
 
     // If a numeric field ID was returned, prompt for typed input
-    if (result && NUMERIC_IDS.has(result)) {
-      const numericPrompt: Record<string, { current: string; label: string }> = {
-        maxConcurrent: { current: String(manager.getMaxConcurrent()), label: "Max concurrency (1+)" },
-        evictAfterMinutes: { current: String(manager.getEvictAfterMinutes()), label: "Evict after minutes (1+)" },
-        defaultMaxTurns: { current: String(getDefaultMaxTurns() ?? 0), label: "Default max turns (0 = unlimited)" },
-        graceTurns: { current: String(getGraceTurns()), label: "Grace turns (1+)" },
-        maxSubagentDepth: { current: String(getMaxSubagentDepth()), label: "Nested depth (0/1 = nesting off)" },
-        failurePreviewMaxChars: { current: String(failurePreviewMaxChars), label: "Failure preview max chars (1+)" },
+    if (result && isNumeric(result)) {
+      const numericPrompt: Record<NumberSetting, { current: string; label: string }> = {
+        maxConcurrent: { current: String(manager.getMaxConcurrent()), label: `Max concurrency (${rangeWords("maxConcurrent")})` },
+        evictAfterMinutes: { current: String(manager.getEvictAfterMinutes()), label: `Evict after minutes (${rangeWords("evictAfterMinutes")})` },
+        defaultMaxTurns: { current: String(getDefaultMaxTurns() ?? 0), label: `Default max turns (${rangeWords("defaultMaxTurns")}, 0 = unlimited)` },
+        graceTurns: { current: String(getGraceTurns()), label: `Grace turns (${rangeWords("graceTurns")})` },
+        maxSubagentDepth: { current: String(getMaxSubagentDepth()), label: `Nested depth (${rangeWords("maxSubagentDepth")}, 0/1 = nesting off)` },
+        failurePreviewMaxChars: { current: String(failurePreviewMaxChars), label: `Failure preview max chars (${rangeWords("failurePreviewMaxChars")})` },
       };
       const { current, label } = numericPrompt[result];
 
@@ -3585,13 +3435,15 @@ ${systemPrompt}
     }
   }
 
-  // Persist the current snapshot, emit `subagents:settings_changed`, and surface
+  // Persist the setting that was changed, emit `subagents:settings_changed`, and surface
   // the right toast. Successful saves show info; persistence failures downgrade
   // to warning so users aren't silently reverted on restart. Event fires regardless
   // of outcome so listeners see the in-memory change.
-  function notifyApplied(ctx: ExtensionCommandContext, successMsg: string) {
+  function notifyApplied(ctx: ExtensionCommandContext, id: keyof SubagentsSettings, successMsg: string) {
+    const snapshot = snapshotSettings();
     const { message, level } = saveAndEmitChanged(
-      snapshotSettings(),
+      { [id]: snapshot[id] },
+      snapshot,
       successMsg,
       (event, payload) => pi.events.emit(event, payload),
     );

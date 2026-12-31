@@ -1,24 +1,36 @@
 // The page half: the open chat's agents above its message box while they work, as in the CLI. Both
-// places are component names that a piercloud's Pi Roam renders (its patch 0046; elsewhere they are never drawn): the rows above the message box, and, folded,
-// one line where Pi Roam's own chip stands.
-import { IconButton, Tooltip } from "@earendil-works/elanor-react";
-import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
-import { Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, plugin, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+// places are component names that a piercloud's Pi Roam renders (its patch 0046; elsewhere they are never drawn): the rows above the message box, and
+// their title line, where Pi Roam's own chip stands.
+import { bool, defineFacet, RequestInbox, type RequestId, type SessionId, Translations, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
+import { BuildIcon, Components, command, componentOf, InboxIcon, KeyboardArrowDownIcon, PiSettings, plugin, StopCircleIcon, useAction, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { mentionType } from "@earendil-works/pi-roam/v1/web/mentions";
 import { SessionMark, TimeAgo, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { composerPart, useOpenConversation, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
-import { type CSSProperties, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from "react";
 import { type AgentLine, countsOf, isLive, linesOf, roundOf } from "./agents.ts";
 import { AgentNotes } from "./contract.ts";
-import { ChooseAgent, ChooseAgentAs, ProfilePart } from "./profiles.tsx";
+import { costFigure } from "./cost-figure.tsx";
+import { ExplainSettings } from "./explain-settings.ts";
+import { ChooseAgent, ChooseAgentAs, Instructions, LastModel, NextAgent, NextModel, PiInstructions, ProfilePart } from "./profiles.tsx";
+import { folderPath } from "./folder-path.tsx";
+import { messageRows } from "./message-row.tsx";
 import { ownSettings } from "./settings.tsx";
+import { Act, DrawsWaits, Refused, useWaits, WaitCounts, WaitRows } from "./waits.tsx";
 import styles from "./web.module.css";
+import { settingWords } from "./agent-settings-words.ts";
+import { defaultWords } from "./default-settings-words.ts";
+import { instructionsWords } from "./instructions-words.ts";
+import { fieldWords } from "./profile-fields-words.ts";
+import { sentWords } from "./sent-words.ts";
+import { settingsTabs } from "./settings-tabs-words.ts";
 import { countWords, messages, SHOWN, stepWords, WORDS } from "./words.ts";
 
 const web = plugin("pc.subagents");
 /** Rendered by patch 0046 between the chip's line and the message box. */
 const Strip = web.component<{ readonly session: SessionId }>("strip");
-/** Rendered by patch 0046 before Pi Roam's own chip, which it stands in for while folded. */
-const Folded = web.component<{ readonly session: SessionId }>("folded");
+/** Rendered by patch 0046 before Pi Roam's own chip, which it stands in for while agents work; "folded" is the patch's name. */
+const Title = web.component<{ readonly session: SessionId }>("folded");
 
 /** Whether the person folded the block: one choice for all their chats, kept in this browser. */
 const Hidden = web.pageSlot<boolean>("hidden", { initial: false, stored: { version: 1, schema: bool() } });
@@ -26,6 +38,7 @@ const Hidden = web.pageSlot<boolean>("hidden", { initial: false, stored: { versi
 const AGENTS = ["subagents"] as const;
 const NOTES = ["notes"] as const;
 const REVISION = ["revision"] as const;
+const NOTHING = [] as const;
 const NOBODY: ReadonlySet<string> = new Set();
 
 /** The conversations of this chat with a question in this person's Inbox, read again whenever the Inbox changes. */
@@ -97,58 +110,29 @@ function When({ line }: { readonly line: AgentLine }) {
   return isLive(line) ? <Elapsed from={line.since} /> : <TimeAgo at={line.row.lastActivityAt} />;
 }
 
-/** A press replaces the button by its counterpart, which takes the focus. */
-let pressed = false;
-const takeFocus = (button: HTMLElement | null) => {
-  if (button === null || !pressed) return;
-  pressed = false;
-  button.focus();
-};
-
-/** The button that folds the block and opens it again. */
-function FoldButton({ hidden, onClick }: { readonly hidden: boolean; readonly onClick: () => void }) {
-  const label = hidden ? WORDS.show : WORDS.hide;
+function StripView({ session }: { readonly session: SessionId }) {
   return (
-    <Tooltip.Root>
-      <Tooltip.Trigger
-        ref={takeFocus}
-        render={
-          <IconButton
-            aria-expanded={!hidden}
-            aria-label={label}
-            className={styles.foldButton}
-            hierarchy="tertiary"
-            onClick={() => {
-              pressed = true;
-              onClick();
-            }}
-          >
-            <KeyboardArrowDownIcon className={hidden ? styles.up : undefined} />
-          </IconButton>
-        }
-      />
-      <Tooltip.Portal>
-        <Tooltip.Positioner side="top">
-          <Tooltip.Popup>{label}</Tooltip.Popup>
-        </Tooltip.Positioner>
-      </Tooltip.Portal>
-    </Tooltip.Root>
+    <>
+      <DrawsWaits session={session} />
+      <Block session={session} />
+    </>
   );
 }
 
-function StripView({ session }: { readonly session: SessionId }) {
+function Block({ session }: { readonly session: SessionId }) {
   const open = useOpenConversation();
   const lines = useRound(session);
-  const [hidden, setHidden] = usePageSlot(Hidden);
+  const waits = useWaits(session);
+  const [hidden] = usePageSlot(Hidden);
   const [all, setAll] = useState(false);
-  if (open === undefined || hidden || lines.length === 0) return null;
+  if (open === undefined || hidden || (lines.length === 0 && waits.length === 0)) return null;
   const more = lines.length - SHOWN;
   const shown = all ? lines : lines.slice(0, SHOWN);
   return (
     <div className={styles.strip} data-pc-agents="strip">
       <ul aria-label={WORDS.title} className={styles.rows}>
         {shown.map((line) => (
-          <li key={line.row.conversation}>
+          <Stoppable key={line.row.conversation} line={line} session={session}>
             <button className={styles.line} data-state={line.state} onClick={() => open(line.row.conversation)} style={indent(line.depth)} type="button">
               <Mark line={line} />
               <span className={styles.what}>
@@ -159,40 +143,97 @@ function StripView({ session }: { readonly session: SessionId }) {
               <span className={styles.when}>
                 <When line={line} />
               </span>
-              {line.onChatModel === undefined ? null : <span className={styles.why}>{line.onChatModel}</span>}
+              {line.model === undefined ? null : <span className={styles.why}>{WORDS.runsOn(line.model)}</span>}
             </button>
-          </li>
+          </Stoppable>
         ))}
+        <WaitRows session={session} waits={waits} />
       </ul>
       {more > 0 ? (
         <button aria-expanded={all} className={styles.more} onClick={() => setAll(!all)} type="button">
           {all ? WORDS.fewer : WORDS.more(more)}
         </button>
       ) : null}
-      <FoldButton hidden={false} onClick={() => setHidden(true)} />
     </div>
   );
 }
 
-/** `data-subagents-bar`: Pi Roam's own line makes room for what carries it (coding.module.css). */
-function FoldedView({ session }: { readonly session: SessionId }) {
+/** A Stop with no answer after this long is called off and says so: while its worker is replaced a call can wait for good. */
+const ANSWER_MS = 10_000;
+
+/** An agent's row with the Stop of its own message box, while it runs and this person may. */
+function Stoppable({ line, session, children }: { readonly line: AgentLine; readonly session: SessionId; readonly children: ReactNode }) {
+  const { conversation, run } = line.row;
+  const hold = useHeld(AgentConversation, run.kind === "busy" ? { session, conversation } : undefined, NOTHING);
+  const stop = hold.kind === "ready" ? hold.held.can.stop : undefined;
+  const { overlap } = useAction(stop);
+  const [press, setPress] = useState<{ readonly why?: string }>();
+  const onStop = async () => {
+    if (stop === undefined) return;
+    setPress({});
+    const late = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+      overlap((ctx) => stop.abort(withAbortSignal(late.signal, ctx))),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ANSWER_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (result === undefined) late.abort();
+    setPress(result?.kind === "done" ? undefined : { why: result === undefined ? WORDS.noAnswer : WORDS.couldNotStop(result.error) });
+  };
+  return (
+    <li>
+      <div className={styles.item}>
+        {children}
+        <Act label={stop === undefined ? undefined : WORDS.stop} pending={press !== undefined && press.why === undefined} onClick={() => void onStop()}>
+          <StopCircleIcon />
+        </Act>
+      </div>
+      <Refused why={stop === undefined ? undefined : press?.why} />
+    </li>
+  );
+}
+
+/**
+ * The title line, the same words and place whether the rows are shown or folded; a press anywhere on it does either.
+ * `data-subagents-bar`: Pi Roam's own line makes room for what carries it (coding.module.css).
+ */
+function TitleView({ session }: { readonly session: SessionId }) {
   const open = useOpenConversation();
   const lines = useRound(session);
   const [hidden, setHidden] = usePageSlot(Hidden);
-  if (open === undefined || !hidden || lines.length === 0) return null;
-  const [first, ...rest] = countsOf(lines);
+  const waits = useWaits(session);
+  if (open === undefined || (lines.length === 0 && waits.length === 0)) return null;
   return (
-    <div className={styles.folded} data-pc-agents="folded" data-subagents-bar="">
-      <span className={styles.counts}>
-        {WORDS.title}:{first === undefined ? null : <Count count={first} />}
-        {rest.map((count) => (
-          <span key={count.state}>
-            ,<Count count={count} />
-          </span>
-        ))}
-      </span>
-      <FoldButton hidden onClick={() => setHidden(false)} />
+    <div className={styles.heading} data-agents={lines.length > 0} data-pc-agents="title" data-subagents-bar="">
+      <button aria-expanded={!hidden} className={styles.fold} onClick={() => setHidden(!hidden)} type="button">
+        <KeyboardArrowDownIcon aria-hidden className={hidden ? styles.folded : undefined} />
+        <span className={styles.counts}>
+          <AgentCounts lines={lines} short={waits.length > 0} />
+          {lines.length > 0 && waits.length > 0 ? WORDS.between : null}
+          <WaitCounts waits={waits} />
+        </span>
+      </button>
     </div>
+  );
+}
+
+/** "Agents: 2 working, 1 done". `short`, beside a timer: "3 agents, 1 failed", only the states that ask for the eye. */
+function AgentCounts({ lines, short }: { readonly lines: readonly AgentLine[]; readonly short: boolean }) {
+  if (lines.length === 0) return null;
+  const counts = countsOf(lines).filter(({ state }) => !short || state === "asking" || state === "failed");
+  return (
+    <>
+      {short ? WORDS.agents(lines.length) : `${WORDS.title}:`}
+      {counts.map((count, at) => (
+        <span key={count.state}>
+          {short || at > 0 ? "," : null}
+          <Count count={count} />
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -203,10 +244,17 @@ function Count({ count }: { readonly count: ReturnType<typeof countsOf>[number] 
 const indent = (depth: number) => ({ "--agent-depth": depth }) as CSSProperties;
 
 export default defineFacet((_host, self) => {
-  self.contribute(Components, [componentOf(Strip, StripView), componentOf(Folded, FoldedView)]);
-  self.contribute(Translations, messages.translations);
+  self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView), costFigure, folderPath]);
+  self.contribute(Translations, [...messages.translations, ...settingsTabs.translations, ...fieldWords.translations, ...settingWords.translations, ...defaultWords.translations, ...instructionsWords.translations, ...sentWords.translations]);
+  messageRows(self);
   ownSettings(self);
+  self.contribute(PiSettings, [{ slot: "things", part: web.id("instructions"), order: 5, component: PiInstructions }]);
+  mentionType(self, ExplainSettings, { title: settingsTabs.message("ask"), icon: BuildIcon });
   command(self, ChooseAgent);
   command(self, ChooseAgentAs);
-  composerPart(self, { slot: "below", part: web.id("profile"), component: ProfilePart });
+  command(self, Instructions);
+  command(self, NextAgent);
+  command(self, NextModel);
+  command(self, LastModel);
+  composerPart(self, { slot: "footer", part: web.id("profile"), component: ProfilePart });
 });

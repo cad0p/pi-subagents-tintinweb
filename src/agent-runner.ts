@@ -38,18 +38,15 @@ import { livePublications, retractConstructionPublicationsSince, routedAcquireSl
 import { type ModelRegistry as ModelLookupRegistry, modelRuntimeOf, resolveSpawnModel } from "./model-resolver.js";
 import { resolvePiModelPatterns } from "./model-scope.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, type NestedToolContext } from "./nested-tools.js";
-import { ownFiles } from "./own-files.js";
 import { parentExtensionFlags } from "./parent-cli.js";
-import { piHost } from "./pi-host.js";
 import { writeForkEntry, writeRoleEntry } from "./session-role.js";
 import { DEFAULT_AGENTS } from "./shared/default-agents.js";
 import { type ExtensionScope, extensionCanonicalName, extensionScope, toolNameMatcher } from "./shared/extension-scope.js";
 import { forkRefusal, NOTHING_TO_FORK } from "./shared/fork-rule.js";
-import { agentMemory } from "./shared/memory.js";
-import { resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
+import { modelListFrom, resolveScopedModels as resolveSharedScopedModels, startingModel } from "./shared/model-scope.js";
 import { nestedMaxDepth } from "./shared/nesting.js";
 import { buildAgentPrompt, forkIdentity, type PromptExtras } from "./shared/prompts.js";
-import { DEFAULT_SETTINGS, loadSettings } from "./shared/settings.js";
+import { DEFAULT_SETTINGS } from "./shared/settings.js";
 import { realOrSelf } from "./shared/spawn-cwd.js";
 import { afterTurn, normalizeMaxTurns, WRAP_UP_TEXT } from "./shared/turn-limit.js";
 import { preloadSkills } from "./skill-loader.js";
@@ -300,6 +297,30 @@ export function slotGateExtension(agentId: string): InlineExtension {
 }
 
 const CHILD_PROMPT_SECTION_NAME = "pi-subagents-child-prompt";
+const FORK_CODEMODE_SECTION_NAME = "pi-subagents-fork-codemode";
+
+/**
+ * Gives a fork's first run the `codemode` section its copied transcript ends with: the parent's. pi writes that section
+ * once per run from the registered tools and the pending namespaces, so it names an MCP server as connecting until a run
+ * starts after the server connected. The fork's own servers connect from its `session_start`, so its first section
+ * would name them by its own timing, not the parent's, and one differing byte misses the parent's cache. The tools are
+ * the parent's either way, and a script call to a connecting server waits for it, so the copied section holds for the
+ * run. Later runs write the fork's own.
+ */
+function forkCodemodeSection(section: string): InlineExtension {
+  return {
+    name: FORK_CODEMODE_SECTION_NAME,
+    hidden: true,
+    factory: (ext) => {
+      let firstRun = true;
+      ext.on("before_agent_start", (event) => {
+        const { sections } = event.systemPromptOptions;
+        if (firstRun && sections.codemode !== undefined) sections.codemode = section;
+        firstRun = false;
+      });
+    },
+  };
+}
 
 /**
  * Writes an append-mode child's block as the `<subagent>` section of the prompt pi renders for the
@@ -387,6 +408,8 @@ export interface ParentHandles {
   projectTrusted: boolean;
   /** The parent's registry, for model pins and the child's scope. A reference, not a copy: it outlives the session. */
   modelRegistry: ModelRegistry;
+  /** The models the parent session goes through now, by its profile, its flags or the settings: what a fork keeps to. */
+  scopedModels?: readonly ScopedModel[];
   /**
    * The section names of the parent's current system message, i.e. what its own prompt is made of.
    * A fork's loader flags follow them (#267): a parent started with `--no-skills` or with no
@@ -422,6 +445,7 @@ export function captureParentHandles(ctx: ExtensionContext, options: Pick<RunOpt
     uiTheme: ctx.ui?.theme,
     projectTrusted: ctx.isProjectTrusted(),
     modelRegistry: ctx.modelRegistry,
+    scopedModels: ctx.scopedModels,
     // The prompt's own sections, read off the branch the parent is about to fork: a fork's loader flags
     // are derived from them, so the child rebuilds the prompt the copied entry carries.
     sections: options.inheritContext
@@ -487,7 +511,7 @@ export interface RunOptions {
   worktree?: { path: string; parentCwd: string };
   /**
    * Where .pi config is discovered (project extensions, skills, pi settings,
-   * agent memory). Default: same as the working directory. A nested spawn passes
+   * MCP). Default: same as the working directory. A nested spawn passes
    * its branch's root; a `SpawnOptions.cwd` run leaves it unset, so it loads its
    * target's config as a pi started there would (#360).
    *
@@ -1092,6 +1116,8 @@ async function buildChildSession(
     for (const extension of loaded.extensions) {
       const canons = extensionCanonicalNames(extension.path);
       for (const [toolName, tool] of extension.tools) {
+        // The child's own nested tools, registered by its pi-subagents activation, are not an extension's to select.
+        if (nestedTools.includes(tool.definition)) continue;
         if (!scope.offers(canons, toolName)) continue;
         tools.set(toolName, tool.definition);
         // Every tool reaching this line belongs to an extension the agent named,
@@ -1147,6 +1173,15 @@ async function buildChildSession(
   // its own text. A fork's is the parent's, copied (#267).
   const appendPrompt = !fork && agentConfig?.promptMode !== "replace";
   const replacePrompt = !fork && !appendPrompt;
+  // The `codemode` section a fork's copied transcript ends with, which its first run keeps (`forkCodemodeSection`).
+  // pi records a section as it renders it, `<name>\n<content>\n</name>` (`buildSystemPromptSections`), and a
+  // `before_agent_start` handler writes the content.
+  const copiedCodemode = fork
+    ? getCurrentSystemMessage(sessionManager.buildSessionProjection().messages)?.sections?.codemode
+    : undefined;
+  const copiedCodemodeSection = copiedCodemode?.startsWith("<codemode>\n") && copiedCodemode.endsWith("\n</codemode>")
+    ? copiedCodemode.slice("<codemode>\n".length, -"\n</codemode>".length)
+    : undefined;
 
   const loader: DefaultResourceLoader = new DefaultResourceLoader({
     settingsManager,
@@ -1167,6 +1202,8 @@ async function buildChildSession(
       // Last, so the block follows the sections pi's built-ins write (codemode) and the prefix before it
       // is the parent's whenever the child runs the parent's model and tools.
       ...(appendPrompt ? [childPromptSection(systemPrompt)] : []),
+      // After codemode's own handler, which writes the section it replaces.
+      ...(copiedCodemodeSection ? [forkCodemodeSection(copiedCodemodeSection)] : []),
     ],
     disabledBuiltinExtensions,
     cwd: configCwd,
@@ -1194,7 +1231,9 @@ async function buildChildSession(
   // Marked as a child session: the extension factory runs inside reload(), and a
   // subagent activation must not register the parent-facing tools (see
   // child-context.ts).
-  await runInChildSessionContext(() => loader.reload());
+  // The child's pi-subagents activation registers the nested tools in its place (`childSessionTools`), where the main
+  // session's parent-facing tools sit, so a fork's codemode section lists them where its parent's does.
+  await runInChildSessionContext(() => loader.reload(), nestedTools);
 
   // Plain entries in `tools:` are expected to be built-in names (extension tools
   // go through `ext:`), so an unknown name there is unambiguously a typo. Previously
@@ -1257,6 +1296,9 @@ async function buildChildSession(
     // blocked at call time by the scope gate. Excluding it here removes it from the
     // registry instead.
     ...(disallowed && { excludeTools: agentConfig?.disallowedTools }),
+    // Passed as SDK tools as well: pi's registry keeps a name where an extension first registered it and takes the SDK
+    // definition, so the nested tools win over any extension's tool of the same name and keep pi-subagents' place. A
+    // child that does not load pi-subagents lists them last.
     ...(nestedTools.length > 0 && { customTools: nestedTools }),
     resourceLoader: loader,
   };
@@ -1353,7 +1395,7 @@ export async function resolveChildSettings(
 
   const env = await detectEnv(options.pi, effectiveCwd);
 
-  // Build prompt extras (memory, skill preloading). A nested child is told the address of the agent that started
+  // Build prompt extras (skill preloading). A nested child is told the address of the agent that started
   // it; a top-level child is not, so its attribution sentence keeps naming the main session alone. The address
   // comes from the run's real parent (parentAgentId, undefined for a top-level agent) — never from
   // nestedRuntime.parentAgentId, which is this child's own id.
@@ -1374,14 +1416,7 @@ export async function resolveChildSettings(
     }
   }
 
-  let toolNames = resolvedConfig ? [...config.builtinToolNames] : getToolNamesForType(type);
-
-  if (agentConfig) {
-    const userMemoryDir = agentConfig.memory === "user" ? loadSettings(piHost, configCwd).userMemoryDir : undefined;
-    const memory = agentMemory(ownFiles, agentConfig, toolNames, configCwd, userMemoryDir);
-    toolNames = memory.toolNames;
-    if (memory.memoryBlock !== undefined) extras.memoryBlock = memory.memoryBlock;
-  }
+  const toolNames = resolvedConfig ? [...config.builtinToolNames] : getToolNamesForType(type);
 
   // A fork keeps the parent's system prompt and tool declarations, and carries its own identity in
   // the first user message instead (#267 D3): pi would put anything passed as an override at the head
@@ -1474,14 +1509,21 @@ export async function resolveChildSettings(
   // every other setting rather than reusing spawn-time state forever.
   const resolutionSettings = SettingsManager.create(configCwd, getAgentDir(), { projectTrusted });
 
-  // Child-session model scope: agent frontmatter override, else pi's settings
-  // scope (`enabledModels`). The parent session's live scope is never read.
-  const scopedModels = await resolveScopedModels(
-    agentConfig?.scopedModels,
+  // Child-session model scope: agent frontmatter override, else a fork's parent's live scope, else pi's
+  // settings scope (`enabledModels`). Only a fork reads the parent's (shared/model-scope.ts says why).
+  const scopeOf = (configured: AgentConfig["scopedModels"]) => resolveScopedModels(
+    configured,
     resolutionSettings.getEnabledModels(),
     parentModelRegistry,
     (message) => options.onToolActivity?.({ type: "end", toolName: `scoped-models-error:${message}` }),
   );
+  const keepsParents = modelListFrom(agentConfig?.scopedModels, fork || forkReopen) === "chat";
+  const scopedModels = !keepsParents
+    ? await scopeOf(agentConfig?.scopedModels)
+    // A nested fork reopened after a crash: the session at hand is the main one, not the agent it is a copy of.
+    : forkReopen && parentId !== undefined
+      ? parentRecord?.childSettings?.scopedModels ?? await scopeOf(parentRecord && getAgentConfig(parentRecord.type)?.scopedModels)
+      : [...(parent.scopedModels ?? [])];
 
   // Resolve model: explicit option > config.model pin > pi's startup scope
   // pivot > undefined (pi's own settings-default chain inside createAgentSession).

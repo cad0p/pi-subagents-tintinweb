@@ -8,19 +8,29 @@ import { piHost } from "./pi-host.js";
 import { IMPLICIT_FALLBACK } from "./shared/agent-types.js";
 import { DEFAULT_SETTINGS, loadSettings as loadSharedSettings, type SubagentsSettings, saveSettings as saveSharedSettings } from "./shared/settings.js";
 
-export { FAILURE_PREVIEW_MAX_CHARS_CEILING, type SubagentsSettings } from "./shared/settings.js";
+export { FAILURE_PREVIEW_MAX_CHARS_CEILING, inRange, NUMBER_RANGES, type NumberSetting, rangeWords, type SubagentsSettings } from "./shared/settings.js";
 
 /** Shipped default for `showCost`: a file that omits the key applies nothing. */
 export const DEFAULT_SHOW_COST = DEFAULT_SETTINGS.showCost;
 
+/** What the last load of a folder's settings complained about: they are read several times at a start, and a problem is shown once. */
+const warnedLastLoad = new Map<string, Set<string>>();
+
 /** Load merged settings: global provides defaults, project overrides. */
 export function loadSettings(cwd: string = process.cwd()): SubagentsSettings {
-  return loadSharedSettings(piHost, cwd);
+  const before = warnedLastLoad.get(cwd);
+  const now = new Set<string>();
+  warnedLastLoad.set(cwd, now);
+  const warn = (message: string) => {
+    now.add(message);
+    if (!before?.has(message)) piHost.warn(message);
+  };
+  return loadSharedSettings({ ...piHost, warn }, cwd);
 }
 
-/** Write project-local settings. Returns `false` when the write failed. */
-export function saveSettings(s: SubagentsSettings, cwd: string = process.cwd()): boolean {
-  return saveSharedSettings(s, cwd);
+/** Change the named settings in the project's file. Returns `false` when that failed. */
+export function saveSettings(patch: SubagentsSettings, cwd: string = process.cwd()): boolean {
+  return saveSharedSettings(piHost, patch, cwd);
 }
 
 /**
@@ -134,18 +144,19 @@ export function applyAndEmitLoaded(
 }
 
 /**
- * Persist a settings snapshot, emit the `subagents:settings_changed` event
- * (regardless of persist outcome so listeners see the in-memory change), and
- * return the toast the UI should display. Event payload carries the `persisted`
- * flag so listeners can react to write failures.
+ * Persist the setting that was changed, emit the `subagents:settings_changed`
+ * event (regardless of persist outcome so listeners see the in-memory change),
+ * and return the toast the UI should display. The event carries the whole
+ * `snapshot`, and the `persisted` flag so listeners can react to write failures.
  */
 export function saveAndEmitChanged(
+  patch: SubagentsSettings,
   snapshot: SubagentsSettings,
   successMsg: string,
   emit: SettingsEmit,
   cwd: string = process.cwd(),
 ): { message: string; level: "info" | "warning" } {
-  const persisted = saveSettings(snapshot, cwd);
+  const persisted = saveSettings(patch, cwd);
   emit("subagents:settings_changed", { settings: snapshot, persisted });
   return persistToastFor(successMsg, persisted);
 }

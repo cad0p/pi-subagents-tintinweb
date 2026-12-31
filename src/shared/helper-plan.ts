@@ -12,12 +12,12 @@ import type { Host } from "./host.js";
 import { type HostModels, type ModelChoice, modelChoice } from "./model-choice.js";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.js";
 import { DEFAULT_SETTINGS, loadSettings, type SubagentsSettings } from "./settings.js";
-import { modelMissingText, onChatModelText, unknownTypeText } from "./tool-texts.js";
+import { modelMissingText, modelUnsureRefusal, notItsModelText, unknownTypeText } from "./tool-texts.js";
 import type { AgentConfig, EnvInfo } from "./types.js";
 
 /** The person's settings and agent types, as their files are now. */
 export type PersonRules = {
-  readonly settings: SubagentsSettings & { maxConcurrent: number; maxSubagentDepth: number };
+  readonly settings: SubagentsSettings & typeof DEFAULT_SETTINGS;
   readonly registry: Map<string, AgentConfig>;
   readonly host: Host;
 };
@@ -36,8 +36,6 @@ export type HelperPlan = {
   readonly config: AgentConfig;
   /** The lines before the answer: the type it asked for isn't known, or it isn't on its file's model. Empty otherwise. */
   readonly note: string;
-  /** Why it runs on its chat's model although its file names one: for the agent's row. */
-  readonly onChatModel?: string;
   /** What it starts on, in the host's name and in the file's; undefined: its chat's own model. */
   readonly model?: { readonly choice: ModelChoice; readonly named: ModelChoice };
   /**
@@ -46,7 +44,12 @@ export type HelperPlan = {
    */
   readonly tools: string[] | null;
   readonly maxTurns?: number;
+  /** `note` says that it isn't on its file's model; what it is on instead is the host's to say, by `runsOnText`. */
+  readonly lacks?: true;
 };
+
+/** `lacks`: the account its file names isn't among those of `models`, which may not know every one that is here. */
+export type PlanRefusal = { readonly refusal: string; readonly lacks?: true };
 
 export function helperPlan(
   { settings, registry, host }: PersonRules,
@@ -54,7 +57,7 @@ export function helperPlan(
   models: HostModels | undefined,
   /** Whether this host can give an agent its own instructions in place of the session's. */
   replaces = false,
-): HelperPlan | { refusal: string } {
+): HelperPlan | PlanRefusal {
   const resolved = resolveSpawnTypeIn(registry, call.subagent_type, settings.fallbackSubagent);
   if (!resolved.ok) return { refusal: resolved.message };
   const { type } = resolved;
@@ -73,19 +76,20 @@ export function helperPlan(
   const tools = formatToolsSuffix(host, config) === "*" ? null : (config.builtinToolNames ?? null);
   const maxTurns = config.maxTurns ?? (typeof call.max_turns === "number" ? call.max_turns : undefined);
   const turns = maxTurns === undefined ? {} : { maxTurns };
-  if (model !== undefined && "missing" in model) {
+  // One the settings name is the host's to refuse: the folder the agent is started for may name another.
+  const missing = model !== undefined && "missing" in model;
+  if (missing && config.model) {
     // THE CLI'S RULE: a type whose model isn't here is refused, never moved to another model.
-    if (config.shipped !== true) return { refusal: modelMissingText(type, model.missing) };
+    if (config.shipped !== true) return { refusal: model.unsure === true ? modelUnsureRefusal(type, model.missing) : modelMissingText(type, model.missing), lacks: true };
     // But nobody here chose the model of a file the host shipped, so a person without that account still gets the agent.
     const { model: _model, thinking: _thinking, ...rest } = config;
-    const onChatModel = onChatModelText(model.missing.provider);
-    return { type, config: rest, note: unknown + "Note: " + type + " " + onChatModel + ".\n", onChatModel, tools, ...turns };
+    return { type, config: rest, note: unknown + "Note: " + type + " " + notItsModelText(model.missing.provider, model.unsure) + ".\n", tools, ...turns, lacks: true };
   }
   return {
     type,
     config,
     note: unknown,
-    ...(model === undefined ? {} : { model }),
+    ...(model === undefined || missing ? {} : { model }),
     tools,
     ...turns,
   };
@@ -98,7 +102,7 @@ export function helperInstructions(
   env: EnvInfo | undefined,
   parentRef?: string,
   worktree?: { path: string; parentCwd: string },
-  extras: Pick<PromptExtras, "memoryBlock" | "skillBlocks"> = {},
+  extras: Pick<PromptExtras, "skillBlocks"> = {},
 ): string {
   return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { ...extras, parentRef, worktree });
 }

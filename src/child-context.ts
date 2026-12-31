@@ -6,9 +6,11 @@
  * loads pi-subagents re-activates it in this process. That activation must not
  * register the parent-facing tools (`Agent`, `ListAgents`,
  * `SendMessage`): its manager is empty, so an `Agent` there could only spawn
- * into a manager nobody reads — and an opted-in child receives the nested
- * `Agent` as an SDK custom tool, where a second definition of the same name
- * would leave the survivor to pi's registration precedence.
+ * into a manager nobody reads. It registers the child's own nested tools instead,
+ * handed over in the construction's store, so they take the extension's place in
+ * the child's tool registry, as the parent-facing ones do in the main session.
+ * The child also gets them as SDK custom tools, whose definitions win under the
+ * same names: the activation only decides where they are listed.
  *
  * Async-context-local so concurrent top-level extension work is unaffected, and
  * so a harness that activates the extension directly (no child context) still
@@ -28,9 +30,12 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 interface ChildLoad {
   open: boolean;
+  /** The nested tools the child's own pi-subagents activation registers. */
+  tools: readonly ToolDefinition[];
 }
 
 /** Held on `globalThis`: every module copy of this graph resolves the same construction store. */
@@ -65,6 +70,12 @@ export function childConstruction(): object | undefined {
   return constructionContext().getStore();
 }
 
+/** The nested tools of the subagent session being built, for its pi-subagents activation to register; none outside one. */
+export function childSessionTools(): readonly ToolDefinition[] {
+  const load = constructionContext().getStore();
+  return load?.open ? load.tools : [];
+}
+
 /** The first leaked read since the last call, if any. */
 export function takeLeakedChildContextRead(): string | undefined {
   const stack = leakedRead;
@@ -72,9 +83,12 @@ export function takeLeakedChildContextRead(): string | undefined {
   return stack;
 }
 
-/** Run `fn` (resource loading / session construction) as a subagent session, until it returns or settles. */
-export function runInChildSessionContext<T>(fn: () => T): T {
-  const load: ChildLoad = { open: true };
+/**
+ * Run `fn` (resource loading / session construction) as a subagent session, until it returns or settles.
+ * `tools` are the nested tools the child's pi-subagents activation registers while `fn` loads it.
+ */
+export function runInChildSessionContext<T>(fn: () => T, tools: readonly ToolDefinition[] = []): T {
+  const load: ChildLoad = { open: true, tools };
   const close = () => {
     load.open = false;
   };

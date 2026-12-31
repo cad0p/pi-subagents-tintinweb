@@ -44,7 +44,7 @@
  * what you register in `beforeRun` and which `subagent_type` the `Agent` call
  * names. See `test/subagents-print-mode-e2e.test.ts` for usage.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -427,6 +427,8 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
   // disables isolation owns its settings instead.
   if (!live && isolateGlobals) {
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }));
+    // The run's own folder has the person's yes, or no agent file a test puts there would run.
+    writeFileSync(join(agentDir, "trust.json"), JSON.stringify({ [realpathSync(cwd)]: true }));
   }
 
   // --- build the parent host session with the extension loaded ---

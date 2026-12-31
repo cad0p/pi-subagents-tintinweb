@@ -8,6 +8,7 @@
  */
 import type { Extension, RegistrySnapshot } from "@earendil-works/pi-durable";
 import { extensionScope, SUBAGENT_TOOL_NAMES, toolNameMatcher } from "../shared/index.js";
+import { HOST_LIST, HOST_SEND } from "./host-messages.js";
 
 /** What an agent's file says about its tools and extensions, as its row keeps it. */
 export type HelperParts = {
@@ -53,9 +54,15 @@ const CLI_ONLY = [
 const PI_ITSELF = [
   "fit-images", "memberframe", "pc-chat-full", "pc.cache-miss", "pc.host.left-gate", "pc.notify", "pc.prompt", "pc.retryhint",
   "pc.subagents",
-  "pi.agent-to-agent.receiver", "pi.docs.agent", "pi.environments", "pi.harness.inputs", "pi.harness.replies",
+  "pi.agent-to-agent", "pi.docs.agent", "pi.environments", "pi.harness.inputs", "pi.harness.replies",
   "pi.harness.things", "pi.mentions", "pi.prompt", "pi.providers", "pi.sessions", "pi.subagents.tasks", "pi.tools.coding",
 ];
+
+/** Pi Roam's tools for other chats that ours call: an agent has them as long as it has one of ours that does. */
+const CALLED_BY_OURS: ReadonlyMap<string, readonly string[]> = new Map([
+  [HOST_SEND, [SUBAGENT_TOOL_NAMES.SEND_MESSAGE]],
+  [HOST_LIST, [SUBAGENT_TOOL_NAMES.SEND_MESSAGE, SUBAGENT_TOOL_NAMES.LIST_AGENTS]],
+]);
 
 const PI_TOOLS = new Set(["read", "write", "edit", "bash", "grep", "find", "ls"]);
 const SPAWN_PAIR = new Set<string>([SUBAGENT_TOOL_NAMES.AGENT, SUBAGENT_TOOL_NAMES.TASK_STOP]);
@@ -109,6 +116,8 @@ export function partsOf(
   const disallowed = toolNameMatcher(file.disallowedTools ?? []);
   const isAsked = (part: string, tool: string): boolean => {
     if (OUR_TOOLS.has(tool)) return file.spawns || !SPAWN_PAIR.has(tool);
+    const callers = CALLED_BY_OURS.get(tool);
+    if (callers !== undefined) return callers.some((own) => !disallowed(own));
     if (file.tools?.includes(tool) === true) return true;
     if (PI_TOOLS.has(tool)) return file.tools === null;
     const names = namesOf(part);

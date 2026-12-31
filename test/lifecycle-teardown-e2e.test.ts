@@ -15,7 +15,6 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IMPL_KEY, type ImplV1 } from "../src/impl-route.js";
 import type { NestedAgentManager } from "../src/nested-tools.js";
-import "./helpers/folder-trusted.js";
 import {
   agentCall,
   type ManagerHandle,

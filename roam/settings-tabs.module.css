@@ -1,0 +1,77 @@
+/* As in Pi Roam's own tabs of a sheet (its party-picker.module.css): the room between the titles belongs to the tabs. */
+.tabs {
+	gap: 0;
+}
+
+/* The tabs keep the whole row, with their line under it; what stands at its end lies over that. */
+.head {
+	container-type: inline-size;
+	display: grid;
+	align-items: center;
+}
+
+.head > *,
+.aside button {
+	grid-area: 1 / 1;
+}
+
+.aside {
+	display: contents;
+}
+
+.aside button {
+	justify-self: end;
+}
+
+/* Why it didn't work, under the row. */
+.aside [role="status"] {
+	grid-area: 2 / 1;
+}
+
+/* The tabs' own line is the one above the first row. */
+.panel > ul:first-child {
+	border-block-start: 0;
+}
+
+.tabs [role="tab"],
+.tabs [role="tab"]:focus-visible {
+	margin-inline: 0;
+	min-block-size: var(--semantic-dimension-size-x-large);
+	padding-inline: calc(var(--semantic-dimension-space-control-gap-x-large) / 2);
+}
+
+/* A value that stands in the other tab's file, or in none. */
+[data-setting-elsewhere] :is(button, input),
+input[data-setting-elsewhere] {
+	color: var(--semantic-color-text-secondary);
+}
+
+/* Where else a row's value is set, and Reset: part of that row, so the separator stands under both. */
+li:has(+ .foot) {
+	border-block-end: 0;
+}
+
+.foot {
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0 var(--semantic-dimension-space-gap-small);
+	/* Less the buttons' own room, so their words stand under the row's. */
+	padding-inline: calc(var(--semantic-dimension-space-padding-small) - 0.25rem);
+	list-style: none;
+}
+
+.foot > [data-setting-reset] {
+	margin-inline-start: auto;
+}
+
+.note {
+	flex-basis: 100%;
+	margin: 0;
+	padding-block-end: var(--semantic-dimension-space-gap-small);
+	padding-inline: 0.25rem;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}

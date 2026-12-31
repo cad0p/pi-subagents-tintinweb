@@ -12,7 +12,18 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { type BackgroundWorkPolicy, listBackgroundWorkProviders, readBackgroundWorkPolicy, sessionIdentityForms, sessionKey } from "@cad0p/pi-background-work";
+import {
+  type BackgroundWorkPolicy,
+  firstReportRound,
+  listBackgroundWorkProviders,
+  nextReportRound,
+  type ReportRound,
+  readBackgroundWorkPolicy,
+  reportAskAt,
+  reportCutDelay,
+  sessionIdentityForms,
+  sessionKey,
+} from "@cad0p/pi-background-work";
 import { getCurrentSystemMessage, type Model } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
@@ -49,7 +60,7 @@ import { detectCacheMiss } from "./cache-miss.js";
 import type { ForkAnchor } from "./fork.js";
 import { routedReleaseSlot, type SlotOutcome } from "./impl-route.js";
 import { ACCOUNTED_ENTRY, ACCOUNTED_VERSION, type AccountedTotal, LEDGER_VERSION, type LedgerWriter, openChildSession, resumedEntry, SHUTDOWN_NOTICE_ENTRY, spawnedEntry } from "./ledger.js";
-import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain } from "./message-frame.js";
+import { AGENT_MESSAGE_TYPE, crossSessionFrame, sendToMain as frameSendToMain, type PeerOrigin } from "./message-frame.js";
 import { describeModel } from "./model-resolver.js";
 import { getMaxSubagentDepth } from "./nested-tools.js";
 import { currentOwnerStamp } from "./owner-identity.js";
@@ -112,12 +123,6 @@ function batchOf(details: unknown): string | undefined {
 
 /** Longest a delivered prompt may stay unreported before its preflight stops counting against finish (a deferred re-run that throws never reports). */
 const PREFLIGHT_TIMEOUT_MS = 30_000;
-
-/** A run cap steers two minutes before its boundary and interrupts one minute after that, or, under three
- *  minutes, steers halfway and interrupts a quarter of the way before the boundary. */
-const CAP_STEER_LEAD_MS = 120_000;
-const CAP_INTERRUPT_LEAD_MS = 60_000;
-const CAP_FULL_LEAD_MINUTES = 3;
 
 /** Attempts one interval gets before it gives up on a cap event: report notices sent, and re-checks of a waking slot
  *  another send holds. */
@@ -362,7 +367,7 @@ export interface SpawnOptions {
   isolation?: IsolationMode;
   /**
    * Directory to run the agent in, as if pi had started there (#360): its tools,
-   * config (extensions, settings, skills, memory, MCP) and AGENTS.md are that
+   * config (extensions, settings, skills, MCP) and AGENTS.md are that
    * directory's. A relative path resolves against the parent session's cwd.
    * `normalizeSpawnCwd` refuses a directory pi would not trust without asking,
    * the parent's own directory, worktree isolation and a fork. Default: the
@@ -435,8 +440,9 @@ export type Sender = "main" | { agentId: string };
 export interface DeliverOptions {
   /** The sender's frame value: `main`, or an agent's name or short id. Absent = an untagged text. */
   from?: string;
-  /** The sending agent's short id, written as the frame's `from-id`; `from` is left out when it repeats this value. */
-  fromId?: string;
+  /** The sending agent's short id, written as the frame's `from-id`; `from` is left out when it repeats this value.
+   *  Of another pi session: that session, and its agent. */
+  fromId?: string | PeerOrigin;
   /** Absent = the human at a UI surface, who may resume unless the record is nested and its parent has ended
    *  (`endedParentText`: a child never runs while its parent is finished, decision 3). */
   sender?: Sender;
@@ -456,7 +462,7 @@ function renderInput(input: QueuedInput): string {
  * before the task. The cost is that pi does not list the message in its queued-input display; the loop still
  * pulls it before the next request.
  */
-function queueCustom(record: AgentRecord, session: AgentSession, text: string, from: string, fromId?: string): void {
+function queueCustom(record: AgentRecord, session: AgentSession, text: string, from: string, fromId?: QueuedInput["fromId"]): void {
   session.agent.steer({
     role: "custom",
     customType: AGENT_MESSAGE_TYPE,
@@ -494,6 +500,8 @@ function interruptionNote(record: AgentRecord, text: string, recreated: boolean)
 export class AgentManager {
   /** Read through a hand-over (`DrainingPool.deliverTakesSender`): this manager's `deliver` takes the sender. */
   readonly deliverTakesSender = true;
+  /** The same for a sender of another pi session (`DrainingPool.deliverTakesPeer`). */
+  readonly deliverTakesPeer = true;
   private agents = new Map<string, AgentRecord>();
   /** In-flight reopens by agent id, so concurrent restores share one session. */
   private reopening = new Map<string, Promise<AgentSession | undefined>>();
@@ -553,6 +561,8 @@ export class AgentManager {
   private onCompact?: OnAgentCompact;
   private onUsage?: OnAgentUsage;
   private onSteered?: OnAgentSteered;
+  /** Takes another pi session's message for an agent that finished while it was parked: the main session gets it. */
+  onPeerMissed?: (id: string, text: string, from: string, origin: PeerOrigin) => void;
   /**
    * Supplied by the extension: a record is about to be removed. The removal takes its session file with
    * it, so this is the last point at which spend still pending can be booked (#335).
@@ -560,6 +570,8 @@ export class AgentManager {
   onRemove?: (record: AgentRecord) => void;
   private maxConcurrent: number;
   private evictAfterMinutes = DEFAULT_SETTINGS.evictAfterMinutes;
+  /** Id and name of each record removed here: an answer from another pi session may still ask for it (#566). */
+  readonly removedAgents = new Map<string, { id: string; name?: string }>();
   /** Base repos worktrees were created from — so dispose() can prune them all,
    *  not just the parent repo (a `cwd` child's own worktree spawns land in its target's repo). */
   private worktreeRepos = new Set<string>();
@@ -939,7 +951,7 @@ export class AgentManager {
       // A `cwd` and a worktree never meet (`normalizeSpawnCwd` refuses the pair). A `cwd` run loads its target's
       // config, as a pi started there would (#360): no inherited config root, at any depth. Otherwise the root
       // stays undefined unless a nested caller set one, so plain worktree runs keep resolving config (incl.
-      // relative extension paths and memory) inside the worktree copy.
+      // relative extension paths) inside the worktree copy.
       cwd: worktreeCwd ?? customCwd,
       worktree: worktreePromptInfo,
       configCwd: customCwd !== undefined ? undefined : options.configCwd,
@@ -1234,13 +1246,13 @@ export class AgentManager {
   private armCap(record: AgentRecord, life: Life): void {
     const capMinutes = readPolicy(record.cwd ?? process.cwd()).maxBackgroundWait;
     record.capMinutes = capMinutes;
-    this.armCapInterval(record, life, capMinutes * 60_000, Date.now() + capMinutes * 60_000);
+    this.armCapInterval(record, life, firstReportRound(capMinutes * 60_000, Date.now()));
   }
 
-  /** Arms one interval's steer timer. The leads are derived here, so no caller has to carry them. */
-  private armCapInterval(record: AgentRecord, life: Life, capMs: number, due: number): void {
-    const leadMs = capMs >= CAP_FULL_LEAD_MINUTES * 60_000 ? CAP_STEER_LEAD_MS : capMs / 2;
-    const steer = setTimeout(() => this.capSteer(record, life, capMs, due), Math.max(0, due - leadMs - Date.now()));
+  /** Arms one interval's steer timer. */
+  private armCapInterval(record: AgentRecord, life: Life, round: ReportRound): void {
+    const { capMs, due } = round;
+    const steer = setTimeout(() => this.capSteer(record, life, capMs, due), Math.max(0, reportAskAt(round) - Date.now()));
     steer.unref();
     this.capTimers.set(record.id, { steer, due });
   }
@@ -1266,14 +1278,9 @@ export class AgentManager {
       },
     });
     this.onCapEvent?.({ kind: "headsUp", id: record.id, at: steerAt, startedAt: record.startedAt, capMinutes: record.capMinutes });
-    const interrupt = setTimeout(() => void this.capInterrupt(record, life, capMs, due), this.gapFor(capMs));
+    const interrupt = setTimeout(() => void this.capInterrupt(record, life, capMs, due), reportCutDelay(capMs));
     interrupt.unref();
     this.capTimers.set(record.id, { ...this.capTimers.get(record.id)!, interrupt });
-  }
-
-  /** The steer-to-interrupt gap: a minute at caps of three minutes or more, a quarter of the cap below that. */
-  private gapFor(capMs: number): number {
-    return capMs >= CAP_FULL_LEAD_MINUTES * 60_000 ? CAP_STEER_LEAD_MS - CAP_INTERRUPT_LEAD_MS : capMs / 4;
   }
 
   /**
@@ -1417,8 +1424,7 @@ export class AgentManager {
     life.capNoticeQueued = undefined;
     life.capNoticeAttempts = undefined;
     life.capSlotChecks = undefined;
-    const now = Date.now();
-    this.armCapInterval(record, life, capMs, due + capMs > now ? due + capMs : now + capMs);
+    this.armCapInterval(record, life, nextReportRound({ capMs, due }, Date.now()));
   }
 
   /** How often a cap event this interval skipped re-checks: a parked dialog, a wake in flight, a record with no run. */
@@ -2100,14 +2106,21 @@ export class AgentManager {
    * Delivers input that was answered "held" earlier, one delivery per item so each keeps its sender: the
    * first resumes a settled record (or steers a running one), the rest steer the run it started. A refusal
    * now cannot reach the sender, so it is reported once for the batch: every item of a hand-over usually dies
-   * of the same cause, and a line per item would repeat the reason without adding one.
+   * of the same cause, and a line per item would repeat the reason without adding one. A message of another pi
+   * session wakes no finished record: `onPeerMissed` gets it (#566).
    */
   private flushParked(id: string, parked: QueuedInput[]): void {
     const reasons: string[] = [];
     const deliveries = parked.map((input) =>
-      this.deliver(id, input.text, { from: input.from, fromId: input.fromId }).then(
+      this.deliver(id, input.text, {
+        from: input.from,
+        fromId: input.fromId,
+        ...(typeof input.fromId === "object" ? { allowResume: false } : {}),
+      }).then(
         (outcome) => {
-          if (outcome === false) reasons.push("refused after the hand-over ended");
+          if (outcome !== false) return;
+          if (typeof input.fromId === "object" && input.from !== undefined && this.onPeerMissed) this.onPeerMissed(id, input.text, input.from, input.fromId);
+          else reasons.push("refused after the hand-over ended");
         },
         (err: unknown) => reasons.push(err instanceof Error ? err.message : String(err)),
       ),
@@ -2927,7 +2940,7 @@ export class AgentManager {
    * (pi queues into the same steering queue there), and an observed `message_start` otherwise: an idle session
    * starts a run, and a send deferred behind `agent_settled` emits the message only when it re-runs.
    */
-  private sendAgentMessage(record: AgentRecord, id: string, session: AgentSession, text: string, from: string, fromId?: string): void {
+  private sendAgentMessage(record: AgentRecord, id: string, session: AgentSession, text: string, from: string, fromId?: QueuedInput["fromId"]): void {
     const release = this.countPreflight(record, id);
     const batch = `${id}:${randomUUID()}`;
     const streaming = session.isStreaming || session.agent.state.isStreaming;
@@ -2978,7 +2991,8 @@ export class AgentManager {
    */
   private async deliverToDraining(id: string, text: string, options: DeliverOptions): Promise<DeliverOutcome> {
     const pool = this.drainingPools.find((p) => p.ownAgents().some((r) => r.id === id));
-    if (pool?.deliver && (!options.from || pool.deliverTakesSender)) return pool.deliver(id, text, options);
+    const takesSender = typeof options.fromId === "object" ? pool?.deliverTakesPeer : pool?.deliverTakesSender;
+    if (pool?.deliver && (!options.from || takesSender)) return pool.deliver(id, text, options);
     const record = pool?.ownAgents().find((r) => r.id === id);
     if (record?.status !== "running" || !record.session) return false;
     if (options.from) {
@@ -3227,6 +3241,7 @@ export class AgentManager {
     this.onRemove?.(record);
     const retired = this.retireSession(record);
     this.agents.delete(id);
+    this.removedAgents.set(id, { id, name: record.name });
     clearChildUI(id);
     // A refusal names a target that no longer exists: it would live for the process lifetime otherwise.
     this.refusals.delete(id);
