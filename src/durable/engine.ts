@@ -115,7 +115,7 @@ import {
   TASK_STOP_TASK_ID_TEXT,
 } from "../shared/tool-texts.js";
 import { chatFork } from "./chat-fork.js";
-import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_SEND, hintOnHostTool, scriptsWriteOurWay, withOneWayToWrite } from "./host-messages.js";
+import { answersWithOurs, HOST_ANSWER, HOST_LIST, HOST_SEND, hintOnHostTool, scriptsWriteOurWay, sendersWithOurs, withOneWayToWrite } from "./host-messages.js";
 import { cannotAskText, notAllowedText, type OwnQuestion, ownInstructions, withOwnInstructions } from "./own-instructions.js";
 import { type HelperParts, narrows, partsOf, partWarnings } from "./parts.js";
 import { type Around, dropUnread, endedRun, unreadAfterStop, usedBy } from "./report.js";
@@ -132,6 +132,7 @@ import {
   isChatId,
   nameRefusal,
   notFoundText,
+  nowhereText,
   type OtherChat,
   otherChatsText,
   ownerOf,
@@ -1934,9 +1935,23 @@ export function createRoamEngine(
     const message = typeof args.message === "string" ? args.message : "";
     if (message.trim() === "") return refused('The "message" field is empty; say what the agent should know.', "The message was empty.");
     const records = await recordsOf(api, me, context);
-    const addressed = resolveAddress(String(args.to ?? ""), me, rows[me]?.parent, records);
-    if (addressed.kind === "refused") return refused(addressed.message, addressed.why);
-    if (addressed.kind === "session") return await sendToChat(addressed.query, message, api, context);
+    const to = String(args.to ?? "");
+    const addressed = resolveAddress(to, me, rows[me]?.parent, records);
+    if (addressed.kind === "refused") {
+      // As in the CLI, what no agent answers to is looked up among the other chats.
+      if (addressed.unknown === true && isChatId(to.trim())) return await sendToChat({ id: to.trim() }, message, api, context);
+      const chats = addressed.unknown === true ? await chatsOf(1000, api, context) : undefined;
+      const chat = chats === undefined ? undefined : findChat(to.trim(), chats);
+      if (chat === undefined || (chat.kind === "refused" && chat.unknown === true))
+        return refused(nowhereText(to, chats) ?? addressed.message, addressed.why);
+      return chat.kind === "refused" ? refused(chat.message, chat.why) : await sendToChat(chat, message, api, context);
+    }
+    if (addressed.kind === "session") {
+      // A name is looked up in Roam's own list; an id goes on as it is, and Roam decides whether this chat may write to it.
+      const { query } = addressed;
+      const chat: ReturnType<typeof findChat> = isChatId(query) ? { kind: "chat", id: query } : findChat(query, await chatsOf(1000, api, context));
+      return chat.kind === "refused" ? refused(chat.message, chat.why) : await sendToChat(chat, message, api, context);
+    }
     const send = inner(me, "send");
     if (addressed.kind === "main") {
       await send.execute({ to: "main", message } as never, api as never, context as never);
@@ -2526,14 +2541,11 @@ export function createRoamEngine(
   type HostTool = (name: string, args: Record<string, unknown>, context: Context) => Promise<unknown>;
   const hostTool = (api: Api): HostTool | undefined => (api as unknown as { executeTool?: HostTool }).executeTool;
 
-  /** Why the host's own send isn't there for `me`: it is the chat's alone, and a person can switch it off. */
-  const notOffered = (me: string): { readonly text: string; readonly why: string } =>
-    rows[me] === undefined
-      ? { text: "writing to other chats is switched off (Settings, Agent tools, Agent to agent).", why: "Writing to other chats is switched off in Settings." }
-      : {
-          text: 'only the chat itself writes to other chats, not an agent it started. Send it to "main" and ask for it to be passed on.',
-          why: "Only the chat itself writes to other chats, not an agent it started.",
-        };
+  /** Why the host's own send isn't there: a person can switch it off, for the chat and its agents alike. */
+  const NOT_OFFERED = {
+    text: "writing to other chats is switched off (Settings, Agent tools, Agent to agent).",
+    why: "Writing to other chats is switched off in Settings.",
+  };
 
   /** How many pages of the host's list are read for one answer, whatever its cursors say. */
   const MAX_CHAT_PAGES = 20;
@@ -2566,13 +2578,16 @@ export function createRoamEngine(
 
   /**
    * A message to another chat of the person's, on this machine: Roam's own \`pi.agent-to-agent\` send, which frames it
-   * with the sender the person's page draws. A chat this host cannot reach is refused in plain words.
+   * with the sender the person's page draws: the chat, and the agent of it that calls. A chat this host cannot reach is
+   * refused in plain words.
    */
-  const sendToChat = async (asked: string, message: string, api: Api, context: Context): Promise<any> => {
+  const sendToChat = async (
+    chat: { readonly id: string; readonly name?: string },
+    message: string,
+    api: Api,
+    context: Context,
+  ): Promise<any> => {
     const exec = hostTool(api);
-    // A name is looked up in Roam's own list; an id goes on as it is, and Roam decides whether this chat may write to it.
-    const chat: ReturnType<typeof findChat> = isChatId(asked) ? { kind: "chat", id: asked } : findChat(asked, await chatsOf(1000, api, context));
-    if (chat.kind === "refused") return refused(chat.message, chat.why);
     const query = chat.id;
     if (exec === undefined)
       return refused(
@@ -2587,7 +2602,7 @@ export function createRoamEngine(
       diagnostics?: readonly { code?: string; severity?: string; message?: string }[];
     };
     if (result.isError === true) {
-      const refusal = hostRefusal(result, notOffered(String(api.conversationId)));
+      const refusal = hostRefusal(result, NOT_OFFERED);
       return refused(
         refusal.unknown
           ? `It is not known whether chat "${query}" has the message: ${refusal.text}`
@@ -2596,6 +2611,9 @@ export function createRoamEngine(
       );
     }
     // How an answer comes back, or a chat asked to wait for one looks for it elsewhere and reports that as the answer.
+    // As in the CLI, a chat's answer goes to this chat's main conversation, whichever of its agents had written.
+    if (rows[String(api.conversationId)] !== undefined)
+      return sent(chatDeliveredText(chat) + ' An answer it sends goes to "main", not to you.', { chat: query });
     return sent(
       chatDeliveredText(chat) +
       " An answer it sends you comes as a message of its own: end your turn to wait for it. What it said last: await " +
@@ -2632,6 +2650,7 @@ export function createRoamEngine(
     sections: [drawsFirst({ key: "pc_agent_types", render: () => undefined })] as never,
     wraps: [
       answersWithOurs,
+      sendersWithOurs,
       keepsShown("a2a"),
       listsSkills,
       { kind: "section", section: "codemode", wrap: drawsFirst },

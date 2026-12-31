@@ -85,6 +85,22 @@ export const answersWithOurs = {
   }),
 };
 
+const ROAM_SEND = "pi__subagents__tools__send";
+
+/** Pi Roam's section on who wrote, naming our tool where it names its own for writing to an agent of the chat. */
+export const sendersWithOurs = {
+  kind: "section",
+  section: "senders",
+  wrap: (section: any) => ({
+    ...section,
+    render: async (input: any, context: unknown) => {
+      const text: string | undefined = await section.render(input, context);
+      const has = input.agent.callable.some(({ name }: Tool) => name === SEND_MESSAGE);
+      return has ? text?.replaceAll(ROAM_SEND, SEND_MESSAGE) : text;
+    },
+  }),
+};
+
 /** What an agent reads that calls one of the three by its name all the same. */
 const hintFor = (name: string): string =>
   name === HOST_STOP
