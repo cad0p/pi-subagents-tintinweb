@@ -290,10 +290,16 @@ export function findChat(
   return {
     kind: "refused",
     message:
-      `No chat you may write to is called "${asked}"${list.more ? " among the first " + list.chats.length : ""}. Nothing was delivered. ListAgents names them.`,
+      `No chat you may write to is called "${asked}"${list.more ? " among the first " + list.chats.length : ""}. Nothing was delivered. ListAgents shows them.${untitledText(list.chats)}`,
     why: "No chat with that name takes messages from this one.",
     unknown: true,
   };
+}
+
+/** Pi Roam gives no title of a chat that somebody in this one may not open: such a chat can only be named by its id. */
+function untitledText(chats: ChatList["chats"]): string {
+  const count = chats.filter(({ name }) => name.trim() === "").length;
+  return count === 0 ? "" : ` ${count === 1 ? "One of them has" : count + " of them have"} no title there, as when somebody in this chat may not open it: use "session:<id>" for such a chat.`;
 }
 
 /** A chat's whole id, and behind a "/" one of its agents: the address another chat's agent writes under. */
@@ -339,7 +345,7 @@ export const nowhereText = (asked: string, list: ChatList | undefined): string |
     ? undefined
     : `No agent or chat matches "${asked.trim()}". Other chats: ${list.chats
         .slice(0, CHATS_SHOWN)
-        .map((chat) => `"${chatTitle(chat)}" (${chat.id.slice(0, 8)})`)
+        .map((chat) => (chat.name.trim() === "" ? `one without a title (${chat.id})` : `"${chatTitle(chat)}" (${chat.id.slice(0, 8)})`))
         .join(", ")}${list.more || list.chats.length > CHATS_SHOWN ? ", and more" : ""}. Nothing was delivered.`;
 
 /** What the sender reads once another chat has its message. */

@@ -99,6 +99,12 @@ describe("an address without \"session:\"", () => {
     expect(nowhereText("Kitchen", list(true))).toContain(", and more.");
     expect(nowhereText("Kitchen", { chats: [], more: false })).toBeUndefined();
     expect(nowhereText("Kitchen", undefined)).toBeUndefined();
+    // Pi Roam gives no title of a chat that somebody in this one may not open.
+    const hidden = { chats: [{ ...list().chats[0]!, name: "" }, list().chats[1]!], more: false };
+    expect(nowhereText("Kitchen", hidden)).toBe(
+      `No agent or chat matches "Kitchen". Other chats: one without a title (${hidden.chats[0]!.id}), "Trip" (0671a447). Nothing was delivered.`,
+    );
+    expect(findChat("Kitchen", hidden)).toMatchObject({ unknown: true, message: expect.stringContaining('One of them has no title there') });
   });
 });
 
