@@ -206,7 +206,7 @@ export function resolveSpawnTypeIn(
   // Unset: the implicit fallback is general-purpose, held to the same rule as a
   // configured one: a registered general-purpose that is disabled, or that two
   // case-variants claim, is refused (#142). Dispatching it would build a hybrid
-  // child — the file's prompt, model and memory on the built-in tier's tools and
+  // child — the file's prompt and model on the built-in tier's tools and
   // extensions, and with two case-variants whichever key came first. This also
   // covers an explicit "general-purpose" request, which lands here once it fails
   // the enabled check. A name nothing claims still resolves to the hardcoded
@@ -237,26 +237,6 @@ export function isFallbackResolvableIn(registry: Map<string, AgentConfig>, confi
   if (key === FORK_TYPE) return false;
   if (key !== undefined) return registry.get(key)?.enabled !== false;
   return name.toLowerCase() === IMPLICIT_FALLBACK && !isNameClaimed(registry, name);
-}
-
-/** Tool names required for memory management. */
-const MEMORY_TOOL_NAMES = ["read", "write", "edit"];
-
-/**
- * Get memory tool names (read/write/edit) not already in the provided set.
- */
-export function getMemoryToolNames(existingToolNames: Set<string>): string[] {
-  return MEMORY_TOOL_NAMES.filter(n => !existingToolNames.has(n));
-}
-
-/** Tool names needed for read-only memory access. */
-const READONLY_MEMORY_TOOL_NAMES = ["read"];
-
-/**
- * Get read-only memory tool names not already in the provided set.
- */
-export function getReadOnlyMemoryToolNames(existingToolNames: Set<string>): string[] {
-  return READONLY_MEMORY_TOOL_NAMES.filter(n => !existingToolNames.has(n));
 }
 
 /** Get built-in tool names for a type (case-insensitive). */

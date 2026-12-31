@@ -19,8 +19,7 @@
  */
 
 import { dirname, join } from "node:path";
-import type { AgentFiles } from "./agent-files.js";
-import { isUnsafeName, safeReadFile } from "./memory.js";
+import { type AgentFiles, isUnsafeName, safeReadFile } from "./agent-files.js";
 import { parseFrontmatter } from "./plain-host.js";
 
 export interface PreloadedSkill {

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { reportWarning } from "@earendil-works/pi-roam/v1";
-import { durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, providerName, readProviderNaming } from "./profile-rules.js";
+import { accountName, durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, providerName, readProviderNaming } from "./profile-rules.js";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
 const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
@@ -29,6 +29,7 @@ function personSettings() {
 export const hostModels = (dir: () => string): HostModels => ({
   providerOf: (name) => readProviderNaming(dir(), [name]).idOf(name),
   nameOf: (id) => providerName(dir(), id),
+  accountOf: (id) => accountName(dir(), id),
   settings: personSettings,
 });
 
@@ -43,7 +44,14 @@ function shipped(name: string, text: string): boolean {
   }
 }
 
-const warn = (message: string) => reportWarning(message);
+const warned = new Set<string>();
+
+/** The files are read again for every question, and the server's log needs each problem once. */
+const warn = (message: string) => {
+  if (warned.has(message)) return;
+  warned.add(message);
+  reportWarning(message);
+};
 
 /** The person's own agent files, on the machine their Pi runs on. */
 export const filesHere = () => durableHost({ agentDir: (process.env.HOME ?? "") + "/.pi/agent", builtinToolNames: BUILTIN_TOOL_NAMES, warn });

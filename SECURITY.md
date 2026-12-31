@@ -68,8 +68,7 @@ tool restriction, denylist, or agent boundary it claims to enforce.
 - Reports requiring the ability to create, modify, delete, or replace files,
   directories, symlinks, environment variables, shell configuration, or other
   user-controlled local state on the target machine. This includes `.pi/agents/`,
-  `.agents/agents/`, agent and extension configuration, persistent agent memory,
-  workspace files, `AGENTS.md`, skills, dotfiles, and files synchronized through NFS, roaming
+  `.agents/agents/`, agent and extension configuration, workspace files, `AGENTS.md`, skills, dotfiles, and files synchronized through NFS, roaming
   profiles, or dotfile managers, unless the report shows how `pi-subagents`
   itself grants that access.
 - Issues caused by intentionally weakened user configuration

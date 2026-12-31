@@ -3,6 +3,7 @@
  * with the model and level its file names, and `default`, the person's settings. As the CLI's `/agent`
  * (src/profile.ts), without its scope of models.
  */
+import { type AgentPlace, agentPlace } from "./agent-file-edit.js";
 import { getAvailableTypesIn } from "./agent-types.js";
 import { FORK_TYPE } from "./default-agents.js";
 import { type HostModels, isLevel, levelOf, type ModelChoice, modelChoice } from "./model-choice.js";
@@ -22,6 +23,8 @@ export type AgentProfile = {
   readonly thinking?: string;
   /** Why it can't be applied. */
   readonly refusal?: string;
+  /** Where its file is, for whoever changes it; none for one that has no file of its own to change. */
+  readonly from?: AgentPlace | "built-in";
 };
 
 function pinned(name: string, config: AgentConfig, host: HostModels): AgentProfile {
@@ -58,7 +61,9 @@ export function agentProfiles(registry: Map<string, AgentConfig>, host: HostMode
     const config = registry.get(name);
     // The fork is a chat's own request over again: it has no file to run as.
     if (config === undefined || name === FORK_TYPE) continue;
-    profiles.push(config.model ? pinned(name, config, host) : unpinned(name, config));
+    // A name that isn't fit for one line couldn't be asked for by it.
+    const from = toSingleLine(name) === name && (config.sourcePath !== undefined || config.isDefault === true) ? { from: agentPlace(config) } : {};
+    profiles.push({ ...(config.model ? pinned(name, config, host) : unpinned(name, config)), ...from });
   }
   return profiles;
 }

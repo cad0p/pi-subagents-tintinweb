@@ -10,6 +10,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NO_FALLBACK } from "./agent-types.js";
+import { MEMORY_REMOVED } from "./custom-agents.js";
 import { type FleetKeyConfig, sanitizeFleetKeys } from "./fleet-keys.js";
 import type { Host } from "./host.js";
 
@@ -124,15 +125,6 @@ export interface SubagentsSettings {
    */
   fallbackSubagent?: string;
   /**
-   * The folder that holds the notes of agents with `memory: user`, one folder per agent in it: "~/…", an
-   * absolute path, or "vault:…" for a folder in the person's notes vault. Left out: `~/.pi/agent-memory`. For a folder
-   * that is kept the same on several machines, so in it every note is a file of its own that is never changed
-   * (`memory.ts`).
-   *
-   * Global file only: a project's file that could name it would have the person's notes written where the project likes.
-   */
-  userMemoryDir?: string;
-  /**
    * Whether the subagent surfaces show an estimated dollar cost next to their
    * token counts (FleetView, conversation viewer, completion notifications).
    * Defaults to `true`. Applied live.
@@ -177,10 +169,10 @@ export interface SubagentsSettings {
 }
 
 /**
- * What each setting is when no file sets it. `fallbackSubagent`, `fleetKeys` and `userMemoryDir` have no value to
- * name here: leaving them out is a meaning of its own (general-purpose; the shipped keys; the CLI's own folder).
+ * What each setting is when no file sets it. `fallbackSubagent` and `fleetKeys` have no value to name
+ * here: leaving them out is a meaning of its own (general-purpose; the shipped keys).
  */
-export const DEFAULT_SETTINGS: Readonly<Required<Omit<SubagentsSettings, "fallbackSubagent" | "fleetKeys" | "userMemoryDir">>> = {
+export const DEFAULT_SETTINGS: Readonly<Required<Omit<SubagentsSettings, "fallbackSubagent" | "fleetKeys">>> = {
   maxConcurrent: 4,
   evictAfterMinutes: 60,
   defaultMaxTurns: 0,
@@ -286,9 +278,6 @@ function sanitize(host: Host, raw: unknown): SubagentsSettings {
   if (typeof r.programStatus === "boolean") {
     out.programStatus = r.programStatus;
   }
-  // Any text is kept: one that names no folder is refused where it is used, not taken for "left out".
-  // Kept also when it is no folder: the notes are then refused with the reason, never kept in the default folder.
-  if (r.userMemoryDir !== undefined) out.userMemoryDir = String(r.userMemoryDir).trim();
   const fleetKeys = sanitizeFleetKeys(host, r.fleetKeys);
   if (fleetKeys) out.fleetKeys = fleetKeys;
   if (r.fallbackSubagent === false) {
@@ -323,19 +312,19 @@ function readSettingsFile(host: Host, path: string): SubagentsSettings {
   const text = host.files.read(path);
   if (text === null) return {};
   try {
-    return sanitize(host, JSON.parse(text));
+    const parsed = JSON.parse(text);
+    if (parsed?.userMemoryDir !== undefined) host.warn(`Ignoring removed setting "userMemoryDir" in ${path} — ${MEMORY_REMOVED}`);
+    return sanitize(host, parsed);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     host.warn(`Ignoring malformed settings at ${path}: ${reason}`);
-    // The notes' folder was named and can't be read: no folder at all, so that no second set of notes starts elsewhere.
-    return text.includes('"userMemoryDir"') ? { userMemoryDir: "unknown, because the file is malformed" } : {};
+    return {};
   }
 }
 
 /** Load merged settings: global provides defaults, project overrides. A setting no file names stays absent (`DEFAULT_SETTINGS`). */
 export function loadSettings(host: Host, cwd: string): SubagentsSettings {
-  const { userMemoryDir: _, ...project } = readSettingsFile(host, projectPath(cwd));
-  return { ...readSettingsFile(host, globalPath(host)), ...project };
+  return { ...readSettingsFile(host, globalPath(host)), ...readSettingsFile(host, projectPath(cwd)) };
 }
 
 /**

@@ -17,7 +17,7 @@ import type { AgentConfig, EnvInfo } from "./types.js";
 
 /** The person's settings and agent types, as their files are now. */
 export type PersonRules = {
-  readonly settings: SubagentsSettings & { maxConcurrent: number; maxSubagentDepth: number };
+  readonly settings: SubagentsSettings & typeof DEFAULT_SETTINGS;
   readonly registry: Map<string, AgentConfig>;
   readonly host: Host;
 };
@@ -95,7 +95,7 @@ export function helperInstructions(
   env: EnvInfo | undefined,
   parentRef?: string,
   worktree?: { path: string; parentCwd: string },
-  extras: Pick<PromptExtras, "memoryBlock" | "skillBlocks"> = {},
+  extras: Pick<PromptExtras, "skillBlocks"> = {},
 ): string {
   return buildAgentPrompt(config, cwd, env ?? { isGitRepo: false, branch: "", platform: process.platform }, { ...extras, parentRef, worktree });
 }

@@ -26,6 +26,8 @@ export type HostModels = {
   providerOf(name: string): string | undefined;
   /** What a person calls the provider of the host's own `id`; undefined when nothing says it. */
   nameOf?(id: string): string | undefined;
+  /** What a file names that provider by, which isn't always what a person reads ("mistral-2" is "Mistral 2" to them). */
+  accountOf?(id: string): string | undefined;
   /** The person's settings, as they are now. */
   settings(): ModelSettings;
 };
@@ -37,7 +39,7 @@ export function isLevel(word: string): boolean {
 }
 
 /** `provider/model`, with pi's optional `:level` at the end. */
-function pinned(spec: string): ModelChoice {
+export function modelSpec(spec: string): ModelChoice {
   const colon = spec.lastIndexOf(":");
   const level = colon === -1 ? undefined : spec.slice(colon + 1);
   const name = level !== undefined && LEVELS.has(level) ? spec.slice(0, colon) : spec;
@@ -65,7 +67,7 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
   const saved =
     defaultProvider !== undefined && defaultModel !== undefined ? { provider: defaultProvider, model: defaultModel } : undefined;
   const own = config.scopedModels;
-  const list = (Array.isArray(own) ? own : own === false ? [] : (settings.enabledModels ?? [])).map(pinned);
+  const list = (Array.isArray(own) ? own : own === false ? [] : (settings.enabledModels ?? [])).map(modelSpec);
   if (saved !== undefined) {
     const entry = list.find((one) => matches(one.provider, saved.provider) && matches(one.model, saved.model));
     if (entry !== undefined) return { ...saved, ...(entry.thinking === undefined ? {} : { thinking: entry.thinking }) };
@@ -91,7 +93,7 @@ export function modelChoice(
   host: HostModels | undefined,
 ): { choice: ModelChoice; named: ModelChoice } | { missing: ModelChoice } | undefined {
   const settings = host?.settings() ?? {};
-  const pin = config.model ? pinned(config.model) : undefined;
+  const pin = config.model ? modelSpec(config.model) : undefined;
   // A fork is its chat's own request over again: only its own file moves it.
   const named: ModelChoice | undefined = pin ?? (config.name === "fork" ? undefined : unpinned(config, settings, host));
   if (named === undefined) return undefined;

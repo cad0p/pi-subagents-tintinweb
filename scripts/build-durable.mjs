@@ -1,5 +1,6 @@
 // Bundles src/durable/engine.ts, with the parts of Pi Roam's subagent engine it uses, into dist/durable/engine.js, and
-// src/durable/profile-rules.ts, which Pi Roam's server loads too, into profile-rules.js beside it.
+// src/durable/profile-rules.ts, which Pi Roam's server loads too, into profile-rules.js beside it, and
+// src/durable/page-rules.ts, for its page, into page-rules.js.
 //
 // TWO HOSTS, ONE SOURCE. The bundle is a Pi Roam PLUGIN script (Pi Roam's own worker facet loads it) and, in bb, a
 // Durable extension the server imports. A plugin script may import its own files, node builtins, its declared
@@ -123,6 +124,7 @@ const result = await build({
   entryPoints: [
     { in: entryFile, out: "engine" },
     { in: "src/durable/profile-rules.ts", out: "profile-rules" },
+    { in: "src/durable/page-rules.ts", out: "page-rules" },
   ],
   outdir: dirname(outfile),
   bundle: true,

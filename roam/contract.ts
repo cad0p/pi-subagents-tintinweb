@@ -47,6 +47,10 @@ export const AgentNotes = subagentsPlugin.remote("agent-notes", {
   ticks: { read: { gives: ["notes"] } },
 });
 
+/** Where an agent file is (`AgentPlace` in src/shared/agent-file-edit.ts); a built-in type has none yet. */
+const From = oneOf("personal", "project", "workspace", "built-in");
+export type From = Static<typeof From>;
+
 /** An agent type a chat can be put on (`AgentProfile` in src/shared/agent-profiles.ts). */
 const Profile = obj({
   name: str(),
@@ -55,6 +59,8 @@ const Profile = obj({
   keepsLevel: opt(bool()),
   thinking: opt(ThinkingLevel),
   refusal: opt(str()),
+  /** Where its file is; none: there is nothing to edit. */
+  from: opt(From),
 });
 export type Profile = Static<typeof Profile>;
 
@@ -103,5 +109,102 @@ export const NewChatProfiles = subagentsPlugin.remote("new-chat-profiles", {
     /** `gone`: the last pick isn't offered in this folder, or ("asks") may be once the person let the folder bring agents. */
     label: method(obj(Will), obj({ name: str(), label: str(), gone: opt(oneOf("no", "asks")) })),
     step: method(obj({ ...Will, back: bool() }), Stepped),
+  },
+});
+
+/** An agent file's fields as the page has them, by their names in the file; an empty one isn't in it. */
+const line = () => opt(str({ max: 4000 }));
+const Fields = {
+  display_name: line(),
+  description: line(),
+  tools: line(),
+  prompt_mode: line(),
+  extensions: line(),
+  exclude_extensions: line(),
+  skills: line(),
+  disallowed_tools: line(),
+  allowed_subagents: line(),
+  max_subagent_depth: line(),
+  max_turns: line(),
+  isolation: line(),
+  instructions: opt(str()),
+};
+/** The models an agent goes on with (`ModelList` in src/shared/model-list.ts), in the file's words: "own" has `patterns`. */
+const Models = obj({ kind: oneOf("settings", "none", "own"), patterns: opt(arr(str({ max: 400 }), { max: 200 })) });
+export type Models = Static<typeof Models>;
+const AgentFile = obj({
+  text: str(),
+  /** Its model in the file's own words. */
+  fields: obj({ ...Fields, model: opt(str()), thinking: opt(str()) }),
+  models: Models,
+  /** That model, where this Pi Roam has its provider. */
+  choice: opt(ModelChoice),
+  path: opt(str()),
+  /** The same from the home or the project it is in. */
+  short: opt(str()),
+  /** `enabled: false` stands in it. */
+  off: opt(bool()),
+  /** Where the profile of this name is that counts once this file is gone. */
+  under: opt(From),
+});
+export type AgentFile = Static<typeof AgentFile>;
+
+/** What a person changed: the whole text, the fields that differ, or one of Disable, Enable and Delete (Reset to default) of /agents. */
+const AgentChange = obj({
+  text: opt(str()),
+  fields: opt(obj({ ...Fields, choice: opt(ModelChoice), noModel: opt(bool()), thinking: opt(str({ max: 40 })), models: opt(Models) })),
+  turn: opt(oneOf("off", "on", "gone")),
+});
+export type AgentChange = Static<typeof AgentChange>;
+
+/** What a page needs to show a list of models as rows (`modelList` in src/durable/profile-models.ts). */
+const ModelsMean = obj({
+  /** The accounts there are: `name` as a file writes it, `base` the provider it is an account of. */
+  accounts: arr(obj({ name: str(), base: str(), provider: str() })),
+  /** What each pattern asked about matches now, and the CLI's own warning about it. */
+  means: arr(obj({ models: arr(obj({ provider: str(), model: str() })), warning: opt(str()) })),
+  /** The person's own list (`enabledModels`). */
+  settings: arr(str()),
+});
+export type ModelsMean = Static<typeof ModelsMean>;
+
+/** What holds where an agent file says nothing, from the person's settings by the CLI's order. */
+const Unsaid = obj({
+  /** 0: no limit. */
+  turns: int(),
+  /** The deepest level an agent may be on: an agent the chat starts is on 1. */
+  depth: int(),
+  /** Whether an agent can get its own copy of the repository. */
+  copies: bool(),
+  /** The level of a model without one of its own in `levels`; none: a chat keeps its own. */
+  level: opt(str()),
+  levels: arr(obj({ provider: str(), model: str(), level: str() })),
+});
+export type Unsaid = Static<typeof Unsaid>;
+
+/** The files behind the profiles of a chat in `folder`, as /agents of the CLI changes them. */
+export const AgentFiles = subagentsPlugin.remote("agent-files", {
+  version: 1,
+  params: { workspace: WorkspaceId, machine: MachineId, folder: str() },
+  hostAddress: () => Server(),
+  admission: obj({ kind: str(), person: str() }),
+  methods: {
+    /** `may`: whether this person changes them: on a piercloud only its owner. Without it the page draws no button, and a save asks again. */
+    rules: method(obj({}), obj({ may: bool(), readOnlyTools: str() })),
+    /** The profiles that are turned off, which no list of a chat has. */
+    off: method(obj({}), arr(obj({ name: str(), from: From }))),
+    /** Which files of `name` there are, the built-in type with them. `held`: the folder brings agents of its own which don't count: turned off, or not yet asked about. */
+    where: method(obj({ name: str({ max: 200 }) }), obj({ has: arr(From), held: opt(oneOf("no", "asks")) })),
+    open: method(obj({ name: str({ max: 200 }), from: From }), AgentFile),
+    unsaid: method(obj({}), Unsaid),
+    models: method(obj({ patterns: arr(str({ max: 400 }), { max: 200 }) }), ModelsMean),
+    /**
+     * `was`: the text it was opened with. `refusal`: why nothing was written. `changed`: somebody else saved it meanwhile.
+     * `waits`: it is written, and the folder's own agents wait for the person's yes.
+     */
+    save: method(
+      obj({ name: str({ max: 200 }), from: oneOf("personal", "project", "workspace", "built-in", "new"), to: opt(oneOf("personal", "project")), was: opt(str()), change: AgentChange }),
+      obj({ refusal: opt(str()), changed: opt(bool()), waits: opt(bool()) }),
+    ),
   },
 });
