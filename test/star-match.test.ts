@@ -37,7 +37,8 @@ describe("projectModels", () => {
     expect(long.note).toContain("list of models isn't used");
     expect(projectModels({ ...plain, enabledModels: Array(201).fill("a/b") }).note).toContain("more than 200 entries");
     for (const slow of [`*${"{a,b}".repeat(12)}`, "*/!(!(a*)*)", "[[[[[*"]) expect(projectModels({ ...plain, enabledModels: ["a/b", slow] }).note).toContain("take minutes");
-    for (const fine of ["GPT-5.6 (high)", "a/b[1m]", "*/*[45]-[0-9]*", "**/a?"]) expect(projectModels({ ...plain, enabledModels: [fine] }).note).toBeUndefined();
+    expect(projectModels({ ...plain, enabledModels: ["a/b".concat(":".repeat(9))] }).note).toContain('more than 8 ":"');
+    for (const fine of ["a/b:free:high", "GPT-5.6 (high)", "a/b[1m]", "*/*[45]-[0-9]*", "**/a?"]) expect(projectModels({ ...plain, enabledModels: [fine] }).note).toBeUndefined();
     const named = projectModels({ ...plain, defaultModel: "a".repeat(201) });
     expect(named.settings).toEqual({ enabledModels: ["anthropic/*"], defaultThinkingLevel: "high" });
     expect(named.note).toContain("default model isn't used");
