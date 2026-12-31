@@ -163,10 +163,10 @@ export function notItsModelText(provider: string, unsure = false): string {
   return `isn't on the model its file names: ${why}`;
 }
 
-/** What such an agent is on instead, and who names that; its type stands before it. `now` undefined: its chat's model. */
+/** What such an agent is on instead, and who names that; its type stands before it. `now` undefined: the model of the chat that started it. */
 export function runsOnText(now: { provider: string; model: string } | undefined, by: "agent file" | "settings"): string {
-  if (now === undefined) return "runs on its chat's model";
-  return `runs on ${toSingleLine(`${now.provider}/${now.model}`)}, which ${by === "settings" ? "the settings name" : "the list in its file names"}`;
+  if (now === undefined) return "runs on the model of the chat that started it";
+  return `runs on ${toSingleLine(`${now.provider}/${now.model}`)}, from ${by === "settings" ? "the settings" : "the list in its file"}`;
 }
 
 /** The refusal of a type no agent file here describes. */

@@ -44,9 +44,9 @@ it("is the default of the project its chat works in", async () => {
 });
 
 it.each([
-  ["scoped_models:\n  - faux*/helper-model:max", {}, "helper-model", "runs on faux/helper-model, which the list in its file names."],
-  ["", { defaultProvider: "faux", defaultModel: "helper-model" }, "helper-model", "runs on faux/helper-model, which the settings name."],
-  ["", {}, "main-model", "runs on its chat's model."],
+  ["scoped_models:\n  - faux*/helper-model:max", {}, "helper-model", "runs on faux/helper-model, from the list in its file."],
+  ["", { defaultProvider: "faux", defaultModel: "helper-model" }, "helper-model", "runs on faux/helper-model, from the settings."],
+  ["", {}, "main-model", "runs on the model of the chat that started it."],
 ])("is the one its answer names when the account of a shipped file isn't here (%j, %j)", async (list, said, model, words) => {
   settings = said;
   mkdirSync(join(dir, "agent", "agents"), { recursive: true });
