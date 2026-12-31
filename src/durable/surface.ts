@@ -253,6 +253,8 @@ export const chatTitle = ({ name }: OtherChat): string => {
 };
 const chatLine = (chat: OtherChat): string => "Name: " + (chatTitle(chat) || "-") + " | Session: " + chat.id;
 
+const NO_CHAT = "The message named no chat.";
+
 /**
  * Which chat `session:<name or id>` names: a whole id, or the one chat with that title, whatever its capitals, or with an
  * id that starts so (four characters at least). A chat whose title is the start of another's id doesn't catch what is
@@ -266,7 +268,7 @@ export function findChat(
   | { readonly kind: "chat"; readonly id: string; readonly name?: string }
   | { readonly kind: "refused"; readonly message: string; readonly why: string; readonly unknown?: true } {
   if (asked === "")
-    return { kind: "refused", message: 'Name the chat after "session:", by its title or its id. Nothing was delivered.', why: "The message named no chat." };
+    return { kind: "refused", message: 'Name the chat after "session:", by its title or its id. Nothing was delivered.', why: NO_CHAT };
   if (list === undefined) return { kind: "chat", id: asked };
   const wanted = asked.toLowerCase();
   const found = list.chats.filter(
@@ -294,6 +296,43 @@ export function findChat(
   };
 }
 
+/** A chat's whole id, and behind a "/" one of its agents: the address another chat's agent writes under. */
+const chatAndAgent = (asked: string): { readonly id: string; readonly agent?: string } | undefined => {
+  const [id = "", agent] = [asked.slice(0, 36), asked.slice(36)];
+  if (!isChatId(id) || (agent !== "" && !/^\/\s*\S/.test(agent))) return undefined;
+  return agent === "" ? { id } : { id, agent: agent.slice(1).trim() };
+};
+
+/** Whether `asked` starts with a chat's whole id, alone or with an agent of it: Roam decides, without a look in the list. */
+export const isWholeAddress = (asked: string): boolean => chatAndAgent(asked) !== undefined;
+
+/**
+ * Whom `<chat>` or `<chat>/<agent>` names. A title may have a "/" of its own: the whole text is looked up as a chat first,
+ * and only then as a chat and an agent of it. Which agents a chat has, only that chat knows: `agent` goes on as it was
+ * written.
+ */
+export function findReceiver(
+  asked: string,
+  list: ChatList | undefined,
+): Extract<ReturnType<typeof findChat>, { kind: "refused" }> | { readonly kind: "chat"; readonly id: string; readonly name?: string; readonly agent?: string } {
+  const given = chatAndAgent(asked);
+  if (given !== undefined) return { kind: "chat", ...given };
+  const whole = findChat(asked, list);
+  if (whole.kind === "chat" || whole.unknown !== true) return whole;
+  const readings = [...asked.matchAll(/\//g)]
+    .map(({ index }) => ({ chat: findChat(asked.slice(0, index).trim(), list), agent: asked.slice(index + 1).trim() }))
+    .filter(({ chat, agent }) => agent !== "" && (chat.kind === "chat" || (chat.unknown !== true && chat.why !== NO_CHAT)));
+  const [first] = readings;
+  if (first === undefined) return whole;
+  if (readings.length > 1)
+    return {
+      kind: "refused",
+      message: `"${asked}" may be read in ${readings.length} ways, as a chat and an agent of it. Nothing was delivered. Use "session:<the chat's id>/<agent>".`,
+      why: "More than one chat may be meant.",
+    };
+  return first.chat.kind === "chat" ? { ...first.chat, agent: first.agent } : first.chat;
+}
+
 /** The CLI's sentence for an address that is no agent and no chat, with the chats it could be; none: there are none. */
 export const nowhereText = (asked: string, list: ChatList | undefined): string | undefined =>
   list === undefined || list.chats.length === 0
@@ -307,13 +346,24 @@ export const nowhereText = (asked: string, list: ChatList | undefined): string |
 export const chatDeliveredText = ({ id, name }: { readonly id: string; readonly name?: string }): string =>
   `Message delivered to chat ${name ? `"${name}" (${id.slice(0, 8)})` : id}.`;
 
+/** The agent of another chat a message named, as Roam found it there; `works`: it has the message itself. */
+export type ReachedAgent = { readonly conversation: string; readonly name: string; readonly works: boolean };
+
+/** What the sender reads once a message to an agent of another chat arrived: at that agent, or at its chat when it had finished. */
+export const agentDeliveredText = (chat: { readonly id: string; readonly name?: string }, { name, works }: ReachedAgent): string => {
+  const where = `chat ${chat.name ? `"${chat.name}" (${chat.id.slice(0, 8)})` : chat.id}`;
+  return works
+    ? `Message delivered to agent "${name}" in ${where}.`
+    : `Agent "${name}" in ${where} has finished and was not woken. The main conversation of that chat has your message, and was told it was for "${name}".`;
+};
+
 /** The block `ListAgents` ends with: the CLI's other sessions, here the person's other chats. */
 export function otherChatsText({ chats, more }: ChatList): string {
   if (chats.length === 0) return "No other chat takes messages from this one.";
   const shown = chats.slice(0, CHATS_SHOWN);
   const rest = chats.length - shown.length;
   return [
-    'Other chats (message one: SendMessage({ to: "session:' + shown[0]!.id + '" }), or its name after "session:"):',
+    'Other chats (message one: SendMessage({ to: "session:' + shown[0]!.id + '" }), or its name after "session:"; an agent of it while it works: "/" and the agent\'s name behind that):',
     ...shown.map(chatLine),
     ...(more ? ["There are more chats than these."] : rest > 0 ? [rest + " more."] : []),
   ].join("\n");
