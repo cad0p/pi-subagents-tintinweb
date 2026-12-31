@@ -5,6 +5,7 @@
  * The CLI leaves the end of the order to pi (agent-runner.ts: "pi's per-model/default/medium chain"). Pi Roam takes a
  * whole choice or none, and names a provider by an id of its own (`providerOf`), so the chain is spelled out here.
  */
+import { startingModel } from "./model-scope.js";
 import type { AgentConfig } from "./types.js";
 
 /** A model choice as the host's own tools take it. */
@@ -19,22 +20,6 @@ export type ModelSettings = {
   /** The person's list of models (pi's scope), which an agent file without a list of its own takes over. */
   readonly enabledModels?: readonly string[];
 };
-
-/**
- * The person's settings where a project's own count too, as pi reads both files: the project's value replaces the person's,
- * and a model's level by its entry. The project's list of models isn't one a chat goes by on Pi Roam.
- */
-export function withProjectSettings(settings: ModelSettings, project: ModelSettings | undefined): ModelSettings {
-  if (project === undefined) return settings;
-  const { defaultProvider, defaultModel, defaultThinkingLevel, modelThinkingLevels } = project;
-  return {
-    ...settings,
-    // One without the other names no model.
-    ...(defaultProvider === undefined || defaultModel === undefined ? {} : { defaultProvider, defaultModel }),
-    ...(defaultThinkingLevel === undefined ? {} : { defaultThinkingLevel }),
-    ...(modelThinkingLevels === undefined ? {} : { modelThinkingLevels: { ...settings.modelThinkingLevels, ...modelThinkingLevels } }),
-  };
-}
 
 /** What a settings file says of a new chat's model, without a value pi would not take. */
 export function modelSettingsOf(values: Readonly<Record<string, unknown>>): ModelSettings {
@@ -99,15 +84,16 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
     defaultProvider !== undefined && defaultModel !== undefined ? { provider: defaultProvider, model: defaultModel } : undefined;
   const own = config.scopedModels;
   const list = (Array.isArray(own) ? own : own === false ? [] : (settings.enabledModels ?? [])).map(modelSpec);
-  if (saved !== undefined) {
-    const entry = list.find((one) => matches(one.provider, saved.provider) && matches(one.model, saved.model));
-    if (entry !== undefined) return { ...saved, ...(entry.thinking === undefined ? {} : { thinking: entry.thinking }) };
-  }
-  const first = list
-    .filter((one) => !one.model.includes("*"))
-    .map((one) => ({ ...one, provider: one.provider.replaceAll("*", "") }))
-    .find((one) => host === undefined || host.providerOf(one.provider) !== undefined);
-  return first ?? saved;
+  const scoped = list.flatMap(({ provider, model, thinking }) => {
+    const level = thinking === undefined ? {} : { thinkingLevel: thinking };
+    if (saved !== undefined && matches(provider, saved.provider) && matches(model, saved.model)) return [{ model: { provider: saved.provider, id: saved.model }, ...level }];
+    const named = provider.replaceAll("*", "");
+    return model.includes("*") || (host !== undefined && host.providerOf(named) === undefined) ? [] : [{ model: { provider: named, id: model }, ...level }];
+  });
+  const start = startingModel(scoped, { provider: defaultProvider, id: defaultModel });
+  if (start === undefined) return saved;
+  const { model, thinkingLevel } = start as { model: { provider: string; id: string }; thinkingLevel?: string };
+  return { provider: model.provider, model: model.id, ...(thinkingLevel === undefined ? {} : { thinking: thinkingLevel }) };
 }
 
 /** The level `named` runs at: the file's, the entry's own, else the settings'. Undefined: nobody names one. */

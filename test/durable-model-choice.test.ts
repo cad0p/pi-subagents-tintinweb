@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { withProjectSettings } from "../dist/durable/profile-rules.js";
 import type { AgentConfig } from "../src/shared/index.js";
-import { type ModelSettings, modelChoice, modelSettingsOf, withProjectSettings } from "../src/shared/model-choice.js";
+import { type ModelSettings, modelChoice, modelSettingsOf } from "../src/shared/model-choice.js";
 
 const helper = (fields: Partial<AgentConfig>) => ({ name: "worker", ...fields }) as AgentConfig;
 const roam = (settings: ModelSettings = {}) => ({
@@ -61,9 +62,18 @@ describe("the settings a new chat starts on", () => {
   it("are the person's, with what the project's file says over them", () => {
     const own = { ...person, enabledModels: ["anthropic/opus"], modelThinkingLevels: { "anthropic/opus": "low", "opencode-go/flash": "off" } };
     const project = { defaultProvider: "opencode-go", defaultModel: "flash", modelThinkingLevels: { "opencode-go/flash": "max" }, enabledModels: ["opencode-go/flash"] };
-    expect(withProjectSettings(own, project)).toEqual({ ...own, defaultProvider: "opencode-go", defaultModel: "flash", modelThinkingLevels: { "anthropic/opus": "low", "opencode-go/flash": "max" } });
-    expect(withProjectSettings(own, { defaultModel: "flash", defaultThinkingLevel: "max" })).toEqual({ ...own, defaultThinkingLevel: "max" });
+    expect(withProjectSettings(own, project)).toEqual({ ...own, ...project, modelThinkingLevels: { "anthropic/opus": "low", "opencode-go/flash": "max" } });
+    // Key by key, as pi merges the two files.
+    expect(withProjectSettings(own, { defaultModel: "sonnet", defaultThinkingLevel: "max" })).toEqual({ ...own, defaultModel: "sonnet", defaultThinkingLevel: "max" });
+    expect(withProjectSettings(own, { enabledModels: [] })).toEqual({ ...own, enabledModels: [] });
     expect(withProjectSettings(own, undefined)).toBe(own);
+  });
+
+  it("start a helper on the project's default only when it is on the list that counts", () => {
+    const own = { ...person, enabledModels: ["anthropic/opus"] };
+    const project = { defaultProvider: "opencode-go", defaultModel: "flash" };
+    expect(modelChoice(helper({}), roam(withProjectSettings(own, project)))).toMatchObject({ choice: { provider: "id-claude", model: "opus" } });
+    expect(modelChoice(helper({}), roam(withProjectSettings(own, { ...project, enabledModels: ["opencode-go/*"] })))).toMatchObject({ choice: { provider: "id-go", model: "flash" } });
   });
 
   it("leave out what pi would not take", () => {

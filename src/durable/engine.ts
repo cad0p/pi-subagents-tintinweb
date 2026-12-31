@@ -67,6 +67,7 @@ import {
   isForkType,
   loadSettings,
   type ModelChoice,
+  modelChoice,
   modelMissingText,
   type Nesting,
   nestedMaxDepth,
@@ -548,6 +549,11 @@ export type RulesOptions = {
   machine?: (conversation: string, context: Context) => Promise<PersonEnv | undefined>;
   /** How this host names a model's provider, and the person's defaults. */
   models?: HostModels;
+  /**
+   * The same with the settings of a project over the person's, once they let it bring some: of `folder`, else of the
+   * folder that counts for `conversation` (`settledBy`). Left out: only the person's count.
+   */
+  modelsIn?: (conversation: string, folder: string | undefined, context: Context) => Promise<HostModels>;
   /** The host's clock, for the rows' start times (tests use a fake one). */
   now?: () => number;
 };
@@ -2129,7 +2135,6 @@ export function createRoamEngine(
           return await spawnFolder({ env, agentDir: rules.host.agentDir(), trustFiles: mine?.trustFiles, asks: asksFolders }, args.cwd, placed, context);
         };
 
-        const model = plan.model?.choice;
         if (settings.schedulingEnabled === false && (scheduled !== undefined || args.schedule !== undefined)) return refused(SCHEDULING_OFF);
         if (args.schedule !== undefined) {
           if (config.name === "fork") return refused(SCHEDULE_FORK_REFUSAL);
@@ -2167,6 +2172,10 @@ export function createRoamEngine(
         } catch (error) {
           return refused(error instanceof Error ? error.message : String(error));
         }
+        // An agent whose file names no model starts on what the settings say in the folder it was started for, as in the CLI.
+        const chosen = modelChoice(config, (await options.rules?.modelsIn?.(me, folder, context)) ?? options.rules?.models);
+        if (chosen !== undefined && "missing" in chosen) return refused(modelMissingText(type, chosen.missing));
+        const model = chosen?.choice;
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
         const at = folder ?? cwd;
         // A fork is its caller: nothing of a file is added to it.
@@ -2334,10 +2343,10 @@ export function createRoamEngine(
           seenCopies.add(started);
           // The provider is here; whether it serves this model can only be asked now: Roam defines a model the session
           // hasn't used yet while it registers the helper that wants it.
-          if (plan.model !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
+          if (chosen !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
             await change(started, { stopped: true }, undefined, context);
             await inner(me, "stop").execute({ name, archive: true } as never, api as never, context as never);
-            return refused(modelMissingText(type, plan.model.named));
+            return refused(modelMissingText(type, chosen.named));
           }
           conversation = started;
         } finally {
@@ -2688,7 +2697,7 @@ export function createRoamEngine(
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 export type { HostModels, PersonEnv, PersonFiles, ProjectBrings } from "../shared/index.js";
 export { durableHost, envOf, homeOf, parseFrontmatter, personRules, readFolderFile, readPersonFiles } from "../shared/index.js";
-export { keepPick, modelListOf, offList, readPicks, walkOf } from "./chat-profile.js";
+export { keepPick, modelListOf, offList, readPicks, settledBy, walkOf } from "./chat-profile.js";
 export { piTools } from "./pi-tools.js";
 
 function idOf(conversation: string): ConversationId {

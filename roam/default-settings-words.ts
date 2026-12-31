@@ -6,7 +6,7 @@ export const defaultWords = subagentsPlugin.messages(
   {
     en: {
       globalIs: "For new chats in every project on this piercloud, whoever starts them. An open chat keeps its model.",
-      projectIs: "For new chats in this project, whoever starts them. An open chat keeps its model. Agents started here take model and thinking from their profile, else from Global.",
+      projectIs: "For new chats in this project, whoever starts them. An open chat keeps its model. Agents started here take model and thinking from their profile, else from here.",
       level: "Thinking",
       levelIs: "For every model without a level of its own.",
       ownLevel: (level: string) => `This model has a level of its own, ${level}, which counts first. It is in the model's settings, behind the pencil in the model list.`,
@@ -20,7 +20,7 @@ export const defaultWords = subagentsPlugin.messages(
     },
     de: {
       globalIs: "Für neue Chats in jedem Projekt auf diesem piercloud, egal wer sie beginnt. Ein offener Chat behält sein Modell.",
-      projectIs: "Für neue Chats in diesem Projekt, egal wer sie beginnt. Ein offener Chat behält sein Modell. Agents, die hier starten, nehmen Modell und Denken aus ihrem Profil, sonst aus „Global“.",
+      projectIs: "Für neue Chats in diesem Projekt, egal wer sie beginnt. Ein offener Chat behält sein Modell. Agents, die hier starten, nehmen Modell und Denken aus ihrem Profil, sonst von hier.",
       level: "Denken",
       levelIs: "Für jedes Modell ohne eigene Stufe.",
       ownLevel: (level: string) => `Dieses Modell hat eine eigene Stufe, ${level}, die zuerst zählt. Sie steht in den Einstellungen des Modells, hinter dem Stift in der Modellliste.`,
@@ -34,7 +34,7 @@ export const defaultWords = subagentsPlugin.messages(
     },
     es: {
       globalIs: "Para los chats nuevos de todos los proyectos de este piercloud, los empiece quien los empiece. Un chat abierto conserva su modelo.",
-      projectIs: "Para los chats nuevos de este proyecto, los empiece quien los empiece. Un chat abierto conserva su modelo. Los agentes que se inician aquí toman el modelo y el razonamiento de su perfil o, si no los tiene, de Global.",
+      projectIs: "Para los chats nuevos de este proyecto, los empiece quien los empiece. Un chat abierto conserva su modelo. Los agentes que se inician aquí toman el modelo y el razonamiento de su perfil o, si no los tiene, de aquí.",
       level: "Razonamiento",
       levelIs: "Para los modelos sin un nivel propio.",
       ownLevel: (level: string) => `Este modelo tiene un nivel propio, ${level}, que cuenta primero. Está en los ajustes del modelo, tras el lápiz de la lista de modelos.`,
@@ -48,7 +48,7 @@ export const defaultWords = subagentsPlugin.messages(
     },
     fr: {
       globalIs: "Pour les nouveaux chats de tous les projets de ce piercloud, quelle que soit la personne qui les commence. Un chat ouvert garde son modèle.",
-      projectIs: "Pour les nouveaux chats de ce projet, quelle que soit la personne qui les commence. Un chat ouvert garde son modèle. Les agents lancés ici prennent le modèle et la réflexion de leur profil, sinon de Global.",
+      projectIs: "Pour les nouveaux chats de ce projet, quelle que soit la personne qui les commence. Un chat ouvert garde son modèle. Les agents lancés ici prennent le modèle et la réflexion de leur profil, sinon d’ici.",
       level: "Réflexion",
       levelIs: "Pour les modèles sans niveau à eux.",
       ownLevel: (level: string) => `Ce modèle a son propre niveau, ${level}, qui compte d’abord. Il est dans les réglages du modèle, derrière le crayon de la liste des modèles.`,
@@ -62,7 +62,7 @@ export const defaultWords = subagentsPlugin.messages(
     },
     ja: {
       globalIs: "この piercloud のすべてのプロジェクトの新しいチャットに使われます。誰が始めても同じです。開いているチャットのモデルは変わりません。",
-      projectIs: "このプロジェクトの新しいチャットに使われます。誰が始めても同じです。開いているチャットのモデルは変わりません。ここで開始されるエージェントは、モデルと思考を自分のプロファイルから、なければ「グローバル」から取ります。",
+      projectIs: "このプロジェクトの新しいチャットに使われます。誰が始めても同じです。開いているチャットのモデルは変わりません。ここで開始されるエージェントは、モデルと思考を自分のプロファイルから、なければここから取ります。",
       level: "思考",
       levelIs: "自分のレベルを持たないすべてのモデルに使われます。",
       ownLevel: (level: string) => `このモデルには自分のレベル ${level} があり、そちらが優先されます。モデル一覧の鉛筆から開くモデルの設定にあります。`,
@@ -76,7 +76,7 @@ export const defaultWords = subagentsPlugin.messages(
     },
     ko: {
       globalIs: "이 piercloud의 모든 프로젝트에서 새 채팅에 적용됩니다. 누가 시작하든 같습니다. 열려 있는 채팅의 모델은 그대로입니다.",
-      projectIs: "이 프로젝트의 새 채팅에 적용됩니다. 누가 시작하든 같습니다. 열려 있는 채팅의 모델은 그대로입니다. 여기서 시작되는 에이전트는 모델과 사고를 자기 프로필에서, 없으면 전역에서 가져옵니다.",
+      projectIs: "이 프로젝트의 새 채팅에 적용됩니다. 누가 시작하든 같습니다. 열려 있는 채팅의 모델은 그대로입니다. 여기서 시작되는 에이전트는 모델과 사고를 자기 프로필에서, 없으면 여기에서 가져옵니다.",
       level: "사고",
       levelIs: "자체 수준이 없는 모든 모델에 적용됩니다.",
       ownLevel: (level: string) => `이 모델에는 자체 수준 ${level}이(가) 있어 먼저 적용됩니다. 모델 목록의 연필로 여는 모델 설정에 있습니다.`,
@@ -90,7 +90,7 @@ export const defaultWords = subagentsPlugin.messages(
     },
     "zh-Hans": {
       globalIs: "用于此 piercloud 上所有项目的新聊天，无论由谁开始。已打开的聊天保留原来的模型。",
-      projectIs: "用于此项目的新聊天，无论由谁开始。已打开的聊天保留原来的模型。在这里启动的 Agent 使用其配置中的模型和思考级别，没有时使用全局的。",
+      projectIs: "用于此项目的新聊天，无论由谁开始。已打开的聊天保留原来的模型。在这里启动的 Agent 使用其配置中的模型和思考级别，没有时使用这里的。",
       level: "思考",
       levelIs: "用于所有没有自己级别的模型。",
       ownLevel: (level: string) => `此模型有自己的级别 ${level}，会优先使用。它在模型的设置里，可通过模型列表中的铅笔打开。`,
@@ -104,7 +104,7 @@ export const defaultWords = subagentsPlugin.messages(
     },
     "zh-Hant": {
       globalIs: "用於此 piercloud 上所有專案的新聊天，無論由誰開始。已開啟的聊天保留原來的模型。",
-      projectIs: "用於此專案的新聊天，無論由誰開始。已開啟的聊天保留原來的模型。在這裡啟動的 Agent 使用其設定檔中的模型和思考等級，沒有時使用全域的。",
+      projectIs: "用於此專案的新聊天，無論由誰開始。已開啟的聊天保留原來的模型。在這裡啟動的 Agent 使用其設定檔中的模型和思考等級，沒有時使用這裡的。",
       level: "思考",
       levelIs: "用於所有沒有自己等級的模型。",
       ownLevel: (level: string) => `此模型有自己的等級 ${level}，會優先使用。它在模型的設定裡，可透過模型清單中的鉛筆開啟。`,

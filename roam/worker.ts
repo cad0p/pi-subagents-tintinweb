@@ -34,6 +34,7 @@ import {
   readPersonFiles,
   readPicks,
   readRows,
+  settledBy,
   walkOf,
 } from "./engine.js";
 import { otherModel } from "./agents.ts";
@@ -285,10 +286,20 @@ export default defineFacet((host, self) => {
     };
 
     const models = hostModels(() => runtime.value.dir);
-    /** `models` for a chat in a folder whose own settings.json counts. */
-    const modelsAt = async (conversation: string, context: unknown): Promise<HostModels> => {
+    /** The settings.json a conversation goes by, as the prompt plugin holds it for a new chat too. */
+    const settingsHere = async (conversation: string, context: unknown): Promise<string | undefined> => {
       const held = (globalThis as Record<symbol, unknown>)[PROJECT_FILES] as ProjectFiles | undefined;
-      const text = (await held?.now(conversation, context).catch(() => undefined))?.settings ?? undefined;
+      const durable = harness.value?.durable;
+      if (held === undefined || durable === undefined) return undefined;
+      const rows = await readRows(durable as never, context as never);
+      return (await held.now(settledBy(rows, conversation), context).catch(() => undefined))?.settings ?? undefined;
+    };
+    /**
+     * `models` with the settings.json of a project over the person's, once they let it count: of `folder`, where an agent is
+     * to be started, else of the folder `conversation` goes by. `models` itself when none counts.
+     */
+    const modelsAt = async (conversation: string, context: unknown, folder?: string): Promise<HostModels> => {
+      const text = folder === undefined ? await settingsHere(conversation, context) : await broughtFile(conversation, "settings.json", context, folder);
       if (text === undefined) return models;
       try {
         const own = modelSettingsOf(JSON.parse(text.replace(/^\ufeff/, "")) ?? {});
@@ -402,15 +413,15 @@ export default defineFacet((host, self) => {
       },
     );
 
-    /** One of FILES_FOR_OTHERS as the conversation's folder brings it. Undefined, and never a throw: there is none, it can't be read, or nobody said yes. */
-    const projectFile = async (conversation: unknown, name: unknown, context: unknown): Promise<string | undefined> => {
-      if (typeof name !== "string" || !FILES_FOR_OTHERS.includes(name)) return undefined;
+    /** A file of `.pi` as the conversation's folder brings it, or `other` on the same machine. Undefined, and never a throw: there is none, it can't be read, or nobody said yes. */
+    const broughtFile = async (conversation: string, name: string, context: unknown, other?: string): Promise<string | undefined> => {
       try {
-        const env = await machine(String(conversation), context);
+        const env = await machine(conversation, context);
         if (env === undefined || !onASlice()) return undefined;
-        const path = join(env.cwd, ".pi", name);
+        const path = join(other ?? env.cwd, ".pi", name);
         if (!(await env.fileInfo(path, context)).ok) return undefined;
-        const folder = await judgedBy(String(conversation), env, context);
+        const real = other === undefined ? undefined : await env.canonicalPath(other, context);
+        const folder = real === undefined ? await judgedBy(conversation, env, context) : real.ok ? real.value : undefined;
         const home = personHomeOnSlice(env) ?? (await homeOf(env, context));
         if (folder === undefined || typeof home !== "string" || (await folderWord(folder, home, env, context)) !== "yes") return undefined;
         const text = await readFolderFile(env, path, context);
@@ -421,6 +432,9 @@ export default defineFacet((host, self) => {
       }
       return undefined;
     };
+    /** One of FILES_FOR_OTHERS as the conversation's folder brings it. */
+    const projectFile = async (conversation: unknown, name: unknown, context: unknown): Promise<string | undefined> =>
+      typeof name === "string" && FILES_FOR_OTHERS.includes(name) ? await broughtFile(String(conversation), name, context) : undefined;
     self.open(
       async () => (open[PROJECT_FILE] = projectFile),
       (mine) => {
@@ -456,12 +470,14 @@ export default defineFacet((host, self) => {
       const files = await person({ conversationId: first }, context);
       if ("refusal" in files) return { refusal: files.refusal, name };
       const { registry } = personRules(files.host, files.cwd, files.settings);
+      // An agent goes on with the project's list, as in the CLI; a chat still has the person's.
+      const goesBy = first === conversation ? models : await modelsAt(conversation, context);
       return {
         registry,
         reached: files.env !== undefined,
         main: first === conversation,
         name,
-        patterns: (await modelListOf(rows, conversation, async (at) => pickedModels(picks[at], registry))).models ?? models.settings().enabledModels ?? [],
+        patterns: (await modelListOf(rows, conversation, async (at) => pickedModels(picks[at], registry))).models ?? goesBy.settings().enabledModels ?? [],
       };
     };
     /** The list of the profile picked in a conversation, if there is one and its type is still offered. */
@@ -568,6 +584,7 @@ export default defineFacet((host, self) => {
       },
       rules: {
         models,
+        modelsIn: (conversation, folder, context) => modelsAt(conversation, context, folder),
         host: filesHere(),
         cwd: () => process.env.HOME ?? "/",
         machine,
@@ -628,7 +645,10 @@ export default defineFacet((host, self) => {
       async () =>
         (asked[HELPER_MODELS] = async (conversation: string) => {
           const { rounds, models: list } = await listNow(conversation);
-          return rounds ? list : undefined;
+          if (!rounds || list !== undefined) return rounds ? list : undefined;
+          // Without a word of its project it goes on with the person's list, which whoever asks reads itself.
+          const there = await modelsAt(conversation, BACKGROUND_CONTEXT);
+          return there === models ? undefined : there.settings().enabledModels;
         }),
       (mine) => {
         if (asked[HELPER_MODELS] === mine) delete asked[HELPER_MODELS];
