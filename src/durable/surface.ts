@@ -12,10 +12,10 @@ import { safeTruncate } from "../shared/text-safety.js";
 import { MIN_AGENT_ID_PREFIX, queuedInBackgroundText } from "../shared/tool-texts.js";
 
 /** What an agent is doing, or how its last run ended: the CLI's statuses. */
-export type RunState = "running" | "queued" | "completed" | "error" | "stopped";
+export type RunState = "running" | "queued" | "completed" | "steered" | "error" | "aborted" | "stopped";
 
 /** What an agent does now, or how its last run ended and what it said: for the list alone. */
-export type Lately = Pick<RosterEntry, "completedAt" | "currentTool" | "result" | "error">;
+export type Lately = Pick<RosterEntry, "completedAt" | "currentTool" | "result" | "error"> & { readonly run?: RunState };
 
 /** One agent, as this host knows it. */
 export type Record_ = {
@@ -28,19 +28,6 @@ export type Record_ = {
   readonly description?: string;
   readonly startedAt?: number;
 } & Lately;
-
-/** A name may never look like an id, nor take one of the special addresses (the CLI's `assertAgentName`). */
-const NAME = /^[A-Za-z0-9_-]{1,64}$/;
-const RESERVED = new Set(["main", "user", "system", "team-lead"]);
-
-/** Why `name` cannot address an agent, or undefined when it can. The CLI's two sentences, word for word. */
-export function nameRefusal(name: string): string | undefined {
-  if (!NAME.test(name) || RESERVED.has(name.toLowerCase()))
-    return `Agent name "${name}" is not valid: use 1-64 letters, digits, "_" or "-", and not "main", "user", "system" or "team-lead".`;
-  if (/^\d{4,}$/.test(name) || /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(name))
-    return `Agent name "${name}" looks like an agent id. Pick a name a human can read.`;
-  return undefined;
-}
 
 /** What an address resolved to, or the sentence refusing it. */
 export type Addressed =
@@ -192,9 +179,8 @@ export function spawnResultText(args: {
   ];
   if (args.queued) lines.push(queuedInBackgroundText(args.maxConcurrent));
   lines.push(
-    args.nested
-      ? "Use ListAgents to see what is still running, or SendMessage to message one. Do not duplicate its work."
-      : "Use ListAgents to see what is still running, or SendMessage to message one. Do not duplicate its work.",
+    "You will be notified on subagent completion/failure.",
+    "Use ListAgents to see what is still running, or SendMessage to message one. Do not duplicate its work.",
   );
   return lines.join("\n");
 }

@@ -151,6 +151,7 @@ export async function lately(tx: Tx, helper: ConversationId, done: boolean): Pro
   }
   let completedAt: number | undefined;
   let result: string | undefined;
+  let steered = false;
   let cursor: Parameters<Tx["scanEntries"]>[2];
   do {
     const page = await tx.scanEntries({ conversationId: helper, order: "descending" }, 20, cursor);
@@ -159,18 +160,16 @@ export async function lately(tx: Tx, helper: ConversationId, done: boolean): Pro
       const message = entry.model?.[0];
       // A fork's copied history is not its own, and what came before its last message is another run's.
       if (entry.conversationId !== helper || message?.role === "user") {
+        steered = entry.conversationId === helper && message?.role === "user" && textOf(message) === WRAP_UP_TEXT;
         cursor = undefined;
         break;
       }
       completedAt ??= message?.timestamp;
-      if (!AssistantEntry.is(entry) || message?.role !== "assistant" || textOf(message).trim() === "") continue;
-      result = textOf(message);
-      cursor = undefined;
-      break;
+      if (AssistantEntry.is(entry) && message?.role === "assistant" && textOf(message).trim() !== "") result ??= textOf(message);
     }
   } while (cursor !== undefined);
   const error = runFailure === undefined || runFailure.reason === "aborted" ? undefined : (runFailure.detail ?? runFailure.reason);
-  return { ...(completedAt === undefined ? {} : { completedAt }), ...(result === undefined ? {} : { result }), ...(error === undefined ? {} : { error }) };
+  return { ...(steered && runFailure === undefined ? { run: "steered" as const } : {}), ...(completedAt === undefined ? {} : { completedAt }), ...(result === undefined ? {} : { result }), ...(error === undefined ? {} : { error }) };
 }
 
 /**

@@ -39,7 +39,9 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { Anchor, allowedTools, carrier, messageDraft, namespacesOf, report, subagentTools, withChordHost } from "roam-engine";
+import { nameRefusal, sameName } from "../shared/agent-name.js";
 import {
+  AGENT_TOOL_GUIDELINES,
   type AgentConfig,
   agentMemory,
   agentToolSchema,
@@ -107,10 +109,10 @@ import {
   CAP_REPORT_STEER,
   LIST_AGENTS_DESCRIPTION,
   OPEN_ASK_NOTE,
+  ROAM_SEND_MESSAGE_DESCRIPTION,
   SCHEDULE_FORK_REFUSAL,
   SCHEDULE_NESTED_REFUSAL,
   SCHEDULING_OFF,
-  SEND_MESSAGE_DESCRIPTION,
   SEND_MESSAGE_MESSAGE_TEXT,
   SEND_MESSAGE_TO_TEXT,
   scheduledText,
@@ -134,7 +136,6 @@ import {
   findChat,
   hostRefusal,
   isChatId,
-  nameRefusal,
   notFoundText,
   type OtherChat,
   otherChatsText,
@@ -786,7 +787,7 @@ export function createRoamEngine(
     string,
     { type: string; agent: Parameters<typeof configure>[2]; models?: string[]; worktree?: HelperWorktree; folder?: string; location?: object; scheduled?: string; turnLimit?: TurnLimit; ownInstructions?: true; parts?: HelperParts; noSkills?: boolean }
   >();
-  const firstKey = (parent: string, name: string) => parent + "\n" + name;
+  const firstKey = (parent: string, name: string) => parent + "\n" + name.toLowerCase();
 
   /** The machine a conversation works on, or nothing when it can't be reached now. */
   const machineOf = async (conversation: string, context: Context): Promise<PersonEnv | undefined> => {
@@ -2006,7 +2007,9 @@ export function createRoamEngine(
                   : "completed"
                 : live.runFailure.reason === "aborted"
                   ? "stopped"
-                  : "error";
+                  : live.runFailure.reason === "turn_limit"
+                    ? "aborted"
+                    : "error";
       records.push({
         conversation,
         name: row.name,
@@ -2106,10 +2109,14 @@ export function createRoamEngine(
     }).properties;
     const properties = otherFolders ? { ...others, cwd } : others;
     return {
-      description: buildAgentToolDescription({
-        typeList: buildTypeListText(host, getAvailableTypesIn(registry), (name) => registry.get(name)),
-        agentDir: host.agentDir(),
-      }),
+      // This host has no list of guidelines beside a tool, so they stand below its description, as in codemode's text.
+      description: [
+        buildAgentToolDescription({
+          typeList: buildTypeListText(host, getAvailableTypesIn(registry), (name) => registry.get(name)),
+          agentDir: host.agentDir(),
+        }),
+        AGENT_TOOL_GUIDELINES.map((line) => "- " + line).join("\n"),
+      ].join("\n\n"),
       parameters: { type: "object", required: ["prompt", "description", "subagent_type"], properties },
     };
   };
@@ -2360,12 +2367,13 @@ export function createRoamEngine(
 
         const named = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
         if (named !== undefined) {
-          const bad = nameRefusal(named);
+          // This host's ids are numbers.
+          const bad = nameRefusal(named, /^\d{4,}$/);
           if (bad !== undefined) return refused(bad);
           const chat = above(rows, me).at(-1) ?? me;
           // Reading the list frees the name of one that is over for long.
-          const taken = below(rows, chat).some((id) => rows[id]!.name === named)
-            ? (await recordsOf(api, me, context)).find(({ name, archived }) => name === named && archived !== true)
+          const taken = below(rows, chat).some((id) => sameName(rows[id]!.name, named))
+            ? (await recordsOf(api, me, context)).find(({ name, archived }) => sameName(name, named) && archived !== true)
             : undefined;
           if (taken !== undefined)
             return refused(
@@ -2670,7 +2678,7 @@ export function createRoamEngine(
     },
     {
       name: SUBAGENT_TOOL_NAMES.SEND_MESSAGE,
-      description: SEND_MESSAGE_DESCRIPTION,
+      description: ROAM_SEND_MESSAGE_DESCRIPTION,
       parameters: {
         type: "object",
         required: ["to", "message"],

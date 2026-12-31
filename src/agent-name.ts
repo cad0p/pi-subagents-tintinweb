@@ -8,35 +8,13 @@
  */
 
 import { shortAgentId } from "./agent-id.js";
+import { nameRefusal, sameName } from "./shared/agent-name.js";
 import { toSingleLine } from "./shared/text-safety.js";
 import type { AgentRecord } from "./types.js";
 
-/** Longest name a caller may give an agent. */
-const MAX_AGENT_NAME = 64;
-
-/** Every character a name may contain. `*` is absent, so a name is never a wildcard. */
-const AGENT_NAME_CHARS = /^[A-Za-z0-9_-]+$/;
-
-/** Names the extension reserves for the surfaces and participants that already answer to them. */
-const RESERVED_AGENT_NAMES = new Set(["main", "user", "system", "team-lead"]);
-
-/**
- * A name that could be read as an agent id or an id prefix: the three prefix
- * shapes of the 8-4-3 id grammar, down to the 4-character shortest lookup. A
- * 4-hex first group cannot prefix an id, which is why `dead-beef` is a valid
- * name while `deadbeef`, `deadbeef-12` and a full id are refused.
- */
-const ID_SHAPED = /^(?:[0-9a-f]{4,8}|[0-9a-f]{8}-[0-9a-f]{0,4}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{0,3})$/;
-
 /** The record that already holds `name`, ignoring the record `excludeId` names. Case-insensitive. */
 function nameHolder(name: string, records: readonly AgentRecord[], excludeId?: string): AgentRecord | undefined {
-  const wanted = name.trim().toLowerCase();
-  return records.find((record) => record.id !== excludeId && record.name?.toLowerCase() === wanted);
-}
-
-/** The invalid-name refusal, stated once. */
-function invalidNameText(name: string): string {
-  return `Agent name "${name}" is not valid: use 1-64 letters, digits, "_" or "-", and not "main", "user", "system" or "team-lead".`;
+  return records.find((record) => record.id !== excludeId && sameName(record.name, name));
 }
 
 /**
@@ -47,17 +25,8 @@ function invalidNameText(name: string): string {
  */
 export function assertAgentName(name: string, records: readonly AgentRecord[], excludeId?: string): string {
   const stored = name.trim();
-  if (
-    stored.length === 0 ||
-    stored.length > MAX_AGENT_NAME ||
-    !AGENT_NAME_CHARS.test(stored) ||
-    RESERVED_AGENT_NAMES.has(stored.toLowerCase())
-  ) {
-    throw new Error(invalidNameText(stored));
-  }
-  if (ID_SHAPED.test(stored.toLowerCase())) {
-    throw new Error(`Agent name "${stored}" looks like an agent id. Pick a name a human can read.`);
-  }
+  const refusal = nameRefusal(stored);
+  if (refusal !== undefined) throw new Error(refusal);
   const holder = nameHolder(stored, records, excludeId);
   if (holder) {
     const description = toSingleLine(holder.description);
