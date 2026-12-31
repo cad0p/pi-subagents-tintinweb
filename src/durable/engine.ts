@@ -131,7 +131,7 @@ import {
   chatDeliveredText,
   findChat,
   hostRefusal,
-  isChatId,
+  isWholeAddress,
   nameRefusal,
   notFoundText,
   nowhereText,
@@ -1939,9 +1939,9 @@ export function createRoamEngine(
     const addressed = resolveAddress(to, me, rows[me]?.parent, records);
     if (addressed.kind === "refused") {
       // As in the CLI, what no agent answers to is looked up among the other chats.
-      if (addressed.unknown === true && isChatId(to.trim())) return await sendToChat({ id: to.trim() }, message, api, context);
-      const chats = addressed.unknown === true ? await chatsOf(1000, api, context) : undefined;
-      const chat = chats === undefined ? undefined : findChat(to.trim(), chats);
+      const known = addressed.unknown === true && isWholeAddress(to.trim());
+      const chats = addressed.unknown === true && !known ? await chatsOf(1000, api, context) : undefined;
+      const chat = known || chats !== undefined ? findReceiver(to.trim(), chats) : undefined;
       if (chat === undefined || (chat.kind === "refused" && chat.unknown === true))
         return refused(nowhereText(to, chats) ?? addressed.message, addressed.why);
       return chat.kind === "refused" ? refused(chat.message, chat.why) : await sendToChat(chat, message, api, context);
@@ -1949,7 +1949,7 @@ export function createRoamEngine(
     if (addressed.kind === "session") {
       // A name is looked up in Roam's own list; an id goes on as it is, and Roam decides whether this chat may write to it.
       const { query } = addressed;
-      const chat: ReturnType<typeof findChat> = isChatId(query) ? { kind: "chat", id: query } : findChat(query, await chatsOf(1000, api, context));
+      const chat = findReceiver(query, isWholeAddress(query) ? undefined : await chatsOf(1000, api, context));
       return chat.kind === "refused" ? refused(chat.message, chat.why) : await sendToChat(chat, message, api, context);
     }
     const send = inner(me, "send");
@@ -2604,10 +2604,11 @@ export function createRoamEngine(
   /**
    * A message to another chat of the person's, on this machine: Roam's own \`pi.agent-to-agent\` send, which frames it
    * with the sender the person's page draws: the chat, and the agent of it that calls. A chat this host cannot reach is
-   * refused in plain words.
+   * refused in plain words. `chat.agent`: an agent of that chat, which gets it while it works; Roam's side of that chat
+   * finds it there.
    */
   const sendToChat = async (
-    chat: { readonly id: string; readonly name?: string },
+    chat: { readonly id: string; readonly name?: string; readonly agent?: string },
     message: string,
     api: Api,
     context: Context,
@@ -2621,7 +2622,8 @@ export function createRoamEngine(
       );
     // `steer`: into the run under way, as the CLI delivers it. Without it an answer waits until this chat's run is over,
     // and a model that keeps working for the answer never reads it.
-    const result = (await exec(HOST_SEND, { session: query, message, steer: true }, context)) as {
+    const result = (await exec(HOST_SEND, { session: chat.agent === undefined ? query : query + "/" + chat.agent, message, steer: true }, context)) as {
+      structuredOutput?: { agent?: ReachedAgent };
       isError?: boolean;
       output?: { text?: string }[];
       diagnostics?: readonly { code?: string; severity?: string; message?: string }[];
@@ -2636,14 +2638,21 @@ export function createRoamEngine(
       );
     }
     // How an answer comes back, or a chat asked to wait for one looks for it elsewhere and reports that as the answer.
-    // As in the CLI, a chat's answer goes to this chat's main conversation, whichever of its agents had written.
+    const reached = result.structuredOutput?.agent;
+    const text = reached === undefined ? chatDeliveredText(chat) : agentDeliveredText(chat, reached);
+    const whom: Parameters<typeof sent>[1] = { chat: query };
+    if (reached !== undefined) Object.assign(whom, { conversation: reached.conversation, name: reached.name });
+    if (reached?.works === false) whom.state = "The agent had finished: its chat has the message.";
+    // An agent's message has its own address, so the answer comes to the agent, as long as it works.
     if (rows[String(api.conversationId)] !== undefined)
-      return sent(chatDeliveredText(chat) + ' An answer it sends goes to "main", not to you.', { chat: query });
+      return sent(text + ' An answer reaches you as a message of its own while you work. Once you have finished, "main" gets it and is told it was for you.', whom);
+    // What an agent said last isn't there to read: only a chat's own answers are.
+    if (reached?.works === true) return sent(text + " An answer it sends you comes as a message of its own: end your turn to wait for it.", whom);
     return sent(
-      chatDeliveredText(chat) +
+      text +
       " An answer it sends you comes as a message of its own: end your turn to wait for it. What it said last: await " +
         "tools." + HOST_ANSWER + "({ session: " + JSON.stringify(query) + " }).",
-      { chat: query },
+      whom,
     );
   };
 
