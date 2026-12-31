@@ -9,6 +9,8 @@ import { readRows, RowsDoc } from "./engine.js";
 
 /** Several agents answer at once: their commits make one count. */
 const TOGETHER_MS = 250;
+/** After a count that failed: a chat in which nothing happens has no commit to bring the next one. */
+const AGAIN_MS = 30_000;
 
 /** Serves the page the sum below one conversation. */
 export function serveCosts(host: FacetHost<PiRoamPrincipal>): void {
@@ -76,18 +78,21 @@ export function followCosts(self: StoreSelf<PiRoamPrincipal>): void {
       counting = false;
     }
   };
-  const soon = () => {
+  const soon = (ms = TOGETHER_MS) => {
     timer ??= setTimeout(() => {
       timer = undefined;
       count().catch((error: unknown) => {
-        // The next change reads them all again.
+        // The next count reads them all again.
         costs.clear();
-        // A chat that closes ends the read; anything else the log has once.
-        if (durable === undefined || failed) return;
+        // A chat that closes ends the read.
+        if (durable === undefined) return;
+        soon(AGAIN_MS);
+        // The log has it once.
+        if (failed) return;
         failed = true;
         reportWarning("pc.subagents: what the agents cost could not be read — " + (error instanceof Error ? error.message : String(error)), BACKGROUND_CONTEXT);
       });
-    }, TOGETHER_MS);
+    }, ms);
   };
   const attach = () => {
     const now = harness.value?.durable;

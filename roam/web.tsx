@@ -15,6 +15,7 @@ import { messageRows } from "./message-row.tsx";
 import { ownSettings } from "./settings.tsx";
 import { Act, DrawsWaits, Refused, useWaits, WaitCounts, WaitRows } from "./waits.tsx";
 import styles from "./web.module.css";
+import { settingsTabs } from "./settings-tabs-words.ts";
 import { countWords, messages, SHOWN, stepWords, WORDS } from "./words.ts";
 
 const web = plugin("pc.subagents");
@@ -236,7 +237,7 @@ const indent = (depth: number) => ({ "--agent-depth": depth }) as CSSProperties;
 
 export default defineFacet((_host, self) => {
   self.contribute(Components, [componentOf(Strip, StripView), componentOf(Title, TitleView), costFigure]);
-  self.contribute(Translations, messages.translations);
+  self.contribute(Translations, [...messages.translations, ...settingsTabs.translations]);
   messageRows(self);
   ownSettings(self);
   command(self, ChooseAgent);
