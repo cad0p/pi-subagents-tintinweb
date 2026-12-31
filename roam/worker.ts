@@ -123,6 +123,8 @@ type Ticked = {
   setTools(change: object, context: unknown): Promise<unknown>;
 };
 
+/** Where a chat's agent files are. */
+
 /** What AgentProfiles answers with, for one conversation at a time. */
 type ChatProfiles = {
   list(conversation: string, context: unknown): Promise<{ profiles: Profile[]; refusal?: string }>;
@@ -362,6 +364,7 @@ export default defineFacet((host, self) => {
       return {
         host: filesThere(person),
         cwd: person.cwd,
+        machine: id,
         env: await envOf(env as PersonEnv, context),
         ...(onSlice || asksHere ? { trustFiles: () => trustFilesOf(home, env, context) } : {}),
         ...(person.withheld === undefined ? {} : { withheld: true }),

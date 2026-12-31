@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
 import { accountsFilePath, parseAccountsJson } from "pi-accounts";
 import { defaultModelPerProvider, resolveModelScopeFromModels } from "pi-cli-tools";
-import { type AgentConfig, DEFAULT_PROFILE, type ModelChoice, type ModelSettings, nextModelIndex } from "../shared/index.js";
+import { type AgentConfig, baseOfName, DEFAULT_PROFILE, type ModelChoice, type ModelSettings, nextModelIndex } from "../shared/index.js";
 
 /** A conversation's pick. */
 export type ProfilePick = {
@@ -39,14 +39,19 @@ export type OfferedRow = { readonly provider: string; readonly models: readonly 
 type Here = { readonly provider: string; readonly id: string; readonly name: string; readonly thing: string; readonly reasoning: boolean };
 type Entry = { readonly model: Here; readonly thinkingLevel?: string };
 
-/** The accounts whoever set this Pi up wrote down; none on a computer of one's own. */
-function accountNames(): string[] {
+/** The accounts whoever set this Pi up wrote down, by their provider; none on a computer of one's own. */
+function accountGroups(): { readonly base: string; readonly names: readonly string[] }[] {
   try {
-    return parseAccountsJson(readFileSync(accountsFilePath(), "utf8")).flatMap(({ order, accounts }) => [...order, ...accounts.map(({ id }) => id)]);
+    return parseAccountsJson(readFileSync(accountsFilePath(), "utf8")).map(({ base, order, accounts }) => ({ base, names: [...order, ...accounts.map(({ id }) => id)] }));
   } catch {
     return [];
   }
 }
+const accountNames = (): string[] => accountGroups().flatMap(({ names }) => names);
+
+/** What a file names the provider this Pi keeps under its own id `thing` by. */
+export const accountName = (workerDir: string, thing: string): string | undefined =>
+  readProviderNaming(workerDir, [...accountNames(), ...Object.keys(defaultModelPerProvider)]).nameOf(thing);
 
 /** What the person reads for the provider this Pi keeps under its own id `thing`: its name in the picker, else its account's. */
 export const providerName = (workerDir: string, thing: string): string | undefined => {
@@ -72,6 +77,28 @@ function modelsHere(rows: readonly OfferedRow[], patterns: readonly string[], wo
 export function chatModels(patterns: readonly string[], rows: readonly OfferedRow[], workerDir: string): { readonly scope: readonly Entry[]; readonly all: readonly Here[] } {
   const all = modelsHere(rows, patterns, workerDir);
   return { scope: patterns.length === 0 ? [] : resolveModelScopeFromModels([...patterns], all as never[]).scopedModels as unknown as Entry[], all };
+}
+
+/** One account a list of models can name: `name` as a file writes it, `base` the provider it is an account of. */
+export type ModelAccount = { readonly name: string; readonly base: string; readonly provider: string };
+/** What one pattern means here now, by the CLI's own resolver, and what the CLI says of it. */
+export type PatternMeans = { readonly models: readonly { readonly provider: string; readonly model: string }[]; readonly warning?: string };
+
+/** What a page needs to show `patterns` as rows: the accounts there are, in the CLI's order, and what each pattern matches. */
+export function modelList(patterns: readonly string[], rows: readonly OfferedRow[], workerDir: string): { readonly accounts: readonly ModelAccount[]; readonly means: readonly PatternMeans[] } {
+  const all = modelsHere(rows, patterns, workerDir);
+  const groups = accountGroups();
+  const accounts = new Map<string, ModelAccount>();
+  for (const { provider: name, thing } of all) {
+    // One that has no name but Pi Roam's own id can't be written in a file.
+    if (name !== thing) accounts.set(name, { name, base: groups.find(({ names }) => names.includes(name))?.base ?? baseOfName(name), provider: thing });
+  }
+  const means = patterns.map((pattern) => {
+    const { scopedModels, diagnostics } = resolveModelScopeFromModels([pattern], all as never[]);
+    const models = (scopedModels as unknown as Entry[]).map(({ model }) => ({ provider: model.thing, model: model.id }));
+    return diagnostics.length === 0 ? { models } : { models, warning: diagnostics.map(({ message }) => message).join(" ") };
+  });
+  return { accounts: [...accounts.values()], means };
 }
 
 export type Stepped = { readonly choice: ModelChoice; readonly said: string } | { readonly said: string };
