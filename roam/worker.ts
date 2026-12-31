@@ -44,8 +44,11 @@ import type { NeedsAYes } from "./own-files.ts";
 import { filesHere, filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import { labelOf, listOf, modelsOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
-import { DEFAULT_PROFILE, personRules, pickedModels } from "./profile-rules.js";
+import { DEFAULT_PROFILE, type HostModels, modelSettingsOf, personRules, pickedModels, withProjectSettings } from "./profile-rules.js";
 
+/** Told by the slice's prompt plugin: the folder's own settings.json as text, once it counts for this chat; else null. */
+const PROJECT_FILES = Symbol.for("pc.prompt.project-files");
+type ProjectFiles = { now(conversation: string, context: unknown): Promise<{ readonly settings: string | null } | undefined> };
 /** Asked by pi-fallback-provider's plugin when a chat's accounts are used up: the models this helper may go on with. */
 const HELPER_MODELS = Symbol.for("pi.helper-models");
 /** The same for a person's chat with a profile that brings a list. A question of its own: a chat tries each model once
@@ -282,6 +285,19 @@ export default defineFacet((host, self) => {
     };
 
     const models = hostModels(() => runtime.value.dir);
+    /** `models` for a chat in a folder whose own settings.json counts. */
+    const modelsAt = async (conversation: string, context: unknown): Promise<HostModels> => {
+      const held = (globalThis as Record<symbol, unknown>)[PROJECT_FILES] as ProjectFiles | undefined;
+      const text = (await held?.now(conversation, context).catch(() => undefined))?.settings ?? undefined;
+      if (text === undefined) return models;
+      try {
+        const own = modelSettingsOf(JSON.parse(text.replace(/^\ufeff/, "")) ?? {});
+        return { ...models, settings: () => withProjectSettings(models.settings(), own) };
+      } catch {
+        // pi reads no such file either.
+        return models;
+      }
+    };
     const offers = (): Offers => ({ host: runtime.value.host, dir: runtime.value.dir, of: { workspace: runtime.value.session, agents: "own" } });
 
     /** What the last look at a conversation's files left out for want of an answer, for the card (PROJECT_HELD). */
@@ -460,7 +476,7 @@ export default defineFacet((host, self) => {
       list: async (conversation, context) => {
         const now = await chat(conversation, context);
         if ("refusal" in now) return { profiles: [], refusal: now.refusal };
-        return { profiles: listOf(now, models) };
+        return { profiles: listOf(now, await modelsAt(conversation, context)) };
       },
       pick: async (conversation, name, context) => {
         const durable = harness.value?.durable;
@@ -476,12 +492,12 @@ export default defineFacet((host, self) => {
         const now = await chat(conversation, context);
         // The name stays, and a press on it says why the files can't be read.
         if ("refusal" in now) return { name: now.name, label: now.name };
-        return labelOf(now, at, models, offers(), context);
+        return labelOf(now, at, await modelsAt(conversation, context), offers(), context);
       },
       step: async (conversation, at, back, context) => {
         const now = await chat(conversation, context);
         if ("refusal" in now) return { said: now.refusal };
-        return stepOf(now, at, back, models, offers(), context);
+        return stepOf(now, at, back, await modelsAt(conversation, context), offers(), context);
       },
     };
 

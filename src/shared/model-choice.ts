@@ -20,6 +20,37 @@ export type ModelSettings = {
   readonly enabledModels?: readonly string[];
 };
 
+/**
+ * The person's settings where a project's own count too, as pi reads both files: the project's value replaces the person's,
+ * and a model's level by its entry. The project's list of models isn't one a chat goes by on Pi Roam.
+ */
+export function withProjectSettings(settings: ModelSettings, project: ModelSettings | undefined): ModelSettings {
+  if (project === undefined) return settings;
+  const { defaultProvider, defaultModel, defaultThinkingLevel, modelThinkingLevels } = project;
+  return {
+    ...settings,
+    // One without the other names no model.
+    ...(defaultProvider === undefined || defaultModel === undefined ? {} : { defaultProvider, defaultModel }),
+    ...(defaultThinkingLevel === undefined ? {} : { defaultThinkingLevel }),
+    ...(modelThinkingLevels === undefined ? {} : { modelThinkingLevels: { ...settings.modelThinkingLevels, ...modelThinkingLevels } }),
+  };
+}
+
+/** What a settings file says of a new chat's model, without a value pi would not take. */
+export function modelSettingsOf(values: Readonly<Record<string, unknown>>): ModelSettings {
+  const word = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
+  const level = (value: unknown) => (typeof value === "string" && isLevel(value) ? value : undefined);
+  const { defaultProvider, defaultModel, defaultThinkingLevel, modelThinkingLevels: levels, enabledModels: list } = values;
+  const [provider, model, thinking] = [word(defaultProvider), word(defaultModel), level(defaultThinkingLevel)];
+  return {
+    ...(provider === undefined ? {} : { defaultProvider: provider }),
+    ...(model === undefined ? {} : { defaultModel: model }),
+    ...(thinking === undefined ? {} : { defaultThinkingLevel: thinking }),
+    ...(typeof levels === "object" && levels !== null && !Array.isArray(levels) ? { modelThinkingLevels: Object.fromEntries(Object.entries(levels).filter(([, value]) => level(value) !== undefined)) as Record<string, string> } : {}),
+    ...(Array.isArray(list) ? { enabledModels: list.filter((one) => word(one) !== undefined) as string[] } : {}),
+  };
+}
+
 /** How this host names a provider and what the person's settings say. Left out: an agent file's words are used as is. */
 export type HostModels = {
   /** The host's own id of the provider a person calls `name`; undefined when there is none here. */

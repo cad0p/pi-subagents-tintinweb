@@ -21,6 +21,7 @@ import { AgentSettingsSheet } from "./agent-settings-page.tsx";
 import { settingWords } from "./agent-settings-words.ts";
 import { profileNamed } from "./agents.ts";
 import { AgentFiles, AgentProfiles, NewChatProfiles, type Profile } from "./contract.ts";
+import { DefaultSheet } from "./default-settings-page.tsx";
 import { subagentsPlugin } from "./plugin.ts";
 import { type Draft, type Edited, type FilesHere, ProfileEditor } from "./profile-editor.tsx";
 import styles from "./web.module.css";
@@ -50,6 +51,7 @@ const PICKS = ["picks"] as const;
 const SAID_MS = 3000;
 const TOLD_MS = 8000;
 const LABEL_MS = 150;
+const COPIED_MS = 3000;
 
 /**
  * Whether the two model keys are the chat's: with the focus in a pane that has a message box (a press beside the words
@@ -326,6 +328,14 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
   const files = useFiles(chat.workspace, chat.place);
   const [edited, setEdited] = useState<Edited>();
   const [settings, setSettings] = useState(false);
+  const [defaults, setDefaults] = useState(false);
+  // The settings the name is read from are a copy, made a moment after a save.
+  const [closed, setClosed] = useState(0);
+  useEffect(() => {
+    if (closed === 0) return;
+    const timer = setTimeout(() => setSaves((count) => count + 1), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [closed]);
   const drafts = useRef(new Map<string, Draft>());
   useEffect(() => {
     if (notice === undefined) return;
@@ -414,6 +424,7 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           label={label}
           list={ready ? list : undefined}
           onEdit={files === undefined ? undefined : setEdited}
+          onDefault={files?.defaults === undefined ? undefined : () => setDefaults(true)}
           onSettings={() => setSettings(true)}
           off={files === undefined ? undefined : () => reading.overlap(files.off)}
           onPick={async (profile) => {
@@ -440,6 +451,19 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
           rows={rows ?? NOTHING}
         />
       )}
+      {defaults && files?.defaults !== undefined ? (
+        <DefaultSheet
+          files={{ ...files, defaults: files.defaults }}
+          onClose={() => {
+            setDefaults(false);
+            setSaves((count) => count + 1);
+            setClosed((count) => count + 1);
+            if (!matchMedia("(pointer: coarse)").matches) focus();
+          }}
+          rows={rows ?? NOTHING}
+          workspace={chat.workspace}
+        />
+      ) : null}
       {settings && files !== undefined ? (
         <AgentSettingsSheet
           files={files}
@@ -469,7 +493,7 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   const hold = useHeld(AgentFiles, machine === undefined || folder === undefined ? undefined : { workspace, machine, folder }, NOTHING);
   const held = hold.kind === "ready" ? hold.held : undefined;
   const { overlap } = useAction(held);
-  const [rules, setRules] = useState<{ readonly of: unknown; readonly may: boolean; readonly readOnlyTools: string }>();
+  const [rules, setRules] = useState<{ readonly of: unknown; readonly may: boolean; readonly readOnlyTools: string; readonly defaults?: boolean }>();
   useEffect(() => {
     if (held === undefined) return;
     let here = true;
@@ -482,7 +506,8 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   }, [held, overlap]);
   if (held === undefined || rules?.of !== held || !rules.may) return undefined;
   const { plain } = held;
-  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  const defaults = { read: (ctx: Context) => plain.defaults({}, ctx), set: (asked: Parameters<typeof plain.setDefault>[0], ctx: Context) => plain.setDefault(asked, ctx) };
+  return { owned: held, ...(rules.defaults ? { defaults } : {}), readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), settings: (ctx) => plain.settings({}, ctx), set: (asked, ctx) => plain.set(asked, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
 }
 
 type Off = Awaited<ReturnType<FilesHere["off"]>>[number];
@@ -497,6 +522,8 @@ type MenuProps = {
   readonly onRefused: (why: string) => void;
   /** Opens a profile's page, or a new one's; none for who may not change them. */
   readonly onEdit: ((edited: Edited) => void) | undefined;
+  /** Opens the page of "default", which is no agent file. */
+  readonly onDefault: (() => void) | undefined;
   /** Opens the settings of /agents, for the same people. */
   readonly onSettings: () => void;
   /** The profiles that are turned off, for whoever may turn them on. */
@@ -508,7 +535,7 @@ type MenuProps = {
 const BACK_TO_TEXT: ReadonlySet<DropdownRootChangeEventReason> = new Set<DropdownRootChangeEventReason>(["item-press", "escape-key", "trigger-press"]);
 
 /** The name below the message box and its list: Pi Roam's own dropdown, as the thinking level's beside it. */
-function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, onSettings, focus }: MenuProps) {
+function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdit, onDefault, onSettings, focus }: MenuProps) {
   const { t } = useMessages(settingWords);
   const popup = usePopup();
   // The page that opens takes the focus the list leaves.
@@ -573,6 +600,7 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
             <Dropdown.List>
               {profiles.map((profile) => {
                 const { name, from } = profile;
+                const open = from !== undefined ? () => edit({ name, from }) : name === "default" && onDefault !== undefined ? () => leaveFor(onDefault) : undefined;
                 const item = (
                   <Dropdown.Item className={styles.choice} key={name} value={name}>
                     <Dropdown.ItemText>{name}</Dropdown.ItemText>
@@ -584,10 +612,10 @@ function ProfileMenu({ label, current, list, off, rows, onPick, onRefused, onEdi
                 return (
                   <div className={styles.editable} key={name} role="presentation">
                     {item}
-                    {from === undefined ? (
+                    {open === undefined ? (
                       <span className={styles.edit} />
                     ) : (
-                      <button aria-label={EDIT.edit(name)} className={styles.edit} data-profile-edit={name} onClick={() => edit({ name, from })} type="button">
+                      <button aria-label={EDIT.edit(name)} className={styles.edit} data-profile-edit={name} onClick={open} type="button">
                         <EditIcon />
                       </button>
                     )}

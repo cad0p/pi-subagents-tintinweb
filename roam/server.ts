@@ -8,10 +8,11 @@ import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environmen
 import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { AgentFiles, NewChatProfiles } from "./contract.ts";
 import { settingsOf, setSetting } from "./agent-settings.ts";
+import { type Asks, defaultsOf, hasDefaults, modelsIn, setDefault } from "./default-settings.ts";
 import { hostModels } from "./person.ts";
 import { labelOf, listOf, offered, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
 import { mayChange, openAgent, reachedOf, saveAgent, turnedOff, typesIn, unsaidOf, whereOf } from "./profile-files.ts";
-import { DEFAULT_PROFILE, modelList, nextPick, pickedModels, type ProfilePick, READ_ONLY_TOOLS } from "./profile-rules.js";
+import { CUSTOM_PROFILE, DEFAULT_PROFILE, type HostModels, modelList, nextPick, pickedModels, type ProfilePick, READ_ONLY_TOOLS } from "./profile-rules.js";
 
 /** Whoever may use that machine there, with its kind from the server's own answer. */
 const usesMachine = <T extends { readonly kind: string }>(what: string, admitted: (kind: string, person: string) => T) =>
@@ -33,12 +34,13 @@ export default defineFacet((host) => {
       const runtime = self.registry(ServerRuntime);
       // A worker's folder, which the store is found from; no file of it is read.
       const dir = () => join(runtime.value.dataDir, "workers", "server");
-      const models = hostModels(dir);
+      const own = hostModels(dir);
       const offers = (): Offers => ({ host: runtime.value.host as never, dir: dir(), of: { workspace, agents: "new" } });
 
       /** What the chat will run as, with its picks: the files are read at each call, as the worker does. */
-      const chat = async (picks: readonly string[], context: unknown): Promise<(RunsAs & { gone?: "no" | "asks" }) | { refusal: string }> => {
-        const types = await typesIn(reachedOf(await machines.value.reach(machine, kind as KindName, context as never)), folder, context);
+      const chat = async (picks: readonly string[], context: unknown): Promise<(RunsAs & { models: HostModels; gone?: "no" | "asks" }) | { refusal: string }> => {
+        const there = reachedOf(await machines.value.reach(machine, kind as KindName, context as never));
+        const [types, models] = await Promise.all([typesIn(there, folder, context), modelsIn(own, there, folder, context)]);
         if ("refusal" in types) return types;
         const { registry, files, word } = types;
         const last = picks.at(-1);
@@ -48,26 +50,30 @@ export default defineFacet((host) => {
         if (gone === undefined) for (const name of picks) if (known(name)) pick = nextPick(pick, name, registry.get(name));
         return {
           registry,
+          models,
           main: true,
           name: pick?.name ?? DEFAULT_PROFILE,
-          patterns: pickedModels(pick, registry) ?? models.settings().enabledModels ?? [],
+          patterns: pickedModels(pick, registry) ?? own.settings().enabledModels ?? [],
           ...(gone === undefined ? {} : { gone }),
         };
       };
       return {
         list: async (_asked, context) => {
           const now = await chat([], context);
-          return "refusal" in now ? { profiles: [], refusal: now.refusal } : { profiles: listOf(now, models) };
+          return "refusal" in now ? { profiles: [], refusal: now.refusal } : { profiles: listOf(now, now.models) };
         },
         label: async ({ picks, now: on }, context) => {
           const now = await chat(picks, context);
           // The name stays, and a press on it says why the files can't be read.
           if ("refusal" in now) return { name: picks.at(-1) ?? DEFAULT_PROFILE, label: picks.at(-1) ?? DEFAULT_PROFILE };
-          return { ...(await labelOf(now, on, models, offers(), context)), ...(now.gone === undefined ? {} : { gone: now.gone }) };
+          let said = await labelOf(now, on, now.models, offers(), context);
+          // The start page shows the person's own model until the first message, which puts the chat on the project's.
+          if (picks.length === 0 && said.label === CUSTOM_PROFILE && now.models !== own) said = await labelOf(now, on, own, offers(), context);
+          return { ...said, ...(now.gone === undefined ? {} : { gone: now.gone }) };
         },
         step: async ({ picks, now: on, back }, context) => {
           const now = await chat(picks, context);
-          return "refusal" in now ? { said: now.refusal } : stepOf(now, on, back, models, offers(), context);
+          return "refusal" in now ? { said: now.refusal } : stepOf(now, on, back, now.models, offers(), context);
         },
       };
     },
@@ -84,8 +90,18 @@ export default defineFacet((host) => {
       const allowed = async (context: unknown) => {
         if (!(await mayChange(person, context))) throw new Error("Only the owner of this piercloud changes its agent files.");
       };
+      const rowsNow = (context: unknown) => offered({ host: runtime.value.host as never, dir: dir(), of: { workspace, agents: "new" } }, context);
+      const asks = async (context: unknown): Promise<Asks> => ({ there: await there(context), folder, models, offered: () => rowsNow(context), dir: dir(), context });
       return {
-        rules: async (_asked, context) => ({ may: await mayChange(person, context), readOnlyTools: READ_ONLY_TOOLS }),
+        rules: async (_asked, context) => ({ may: await mayChange(person, context), readOnlyTools: READ_ONLY_TOOLS, defaults: hasDefaults() }),
+        defaults: async (_asked, context) => {
+          await allowed(context);
+          return defaultsOf(await asks(context));
+        },
+        setDefault: async (asked, context) => {
+          await allowed(context);
+          return setDefault(await asks(context), asked, person);
+        },
         off: async (_asked, context) => {
           await allowed(context);
           return turnedOff(await there(context), folder, context);
@@ -112,7 +128,7 @@ export default defineFacet((host) => {
         },
         models: async ({ patterns }, context) => {
           await allowed(context);
-          const rows = await offered({ host: runtime.value.host as never, dir: dir(), of: { workspace, agents: "new" } }, context);
+          const rows = await rowsNow(context);
           return { ...modelList(patterns, rows, dir()), settings: [...(models.settings().enabledModels ?? [])] } as never;
         },
         save: async (asked, context) => {

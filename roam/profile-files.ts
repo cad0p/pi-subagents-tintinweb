@@ -237,7 +237,7 @@ function changed(text: string, change: AgentChange, models: HostModels): string 
   return list === undefined ? made : withAgentModels(made, list as ModelList, parseFrontmatter);
 }
 
-function wordsOf({ provider, model }: { readonly provider: string; readonly model: string }, models: HostModels): string {
+export function wordsOf({ provider, model }: { readonly provider: string; readonly model: string }, models: HostModels): string {
   const name = models.accountOf?.(provider);
   if (name === undefined) throw new Error("This model's provider has no name an agent file could use.");
   return `${name}/${model}`;

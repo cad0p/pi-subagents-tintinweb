@@ -6,7 +6,7 @@ import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useMessages, useNarrowViewport, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import type { AgentChange, AgentFile, AgentSettings, From, ModelsMean, Unsaid } from "./contract.ts";
+import type { AgentChange, AgentFile, AgentSettings, DefaultsHere, From, ModelsMean, Unsaid } from "./contract.ts";
 import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
 import { fieldWords } from "./profile-fields-words.ts";
@@ -14,6 +14,15 @@ import { type Place, Setting, SettingsTabs } from "./settings-tabs.tsx";
 import { EDIT } from "./words.ts";
 
 type Context = Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0];
+
+/** The profile "default", which has no file of its own (default-settings-page.tsx). */
+export type DefaultFiles = {
+  read(context: Context): Promise<DefaultsHere>;
+  set(
+    asked: { place: Place; key: "model" | "level" | "models"; was?: string; wasModels?: string[]; choice?: ModelChoice; level?: ModelChoice["thinking"]; models?: string[] },
+    context: Context,
+  ): Promise<{ readonly refusal?: string; readonly changed?: boolean }>;
+};
 
 /** AgentFiles as this page calls it, for one folder. */
 export type FilesHere = {
@@ -30,6 +39,8 @@ export type FilesHere = {
   /** /agents → Settings, and one value of it changed. */
   settings(context: Context): Promise<AgentSettings>;
   set(asked: { place: Place; key: string; was?: string; value?: string }, context: Context): Promise<{ readonly refusal?: string; readonly changed?: boolean; readonly waits?: boolean }>;
+  /** None where this Pi Roam can't change pi's settings. */
+  readonly defaults?: DefaultFiles;
   /** What a list of models matches now. */
   models(patterns: string[], context: Context): Promise<ModelsMean>;
   save(

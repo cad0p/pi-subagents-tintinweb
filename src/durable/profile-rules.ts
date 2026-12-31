@@ -3,7 +3,7 @@
  * may not import what the engine does (`/v1/worker`), and a chat that isn't made yet has no worker to ask.
  */
 export { readProviderNaming } from "@cad0p/pi-fallback-provider/providers";
-export type { AgentConfig, AgentFields, HostModels, ModelList, ModelRow, PersonEnv, PersonFiles, SettingKey } from "../shared/index.js";
+export type { AgentConfig, AgentFields, HostModels, ModelList, ModelRow, ModelSettings, PersonEnv, PersonFiles, SettingKey } from "../shared/index.js";
 export {
   agentFields,
   agentFolders,
@@ -25,8 +25,10 @@ export {
   findAgentFile,
   hasBuiltIn,
   IMPLICIT_FALLBACK,
+  implicitFallbackProblem,
   isFallbackResolvableIn,
   isLevel,
+  modelSettingsOf,
   modelSpec,
   NO_FALLBACK,
   NUMBER_RANGES,
@@ -44,6 +46,7 @@ export {
   withAgentFields,
   withAgentModels,
   withinProfile,
+  withProjectSettings,
 } from "../shared/index.js";
 export { PI_TOOL_NAMES } from "./pi-tool-names.js";
 export { accountName, chatModels, modelList, nextPick, type OfferedRow, type ProfilePick, pickedModels, providerName, stepModel } from "./profile-models.js";
