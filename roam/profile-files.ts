@@ -220,6 +220,9 @@ export async function saveAgent(there: Reached | undefined, folder: string, aske
   if (place === undefined) return { refusal: "Say where the file goes." };
   if (place !== "personal" && folder === "") return { refusal: "This chat has no folder to keep an agent in." };
 
+  // Said or not to be asked. A folder nobody was asked about yet is asked for by its first chat, and has to have something to ask about.
+  if (place !== "personal" && word === "no") return { refusal: "This folder's own agents are turned off, or your answer about them can't be read now. Nothing was changed." };
+
   let text: string | undefined;
   let path: string;
   try {
