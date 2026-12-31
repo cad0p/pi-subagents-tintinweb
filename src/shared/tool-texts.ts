@@ -6,6 +6,7 @@
  * type appears here: a surface that declares TypeBox objects takes these strings, one that hands a model plain JSON
  * Schema takes them too.
  */
+import { toSingleLine } from "./text-safety.js";
 
 /** `SendMessage`: the sentence a model reads before it addresses anyone. */
 export const SEND_MESSAGE_DESCRIPTION =
@@ -122,8 +123,14 @@ export function scheduleFailedText(job: { name: string; id: string }, error: str
 }
 
 /** The CLI's refusal of a type whose model this host can't run now: it names the model, and nothing was started. */
-export function modelMissingText(type: string, model: { provider: string; model: string }): string {
-  return `Agent "${type}" refused: ${model.provider}/${model.model}, the model its agent file names, isn't available here. Connect an account that serves it, or change the model in the file.`;
+export function modelMissingText(type: string, model: { provider: string; model: string }, by: "agent file" | "settings" = "agent file"): string {
+  const [who, where] = by === "settings" ? ["the settings name", "settings"] : ["its agent file names", "file"];
+  return `Agent "${type}" refused: ${model.provider}/${model.model}, the model ${who}, isn't available here. Connect an account that serves it, or change the model in the ${where}.`;
+}
+
+/** Why an agent whose file names no model isn't on the one the settings name first. */
+export function modelGoneText(gone: { provider: string; model: string }, now: { provider: string; model: string }): string {
+  return `the settings name ${toSingleLine(`${gone.provider}/${gone.model}`)}, which isn't available here. It runs on ${toSingleLine(`${now.provider}/${now.model}`)}, the next in the list of models.`;
 }
 
 /** What a person calls the accounts the shipped agent files name. */

@@ -68,6 +68,7 @@ import {
   loadSettings,
   type ModelChoice,
   modelChoice,
+  modelGoneText,
   modelMissingText,
   type Nesting,
   nestedMaxDepth,
@@ -554,6 +555,8 @@ export type RulesOptions = {
    * folder that counts for `conversation` (`settledBy`). Left out: only the person's count.
    */
   modelsIn?: (conversation: string, folder: string | undefined, context: Context) => Promise<HostModels>;
+  /** Which models there are now, asked for an agent whose model the settings name. Left out, or undefined: nobody can say. */
+  hasNow?: (context: Context) => Promise<HostModels["has"]>;
   /** The host's clock, for the rows' start times (tests use a fake one). */
   now?: () => number;
 };
@@ -2174,7 +2177,9 @@ export function createRoamEngine(
         }
         // An agent whose file names no model starts on what the settings say in the folder it was started for, as in the CLI.
         const goesBy = (await options.rules?.modelsIn?.(me, folder, context)) ?? options.rules?.models;
-        const chosen = modelChoice(config, goesBy);
+        const bySettings = !config.model && config.name !== "fork";
+        const isThere = bySettings ? await options.rules?.hasNow?.(context) : undefined;
+        const chosen = modelChoice(config, goesBy === undefined || isThere === undefined ? goesBy : { ...goesBy, has: isThere });
         if (chosen !== undefined && "missing" in chosen) return refused(modelMissingText(type, chosen.missing));
         const model = chosen?.choice;
         // The CLI reads both in the folder whose settings the agent has: the other one, not its own copy of the repo.
@@ -2347,7 +2352,7 @@ export function createRoamEngine(
           if (chosen !== undefined && model !== undefined && api.models.getModel(model.provider, model.model) === undefined) {
             await change(started, { stopped: true }, undefined, context);
             await inner(me, "stop").execute({ name, archive: true } as never, api as never, context as never);
-            return refused(modelMissingText(type, chosen.named));
+            return refused(modelMissingText(type, chosen.named, bySettings ? "settings" : "agent file"));
           }
           conversation = started;
         } finally {
@@ -2381,7 +2386,8 @@ export function createRoamEngine(
         return answered(
           note +
             skillNote +
-            (goesBy?.note === undefined || config.model || config.name === "fork" ? "" : "Note: " + goesBy.note + "\n") +
+            (goesBy?.note === undefined || !bySettings ? "" : "Note: " + goesBy.note + "\n") +
+            (chosen === undefined || !("gone" in chosen) || chosen.gone === undefined ? "" : "Note: " + modelGoneText(chosen.gone, chosen.named) + "\n") +
             spawnResultText({
               id: conversation,
               name,

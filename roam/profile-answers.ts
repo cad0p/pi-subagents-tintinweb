@@ -47,6 +47,12 @@ export async function offered({ host, of }: Offers, asked: unknown): Promise<rea
   }
 }
 
+/** Whether a provider here has a model now; undefined when the models can't be read. */
+export async function hasNow(offers: Offers, asked: unknown): Promise<HostModels["has"]> {
+  const rows = await offered(offers, asked).catch(() => []);
+  return rows.length === 0 ? undefined : (id, model) => rows.some((row) => row.provider === id && row.models.some((one) => one.model === model));
+}
+
 export const listOf = (now: RunsAs, models: HostModels): Profile[] => agentProfiles(now.registry, models, now.main) as Profile[];
 
 /** The profile, and what stands at the message box of a chat on `at`. */

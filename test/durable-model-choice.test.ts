@@ -48,6 +48,19 @@ describe("the model a helper starts on", () => {
     expect(choice({ scopedModels: false }, { ...person, enabledModels: ["opencode-go/flash:low"] })?.model).toBe("opus");
   });
 
+  it("is the next of the list when the one the settings name isn't there, and never one they don't name", () => {
+    const there = (settings: ModelSettings, ...models: string[]) => modelChoice(helper({}), { ...roam(settings), has: (id, model) => models.includes(`${id}/${model}`) });
+    const listed = { ...person, enabledModels: ["anthropic/opus:high", "anthropic/typo", "opencode-go/flash:low"] };
+    expect(there(listed, "id-claude/opus", "id-go/flash")).toEqual({ choice: { provider: "id-claude", model: "opus", thinking: "high" }, named: { provider: "anthropic", model: "opus", thinking: "high" } });
+    expect(there(listed, "id-go/flash", "id-claude/sonnet")).toMatchObject({ choice: { provider: "id-go", model: "flash", thinking: "low" }, gone: { provider: "anthropic", model: "opus" } });
+    // Nothing of the list is there, or there is no list: the first stays, for the host to refuse.
+    expect(there(listed, "id-claude/sonnet")).toMatchObject({ choice: { provider: "id-claude", model: "opus" } });
+    expect(there(listed, "id-claude/sonnet")).not.toHaveProperty("gone");
+    expect(there(person, "id-claude/sonnet")).toMatchObject({ choice: { provider: "id-claude", model: "opus" } });
+    // A model the agent's own file names stays as it is.
+    expect(modelChoice(helper({ model: "anthropic/typo" }), { ...roam(listed), has: () => false })).toMatchObject({ choice: { model: "typo" } });
+  });
+
   it("is missing, in the file's own words, when no provider here has that name", () => {
     expect(modelChoice(helper({ model: "mistral/large" }), roam(person))).toEqual({ missing: { provider: "mistral", model: "large" } });
   });

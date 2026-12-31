@@ -87,6 +87,8 @@ export type HostModels = {
   accountOf?(id: string): string | undefined;
   /** The person's settings, as they are now. */
   settings(): ModelSettings;
+  /** Whether the provider of the host's own `id` has that model now. Left out: nobody could say, and a name is taken as is. */
+  has?(id: string, model: string): boolean;
   /** What of a project's settings was left out here, for whoever starts an agent there. */
   readonly note?: string;
 };
@@ -116,9 +118,11 @@ const matches = (pattern: string, name: string): boolean => matchesStars(pattern
 /**
  * What a file that names no model starts on: the person's default when the list has it (or there is no list), else the
  * list's first model here (`startingModel` in ../shared/model-scope.ts). This host has no model list to match a "*"
- * with: in a provider it is read as the provider without it, and an entry with one in the model is passed over.
+ * with: in a provider it is read as the provider without it, and an entry with one in the model is passed over. An entry
+ * whose model its provider hasn't got gives way to the next one that is there, as in the CLI, and `gone` names it. With
+ * none there the first stays, and the host refuses it: never a model the settings don't name.
  */
-function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels | undefined): ModelChoice | undefined {
+function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels | undefined): { named: ModelChoice; gone?: ModelChoice } | undefined {
   const { defaultProvider, defaultModel } = settings;
   const saved =
     defaultProvider !== undefined && defaultModel !== undefined ? { provider: defaultProvider, model: defaultModel } : undefined;
@@ -130,10 +134,18 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
     const named = provider.replaceAll("*", "");
     return model.includes("*") || (host !== undefined && host.providerOf(named) === undefined) ? [] : [{ model: { provider: named, id: model }, ...level }];
   });
-  const start = startingModel(scoped, { provider: defaultProvider, id: defaultModel });
-  if (start === undefined) return saved;
-  const { model, thinkingLevel } = start as { model: { provider: string; id: string }; thinkingLevel?: string };
-  return { provider: model.provider, model: model.id, ...(thinkingLevel === undefined ? {} : { thinking: thinkingLevel }) };
+  const has = ({ model }: { model: { provider: string; id: string } }) => {
+    const id = host?.providerOf(model.provider);
+    return id === undefined || host?.has === undefined || host.has(id, model.id);
+  };
+  const first = (entries: typeof scoped): ModelChoice | undefined => {
+    const start = startingModel(entries, { provider: defaultProvider, id: defaultModel }) as { model: { provider: string; id: string }; thinkingLevel?: string } | undefined;
+    return start && { provider: start.model.provider, model: start.model.id, ...(start.thinkingLevel === undefined ? {} : { thinking: start.thinkingLevel }) };
+  };
+  const wanted = first(scoped) ?? saved;
+  if (wanted === undefined) return undefined;
+  const named = first(scoped.filter(has)) ?? wanted;
+  return named.provider === wanted.provider && named.model === wanted.model ? { named } : { named, gone: wanted };
 }
 
 /** The level `named` runs at: the file's, the entry's own, else the settings'. Undefined: nobody names one. */
@@ -144,21 +156,23 @@ export function levelOf(config: AgentConfig, named: ModelChoice, settings: Model
 /**
  * What `config` starts on: `undefined` leaves the helper on its chat's model (a fork without a model, or a person
  * without a default). `missing` is a model the agent file names and this host has no provider for, in the file's words.
+ * `gone` is the one the settings name first, when its provider hasn't got it and the next of the list is taken.
  */
 export function modelChoice(
   config: AgentConfig,
   host: HostModels | undefined,
-): { choice: ModelChoice; named: ModelChoice } | { missing: ModelChoice } | undefined {
+): { choice: ModelChoice; named: ModelChoice; gone?: ModelChoice } | { missing: ModelChoice } | undefined {
   const settings = host?.settings() ?? {};
   const pin = config.model ? modelSpec(config.model) : undefined;
   // A fork is its chat's own request over again: only its own file moves it.
-  const named: ModelChoice | undefined = pin ?? (config.name === "fork" ? undefined : unpinned(config, settings, host));
-  if (named === undefined) return undefined;
+  const made = pin !== undefined ? { named: pin } : config.name === "fork" ? undefined : unpinned(config, settings, host);
+  if (made === undefined) return undefined;
+  const { named } = made;
   const provider = host === undefined ? named.provider : host.providerOf(named.provider);
   if (provider === undefined) return pin === undefined ? undefined : { missing: named };
   const thinking =
     levelOf(config, named, settings) ??
     // Pi Roam takes no choice without a level; "medium" is pi's own last word.
     (host === undefined ? undefined : "medium");
-  return { choice: { provider, model: named.model, ...(thinking === undefined ? {} : { thinking }) }, named };
+  return { choice: { provider, model: named.model, ...(thinking === undefined ? {} : { thinking }) }, ...made };
 }
