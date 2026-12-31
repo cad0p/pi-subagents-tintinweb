@@ -1,0 +1,55 @@
+/* A profile's sheet: Pi Roam's own rows, and below them the text. */
+
+.form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+/* The level has a row of its own here: a profile can have one without a model, which the picker's can't say. */
+.form li:has([data-providers-thinking]) {
+	display: none;
+}
+
+.text {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	font: var(--semantic-typography-ui-primary);
+}
+
+.area {
+	inline-size: 100%;
+	min-block-size: 9rem;
+	max-block-size: 45dvh;
+	box-sizing: border-box;
+	resize: vertical;
+}
+
+.changed {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-secondary);
+	font: var(--semantic-typography-ui-primary);
+}
+
+.changed > p {
+	margin: 0;
+}
+
+.buttons {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: end;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+@media (pointer: coarse) {
+	.buttons > button {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+}

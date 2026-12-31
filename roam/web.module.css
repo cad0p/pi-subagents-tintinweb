@@ -292,6 +292,86 @@
 	color: var(--semantic-color-text-secondary);
 }
 
+/* A profile and its pencil: the pencils stand in one column, after the check of the one it is on. */
+.editable {
+	display: flex;
+	align-items: center;
+}
+
+.editable > :first-child {
+	flex: 1;
+	min-inline-size: 0;
+}
+
+.edit {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	inline-size: 2rem;
+	block-size: 2rem;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: none;
+	color: var(--semantic-color-text-secondary);
+}
+
+button.edit {
+	cursor: pointer;
+}
+
+:is(.edit, .add) > svg {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+}
+
+/* As the model list's own first row ("No model"): outside the list, so with its inset. */
+.add {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	inline-size: 100%;
+	min-block-size: var(--semantic-dimension-size-large);
+	margin: 0;
+	padding-inline: calc(var(--semantic-dimension-space-padding-x-small) + var(--semantic-dimension-space-control-padding-inline-small));
+	border: 0;
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	background: none;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+	text-align: start;
+	cursor: pointer;
+}
+
+@media (hover: hover) {
+	:is(.add, button.edit):hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+:is(.add, .edit):active {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+:is(.add, .edit):focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+@media (pointer: coarse) {
+	.edit {
+		inline-size: 2.75rem;
+		block-size: 2.75rem;
+	}
+
+	.add {
+		min-block-size: 2.75rem;
+	}
+}
+
 /* A row with nothing but parts that draw nothing (the start page while there is no model) takes no room, as before. */
 [data-composer-footer]:not(:has(> :not(span:empty))) {
 	display: none;

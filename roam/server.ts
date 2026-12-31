@@ -1,45 +1,28 @@
-// The server half: the agent profiles of a chat that isn't made yet. A chat's own worker answers for it (worker.ts); before
-// the first message there is none, and the folder it will work in can still change.
+// The server half: the agent profiles of a chat that isn't made yet, and the files behind every chat's. A chat's own worker
+// says which it has (worker.ts); before the first message there is none, and the folder it will work in can still change.
 import { join } from "node:path";
-import { allow, constant, defineFacet, deny, type KindName, reportWarning } from "@earendil-works/pi-roam/v1";
+import { type AdmitSelf, allow, constant, defineFacet, deny, type KindName, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { callerOfPrincipal, givesTo, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
-import { NewChatProfiles } from "./contract.ts";
-import { filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
+import { AgentFiles, NewChatProfiles } from "./contract.ts";
+import { hostModels } from "./person.ts";
 import { labelOf, listOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
-import { DEFAULT_PROFILE, nextPick, type PersonEnv, personRules, pickedModels, type ProfilePick, readPersonFiles } from "./profile-rules.js";
+import { mayChange, openAgent, reachedOf, saveAgent, typesIn } from "./profile-files.ts";
+import { DEFAULT_PROFILE, nextPick, pickedModels, type ProfilePick, READ_ONLY_TOOLS } from "./profile-rules.js";
 
-type Word = "yes" | "no" | "unknown";
-/** Answered by the slice's approvals plugin on the server: whether the person let a folder bring agents and settings of its own. */
-const FOLDER_TRUST = Symbol.for("pc.approvals.folder-trust");
-
-/** What the person said about `folder` (its real path). Nobody to ask, or a store that can't be read: "no". */
-async function folderWord(env: PersonEnv, home: string, folder: string, context: unknown): Promise<Word> {
-  const machine = machineIdOf(env);
-  const ask = (globalThis as Record<symbol, unknown>)[FOLDER_TRUST] as ((question: object) => Promise<Word>) | undefined;
-  try {
-    // Another machine's own pi list counts for its folders, so the plugin reads it there.
-    // Here it is asked with the agents' home, as a chat's worker does: no card's yes counts for that folder.
-    const word = await ask?.({ machine, folder, files: true, ...(machine === THIS_DEVICE ? { home: process.env.HOME ?? "" } : { home, env, context }) });
-    return word === "yes" || word === "unknown" ? word : "no";
-  } catch (error) {
-    reportWarning("pc.subagents: whether " + folder + " may bring agents of its own could not be asked — " + (error instanceof Error ? error.message : String(error)));
-    return "no";
-  }
-}
-
-/** `env` as a chat in `folder` has it. */
-function at(env: PersonEnv, folder: string): PersonEnv {
-  return {
-    cwd: folder,
-    readTextFile: (path, context) => env.readTextFile(path, context),
-    listDir: (path, context) => env.listDir(path, context),
-    fileInfo: (path, context) => env.fileInfo(path, context),
-    canonicalPath: (path, context) => env.canonicalPath(path, context),
-    exec: (command, options, context) => env.exec(command, options, context),
+/** Whoever may use that machine there, with its kind from the server's own answer. */
+const usesMachine = <T extends { readonly kind: string }>(what: string, admitted: (kind: string, person: string) => T) =>
+  ({ workspace, machine }: { workspace: WorkspaceId; machine: MachineId }, principal: Parameters<typeof callerOfPrincipal>[0], self: AdmitSelf) => {
+    const caller = callerOfPrincipal(principal);
+    if (caller.kind !== "person") return constant(deny(`pc.subagents: ${what} are for a person`));
+    return self.derive([givesTo(self, workspace, caller), placeAccess({ workspace, machine }, caller, self)], ([given, access]) => {
+      if (access.kind === "none") return deny(access.denial.text, access.denial.message);
+      if (access.kind === "read") return deny("pc.subagents: this machine's files are not this person's to use here");
+      return allow(admitted(given[machine]!.kind as string, String(caller.person)));
+    });
   };
-}
 
 export default defineFacet((host) => {
   host.serve(
@@ -54,29 +37,12 @@ export default defineFacet((host) => {
 
       /** What the chat will run as, with its picks: the files are read at each call, as the worker does. */
       const chat = async (picks: readonly string[], context: unknown): Promise<(RunsAs & { gone?: "no" | "asks" }) | { refusal: string }> => {
-        const there = await machines.value.reach(machine, kind as KindName, context as never);
-        if (there === undefined) return { refusal: "This machine can't be reached now, so your agent types can't be read." };
-        const env = there.env as unknown as PersonEnv;
-        const theirs = personHomeOnSlice(env);
-        const home = theirs ?? there.home;
-        let word: Word = "yes";
-        let cwd = folder === "" ? there.home : folder;
-        // The folder the yes is asked for is the one that is read, also when its name is made to lead elsewhere meanwhile.
-        const asksHere = onASlice();
-        const real = !asksHere || folder === "" ? undefined : await env.canonicalPath(folder, context);
-        if (real?.ok) cwd = real.value;
-        // As in a chat: on a slice a folder's own agents wait for the person's yes, asked here and never by the page.
-        const project = async () => {
-          if (folder === "") return false;
-          word = real?.ok ? await folderWord(env, home, real.value, context) : "no";
-          return word === "yes";
-        };
-        const files = await readPersonFiles(at(env, cwd), context, { home, ...(asksHere || folder === "" ? { project } : {}) });
-        if ("refusal" in files) return files;
-        const { registry } = personRules(filesThere(files), files.cwd);
+        const types = await typesIn(reachedOf(await machines.value.reach(machine, kind as KindName, context as never)), folder, context);
+        if ("refusal" in types) return types;
+        const { registry, files, word } = types;
         const last = picks.at(-1);
         const known = (name: string) => name === DEFAULT_PROFILE || registry.has(name);
-        const gone = last === undefined || known(last) ? undefined : files.withheld !== undefined && (word as Word) === "unknown" ? "asks" : "no";
+        const gone = last === undefined || known(last) ? undefined : files.withheld !== undefined && word === "unknown" ? "asks" : "no";
         let pick: ProfilePick | undefined;
         if (gone === undefined) for (const name of picks) if (known(name)) pick = nextPick(pick, name, registry.get(name));
         return {
@@ -103,16 +69,30 @@ export default defineFacet((host) => {
         },
       };
     },
-    {
-      admit: ({ workspace, machine }, principal, self) => {
-        const caller = callerOfPrincipal(principal);
-        if (caller.kind !== "person") return constant(deny("pc.subagents: a new chat's profiles are for a person"));
-        return self.derive([givesTo(self, workspace, caller), placeAccess({ workspace, machine }, caller, self)], ([given, access]) => {
-          if (access.kind === "none") return deny(access.denial.text, access.denial.message);
-          if (access.kind === "read") return deny("pc.subagents: this machine's files are not this person's to use here");
-          return allow({ kind: given[machine]!.kind as string });
-        });
-      },
+    { admit: usesMachine("a new chat's profiles", (kind) => ({ kind })) },
+  );
+  host.serve(
+    AgentFiles,
+    ({ machine, folder }, _principal, { kind, person }, self) => {
+      const machines = self.registry(MachineConnections);
+      const runtime = self.registry(ServerRuntime);
+      const models = hostModels(() => join(runtime.value.dataDir, "workers", "server"));
+      const there = async (context: unknown) => reachedOf(await machines.value.reach(machine, kind as KindName, context as never));
+      const allowed = async (context: unknown) => {
+        if (!(await mayChange(person, context))) throw new Error("Only the owner of this piercloud changes its agent files.");
+      };
+      return {
+        rules: async (_asked, context) => ({ may: await mayChange(person, context), readOnlyTools: READ_ONLY_TOOLS }),
+        open: async ({ name, from }, context) => {
+          await allowed(context);
+          return openAgent(await there(context), folder, name, from, models, context);
+        },
+        save: async (asked, context) => {
+          await allowed(context);
+          return saveAgent(await there(context), folder, asked, person, models, context);
+        },
+      };
     },
+    { admit: usesMachine("agent files", (kind, person) => ({ kind, person })) },
   );
 });

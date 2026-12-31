@@ -51,6 +51,40 @@ export const WORDS = {
 
 export const countWords = ({ state, count }: AgentCount): string => `${count} ${state === "asking" ? "waiting for you" : state === "running" ? "working" : state}`;
 
+/** A profile's page, and the row that makes a new one. */
+export const EDIT = {
+  add: "New profile",
+  edit: (name: string) => `Edit ${name}`,
+  loading: "Loading…",
+  from: { personal: "Yours, in every chat", project: "In this chat's folder", workspace: "In this chat's folder, shared with other tools", "built-in": "Built in. Saving makes a copy that is yours." },
+  name: "Name",
+  nameHint: "code-reviewer",
+  where: "For",
+  personal: "Every chat",
+  project: "This folder only",
+  description: "Description",
+  descriptionHint: "What it is good at",
+  thinking: "Thinking",
+  noLevel: "Not set",
+  tools: "Tools",
+  toolsAre: { all: "All", "read-only": "Read only", none: "None", custom: "Chosen" },
+  theseTools: "Which tools",
+  instructions: "Instructions",
+  wholeFile: "The whole file",
+  asText: "Edit the whole file as text",
+  asFields: "Back to the fields",
+  unknownModel: (model: string) => `The file names ${model}, which isn't connected here. It stays until you choose another.`,
+  kept: "You closed this before saving. What you typed is still here.",
+  changed: "This file was changed after you opened it, so nothing was saved. What you typed is still here.",
+  load: "Show what is there now",
+  over: "Save mine anyway",
+  cancel: "Cancel",
+  save: "Save",
+  create: "Create",
+  saved: (name: string) => `Saved ${name}`,
+  waits: (name: string) => `Saved ${name}. This folder's own agents wait for your yes, which its chat asks for.`,
+};
+
 type Step = { readonly kind: "thinking" | "compacting" | "working" } | { readonly kind: "tools"; readonly names: readonly string[] };
 
 const TOOLS: Readonly<Record<string, string>> = {

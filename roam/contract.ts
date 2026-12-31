@@ -47,6 +47,10 @@ export const AgentNotes = subagentsPlugin.remote("agent-notes", {
   ticks: { read: { gives: ["notes"] } },
 });
 
+/** Where an agent file is (`AgentPlace` in src/shared/agent-file-edit.ts); a built-in type has none yet. */
+const From = oneOf("personal", "project", "workspace", "built-in");
+export type From = Static<typeof From>;
+
 /** An agent type a chat can be put on (`AgentProfile` in src/shared/agent-profiles.ts). */
 const Profile = obj({
   name: str(),
@@ -55,6 +59,8 @@ const Profile = obj({
   keepsLevel: opt(bool()),
   thinking: opt(ThinkingLevel),
   refusal: opt(str()),
+  /** Where its file is; none: there is nothing to edit. */
+  from: opt(From),
 });
 export type Profile = Static<typeof Profile>;
 
@@ -76,8 +82,8 @@ export const AgentProfiles = subagentsPlugin.remote("agent-profiles", {
     list: method(obj({ conversation: ConversationKey }), Listed),
     /** Keeps the profile the chat was just put on, as the CLI keeps it in the session. */
     pick: method(obj({ conversation: ConversationKey, name: str() })),
-    /** The profile, and what stands at the message box: its name, or "(custom)" once the chat left what it allows. */
-    label: method(obj(At), obj({ name: str(), label: str() })),
+    /** The profile, and what stands at the message box: its name, or "(custom)" once the chat left what it allows. `place`: where its files are (AgentFiles). */
+    label: method(obj(At), obj({ name: str(), label: str(), place: opt(obj({ machine: MachineId, folder: str() })) })),
     /** The model ctrl+p moves to (`back`: shift+ctrl+p) and what to say; no `choice`: it stays. */
     step: method(obj({ ...At, back: bool() }), Stepped),
   },
@@ -103,5 +109,45 @@ export const NewChatProfiles = subagentsPlugin.remote("new-chat-profiles", {
     /** `gone`: the last pick isn't offered in this folder, or ("asks") may be once the person let the folder bring agents. */
     label: method(obj(Will), obj({ name: str(), label: str(), gone: opt(oneOf("no", "asks")) })),
     step: method(obj({ ...Will, back: bool() }), Stepped),
+  },
+});
+
+/** An agent file's fields as the page has them; an empty one isn't in the file. */
+const Fields = { description: opt(str({ max: 2000 })), tools: opt(str({ max: 4000 })), instructions: opt(str()) };
+const AgentFile = obj({
+  text: str(),
+  /** Its model in the file's own words. */
+  fields: obj({ ...Fields, model: opt(str()), thinking: opt(str()) }),
+  /** That model, where this Pi Roam has its provider. */
+  choice: opt(ModelChoice),
+  path: opt(str()),
+});
+export type AgentFile = Static<typeof AgentFile>;
+
+/** What a person changed: the whole text, or the fields that differ. */
+const AgentChange = obj({
+  text: opt(str()),
+  fields: opt(obj({ ...Fields, choice: opt(ModelChoice), noModel: opt(bool()), thinking: opt(str({ max: 40 })) })),
+});
+export type AgentChange = Static<typeof AgentChange>;
+
+/** The files behind the profiles of a chat in `folder`, as /agents of the CLI changes them. */
+export const AgentFiles = subagentsPlugin.remote("agent-files", {
+  version: 1,
+  params: { workspace: WorkspaceId, machine: MachineId, folder: str() },
+  hostAddress: () => Server(),
+  admission: obj({ kind: str(), person: str() }),
+  methods: {
+    /** `may`: whether this person changes them: on a piercloud only its owner. Without it the page draws no button, and a save asks again. */
+    rules: method(obj({}), obj({ may: bool(), readOnlyTools: str() })),
+    open: method(obj({ name: str({ max: 200 }), from: From }), AgentFile),
+    /**
+     * `was`: the text it was opened with. `refusal`: why nothing was written. `changed`: somebody else saved it meanwhile.
+     * `waits`: it is written, and the folder's own agents wait for the person's yes.
+     */
+    save: method(
+      obj({ name: str({ max: 200 }), from: oneOf("personal", "project", "workspace", "built-in", "new"), to: opt(oneOf("personal", "project")), was: opt(str()), change: AgentChange }),
+      obj({ refusal: opt(str()), changed: opt(bool()), waits: opt(bool()) }),
+    ),
   },
 });
