@@ -4,7 +4,7 @@
  */
 
 // Persistence for pi-subagents operational settings.
-// - Global:  ~/.pi/agent/subagents.json (via getAgentDir()) — the defaults for every project; /agents never writes it
+// - Global:  ~/.pi/agent/subagents.json (via getAgentDir()) — the defaults for every project; changed by hand or on Pi Roam's page, never by /agents
 // - Project: <cwd>/.pi/subagents.json — written by /agents → Settings, one setting at a time; overrides global on load
 
 import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -312,6 +312,38 @@ export function loadSettings(host: Host, cwd: string): SubagentsSettings {
 }
 
 /**
+ * The rows of /agents → Settings that count outside a terminal, for a page that shows both files (`settingText` changes
+ * one). The others are about pi's own list of agents, its start and its check of a pinned model.
+ */
+export const SETTING_KEYS = [
+  "maxConcurrent",
+  "maxSubagentDepth",
+  "defaultMaxTurns",
+  "graceTurns",
+  "schedulingEnabled",
+  "worktreeIsolation",
+  "disableDefaultAgents",
+  "fallbackSubagent",
+  "showCost",
+  "failurePreviewMaxChars",
+] as const satisfies readonly (keyof SubagentsSettings)[];
+export type SettingKey = (typeof SETTING_KEYS)[number];
+
+/** Where the two files are, and what each says by itself. */
+export function settingsFiles(host: Host, cwd: string): Record<"global" | "project", { readonly path: string; readonly says: SubagentsSettings }> {
+  const file = (path: string) => ({ path, says: readSettingsFile(host, path) });
+  return { global: file(globalPath(host)), project: file(projectPath(cwd)) };
+}
+
+/** A page's words for a setting as `settingText` takes it: digits, "true" or "false", a name; undefined takes it out. */
+export function settingPatch(key: SettingKey, words: string | undefined): SubagentsSettings {
+  if (words === undefined) return { [key]: undefined };
+  if (key === "fallbackSubagent") return { [key]: words.trim() };
+  if (typeof DEFAULT_SETTINGS[key] === "number") return { [key]: /^\d+$/.test(words) ? Number(words) : Number.NaN };
+  return { [key]: words === "true" ? true : words === "false" ? false : words };
+}
+
+/**
  * A settings file's text with the named settings set, or taken out (undefined); `text` is null where there is no file.
  * Every other key stays, also one nobody knows. Throws, in words for the person, where the file isn't a JSON object or
  * the loader would drop a value.
@@ -319,7 +351,12 @@ export function loadSettings(host: Host, cwd: string): SubagentsSettings {
 export function settingText(host: Host, text: string | null, patch: SubagentsSettings): string {
   let file: unknown;
   try {
-    file = text === null || text.trim() === "" ? {} : JSON.parse(text);
+    // 1e999 is read as Infinity, which JSON can't say again: it would come back as null.
+    const kept = (_key: string, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) throw new Error("too large");
+      return value;
+    };
+    file = text === null || text.trim() === "" ? {} : JSON.parse(text, kept);
   } catch {
     throw new Error("The settings file isn't valid JSON, so it isn't changed here. Put it right in the terminal.");
   }

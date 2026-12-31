@@ -7,6 +7,7 @@ import { callerOfPrincipal, givesTo, ServerRuntime } from "@earendil-works/pi-ro
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { placeAccess } from "@earendil-works/pi-roam/v1/server/files";
 import { AgentFiles, NewChatProfiles } from "./contract.ts";
+import { settingsOf, setSetting } from "./agent-settings.ts";
 import { hostModels } from "./person.ts";
 import { labelOf, listOf, offered, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
 import { mayChange, openAgent, reachedOf, saveAgent, turnedOff, typesIn, unsaidOf, whereOf } from "./profile-files.ts";
@@ -100,6 +101,14 @@ export default defineFacet((host) => {
         unsaid: async (_asked, context) => {
           await allowed(context);
           return unsaidOf(await there(context), folder, models, context);
+        },
+        settings: async (_asked, context) => {
+          await allowed(context);
+          return settingsOf(await there(context), folder, context);
+        },
+        set: async (asked, context) => {
+          await allowed(context);
+          return setSetting(await there(context), folder, asked, person, context);
         },
         models: async ({ patterns }, context) => {
           await allowed(context);
