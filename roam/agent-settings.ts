@@ -3,7 +3,7 @@
 import { AGENT_FILE, type OwnersFiles, projectWord, type Reached, type Saved, typesIn } from "./profile-files.ts";
 import type { AgentSettings } from "./contract.ts";
 import { filesThere, onASlice, personHomeOnSlice } from "./person.ts";
-import { agentPlace, DEFAULT_SETTINGS, FORK_TYPE, IMPLICIT_FALLBACK, type PersonEnv, SETTING_KEYS, type SettingKey, settingPatch, settingsFiles, settingText, toSingleLine } from "./profile-rules.js";
+import { agentPlace, DEFAULT_SETTINGS, FORK_TYPE, IMPLICIT_FALLBACK, NUMBER_RANGES, type PersonEnv, SETTING_KEYS, type SettingKey, settingPatch, settingsFiles, settingText, toSingleLine } from "./profile-rules.js";
 import { type FileEnv, putFile } from "./project-file.ts";
 
 const NOTHING = "Nothing was changed.";
@@ -12,6 +12,12 @@ async function read(there: Reached | undefined, folder: string, context: unknown
   const types = await typesIn(there, folder, context);
   if ("refusal" in types) throw new Error(types.refusal);
   return { ...types, both: settingsFiles(filesThere(types.files), types.files.cwd) };
+}
+
+function rangeOf(key: SettingKey) {
+  if (!(key in NUMBER_RANGES)) return {};
+  const [least, most] = NUMBER_RANGES[key as keyof typeof NUMBER_RANGES];
+  return { range: { least, most } };
 }
 
 const said = (value: unknown) => (value === undefined ? undefined : String(value));
@@ -25,6 +31,7 @@ export async function settingsOf(there: Reached | undefined, folder: string, con
         key,
         ...(global === undefined ? {} : { global }),
         ...(project === undefined ? {} : { project }),
+        ...rangeOf(key),
         otherwise: key === "fallbackSubagent" ? IMPLICIT_FALLBACK : String(DEFAULT_SETTINGS[key]),
       };
     }),

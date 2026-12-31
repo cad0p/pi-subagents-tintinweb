@@ -86,7 +86,8 @@ function Rows({ place, now, setNow, files }: RowsProps) {
     const gone = key === "fallbackSubagent" && own !== undefined && own !== NONE && !now.profiles.some(({ name }) => name.toLowerCase() === own.toLowerCase());
     const draft = typed[key];
     const dirty = draft !== undefined && draft.trim() !== (own ?? "");
-    const wrong = dirty && !/^\d*$/.test(draft.trim());
+    const { least, most } = said.range ?? { least: 0, most: 0 };
+    const wrong = dirty && draft.trim() !== "" && !(/^\d+$/.test(draft.trim()) && Number(draft) >= least && Number(draft) <= most);
     const commit = () => {
       if (dirty && !wrong) void save(key, own, draft.trim() === "" ? undefined : draft.trim());
     };
@@ -122,7 +123,10 @@ function Rows({ place, now, setNow, files }: RowsProps) {
                     ) : undefined
                   }
                   label={t(key)}
-                  onChange={(next) => setTyped({ ...typed, [key]: next })}
+                  onChange={(next) => {
+                    setTold(undefined);
+                    setTyped({ ...typed, [key]: next });
+                  }}
                   onSubmit={commit}
                   placeholder={elsewhere}
                   value={draft ?? own ?? ""}
@@ -146,7 +150,7 @@ function Rows({ place, now, setNow, files }: RowsProps) {
                 <li>
                   {gone ? <RowNote>{t("gone")}</RowNote> : null}
                   {told?.key === key && told.note !== undefined ? <RowNote>{told.note}</RowNote> : null}
-                  <ErrorLine text={wrong ? t("needsNumber") : told?.key === key ? told.refusal : undefined} />
+                  <ErrorLine text={wrong ? t("needsNumber", least, most) : told?.key === key ? told.refusal : undefined} />
                 </li>
               ) : null}
             </>

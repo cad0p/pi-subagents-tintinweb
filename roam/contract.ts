@@ -183,7 +183,7 @@ const Unsaid = obj({
 export type Unsaid = Static<typeof Unsaid>;
 
 /** The rows of /agents → Settings that count here (`SETTING_KEYS` in src/shared/settings.ts), as the two files say them: numbers, "true" and "false" as words too. */
-const SettingRow = obj({ key: str(), global: opt(str()), project: opt(str()), otherwise: str() });
+const SettingRow = obj({ key: str(), global: opt(str()), project: opt(str()), otherwise: str(), range: opt(obj({ least: int(), most: int() })) });
 const AgentSettings = obj({
   rows: arr(SettingRow),
   /** The profiles that can stand in for one that isn't found; `from` a project's counts there only. */

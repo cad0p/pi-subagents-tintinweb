@@ -28,6 +28,7 @@ export {
   isLevel,
   modelSpec,
   NO_FALLBACK,
+  NUMBER_RANGES,
   newAgentText,
   parseFrontmatter,
   personRules,
