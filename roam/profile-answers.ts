@@ -53,7 +53,8 @@ export const offered = async (offers: Offers, asked: unknown): Promise<readonly 
 
 /**
  * `models` with the accounts that are here now. `models` names those models.json keeps; one signed in on Pi Roam's own
- * page has no name there, and is told by pi's type of it. Of two of one type nobody can say which is meant.
+ * page has no name there, and is told by pi's type of it. Of two of one type nobody can say which is meant, nor
+ * while the type of any can't be read.
  */
 export async function hereNow(models: HostModels, offers: Offers, asked: unknown): Promise<Pick<HostModels, "providerOf" | "has" | "unsure">> {
   const found = await fromModels(offers, asked, async (list, as) => {
@@ -69,22 +70,33 @@ export async function hereNow(models: HostModels, offers: Offers, asked: unknown
   if (found === undefined || found.rows.length === 0) return { providerOf, unsure: () => true };
   const { rows, types } = found;
   const ofType = (name: string) => types.filter(({ type }) => type === name);
+  const allRead = types.every(({ type }) => type !== undefined);
   return {
     providerOf: (name) => {
       const typed = ofType(name);
-      return providerOf(name) ?? (typed.length === 1 ? typed[0]!.id : undefined);
+      return providerOf(name) ?? (allRead && typed.length === 1 ? typed[0]!.id : undefined);
     },
     has: (id, model) => rows.some((row) => row.provider === id && row.models.some((one) => one.model === model)),
     // "anthropic-2" may be any of the accounts of that type, and an account of the person's own making has no type that says its name.
-    unsure: (name) => ofType(name.replace(/-\d+$/, "")).length > 0 || types.some(({ type }) => type === undefined || (type === "compatible" && !isBuiltInProvider(name))),
+    unsure: (name) => ofType(name.replace(/-\d+$/, "")).length > 0 || !allRead || (!isBuiltInProvider(name) && ofType("compatible").length > 0),
   };
 }
 
-export const listOf = (now: RunsAs, models: HostModels): Profile[] => agentProfiles(now.registry, models, now.main) as Profile[];
+/** `models` with the accounts that are here now over them. */
+const withHere = async (models: HostModels, offers: Offers, asked: unknown): Promise<HostModels> => ({ ...models, ...(await hereNow(models, offers, asked)) });
+
+export async function listOf(now: RunsAs, models: HostModels, offers: Offers, context: unknown): Promise<Profile[]> {
+  const list = (from: HostModels) => agentProfiles(now.registry, from, now.main);
+  const rows = list(models);
+  // The accounts are only asked for when one that is named isn't in models.json.
+  return (rows.some(({ refusal }) => refusal !== undefined) ? list(await withHere(models, offers, context)) : rows) as Profile[];
+}
 
 /** The profile, and what stands at the message box of a chat on `at`. */
 export async function labelOf(now: RunsAs, at: ModelChoice | undefined, models: HostModels, offers: Offers, context: unknown): Promise<{ name: string; label: string }> {
-  const pins = profilePins(now.name, now.registry.get(now.name), models);
+  const pinsBy = (from: HostModels) => profilePins(now.name, now.registry.get(now.name), from);
+  const known = pinsBy(models);
+  const pins = known.model === null ? pinsBy(await withHere(models, offers, context)) : known;
   const { scope, all } = pins.scope ? await modelsOf(now.patterns, offers, context) : { scope: [], all: [] };
   const inside = withinProfile(
     pins,

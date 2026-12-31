@@ -49,7 +49,7 @@ import type { NeedsAYes } from "./own-files.ts";
 import { filesHere, filesThere, hostModels, machineIdOf, onASlice, personHomeOnSlice, THIS_DEVICE } from "./person.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import { hereNow, labelOf, listOf, modelsOf, type Offers, type RunsAs, stepOf } from "./profile-answers.ts";
-import { DEFAULT_PROFILE, type HostModels, modelSettingsOf, personRules, pickedModels, projectModels, withProjectSettings } from "./profile-rules.js";
+import { DEFAULT_PROFILE, type HostModels, modelSettingsOf, personRules, pickedModels, projectModels, settingsUnreadText, withProjectSettings } from "./profile-rules.js";
 
 /** Told by the slice's prompt plugin: the folder's own settings.json as text, once it counts for this chat; else null. */
 const PROJECT_FILES = Symbol.for("pc.prompt.project-files");
@@ -295,6 +295,7 @@ export default defineFacet((host, self) => {
     };
 
     const models = hostModels(() => runtime.value.dir);
+    const bothNotes = (...notes: (string | undefined)[]) => notes.filter((one) => one !== undefined).join(" ") || undefined;
     /** The settings.json a conversation goes by, as the prompt plugin holds it for a new chat too. */
     const settingsHere = async (conversation: string, context: unknown): Promise<string | undefined> => {
       const held = (globalThis as Record<symbol, unknown>)[PROJECT_FILES] as ProjectFiles | undefined;
@@ -312,11 +313,10 @@ export default defineFacet((host, self) => {
       if (text === undefined) return models;
       try {
         const own = modelSettingsOf(JSON.parse(text.replace(/^\ufeff/, "")) ?? {});
-        const { note } = projectModels(own);
-        return { ...models, settings: () => withProjectSettings(models.settings(), own), ...(note === undefined ? {} : { note }) };
+        return { ...models, settings: () => withProjectSettings(models.settings(), own), note: bothNotes(models.note, projectModels(own).note) };
       } catch {
         // pi reads no such file either.
-        return models;
+        return { ...models, note: bothNotes(models.note, settingsUnreadText("project")) };
       }
     };
     const offers = (): Offers => ({ host: runtime.value.host, dir: runtime.value.dir, of: { workspace: runtime.value.session, agents: "own" } });
@@ -513,7 +513,7 @@ export default defineFacet((host, self) => {
       list: async (conversation, context) => {
         const now = await chat(conversation, context);
         if ("refusal" in now) return { profiles: [], refusal: now.refusal };
-        return { profiles: listOf(now, await modelsAt(conversation, context)) };
+        return { profiles: await listOf(now, await modelsAt(conversation, context), offers(), context) };
       },
       pick: async (conversation, name, context) => {
         const durable = harness.value?.durable;

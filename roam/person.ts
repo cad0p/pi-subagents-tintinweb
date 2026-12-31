@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { reportWarning } from "@earendil-works/pi-roam/v1";
-import { accountName, durableHost, type HostModels, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, providerName, readProviderNaming } from "./profile-rules.js";
+import { accountName, durableHost, type HostModels, type ModelSettings, PI_TOOL_NAMES, type PersonEnv, type PersonFiles, providerName, readProviderNaming, settingsUnreadText } from "./profile-rules.js";
 
 /** The built-in tools a helper may inherit, as pi names them on this host. */
 const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "codemode"];
@@ -12,17 +12,19 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "bash", ...PI_TOOL_NAMES, "
 export const THIS_DEVICE = "node:local";
 
 /** The person's pi settings: they say what a helper starts on when its file doesn't. A slice keeps a copy for Pi Roam
- * in ~/.config/pi; on a person's own computer they are pi's own file. */
-function personSettings() {
+ * in ~/.config/pi; on a person's own computer they are pi's own file. `unread`: one is there and can't be read. */
+function personSettings(): { settings: ModelSettings; unread?: true } {
   const own = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+  let unread = false;
   for (const dir of [join(homedir(), ".config", "pi"), own]) {
     try {
-      return JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) ?? {};
-    } catch {
-      // none kept here, or one being written
+      return { settings: JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) ?? {} };
+    } catch (error) {
+      // None kept here is no fault: a person may have none.
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) unread = true;
     }
   }
-  return {};
+  return { settings: {}, ...(unread ? { unread: true as const } : {}) };
 }
 
 /** An agent file names a provider as the person does (`opencode-go`), and Pi Roam by an id it derives. `dir`: a worker's. */
@@ -30,7 +32,10 @@ export const hostModels = (dir: () => string): HostModels => ({
   providerOf: (name) => readProviderNaming(dir(), [name]).idOf(name),
   nameOf: (id) => providerName(dir(), id),
   accountOf: (id) => accountName(dir(), id),
-  settings: personSettings,
+  settings: () => personSettings().settings,
+  get note() {
+    return personSettings().unread === true ? settingsUnreadText("person") : undefined;
+  },
 });
 
 /** Whether this agent file is the piercloud's own, unchanged. A piercloud names the folder it keeps them in; elsewhere none is. */

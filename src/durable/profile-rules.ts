@@ -42,6 +42,7 @@ export {
   SETTING_KEYS,
   settingPatch,
   settingsFiles,
+  settingsUnreadText,
   settingText,
   startingModel,
   toSingleLine,

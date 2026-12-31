@@ -131,8 +131,9 @@ export function modelMissingText(type: string, model: { provider: string; model:
 }
 
 /** Why an agent whose file names no single model isn't on the first one its list or the settings name. */
-export function modelGoneText(gone: { provider: string; model: string }, now: { provider: string; model: string }, by: "agent file" | "settings"): string {
-  return `${by === "settings" ? "the settings name" : "its agent file names"} ${toSingleLine(`${gone.provider}/${gone.model}`)}, which isn't available here. It runs on ${toSingleLine(`${now.provider}/${now.model}`)}, the next one that is.`;
+export function modelGoneText(gone: { provider: string; model: string }, now: { provider: string; model: string }, by: "agent file" | "settings", unsure = false): string {
+  const why = unsure ? `and which account here is ${toSingleLine(gone.provider)} can't be told` : "which isn't available here";
+  return `${by === "settings" ? "the settings name" : "its agent file names"} ${toSingleLine(`${gone.provider}/${gone.model}`)}, ${why}. It runs on ${toSingleLine(`${now.provider}/${now.model}`)}, the next one that is.`;
 }
 
 /** Why an agent is on its chat's model though one is named for it: no account here can be told to be that one. */
@@ -141,12 +142,25 @@ export function modelUnsureText(named: { provider: string; model: string }, by: 
   return `${by === "settings" ? "the settings name" : "its agent file names"} ${toSingleLine(`${provider}/${named.model}`)}, and which account here is ${provider} can't be told. It runs on its chat's model.`;
 }
 
+/** What an agent that goes by the settings is told when a settings.json is there and can't be read; one that isn't there is no fault. */
+export function settingsUnreadText(whose: "person" | "project"): string {
+  return `${whose === "person" ? "The person's" : "This project's"} settings.json can't be read, so no model it names is used.`;
+}
+
+/** The refusal of a type whose file names an account that can't be told from the others here. */
+export function modelUnsureRefusal(type: string, named: { provider: string; model: string }): string {
+  const provider = toSingleLine(named.provider);
+  return `Agent "${type}" refused: its agent file names ${toSingleLine(`${provider}/${named.model}`)}, and which account here is ${provider} can't be told. Name another model in the file, or none: then the settings decide.`;
+}
+
 /** What a person calls the accounts the shipped agent files name. */
 const ACCOUNTS: Readonly<Record<string, string>> = { anthropic: "Claude", "opencode-go": "OpenCode Go" };
 
 /** Why an agent isn't on the model its shipped file names; its type stands before it. */
-export function notItsModelText(provider: string): string {
-  return `runs on the default model of the settings, or without one on the model of the chat that started it: the ${ACCOUNTS[provider] ?? provider} account its file names isn't available here`;
+export function notItsModelText(provider: string, unsure = false): string {
+  const account = ACCOUNTS[provider] ?? provider;
+  const why = unsure ? `which account here is the ${account} one its file names can't be told` : `the ${account} account its file names isn't available here`;
+  return `runs on the default model of the settings, or without one on the model of the chat that started it: ${why}`;
 }
 
 /** The refusal of a type no agent file here describes. */
