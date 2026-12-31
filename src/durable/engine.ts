@@ -499,6 +499,8 @@ export type PersonNow = {
   cwd: string;
   /** Left out: the machine wasn't reached, and the files are this process's own. */
   env?: EnvInfo;
+  /** The machine the files are on, as the host names it. */
+  machine?: string;
   /** Settings of another folder than `cwd`'s. */
   settings?: ReturnType<typeof loadSettings>;
   /** The person's trust list, where the user the agents' tools run as may not open it. */

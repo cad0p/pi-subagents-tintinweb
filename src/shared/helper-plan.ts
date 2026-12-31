@@ -17,7 +17,7 @@ import type { AgentConfig, EnvInfo } from "./types.js";
 
 /** The person's settings and agent types, as their files are now. */
 export type PersonRules = {
-  readonly settings: SubagentsSettings & { maxConcurrent: number; maxSubagentDepth: number };
+  readonly settings: SubagentsSettings & typeof DEFAULT_SETTINGS;
   readonly registry: Map<string, AgentConfig>;
   readonly host: Host;
 };
