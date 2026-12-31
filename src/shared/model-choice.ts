@@ -37,9 +37,19 @@ export function modelSettingsOf(values: Readonly<Record<string, unknown>>): Mode
   };
 }
 
+/** pi looks an entry up again for each ":" in it, for a thinking level at its end. A real one has two at most. */
+const COLONS = 8;
+const nested = (one: string) => one.split(":").length > COLONS + 1;
+
 /** The longest name of a model, a provider or a list's entry that a project may bring, and the most entries of its list. */
 const LONGEST = 200;
 const MOST = 200;
+/**
+ * pi looks an entry up with minimatch, model by model. Braces multiply, and nested "+(…)" multiply too: one such entry of
+ * under 200 characters holds everything up for seconds to minutes. So does a list full of "[". Without a "*", "?" or "[" an
+ * entry is a plain name, which may have a "(".
+ */
+const slow = (one: string) => /[*?[]/.test(one) && (/[{(]/.test(one) || one.split("[").length > 5);
 
 /**
  * What of a project's own settings counts here. Its file may come from anybody, and each entry of the list is looked for
@@ -49,7 +59,7 @@ export function projectModels({ defaultProvider, defaultModel, enabledModels, ..
   const long = (one: string | undefined) => one !== undefined && one.length > LONGEST;
   const noDefault = long(defaultProvider) || long(defaultModel);
   const why =
-    enabledModels === undefined ? undefined : enabledModels.length > MOST ? `it has more than ${MOST} entries` : enabledModels.some(long) ? `an entry has more than ${LONGEST} characters` : undefined;
+    enabledModels === undefined ? undefined : enabledModels.length > MOST ? `it has more than ${MOST} entries` : enabledModels.some(long) ? `an entry has more than ${LONGEST} characters` : enabledModels.some(nested) ? `an entry has more than ${COLONS} ":"` : enabledModels.some(slow) ? 'a pattern in it has a "{", a "(" or more than four "[", which can take minutes to look up' : undefined;
   const note = [
     noDefault ? `This project's default model isn't used: its name has more than ${LONGEST} characters.` : "",
     why === undefined ? "" : `This project's list of models isn't used: ${why}. The person's own list counts.`,

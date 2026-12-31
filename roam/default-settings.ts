@@ -66,9 +66,9 @@ export async function defaultsOf({ there, folder, models, offered, dir, context 
   const base = { global, ...((await outside(global)) ? { unlisted: true } : {}) };
   if (project === undefined) return base;
   if ("refusal" in project) return { ...base, held: project.refusal };
-  const theirs = modelSettingsOf(project.values);
+  // What of it doesn't count isn't shown either: a pattern of anybody's would be looked up here, in the server.
+  const { settings: theirs, note } = projectModels(modelSettingsOf(project.values));
   const holds = withProjectSettings(said, theirs);
-  const { note } = projectModels(theirs);
   return {
     ...base,
     project: hereOf(theirs, holds, models),
@@ -100,7 +100,8 @@ export async function setDefault({ there, folder, models, offered, dir, context 
   const at = placeOf(place, there, folder, context);
   const read = await files.read(at);
   if ("refusal" in read) return read;
-  const now = modelSettingsOf(read.values);
+  const inFile = modelSettingsOf(read.values);
+  const now = place === "project" ? projectModels(inFile).settings : inFile;
   const shown = key === "models" ? listWords(now.enabledModels) : key === "level" ? now.defaultThinkingLevel : nameOf(now);
   if ((shown ?? "") !== (key === "models" ? listWords(asked.wasModels) : (asked.was ?? ""))) return { changed: true };
   // Compared with the file under its lock, so in the file's own words, also those pi doesn't take.

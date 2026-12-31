@@ -240,7 +240,7 @@ const DefaultsHere = obj({
   unlisted: opt(bool()),
   /** The same for a chat in the project, with what its file says. */
   projectUnlisted: opt(bool()),
-  /** What of the project's file is too long to count. */
+  /** What of the project's file doesn't count, and why (projectModels). The page doesn't show it as set. */
   unused: opt(str()),
   /** The project's file waits for the person's yes. */
   waits: opt(bool()),

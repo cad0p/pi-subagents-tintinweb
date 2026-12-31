@@ -10,7 +10,7 @@ import { ErrorLine, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useState } from "react";
 import { settingWords } from "./agent-settings-words.ts";
-import { AskPage } from "./ask-page.tsx";
+import { AskPage, nameOnly } from "./ask-page.tsx";
 import type { DefaultsHere } from "./contract.ts";
 import { defaultWords } from "./default-settings-words.ts";
 import { type ListValue, ModelListPart } from "./model-list.tsx";
@@ -45,13 +45,15 @@ export function DefaultSheet({ files, workspace, rows, onClose }: SheetProps) {
     };
   }, []);
   const label = folder.split("/").findLast((each) => each !== "") ?? folder;
-  // Said along with the question: on a piercloud an agent may not open pi's settings.json.
+  // Said along with the question: on a piercloud an agent may not open the person's own settings.json. A project's it reads itself:
+  // what stands there came with the folder and is never put into the person's mouth.
   const setTo = (place: Place) => {
-    const { model, level, models } = (place === "project" ? now?.project : now?.global) ?? {};
+    if (place === "project") return ask("nowInFile");
+    const { model, level, models = [] } = now?.global ?? {};
     const said = [
-      ...(model === undefined ? [] : [ask("nowModel", model)]),
-      ...(level === undefined ? [] : [ask("nowLevel", level)]),
-      ...(models === undefined || models.length === 0 ? [] : [ask("nowModels", models.join(", "))]),
+      ...(model === undefined ? [] : [ask("nowModel", nameOnly(model))]),
+      ...(level === undefined ? [] : [ask("nowLevel", nameOnly(level))]),
+      ...(models.length === 0 ? [] : [ask("nowModels", [...models.slice(0, 10).map(nameOnly), ...(models.length > 10 ? ["…"] : [])].join(", "))]),
     ];
     return said.length === 0 ? ask("nowNone") : said.join(" ");
   };

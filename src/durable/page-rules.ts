@@ -4,3 +4,4 @@
  */
 export type { ModelList, ModelRow } from "../shared/model-list.js";
 export { modelRows, rowPatterns } from "../shared/model-list.js";
+export { safeTruncate, toSingleLine } from "../shared/text-safety.js";
