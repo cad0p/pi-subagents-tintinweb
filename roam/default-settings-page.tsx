@@ -162,7 +162,7 @@ function Rows({ place, now, setNow, files, workspace, rows }: RowsProps) {
       <div className={styles.form} inert={pending}>
         <ModelListPart
           ask={files.models}
-          note={about("enabledModels", said.models === undefined && list === undefined && (place === "global" || now.unused === undefined) ? `${say("modelsIs")} ${say(place === "project" && global.models !== undefined ? "globalList" : "noList")}` : say("modelsIs"))}
+          note={about("enabledModels", !said.models?.length && list === undefined && (place === "global" || now.unused === undefined) ? `${say("modelsIs")} ${say(place === "project" && said.models === undefined && global.models?.length ? "globalList" : "noList")}` : say("modelsIs"))}
           onChange={setList}
           owned={files.owned}
           rows={rows}

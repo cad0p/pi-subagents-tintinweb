@@ -42,7 +42,7 @@ function hereOf(said: ModelSettings, holds: ModelSettings, models: HostModels): 
     ...(model === undefined || provider === undefined ? {} : { choice: { provider, model: said.defaultModel, thinking: own ?? holds.defaultThinkingLevel ?? "medium" } as unknown as ModelChoice }),
     ...(said.defaultThinkingLevel === undefined ? {} : { level: said.defaultThinkingLevel }),
     ...(own === undefined ? {} : { ownLevel: own }),
-    ...(said.enabledModels === undefined || said.enabledModels.length === 0 ? {} : { models: [...said.enabledModels] }),
+    ...(said.enabledModels === undefined ? {} : { models: [...said.enabledModels] }),
   };
 }
 
@@ -116,10 +116,14 @@ export async function setDefault({ there, folder, models, offered, dir, context 
   const set = { defaultProvider: name.slice(0, slash), defaultModel: name.slice(slash + 1) };
   // As pi's /model saves it: a default outside of the list would never be started on.
   // A project without a list goes by the person's, so it gets that one with the model added.
+  // One in its file stays, also an empty one or one that isn't used: it counts in the CLI.
   const own = now.enabledModels ?? [];
-  const person = place === "global" || own.length > 0 ? undefined : await files.read(placeOf("global", there, folder, context));
+  const person = place === "global" || enabledModels !== null ? undefined : await files.read(placeOf("global", there, folder, context));
   if (person !== undefined && "refusal" in person) return person;
   const list = person === undefined ? own : (modelSettingsOf(person.values).enabledModels ?? []);
   if (list.length === 0 || list.includes(name) || (await listed(list, choice, offered, dir)) !== false) return save(was, set);
-  return save({ ...was, enabledModels }, { ...set, enabledModels: [...list, name] });
+  const longer = [...list, name];
+  // The person's list may hold what isn't used of a project's file, and one more entry may be too many. Such a list would count for nothing, so only the default is saved; the page says that it isn't in the list.
+  if (place === "project" && projectModels({ ...now, enabledModels: longer }).note !== undefined) return save(was, set);
+  return save({ ...was, enabledModels }, { ...set, enabledModels: longer });
 }
