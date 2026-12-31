@@ -49,6 +49,7 @@ import {
   cleanupWorktreeSteps,
   completionReport,
   createWorktreeSteps,
+  DEFAULT_SETTINGS,
   type DeliverOutcome,
   deliveryStateText,
   deliveryText,
@@ -163,6 +164,10 @@ export type HelperRow = {
   stoppedByPerson?: true;
   /** An agent above it was stopped: the messages under way to it by then, those with a smaller id, end without a report. */
   stopsBefore?: number;
+  /** When it was last stopped, by itself or with one above it, in epoch milliseconds. */
+  stoppedAt?: number;
+  /** Its end when it was put away by itself (`putAwayOld`): a person who takes it out again keeps it until its next one. */
+  putAway?: number;
   /** The folder it works in, when it was started somewhere other than its parent's. */
   cwd?: string;
   /** Left out or null: its parent's. */
@@ -1282,6 +1287,7 @@ export function createRoamEngine(
       mark: () => {
         for (const { id, row, last } of under) {
           row.stopsBefore = last + 1;
+          row.stoppedAt = now();
           // Its carrier drops the message when it wakes, even after a restart.
           if (queued.has(id)) row.stopped = true;
           // Between two runs: its chat says that it was stopped, as after a stopped run.
@@ -1368,6 +1374,7 @@ export function createRoamEngine(
       background: true,
     });
     mark();
+    row.stoppedAt = now();
     if (queued.has(helper)) row.stopped = true;
     if (row.stoppedByOwner !== true && (call !== undefined || rests)) {
       row.stoppedByOwner = true;
@@ -2016,7 +2023,60 @@ export function createRoamEngine(
     const working = new Set(
       records.filter(({ run }) => run === "running" || run === "queued").flatMap(({ conversation }) => above(rows, conversation)),
     );
-    return records.map((record) => (record.run === "completed" && working.has(record.conversation) ? { ...record, run: "running" } : record));
+    return putAwayOld(
+      records.map((record) => (record.run === "completed" && working.has(record.conversation) ? { ...record, run: "running" } : record)),
+      chat,
+      api,
+      context,
+    );
+  };
+
+  /**
+   * As in the CLI, an agent whose work is over for `evictAfterMinutes` leaves the list with all below it, and its name is
+   * free again. Here nothing is deleted: it goes to Pi Roam's archive, where a person finds it and may take it out.
+   * Done when somebody reads the list, so nothing has to run, or outlive a restart, for it.
+   */
+  const putAwayOld = async (records: Record_[], chat: string, api: Api, context: Context): Promise<Record_[]> => {
+    const before = now() - (rulesNow().settings.evictAfterMinutes ?? DEFAULT_SETTINGS.evictAfterMinutes) * 60_000;
+    const over = new Set(records.filter(({ run }) => run !== "running" && run !== "queued").map(({ conversation }) => conversation));
+    // None ends before it starts, so the others' chats needn't be read.
+    const old = records.filter(({ conversation, archived, startedAt }) => archived !== true && over.has(conversation) && (startedAt ?? 0) < before);
+    if (old.length === 0) return records;
+    let away = new Map<string, number>();
+    await api.commit(async (tx) => {
+      away = new Map();
+      const stored = (await tx.doc(RowsDoc)).rows;
+      // Its report isn't through yet, or a message is on its way to it.
+      await messageUnderWay(tx, (_task, to) => {
+        over.delete(to);
+        return false;
+      });
+      for (const { conversation, startedAt } of old) {
+        const all = [conversation, ...descendantsOf(stored, conversation)];
+        if (away.has(conversation) || all.some((one) => stored[one]?.quiet !== true && !over.has(one))) continue;
+        const end = await endOf(tx, conversation, stored[conversation]) ?? startedAt ?? 0;
+        if (end < before && (stored[conversation]?.putAway ?? -1) < end) for (const one of all) if (stored[one]?.quiet !== true) away.set(one, end);
+      }
+    }, context);
+    const gone = new Set<string>();
+    for (const [conversation, end] of away) {
+      if (records.find((record) => record.conversation === conversation)?.archived !== true)
+        try {
+          await scopeOf(chat).agent.archiveAgent({ conversation, archived: true }, context);
+        } catch {
+          // It stays in the list, and the next one to read it tries again.
+          continue;
+        }
+      gone.add(conversation);
+      await change(conversation, { putAway: end }, undefined, context);
+    }
+    return records.map((record) => (gone.has(record.conversation) ? { ...record, archived: true } : record));
+  };
+
+  /** When its last run ended, or it was stopped after that. */
+  const endOf = async (tx: Tx, conversation: string, row: HelperRow | undefined): Promise<number | undefined> => {
+    const ends = [(await lately(tx, idOf(conversation), true)).completedAt, row?.stoppedAt].filter((at) => at !== undefined);
+    return ends.length === 0 ? undefined : Math.max(...ends);
   };
 
   /** The records with what each agent does, or came to. */
@@ -2024,7 +2084,12 @@ export function createRoamEngine(
     let known: Record_[] = [];
     await api.commit(async (tx) => {
       known = [];
-      for (const record of records) known.push({ ...record, ...(await lately(tx, idOf(record.conversation), record.run !== "running" && record.run !== "queued")) });
+      const stored = (await tx.doc(RowsDoc)).rows;
+      for (const record of records) {
+        const { conversation, run } = record;
+        const over = run !== "running" && run !== "queued";
+        known.push({ ...record, ...(await lately(tx, idOf(conversation), over)), ...(over ? { completedAt: await endOf(tx, conversation, stored[conversation]) } : {}) });
+      }
     }, context);
     return known;
   };
@@ -2298,12 +2363,13 @@ export function createRoamEngine(
           const bad = nameRefusal(named);
           if (bad !== undefined) return refused(bad);
           const chat = above(rows, me).at(-1) ?? me;
-          const taken = below(rows, chat)
-            .map((id) => [id, rows[id]!] as const)
-            .find(([id, row]) => row.name === named && row.quiet !== true && !(sessionRow(id)?.archived ?? row.archived === true));
+          // Reading the list frees the name of one that is over for long.
+          const taken = below(rows, chat).some((id) => rows[id]!.name === named)
+            ? (await recordsOf(api, me, context)).find(({ name, archived }) => name === named && archived !== true)
+            : undefined;
           if (taken !== undefined)
             return refused(
-              'Agent name "' + named + '" is already used by agent "' + taken[1].name + '" — id ' + taken[0] + ". Pick another name, or stop that agent first.",
+              'Agent name "' + named + '" is already used by agent "' + taken.name + '" — id ' + taken.conversation + ". Pick another name, or stop that agent first.",
             );
         }
         // Two calls of one turn: a name being started is taken too, before its row is here.
