@@ -14,6 +14,7 @@ import {
   agentNameProblem,
   agentPlace,
   agentTextProblem,
+  DEFAULT_AGENTS,
   DISABLED_AGENT_TEXT,
   disabledAgentText,
   ejectedAgentText,
@@ -139,7 +140,7 @@ export async function turnedOff(there: Reached | undefined, folder: string, cont
 export async function openAgent(there: Reached | undefined, folder: string, name: string, from: From, models: HostModels, context: unknown): Promise<AgentFile> {
   const types = await typesIn(there, folder, context);
   if ("refusal" in types) throw new Error(types.refusal);
-  const { config, text } = fileOf(types, name, from);
+  const { path, text } = fileOf(types, name, from);
   if (text.length > MOST_TEXT) throw new Error("This agent's file is too long to change here.");
   const { model, thinking, ...fields } = agentFields(text, parseFrontmatter);
   const named = model === undefined ? undefined : modelSpec(model);
@@ -149,8 +150,8 @@ export async function openAgent(there: Reached | undefined, folder: string, name
     text,
     fields: { ...fields, ...(model === undefined ? {} : { model }), ...(level === undefined ? {} : { thinking: level }) },
     models: agentModels(text, parseFrontmatter),
-    ...(config.sourcePath === undefined ? {} : { path: config.sourcePath, short: shortOf(config.sourcePath, types) }),
-    ...(config.enabled === false ? { off: true } : {}),
+    ...(path === undefined ? {} : { path, short: shortOf(path, types) }),
+    ...(parseFrontmatter(text).frontmatter.enabled === false ? { off: true } : {}),
     ...underOf(types, name, from),
     ...(named === undefined || provider === undefined
       ? {}
@@ -193,14 +194,29 @@ function underOf({ files, settings }: Types, name: string, from: From): { under?
   return hasBuiltIn(name, settings.disableDefaultAgents === true) ? { under: "built-in" } : {};
 }
 
-function fileOf({ registry, files }: Types, name: string, from: From): { config: AgentConfig; text: string } {
-  const config = registry.get(name);
-  // Another file of this name counts by now, or none: the list is read again.
-  if (config === undefined || agentPlace(config) !== from) throw new Error(`The profile ${name} isn't where it was. Open the list again.`);
-  if (config.sourcePath === undefined) return { config, text: ejectedAgentText(config) };
-  const text = files.files.read(config.sourcePath);
+const pathOf = ({ files }: Types, name: string, from: Exclude<From, "built-in">) => join(agentFolders(files.agentDir, files.cwd)[from], `${name}.md`);
+
+/** Also a file that doesn't count, because the folder has one of the same name. */
+function fileOf(types: Types, name: string, from: From): { path?: string; text: string } {
+  // A name off the page: none that leads out of the folder.
+  const known = agentNameProblem(name) === undefined || types.registry.has(name);
+  const builtIn = DEFAULT_AGENTS.get(name);
+  if (from === "built-in" && builtIn !== undefined && hasBuiltIn(name, types.settings.disableDefaultAgents === true)) return { text: ejectedAgentText(builtIn) };
+  const path = from === "built-in" || !known ? undefined : pathOf(types, name, from);
+  if (path === undefined || !types.files.files.exists(path)) throw new Error(`The profile ${name} isn't where it was. Open the list again.`);
+  const text = types.files.files.read(path);
   if (text === null) throw new Error(`The file of ${name} can't be read now.`);
-  return { config, text };
+  return { path, text };
+}
+
+export async function whereOf(there: Reached | undefined, folder: string, name: string, context: unknown): Promise<{ has: From[]; held?: "no" | "asks" }> {
+  const types = await typesIn(there, folder, context);
+  if ("refusal" in types) throw new Error(types.refusal);
+  const { files, word, settings, registry } = types;
+  const known = agentNameProblem(name) === undefined || registry.has(name);
+  const kept = !known ? [] : (["project", "workspace", "personal"] as const).filter((from) => (folder !== "" || from === "personal") && files.files.exists(pathOf(types, name, from)));
+  const has: From[] = [...kept, ...(hasBuiltIn(name, settings.disableDefaultAgents === true) ? (["built-in"] as const) : [])];
+  return { has, ...(files.withheld === undefined ? {} : { held: word === "unknown" ? "asks" : "no" }) };
 }
 
 /** `text` with `change` made, or undefined: the file goes. A model picked on the page in the words the person's files use. */
@@ -265,9 +281,9 @@ export async function saveAgent(there: Reached | undefined, folder: string, aske
       const { choice, noModel: _none, models: list, ...fields } = change.fields ?? {};
       text = change.text ?? newAgentText({ instructions: "", ...fields, ...(choice === undefined ? {} : { model: wordsOf(choice, models) }) }, list as ModelList | undefined);
     } else {
-      const { config, text: now } = fileOf(types, name, from);
+      const { path: kept, text: now } = fileOf(types, name, from);
       if (was !== now) return { changed: true };
-      path = config.sourcePath ?? join(folders[place], `${name}.md`);
+      path = kept ?? join(folders[place], `${name}.md`);
       // A built-in type has no file yet: one that only turns it off keeps none of its words, so enabling it takes it away.
       text = from === "built-in" && change.turn === "off" ? DISABLED_AGENT_TEXT : changed(now, change, models);
     }

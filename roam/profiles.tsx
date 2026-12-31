@@ -422,14 +422,13 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
       ) : null}
       {edited === undefined || files === undefined ? null : (
         <ProfileEditor
-          draft={drafts.current.get(draftKey(edited))}
+          drafts={drafts.current}
           edited={edited}
           files={files}
           onClose={() => {
             setEdited(undefined);
             if (!matchMedia("(pointer: coarse)").matches) focus();
           }}
-          onDraft={(draft) => (draft === undefined ? drafts.current.delete(draftKey(edited)) : drafts.current.set(draftKey(edited), draft))}
           onSaved={(said, waits) => {
             setSaves((count) => count + 1);
             setNotice({ said, ms: waits ? TOLD_MS : SAID_MS });
@@ -448,8 +447,6 @@ function ProfileCommands({ chat, focus }: PartProps & { readonly chat: Chat }) {
     </>
   );
 }
-
-const draftKey = ({ from, name }: Edited) => `${from} ${name}`;
 
 /** The agent files of that folder, for whoever may change them; undefined for everybody else, and until that is known. */
 function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere | undefined {
@@ -470,7 +467,7 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
   }, [held, overlap]);
   if (held === undefined || rules?.of !== held || !rules.may) return undefined;
   const { plain } = held;
-  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder !== "", off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
+  return { owned: held, readOnlyTools: rules.readOnlyTools, folder: folder ?? "", where: (name, ctx) => plain.where({ name }, ctx), off: (ctx) => plain.off({}, ctx), open: (asked, ctx) => plain.open(asked, ctx), unsaid: (ctx) => plain.unsaid({}, ctx), models: (patterns, ctx) => plain.models({ patterns }, ctx), save: (asked, ctx) => plain.save(asked, ctx) };
 }
 
 type Off = Awaited<ReturnType<FilesHere["off"]>>[number];

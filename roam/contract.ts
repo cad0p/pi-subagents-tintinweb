@@ -194,6 +194,8 @@ export const AgentFiles = subagentsPlugin.remote("agent-files", {
     rules: method(obj({}), obj({ may: bool(), readOnlyTools: str() })),
     /** The profiles that are turned off, which no list of a chat has. */
     off: method(obj({}), arr(obj({ name: str(), from: From }))),
+    /** Which files of `name` there are, the built-in type with them. `held`: the folder brings agents of its own which don't count: turned off, or not yet asked about. */
+    where: method(obj({ name: str({ max: 200 }) }), obj({ has: arr(From), held: opt(oneOf("no", "asks")) })),
     open: method(obj({ name: str({ max: 200 }), from: From }), AgentFile),
     unsaid: method(obj({}), Unsaid),
     models: method(obj({ patterns: arr(str({ max: 400 }), { max: 200 }) }), ModelsMean),

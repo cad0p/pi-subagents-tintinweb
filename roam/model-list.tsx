@@ -11,6 +11,7 @@ import type { Models, ModelsMean } from "./contract.ts";
 import { type ModelRow, modelRows, rowPatterns } from "./page-rules.js";
 import { OrderedRows } from "./ordered-rows.tsx";
 import styles from "./profile-editor.module.css";
+import { type Place, Setting } from "./settings-tabs.tsx";
 import { LIST } from "./words.ts";
 
 type Context = Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0];
@@ -63,9 +64,11 @@ type ListProps = {
   readonly ask: (patterns: string[], context: Context) => Promise<ModelsMean>;
   readonly title: string;
   readonly note: string;
+  /** The list is a setting of its own in a tab of `SettingsTabs`: always a list, with Reset in place of the choice between lists. */
+  readonly setting?: { readonly set: Readonly<Record<Place, boolean>>; readonly onReset: (place: Place) => void; readonly pending?: boolean };
 };
 
-export function ModelListPart({ value, onChange, rows: offered, owned, ask, title, note }: ListProps) {
+export function ModelListPart({ value, onChange, rows: offered, owned, ask, title, note, setting }: ListProps) {
   const { kind, patterns = [] } = value;
   const { known, error } = useMeans(owned, ask, patterns);
   const [open, setOpen] = useState<number>();
@@ -82,12 +85,68 @@ export function ModelListPart({ value, onChange, rows: offered, owned, ask, titl
     setOpen(open === undefined ? undefined : open === from ? to : open + Number(open >= to && open < from) - Number(open <= to && open > from));
   };
   const settings = known === undefined ? undefined : known.settings.length === 0 ? LIST.everyModel : known.settings.join(", ");
+  // Not before the accounts are known: until then no row says which it is.
+  const list = (data: Readonly<Record<string, string>>) =>
+    kind !== "own" || known === undefined ? null : (
+      <>
+        <OrderedRows
+          onMove={move}
+          rows={rows.map((row, at) => {
+            const shown = shownAs(row, { accounts, labels, offered, means: known.means });
+            const lines = (place: number) => [
+              <ValueRow
+                data={{ "data-model-row": String(at), "data-open": open === at ? "" : undefined, ...data }}
+                description={shown.line}
+                key="row"
+                label={`${place + 1}. ${shown.title}`}
+                onChoose={() => setOpen(open === at ? undefined : at)}
+                value={shown.level}
+              />,
+              open === at ? (
+                <li className={styles.open} data-model-open="" key="open">
+                  <RowList>
+                    {"text" in row ? (
+                      <InputRow label={LIST.pattern} onChange={(text) => put(rows.with(at, { text }))} value={row.text} />
+                    ) : (
+                      <OnAccountsRows accounts={accounts} labels={labels} means={known.means} offered={offered} onChange={(next) => put(rows.with(at, next))} row={row} />
+                    )}
+                  </RowList>
+                  <div className={styles.buttons}>
+                    <Button
+                      data-model-remove=""
+                      hierarchy="secondary"
+                      onClick={() => {
+                        put(rows.toSpliced(at, 1));
+                        setOpen(undefined);
+                      }}
+                    >
+                      {LIST.remove}
+                    </Button>
+                  </div>
+                </li>
+              ) : null,
+            ];
+            return { name: shown.title, rows: lines };
+          })}
+          words={LIST.order}
+        />
+        <ActionRow
+          data={{ "data-model-add": "" }}
+          Icon={AddIcon}
+          label={LIST.add}
+          onChoose={() => {
+            put([...rows, NEW]);
+            setOpen(rows.length);
+          }}
+        />
+      </>
+    );
   return (
     <section className={styles.part} data-model-list={kind}>
       <RowHeading>{title}</RowHeading>
       <RowNote>{note}</RowNote>
       <RowList>
-        <PickRow
+        {setting !== undefined ? null : <PickRow
           data={{ "data-model-list-kind": kind }}
           label={LIST.which}
           onPick={(next) => {
@@ -100,62 +159,8 @@ export function ModelListPart({ value, onChange, rows: offered, owned, ask, titl
             { value: "none", label: LIST.kinds.none, ...{ description: LIST.noneMeans } },
           ]}
           value={kind}
-        />
-        {/* Not before the accounts are known: until then no row says which it is. */}
-        {kind !== "own" || known === undefined ? null : (
-          <OrderedRows
-            onMove={move}
-            rows={rows.map((row, at) => {
-              const shown = shownAs(row, { accounts, labels, offered, means: known.means });
-              const lines = (place: number) => [
-                <ValueRow
-                  data={{ "data-model-row": String(at), "data-open": open === at ? "" : undefined }}
-                  description={shown.line}
-                  key="row"
-                  label={`${place + 1}. ${shown.title}`}
-                  onChoose={() => setOpen(open === at ? undefined : at)}
-                  value={shown.level}
-                />,
-                open === at ? (
-                  <li className={styles.open} data-model-open="" key="open">
-                    <RowList>
-                      {"text" in row ? (
-                        <InputRow label={LIST.pattern} onChange={(text) => put(rows.with(at, { text }))} value={row.text} />
-                      ) : (
-                        <OnAccountsRows accounts={accounts} labels={labels} means={known.means} offered={offered} onChange={(next) => put(rows.with(at, next))} row={row} />
-                      )}
-                    </RowList>
-                    <div className={styles.buttons}>
-                      <Button
-                        data-model-remove=""
-                        hierarchy="secondary"
-                        onClick={() => {
-                          put(rows.toSpliced(at, 1));
-                          setOpen(undefined);
-                        }}
-                      >
-                        {LIST.remove}
-                      </Button>
-                    </div>
-                  </li>
-                ) : null,
-              ];
-              return { name: shown.title, rows: lines };
-            })}
-            words={LIST.order}
-          />
-        )}
-        {kind !== "own" || known === undefined ? null : (
-          <ActionRow
-            data={{ "data-model-add": "" }}
-            Icon={AddIcon}
-            label={LIST.add}
-            onChoose={() => {
-              put([...rows, NEW]);
-              setOpen(rows.length);
-            }}
-          />
-        )}
+        />}
+        {setting === undefined ? list({}) : <Setting {...setting}>{({ data }) => list(data)}</Setting>}
       </RowList>
       {error === undefined ? null : <RowNote>{error}</RowNote>}
     </section>

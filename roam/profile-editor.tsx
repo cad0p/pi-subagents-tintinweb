@@ -3,12 +3,13 @@
 import { Button, TextArea } from "@earendil-works/elanor-react";
 import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
+import { ActionRow, ConfirmSheet, ErrorLine, InputRow, type Owned, PickRow, RowList, RowNote, RowSheet, SmartToyIcon, useAction, useNarrowViewport, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type { AgentChange, AgentFile, From, ModelsMean, Unsaid } from "./contract.ts";
 import { type ListValue, listProblem, ModelListPart } from "./model-list.tsx";
 import styles from "./profile-editor.module.css";
+import { type Place, Setting, SettingsTabs } from "./settings-tabs.tsx";
 import { EDIT } from "./words.ts";
 
 type Context = Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0];
@@ -17,8 +18,9 @@ type Context = Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0]
 export type FilesHere = {
   readonly owned: Owned;
   readonly readOnlyTools: string;
-  /** The chat has a folder of its own, which can keep agents. */
-  readonly folder: boolean;
+  /** The chat's folder, which can keep agents; "": it has none. */
+  readonly folder: string;
+  where(name: string, context: Context): Promise<Where>;
   /** The profiles that are turned off. */
   off(context: Context): Promise<readonly { readonly name: string; readonly from: From }[]>;
   open(asked: { name: string; from: From }, context: Context): Promise<AgentFile>;
@@ -31,6 +33,8 @@ export type FilesHere = {
     context: Context,
   ): Promise<{ readonly refusal?: string; readonly changed?: boolean; readonly waits?: boolean }>;
 };
+
+type Where = { readonly has: readonly From[]; readonly held?: "no" | "asks" };
 
 /** What is edited: a profile of the list, or a new one. */
 export type Edited = { readonly name: string; readonly from: From | "new" };
@@ -51,8 +55,6 @@ type Plain = (typeof PLAIN)[number];
 /** What the person sees and types. */
 type Values = {
   readonly name: string;
-  /** Where a new file goes; undefined while the person hasn't said. */
-  readonly to: "personal" | "project" | undefined;
   readonly description: string;
   readonly model: ModelChoice | null;
   /** "": none in the file. */
@@ -92,13 +94,11 @@ const NEVER = ["none", "no", "false"];
 type Opened = Pick<AgentFile, "fields" | "choice" | "models">;
 const NOTHING_YET: Opened = { fields: {}, models: { kind: "settings" } };
 
-function valuesOf(name: string, opened: Opened, { readOnlyTools: readOnly, folder }: FilesHere): Values {
+function valuesOf(name: string, opened: Opened, { readOnlyTools: readOnly }: FilesHere): Values {
   const { fields, choice, models } = opened;
   const isNew = opened === NOTHING_YET;
   return {
     name,
-    // Asked, as /agents does, where there are two places.
-    to: folder ? undefined : "personal",
     description: fields.description ?? "",
     model: choice ?? null,
     thinking: fields.thinking ?? "",
@@ -143,30 +143,128 @@ type EditorProps = {
   readonly edited: Edited;
   readonly files: FilesHere;
   readonly rows: readonly ProviderRows[];
-  /** Kept from the last time this sheet was open. */
-  readonly draft: Draft | undefined;
-  readonly onDraft: (draft: Draft | undefined) => void;
+  /** What was typed and not saved, by its file: kept while the sheet is closed, and while another tab is open. */
+  readonly drafts: Map<string, Draft>;
   readonly onSaved: (said: string, waits: boolean) => void;
   readonly onClose: () => void;
 };
 
-export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSaved, onClose }: EditorProps) {
+const isProjects = (from: From) => from === "project" || from === "workspace";
+/** The file a tab shows, of those there are. A built-in type is under Global: saved there, it becomes a file. */
+const shownIn = (place: Place, has: readonly From[]) => has.find((from) => isProjects(from) === (place === "project"));
+
+export function ProfileEditor({ edited, files, rows, drafts, onSaved, onClose }: EditorProps) {
   const { name, from } = edited;
-  const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: valuesOf("", NOTHING_YET, files) } : undefined));
-  const reading = useAction(files.owned);
-  const { overlap } = reading;
+  const { overlap, error } = useAction(files.owned);
   const [unsaid, setUnsaid] = useState<Unsaid>();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: read once, as the sheet opens.
+  const [where, setWhere] = useState<Where | undefined>(from === "new" ? { has: [] } : undefined);
+  // Read as the sheet opens, and again once a file was copied.
+  const [copies, setCopies] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: not each time the functions are made anew.
   useEffect(() => {
     let here = true;
-    void overlap((ctx) => files.unsaid(ctx)).then((answer) => {
-      if (here && answer.kind === "done") setUnsaid(answer.value);
+    void overlap(async (ctx) => [await files.unsaid(ctx), from === "new" ? undefined : await files.where(name, ctx)] as const).then((answer) => {
+      if (!here || answer.kind !== "done") return;
+      setUnsaid(answer.value[0]);
+      if (answer.value[1] !== undefined) setWhere(answer.value[1]);
     });
     return () => {
       here = false;
     };
-  }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: read once, as the sheet opens: what is typed is over that text.
+  }, [copies]);
+  const { folder } = files;
+  const label = folder.split("/").findLast((each) => each !== "") ?? folder;
+  return (
+    <RowSheet data={{ "data-profile-editor": name }} Icon={SmartToyIcon} line="" onClose={onClose} title={from === "new" ? EDIT.add : name}>
+      {({ close }) =>
+        where === undefined || unsaid === undefined ? (
+          error === undefined ? <RowNote>{EDIT.loading}</RowNote> : <ErrorLine text={error} />
+        ) : (
+          <SettingsTabs first={from !== "new" && isProjects(from) ? "project" : "global"} projects={folder === "" ? undefined : { list: [{ value: folder, label }], value: folder }}>
+            {(place) => {
+              const shown = from === "new" ? "new" : shownIn(place, where.has);
+              if (shown === undefined)
+                return (
+                  <NotHere
+                    files={files}
+                    key={place}
+                    name={name}
+                    onCopied={(waits) => {
+                      onSaved(waits ? EDIT.waits(name) : EDIT.copied[place](name), waits);
+                      setCopies(copies + 1);
+                    }}
+                    place={place}
+                    where={where}
+                  />
+                );
+              return (
+                <OneFile
+                  close={close}
+                  drafts={drafts}
+                  files={files}
+                  from={shown}
+                  key={`${place} ${shown}`}
+                  name={name}
+                  onSaved={onSaved}
+                  place={place}
+                  rows={rows}
+                  unsaid={unsaid}
+                  where={where}
+                />
+              );
+            }}
+          </SettingsTabs>
+        )
+      }
+    </RowSheet>
+  );
+}
+
+const setIn = ({ has }: Where) => ({ global: has.includes("personal"), project: has.some(isProjects) });
+
+/** A tab whose place has no file of this name: which one is used, and a copy of it for here, as /agents ejects a built-in one. */
+function NotHere({ name, place, where: { has, held }, files, onCopied }: { readonly name: string; readonly place: Place; readonly where: Where; readonly files: FilesHere; readonly onCopied: (waits: boolean) => void }) {
+  const action = useAction(files.owned);
+  const other = shownIn(place === "global" ? "project" : "global", has);
+  const copy = () =>
+    action.run(async (ctx) => {
+      if (other === undefined) return;
+      const { text } = await files.open({ name, from: other }, ctx);
+      const { refusal, waits = false } = await files.save({ name, from: "new", to: place === "global" ? "personal" : "project", change: { text } }, ctx);
+      if (refusal !== undefined) throw new Error(refusal);
+      onCopied(waits);
+    });
+  return (
+    <>
+      <RowNote data={{ "data-profile-not-here": place }}>{place === "project" && held !== undefined ? EDIT.held[held] : place === "global" ? EDIT.notHere.global : other === "built-in" ? EDIT.notHere.builtIn : EDIT.notHere.project}</RowNote>
+      {other === undefined || (place === "project" && held !== undefined) ? null : (
+        <RowList>
+          <ActionRow data={{ "data-profile-copy": place }} disabled={action.pending} label={EDIT.copy[place]} onChoose={() => void copy()} />
+        </RowList>
+      )}
+      <ErrorLine text={action.error} />
+    </>
+  );
+}
+
+type FileProps = Pick<EditorProps, "files" | "rows" | "drafts" | "onSaved"> & {
+  readonly name: string;
+  readonly from: From | "new";
+  readonly place: Place;
+  readonly where: Where;
+  readonly unsaid: Unsaid;
+  readonly close: () => void;
+};
+
+/** One file's fields, read as its tab opens. */
+function OneFile({ name, from, place, where, files, rows, drafts, unsaid, close, onSaved }: FileProps) {
+  // What a new one is called and says goes along to the other tab.
+  const key = `${from} ${name}`;
+  const [kept] = useState(() => drafts.get(key));
+  const [draft, setDraft] = useState<Draft | undefined>(() => kept ?? (from === "new" ? { values: valuesOf("", NOTHING_YET, files) } : undefined));
+  const reading = useAction(files.owned);
+  const { overlap } = reading;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read once: what is typed is over that text.
   useEffect(() => {
     if (from === "new" || draft !== undefined) return;
     let here = true;
@@ -179,62 +277,52 @@ export function ProfileEditor({ edited, files, rows, draft: kept, onDraft, onSav
   }, []);
   const put = (next: Draft | undefined) => {
     setDraft(next);
-    onDraft(next !== undefined && changeOf(next, files) !== undefined ? next : undefined);
+    if (next !== undefined && changeOf(next, files) !== undefined) drafts.set(key, next);
+    else drafts.delete(key);
   };
+  if (draft === undefined) return reading.error === undefined ? <RowNote>{EDIT.loading}</RowNote> : <ErrorLine text={reading.error} />;
   return (
-    <RowSheet
-      data={{ "data-profile-editor": name }}
-      Icon={SmartToyIcon}
-      line={from === "new" ? "" : <Place file={draft?.file} from={from} />}
-      onClose={onClose}
-      title={from === "new" ? EDIT.add : name}
-    >
-      {({ close }) =>
-        draft === undefined || unsaid === undefined ? (
-          reading.error === undefined ? <RowNote>{EDIT.loading}</RowNote> : <ErrorLine text={reading.error} />
-        ) : (
-          <Form
-            close={close}
-            draft={draft}
-            edited={edited}
-            files={files}
-            kept={kept !== undefined}
-            onSaved={(said, waits) => {
-              onDraft(undefined);
-              onSaved(said, waits);
-              close();
-            }}
-            put={put}
-            rows={rows}
-            unsaid={unsaid}
-          />
-        )
-      }
-    </RowSheet>
+    <>
+      <RowList>
+        <Setting set={from === "new" ? { global: false, project: false } : setIn(where)}>{() => <FileRow file={draft.file} from={from} place={place} />}</Setting>
+      </RowList>
+      {place === "global" && setIn(where).project ? <RowNote>{EDIT.overridden}</RowNote> : null}
+      <Form
+        close={close}
+        draft={draft}
+        files={files}
+        from={from}
+        kept={kept !== undefined && from !== "new"}
+        name={name}
+        onSaved={(said, waits) => {
+          drafts.delete(key);
+          onSaved(said, waits);
+          close();
+        }}
+        place={place}
+        put={put}
+        rows={rows}
+        unsaid={unsaid}
+      />
+    </>
   );
 }
 
 /** Where the file is: short, and whole on a press. */
-function Place({ file, from }: { readonly file: AgentFile | undefined; readonly from: From }) {
+function FileRow({ file, from, place }: { readonly file: AgentFile | undefined; readonly from: From | "new"; readonly place: Place }) {
   const [whole, setWhole] = useState(false);
   const { path, short } = file ?? {};
-  if (path === undefined) return EDIT.from[from];
-  return (
-    <button aria-expanded={whole} className={styles.place} data-profile-path="" onClick={() => setWhole(!whole)} title={EDIT.wholePath} type="button">
-      {EDIT.from[from]} · {whole ? path : (short ?? path)}
-    </button>
-  );
+  if (path === undefined) return <ValueRow data={{ "data-profile-path": "" }} label={EDIT.file} value={from === "built-in" ? EDIT.from[from] : EDIT.newFile[place]} />;
+  return <ValueRow data={{ "data-profile-path": "" }} label={EDIT.file} onChoose={() => setWhole(!whole)} value={whole ? path : (short ?? path)} />;
 }
 
-type FormProps = Pick<EditorProps, "edited" | "files" | "rows" | "onSaved"> & {
+type FormProps = Pick<FileProps, "name" | "from" | "place" | "files" | "rows" | "unsaid" | "close" | "onSaved"> & {
   readonly draft: Draft;
   readonly put: (draft: Draft | undefined) => void;
-  readonly unsaid: Unsaid;
   readonly kept: boolean;
-  readonly close: () => void;
 };
 
-function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, kept, close, onSaved }: FormProps) {
+function Form({ name, from, place, files, rows, draft, put, unsaid: holds, kept, close, onSaved }: FormProps) {
   const { readOnlyTools } = files;
   const { file, values } = draft;
   const set = (next: Partial<Values>) => put({ file, values: { ...values, ...next } });
@@ -247,11 +335,11 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
   const makes = from === "new" || from === "built-in";
   const asText = values.text !== undefined;
   const called = from === "new" ? values.name.trim() : name;
-  const homeless = makes && values.to === undefined;
+  const to = place === "global" ? "personal" : "project";
   // A list that is chosen and has no name in it yet, or a model that isn't chosen: the page says which.
   const unsaid = asText ? undefined : listProblem(values.models);
   const unnamed = !asText && LIST_KEYS.some((key) => values.lists[key].is === "custom" && values.lists[key].named.trim() === "");
-  const missing = homeless || called === "" || unsaid !== undefined || unnamed || (from === "new" && values.description.trim() === "");
+  const missing = called === "" || unsaid !== undefined || unnamed || (from === "new" && values.description.trim() === "");
   const narrow = useNarrowViewport();
   const [more, setMore] = useState(!narrow);
   const plain = (key: Plain) => (next: string) => set({ plain: { ...values.plain, [key]: next } });
@@ -298,7 +386,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
     const outcome = await saving.run(async (ctx) => {
       // The person's word to save over what is there now: a field nobody touched here keeps the other's.
       const was = over && from !== "new" ? (await files.open({ name, from }, ctx)).text : file?.text;
-      return files.save({ name: called, from, change, ...(makes && values.to !== undefined ? { to: values.to } : {}), ...(was === undefined ? {} : { was }) }, ctx);
+      return files.save({ name: called, from, change, ...(makes ? { to } : {}), ...(was === undefined ? {} : { was }) }, ctx);
     });
     if (outcome.kind !== "done") return;
     const { refusal, changed: others = false, waits = false } = outcome.value;
@@ -307,13 +395,13 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
     if (!others) onSaved(waits ? EDIT.waits(called) : EDIT.saved(called), waits);
   };
   /** Disable, Enable, Delete and Reset to default of /agents, over the file as it was opened. */
-  const turn = async (to: "off" | "on" | "gone", context: Context) => {
+  const turn = async (way: "off" | "on" | "gone", context: Context) => {
     if (from === "new") return;
     setRefused(undefined);
-    const { refusal, changed: others } = await files.save({ name, from, change: { turn: to }, ...(makes && values.to !== undefined ? { to: values.to } : {}), ...(file === undefined ? {} : { was: file.text }) }, context);
+    const { refusal, changed: others } = await files.save({ name, from, change: { turn: way }, ...(makes ? { to } : {}), ...(file === undefined ? {} : { was: file.text }) }, context);
     if (refusal !== undefined) throw new Error(refusal);
     setChanged(others ? "turn" : undefined);
-    if (!others) onSaved(EDIT.turned[to === "gone" && resets ? "reset" : to](name), false);
+    if (!others) onSaved(EDIT.turned[way === "gone" && resets ? "reset" : way](name), false);
   };
   const load = async () => {
     if (from === "new") return;
@@ -337,22 +425,11 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
   return (
     // The picker's own words for no model are "Choose a model", as if one were missing.
     <div className={styles.form} data-no-model={values.model === null ? "" : undefined} inert={saving.pending} style={{ "--not-set": JSON.stringify(file?.fields.model !== undefined && file.choice === undefined ? file.fields.model : words.chats) } as CSSProperties}>
-      {under === undefined || under === "built-in" ? null : <RowNote>{EDIT.covers(under)}</RowNote>}
       {file?.off ? <RowNote>{EDIT.isOff}</RowNote> : null}
       {kept ? <RowNote>{EDIT.kept}</RowNote> : null}
       {asText ? null : (
         <RowList>
           {from === "new" ? <InputRow autoFocus data={{ "data-profile-name": "" }} label={EDIT.name} onChange={(next) => set({ name: next })} placeholder={EDIT.nameHint} value={values.name} /> : null}
-          {makes && files.folder ? (
-            <PickRow
-              label={EDIT.where}
-              data={{ "data-profile-place": values.to ?? "" }}
-              onPick={(to) => set({ to: to === "project" ? to : "personal" })}
-              options={(["project", "personal"] as const).map((value) => ({ value, label: EDIT.from[value], description: EDIT.goes[value] }))}
-              placeholder={EDIT.choose}
-              value={values.to ?? ""}
-            />
-          ) : null}
           {typed("display_name", EDIT.shownName, called === "" ? EDIT.nameHint : called)}
           <ModelPicker models={rows} onChange={(model) => set({ model })} onNone={() => set({ model: null })} value={values.model} variant="rows" />
           <PickRow
@@ -431,7 +508,7 @@ function Form({ edited: { name, from }, files, rows, draft, put, unsaid: holds, 
           <ActionRow
             data={{ "data-profile-turn": file.off ? "on" : "off" }}
             // What is typed is over the file as it was.
-            disabled={change !== undefined || homeless}
+            disabled={change !== undefined}
             label={file.off ? EDIT.enable : EDIT.disable}
             onChoose={() => void saving.run((ctx) => turn(file.off ? "on" : "off", ctx))}
           />

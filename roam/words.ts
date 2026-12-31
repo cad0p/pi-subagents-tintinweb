@@ -88,14 +88,16 @@ export const EDIT = {
   loading: "Loading…",
   // Pi Roam's own words for the places.
   from: { personal: "Global", project: "Project", workspace: "Project", "built-in": "Built in. Saving makes a copy." },
-  /** Where a new one goes. */
-  goes: { personal: "~/.pi/agent/agents/", project: ".pi/agents/" },
-  wholePath: "Show the whole path",
-  covers: (under: "personal" | "project" | "workspace") => `This one is used here, and ${THERE[under]} of the same name isn't.`,
+  file: "File",
+  newFile: { global: "~/.pi/agent/agents/", project: ".pi/agents/" },
+  overridden: "In this project, its own file is used instead of this one.",
+  /** A tab whose place has no file of this name. */
+  notHere: { global: "Global has no profile of this name, only this project has.", project: "This project has no file of its own for this profile. It uses the global one.", builtIn: "This project has no file of its own for this profile. It uses the built-in one." },
+  held: { asks: "This project brings agents of its own. They wait for your yes, which a chat in this project asks for.", no: "This project's own agents are turned off." },
+  copy: { global: "Copy to Global", project: "Copy to this project" },
+  copied: { global: (name: string) => `Copied ${name} to Global`, project: (name: string) => `Copied ${name} to this project` },
   name: "Name",
   nameHint: "code-reviewer",
-  where: "Location",
-  choose: "Choose location",
   description: "Description",
   descriptionHint: "What it is good at",
   thinking: "Thinking",

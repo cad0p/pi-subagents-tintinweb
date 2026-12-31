@@ -6,6 +6,11 @@
 	gap: var(--semantic-dimension-space-gap-medium);
 }
 
+/* The row above it draws the line between them. */
+.form > ul:first-child {
+	border-block-start: 0;
+}
+
 /* The level has a row of its own here: a profile can have one without a model, which the picker's can't say. */
 .form li:not(.open):has([data-providers-thinking]) {
 	display: none;
@@ -29,24 +34,6 @@
 .form input::placeholder {
 	color: var(--semantic-color-text-secondary);
 	opacity: 1;
-}
-
-.place {
-	max-inline-size: 100%;
-	padding: 0;
-	border: 0;
-	overflow: hidden;
-	background: none;
-	color: inherit;
-	font: inherit;
-	text-align: start;
-	text-overflow: ellipsis;
-	cursor: pointer;
-}
-
-.place[aria-expanded="true"] {
-	white-space: normal;
-	overflow-wrap: anywhere;
 }
 
 .text {
@@ -74,6 +61,11 @@
 	flex-direction: column;
 	/* Its heading brings the room above it. */
 	margin-block-start: calc(-1 * var(--semantic-dimension-space-gap-medium));
+}
+
+/* A list that stands in the other tab's file. */
+.part [data-setting-elsewhere] {
+	color: var(--semantic-color-text-secondary);
 }
 
 /* A row's own settings, under it. */

@@ -13,6 +13,7 @@ export {
   agentProfiles,
   agentTextProblem,
   CUSTOM_PROFILE,
+  DEFAULT_AGENTS,
   DEFAULT_PROFILE,
   DISABLED_AGENT_TEXT,
   disabledAgentText,
