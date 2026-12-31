@@ -5,6 +5,8 @@
  * The CLI leaves the end of the order to pi (agent-runner.ts: "pi's per-model/default/medium chain"). Pi Roam takes a
  * whole choice or none, and names a provider by an id of its own (`providerOf`), so the chain is spelled out here.
  */
+import { startingModel } from "./model-scope.js";
+import { matchesStars } from "./star-match.js";
 import type { AgentConfig } from "./types.js";
 
 /** A model choice as the host's own tools take it. */
@@ -19,22 +21,6 @@ export type ModelSettings = {
   /** The person's list of models (pi's scope), which an agent file without a list of its own takes over. */
   readonly enabledModels?: readonly string[];
 };
-
-/**
- * The person's settings where a project's own count too, as pi reads both files: the project's value replaces the person's,
- * and a model's level by its entry. The project's list of models isn't one a chat goes by on Pi Roam.
- */
-export function withProjectSettings(settings: ModelSettings, project: ModelSettings | undefined): ModelSettings {
-  if (project === undefined) return settings;
-  const { defaultProvider, defaultModel, defaultThinkingLevel, modelThinkingLevels } = project;
-  return {
-    ...settings,
-    // One without the other names no model.
-    ...(defaultProvider === undefined || defaultModel === undefined ? {} : { defaultProvider, defaultModel }),
-    ...(defaultThinkingLevel === undefined ? {} : { defaultThinkingLevel }),
-    ...(modelThinkingLevels === undefined ? {} : { modelThinkingLevels: { ...settings.modelThinkingLevels, ...modelThinkingLevels } }),
-  };
-}
 
 /** What a settings file says of a new chat's model, without a value pi would not take. */
 export function modelSettingsOf(values: Readonly<Record<string, unknown>>): ModelSettings {
@@ -51,6 +37,46 @@ export function modelSettingsOf(values: Readonly<Record<string, unknown>>): Mode
   };
 }
 
+/** pi looks an entry up again for each ":" in it, for a thinking level at its end. A real one has two at most. */
+const COLONS = 8;
+const nested = (one: string) => one.split(":").length > COLONS + 1;
+
+/** The longest name of a model, a provider or a list's entry that a project may bring, and the most entries of its list. */
+const LONGEST = 200;
+const MOST = 200;
+/**
+ * pi looks an entry up with minimatch, model by model. Braces multiply, and nested "+(…)" multiply too: one such entry of
+ * under 200 characters holds everything up for seconds to minutes. So does a list full of "[". Without a "*", "?" or "[" an
+ * entry is a plain name, which may have a "(".
+ */
+const slow = (one: string) => /[*?[]/.test(one) && (/[{(]/.test(one) || one.split("[").length > 5);
+
+/**
+ * What of a project's own settings counts here. Its file may come from anybody, and each entry of the list is looked for
+ * among all models: a default or a list beyond any real one is left out, and `note` says so.
+ */
+export function projectModels({ defaultProvider, defaultModel, enabledModels, ...rest }: ModelSettings): { readonly settings: ModelSettings; readonly note?: string } {
+  const long = (one: string | undefined) => one !== undefined && one.length > LONGEST;
+  const noDefault = long(defaultProvider) || long(defaultModel);
+  const why =
+    enabledModels === undefined ? undefined : enabledModels.length > MOST ? `it has more than ${MOST} entries` : enabledModels.some(long) ? `an entry has more than ${LONGEST} characters` : enabledModels.some(nested) ? `an entry has more than ${COLONS} ":"` : enabledModels.some(slow) ? 'a pattern in it has a "{", a "(" or more than four "[", which can take minutes to look up' : undefined;
+  const note = [
+    noDefault ? `This project's default model isn't used: its name has more than ${LONGEST} characters.` : "",
+    why === undefined ? "" : `This project's list of models isn't used: ${why}. The person's own list counts.`,
+  ]
+    .filter((line) => line !== "")
+    .join(" ");
+  return {
+    settings: {
+      ...rest,
+      ...(noDefault || defaultProvider === undefined ? {} : { defaultProvider }),
+      ...(noDefault || defaultModel === undefined ? {} : { defaultModel }),
+      ...(why !== undefined || enabledModels === undefined ? {} : { enabledModels }),
+    },
+    ...(note === "" ? {} : { note }),
+  };
+}
+
 /** How this host names a provider and what the person's settings say. Left out: an agent file's words are used as is. */
 export type HostModels = {
   /** The host's own id of the provider a person calls `name`; undefined when there is none here. */
@@ -61,6 +87,8 @@ export type HostModels = {
   accountOf?(id: string): string | undefined;
   /** The person's settings, as they are now. */
   settings(): ModelSettings;
+  /** What of a project's settings was left out here, for whoever starts an agent there. */
+  readonly note?: string;
 };
 
 const LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -83,10 +111,7 @@ export function modelSpec(spec: string): ModelChoice {
 }
 
 /** Whether an entry's pattern ("mistral*") matches a name, whatever the case. */
-function matches(pattern: string, name: string): boolean {
-  const parts = pattern.toLowerCase().split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp("^" + parts.join(".*") + "$").test(name.toLowerCase());
-}
+const matches = (pattern: string, name: string): boolean => matchesStars(pattern.toLowerCase(), name.toLowerCase());
 
 /**
  * What a file that names no model starts on: the person's default when the list has it (or there is no list), else the
@@ -99,15 +124,16 @@ function unpinned(config: AgentConfig, settings: ModelSettings, host: HostModels
     defaultProvider !== undefined && defaultModel !== undefined ? { provider: defaultProvider, model: defaultModel } : undefined;
   const own = config.scopedModels;
   const list = (Array.isArray(own) ? own : own === false ? [] : (settings.enabledModels ?? [])).map(modelSpec);
-  if (saved !== undefined) {
-    const entry = list.find((one) => matches(one.provider, saved.provider) && matches(one.model, saved.model));
-    if (entry !== undefined) return { ...saved, ...(entry.thinking === undefined ? {} : { thinking: entry.thinking }) };
-  }
-  const first = list
-    .filter((one) => !one.model.includes("*"))
-    .map((one) => ({ ...one, provider: one.provider.replaceAll("*", "") }))
-    .find((one) => host === undefined || host.providerOf(one.provider) !== undefined);
-  return first ?? saved;
+  const scoped = list.flatMap(({ provider, model, thinking }) => {
+    const level = thinking === undefined ? {} : { thinkingLevel: thinking };
+    if (saved !== undefined && matches(provider, saved.provider) && matches(model, saved.model)) return [{ model: { provider: saved.provider, id: saved.model }, ...level }];
+    const named = provider.replaceAll("*", "");
+    return model.includes("*") || (host !== undefined && host.providerOf(named) === undefined) ? [] : [{ model: { provider: named, id: model }, ...level }];
+  });
+  const start = startingModel(scoped, { provider: defaultProvider, id: defaultModel });
+  if (start === undefined) return saved;
+  const { model, thinkingLevel } = start as { model: { provider: string; id: string }; thinkingLevel?: string };
+  return { provider: model.provider, model: model.id, ...(thinkingLevel === undefined ? {} : { thinking: thinkingLevel }) };
 }
 
 /** The level `named` runs at: the file's, the entry's own, else the settings'. Undefined: nobody names one. */

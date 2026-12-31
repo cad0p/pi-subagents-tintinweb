@@ -26,6 +26,20 @@ export async function readPicks(api: { snapshot(doc: any, context: Context): Pro
 const keepsChatModels = ({ type }: HelperRow) => type === "fork";
 
 /**
+ * The conversation whose folder's settings count for `conversation`: an agent's own when it was started in another
+ * folder, else those of who started it, up to the chat. A copy of the repo has none of its own (the CLI's configCwd).
+ */
+export function settledBy(rows: HelperRows, conversation: string): string {
+  const seen = new Set<string>();
+  let at = conversation;
+  for (let row = rows[at]; row !== undefined && row.folder === undefined && !seen.has(at); row = rows[at]) {
+    seen.add(at);
+    at = row.parent;
+  }
+  return at;
+}
+
+/**
  * The list of models `conversation` goes on with, as it is now: its own, or for a copy without one that of the chat or
  * helper it is a copy of (`modelListFrom`, the CLI's rule). `picked` is what the profile picked in one brings. `of` says
  * whose it is, since an empty list is the person's own for a chat and none at all for a helper; left out, there is none.

@@ -6,6 +6,7 @@ declare module "pi-cli-tools" {
     createLsToolDefinition,
     hasTrustRequiringProjectResources,
     ProjectTrustStore,
+    SettingsManager,
   } from "@earendil-works/pi-coding-agent";
   /** Model names of the CLI's built-in providers, in its order. */
   export const defaultModelPerProvider: Readonly<Record<string, string>>;
