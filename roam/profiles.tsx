@@ -55,7 +55,6 @@ export const NextModel: Command = { id: subagentsPlugin.id("next-model"), title:
 export const LastModel: Command = { id: subagentsPlugin.id("last-model"), title: messages.message("lastModel"), keys: ["ctrl+shift+p"] };
 
 const NOTHING = [] as const;
-const HERE: Place = { machine: "node:local" as MachineId, folder: "" };
 const CHOICE = ["model", "name"] as const;
 const PICKS = ["picks"] as const;
 /** How long the notice stands, and one that nobody's press brought. */
@@ -528,7 +527,8 @@ function useFiles(workspace: WorkspaceId, place: Place | undefined): FilesHere |
 
 /** Pi's Settings, for the owner: the person's own AGENTS.md, which is on this device whichever chat is open. */
 export function PiInstructions() {
-  const files = useFiles(PI_WORKSPACE, HERE);
+  const machine = useThisDevice(PI_WORKSPACE);
+  const files = useFiles(PI_WORKSPACE, machine === undefined ? undefined : { machine, folder: "" });
   return files?.instructions === undefined ? null : <InstructionsRow files={{ ...files, instructions: files.instructions }} />;
 }
 
