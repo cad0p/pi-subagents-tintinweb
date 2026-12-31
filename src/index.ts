@@ -2909,8 +2909,7 @@ max_turns: <optional max agentic turns. 0 or omit for unlimited (default)>
 prompt_mode: <"append" (body is appended to pi's default prompt, with AGENTS.md and skills) or "replace" (body IS the full system prompt). Default: append>
 extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
-disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
-memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
+disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
       // request that is refused at spawn time into a file that outlives the
       // session. Built per invocation, so this read is live.

@@ -80,7 +80,6 @@ const KEYS = [
   "allowed_subagents",
   "max_subagent_depth",
   "max_turns",
-  "memory",
   "isolation",
 ] as const;
 type Key = (typeof KEYS)[number];
@@ -141,7 +140,6 @@ export function ejectedAgentText(config: AgentConfig): string {
   if (config.skills === false) fields.push("skills: false");
   else if (Array.isArray(config.skills)) fields.push(`skills: ${config.skills.join(", ")}`);
   if (config.disallowedTools?.length) fields.push(`disallowed_tools: ${config.disallowedTools.join(", ")}`);
-  if (config.memory) fields.push(`memory: ${config.memory}`);
   if (config.isolation) fields.push(`isolation: ${config.isolation}`);
   if (config.allowedSubagents !== undefined) {
     fields.push(`allowed_subagents: ${config.allowedSubagents === "all" ? "all" : config.allowedSubagents.join(", ")}`);

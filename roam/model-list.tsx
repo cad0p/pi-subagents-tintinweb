@@ -6,7 +6,7 @@ import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/ha
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ActionRow, AddIcon, CheckRow, InputRow, type Owned, PickRow, RowHeading, RowList, RowNote, useAction, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { Models, ModelsMean } from "./contract.ts";
 import { type ModelRow, modelRows, rowPatterns } from "./page-rules.js";
 import { OrderedRows } from "./ordered-rows.tsx";
@@ -63,7 +63,7 @@ type ListProps = {
   readonly owned: Owned;
   readonly ask: (patterns: string[], context: Context) => Promise<ModelsMean>;
   readonly title: string;
-  readonly note: string;
+  readonly note: ReactNode;
   /** The list is a setting of its own in a tab of `SettingsTabs`: always a list, with Reset in place of the choice between lists. */
   readonly setting?: { readonly set: Readonly<Record<Place, boolean>>; readonly onReset: (place: Place) => void; readonly pending?: boolean };
 };

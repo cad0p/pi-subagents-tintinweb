@@ -13,8 +13,6 @@ import type { AgentConfig } from "./types.js";
 export {
   getAgentConfigIn,
   getAvailableTypesIn,
-  getMemoryToolNames,
-  getReadOnlyMemoryToolNames,
   IMPLICIT_FALLBACK,
   isFallbackResolvableIn,
   isValidTypeIn,
