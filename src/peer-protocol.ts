@@ -15,6 +15,7 @@
 import { notFoundText, resolveTarget, type Target, type TargetContext } from "./agent-access.js";
 import { idPrefixNote } from "./agent-id.js";
 import { MAIN_SENDER } from "./message-frame.js";
+import { waitingText } from "./shared/delivery-text.js";
 import { safeTruncate, toSingleLine } from "./shared/text-safety.js";
 
 /** What a listener does with a frame that arrives: start a turn, park it, or refuse it. */
@@ -80,8 +81,8 @@ export interface ReachedPeerAgent {
   works: boolean;
 }
 
-/** One answer per connection. */
-export type PeerResponse = { v: 1; ok: true; agent?: ReachedPeerAgent } | { v: 1; ok: false; error: string };
+/** One answer per connection. `waits`: whoever got the message hasn't read it yet; an older listener doesn't say. */
+export type PeerResponse = { v: 1; ok: true; waits?: boolean; agent?: ReachedPeerAgent } | { v: 1; ok: false; error: string };
 
 /** Longest request line, counted on the UTF-8 bytes of the JSON. */
 export const PEER_MAX_FRAME_BYTES = 65_536;
@@ -266,18 +267,19 @@ export function notListeningText(target: string, reason: string): string {
 }
 
 /**
- * What a sender is told when the peer accepted the frame. `asked` is the agent it was for; without `reached` the
- * answer names none, as an older version's does, or that of a session which parks what comes in.
+ * What a sender is told when the peer accepted the frame: that it waits, or once it is read, that it was delivered.
+ * `asked` is the agent it was for; without `reached` the answer names none, as an older version's does, or that of a
+ * session which parks what comes in.
  */
-export function peerDeliveredText(peer: PeerRef, asked?: string, reached?: ReachedPeerAgent): string {
+export function peerDeliveredText(peer: PeerRef, { waits, agent: reached }: { waits?: boolean; agent?: ReachedPeerAgent } = {}, asked?: string): string {
   const session = `pi session "${peerDisplayName(peer)}" (${peerId(peer)})`;
-  if (asked === undefined) return `Message delivered to ${session}.`;
+  if (asked === undefined) return waits ? waitingText(session) : `Message delivered to ${session}.`;
   if (reached === undefined) {
     return `Message delivered to the main session of ${session}, not to its agent "${agentName(asked)}": it doesn't pass messages on to its agents now.`;
   }
   const name = agentName(reached.name);
   return reached.works
-    ? `Message delivered to agent "${name}" in ${session}.`
+    ? waits ? waitingText(`agent "${name}" in ${session}`) : `Message delivered to agent "${name}" in ${session}.`
     : `Agent "${name}" in ${session} has finished and was not woken. Its main session has your message, and was told it was for "${name}".`;
 }
 
@@ -423,7 +425,7 @@ export function decodePeerResponse(line: string): { response: PeerResponse } | {
     const reached = isRecord(agent) && typeof agent.name === "string" && typeof agent.works === "boolean"
       ? { agent: { name: agent.name, works: agent.works } }
       : {};
-    return { response: { v: 1, ok: true, ...reached } };
+    return { response: { v: 1, ok: true, ...(parsed.waits === true ? { waits: true } : {}), ...reached } };
   }
   if (parsed.ok === false) {
     const error = typeof parsed.error === "string" && parsed.error.length > 0 ? parsed.error : "the peer refused without a reason.";

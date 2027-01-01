@@ -30,6 +30,9 @@ export function deliveryText(id: string, outcome: DeliverOutcome, reason?: strin
   }
 }
 
+/** What the sender reads while whoever got its message hasn't read it: `whom` works, or was stopped and stands. */
+export const waitingText = (whom: string): string => `Your message waits in ${whom}: it reads it at its next step.`;
+
 /** The main session's second line: what the agent has used so far. */
 export function deliveryStateText(state: { tokens: number; toolUses: number; contextPercent?: number | null; compactions?: number }): string {
   const { tokens, toolUses, contextPercent, compactions } = state;

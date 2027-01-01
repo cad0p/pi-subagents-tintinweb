@@ -3044,7 +3044,7 @@ export class AgentManager {
    * channel, and no turn outcome is observable here.
    */
   sendToMain(pi: ExtensionAPI, from: string, text: string, fromId?: string): string {
-    frameSendToMain(pi, from, text, true, fromId);
+    frameSendToMain(pi, from, text, fromId);
     return SENT_TO_MAIN;
   }
 

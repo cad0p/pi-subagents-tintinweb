@@ -12,6 +12,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { safeTruncate, toSingleLine } from "./shared/text-safety.js";
+import { steerMain } from "./unread-messages.js";
 
 /** Custom message type of a framed message between agents. */
 export const AGENT_MESSAGE_TYPE = "pi-subagents-message";
@@ -29,15 +30,11 @@ const DISALLOWED_FROM_CHARS = /[^A-Za-z0-9_-]/gu;
 const FRAME_TAG = /<\/?cross-session-message/gi;
 
 /**
- * Hand a subagent's message to the main session as a framed custom message. `triggerTurn` starts a turn in
- * the main session; without it the message is queued and delivered at its next boundary. pi's `sendMessage`
+ * Hand a subagent's message to the main session as a framed custom message: into its turn, or as one of its own. pi's `sendMessage`
  * is `void` and reports a failed send only to its own error channel, so no outcome is observable here.
  */
-export function sendToMain(pi: ExtensionAPI, from: string, text: string, triggerTurn: boolean, fromId?: string): void {
-  pi.sendMessage(
-    { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text, { id: fromId }), display: true, details: { from } },
-    { triggerTurn, deliverAs: "steer" },
-  );
+export function sendToMain(pi: ExtensionAPI, from: string, text: string, fromId?: string): void {
+  steerMain(pi, { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text, { id: fromId }), display: true, details: { from } });
 }
 
 /** Who wrote a message that came from another pi session: that session, and the agent of it that wrote, if one did. */
