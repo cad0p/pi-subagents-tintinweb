@@ -38,9 +38,12 @@ export function noteRead(details: unknown): void {
 }
 
 /** The main session's run ended: what it left unread goes into the transcript, without a turn. */
-export function keepUnread(pi: ExtensionAPI, ctx: ExtensionContext): void {
-  // Only the terminal's Esc clears the queue; any other stop leaves it, and the next turn takes it from there.
-  if (ctx.mode !== "tui") return;
+export function keepUnread(pi: ExtensionAPI, ctx: ExtensionContext, aborted: boolean): void {
+  // Only the terminal's Esc clears the queue: in the same call it puts the owner's own texts back into the editor and
+  // drops the rest, this message among them. Every other end of a run — the model finishing, a failed request, a run
+  // that throws — leaves a queued message in pi's queue, and the next prompt reads it from there: appending it here
+  // as well would show it twice. `aborted` is the one signal that says the queue was cleared.
+  if (ctx.mode !== "tui" || !aborted) return;
   const left = [...unread.values()];
   unread.clear();
   for (const message of left) pi.sendMessage(message, { triggerTurn: false });
