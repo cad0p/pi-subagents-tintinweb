@@ -16,12 +16,15 @@ const unread = new Map<string, Message>();
 /** The ids of those the queue was emptied of: only these are gone, and only these go into the transcript. */
 const dropped = new Set<string>();
 let main: ExtensionContext | undefined;
+/** The main session itself: the agents this process also runs have queues, but no person to clear one. */
+let mainId: string | undefined;
 
 /**
- * Watch pi empty a session's queue, once per process: Esc does it inside the terminal's own code, before the run ends,
- * and tells nobody. Everything of ours still waiting at that moment is what it took, so those ids are the ones to
- * keep. A message that arrives while the run is already ending is not among them: it stays in the queue and the next
- * turn reads it there, so it is never written twice.
+ * Watch pi empty the main session's queue, once per process: Esc does it inside the terminal's own code, before the run
+ * ends, and tells nobody. Everything of ours still waiting there at that moment is what it took, so those ids are the
+ * ones to keep. A message that arrives while the run is already ending is not among them: it stays in the queue and the
+ * next turn reads it there, so it is never written twice. Only the main session counts: the agents this process runs
+ * have queues of their own, and no person to clear one.
  */
 export function watchQueueClears(): void {
   const shared = globalThis as { [WRAPPED_KEY]?: boolean };
@@ -30,7 +33,7 @@ export function watchQueueClears(): void {
   const clearing = prototype.clearQueue;
   if (typeof clearing !== "function") return;
   prototype.clearQueue = function (this: unknown, ...args: unknown[]): unknown {
-    for (const id of unread.keys()) dropped.add(id);
+    if (mainId !== undefined && sessionIdOf(this) === mainId) for (const id of unread.keys()) dropped.add(id);
     return clearing.apply(this, args);
   };
   shared[WRAPPED_KEY] = true;
@@ -39,10 +42,17 @@ export function watchQueueClears(): void {
 /** The mark that says this process already wraps pi's queue clear. */
 const WRAPPED_KEY = Symbol.for("pi-subagents.queue-clears.v1");
 
+/** The id of a session pi holds, for the one check the wrap makes; `undefined` where the shape is not pi's any more. */
+function sessionIdOf(session: unknown): string | undefined {
+  const manager = (session as { sessionManager?: { getSessionId?: () => string } } | undefined)?.sessionManager;
+  return typeof manager?.getSessionId === "function" ? manager.getSessionId() : undefined;
+}
+
 /** The main session starts with `ctx`, and with nothing unread. */
 export function startUnread(ctx: ExtensionContext): void {
   watchQueueClears();
   main = ctx;
+  mainId = sessionIdOf(ctx);
   unread.clear();
   dropped.clear();
 }
