@@ -352,6 +352,10 @@ export const nowhereText = (asked: string, list: ChatList | undefined): string |
 export const chatDeliveredText = ({ id, name }: { readonly id: string; readonly name?: string }): string =>
   `Message delivered to chat ${name ? `"${name}" (${id.slice(0, 8)})` : id}.`;
 
+/** What the sender reads when the chat works and takes the message at its next step: queued, not in its transcript yet. */
+export const chatWaitingText = ({ id, name }: { readonly id: string; readonly name?: string }): string =>
+  `Chat ${name ? `"${name}" (${id.slice(0, 8)})` : id} is working: your message waits for its next step. It is not in the chat's transcript yet.`;
+
 /** The agent of another chat a message named, as Roam found it there; `works`: it has the message itself. */
 export type ReachedAgent = { readonly conversation: string; readonly name: string; readonly works: boolean };
 
