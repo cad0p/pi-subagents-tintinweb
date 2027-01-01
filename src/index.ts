@@ -419,7 +419,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("turn_start", () => { mainTurnActive = true; });
   pi.on("message_end", () => { releaseParkedNudges(); });
   pi.on("message_start", ({ message }) => { if (rootActivation && message.role === "custom") noteRead(message.details); });
-  pi.on("agent_settled", ({ aborted }, ctx) => { if (rootActivation) keepUnread(pi, ctx, aborted); });
+  pi.on("agent_settled", () => { if (rootActivation) keepUnread(pi); });
 
   /** One record as booking needs it: the id its note names, and the model spend with no account is filed under. */
   type SpendRecord = Pick<AgentRecord, "id" | "invocation">;
