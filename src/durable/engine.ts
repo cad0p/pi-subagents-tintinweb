@@ -1943,7 +1943,7 @@ export function createRoamEngine(
    * what came of it when that is more than "it arrived". A chat is kept by its id alone: the page asks for its title, and
    * who may not open the chat doesn't read it.
    */
-  const sent = (text: string, { name, state, ...whom }: { chat?: string; conversation?: string; name?: string; state?: string }): any => ({
+  const sent = (text: string, { name, state, ...whom }: { chat?: string; conversation?: string; name?: string; state?: string; waits?: string }): any => ({
     ...answered(text),
     details: {
       ...whom,
@@ -2677,7 +2677,7 @@ export function createRoamEngine(
     // `steer`: into the run under way, as the CLI delivers it. Without it an answer waits until this chat's run is over,
     // and a model that keeps working for the answer never reads it.
     const result = (await exec(HOST_SEND, { session: chat.agent === undefined ? query : query + "/" + chat.agent, message, steer: true }, context)) as {
-      structuredOutput?: { agent?: ReachedAgent };
+      structuredOutput?: { agent?: ReachedAgent; waits?: string };
       isError?: boolean;
       output?: { text?: string }[];
       diagnostics?: readonly { code?: string; severity?: string; message?: string }[];
@@ -2692,11 +2692,13 @@ export function createRoamEngine(
       );
     }
     // How an answer comes back, or a chat asked to wait for one looks for it elsewhere and reports that as the answer.
-    const reached = result.structuredOutput?.agent;
-    const text = reached === undefined ? chatDeliveredText(chat) : agentDeliveredText(chat, reached);
+    const { agent: reached, waits } = result.structuredOutput ?? {};
+    const text = reached === undefined ? chatDeliveredText(chat, waits !== undefined) : agentDeliveredText(chat, reached, waits !== undefined);
     const whom: Parameters<typeof sent>[1] = { chat: query };
     if (reached !== undefined) Object.assign(whom, { conversation: reached.conversation, name: reached.name });
     if (reached?.works === false) whom.state = "The agent had finished: its chat has the message.";
+    // The card says "Waiting" until Pi Roam says of this id that a turn has read it.
+    if (waits !== undefined) whom.waits = waits;
     // An agent's message has its own address, so the answer comes to the agent, as long as it works.
     if (rows[String(api.conversationId)] !== undefined)
       return sent(text + ' An answer reaches you as a message of its own while you work. Once you have finished, "main" gets it and is told it was for you.', whom);

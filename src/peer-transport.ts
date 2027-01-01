@@ -51,6 +51,7 @@ import {
   peerUnreadableAnswerText,
   uniquePrefix,
 } from "./peer-protocol.js";
+import { steerMain } from "./unread-messages.js";
 
 /** One endpoint's metadata file. A sender reads this and nothing else. */
 interface PeerMetadata {
@@ -587,20 +588,20 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
 
   const originOf = ({ from }: PeerRequest): PeerOrigin => ({ session: from.session, agent: from.agent, agentId: from.agentId });
 
-  /** To the main session; `forAgent` is the agent it was for, which didn't get it. */
-  const deliver = (request: PeerRequest, forAgent?: { name: string; finished: boolean }): void => {
+  /** To the main session; `forAgent` is the agent it was for, which didn't get it. Answers whether it has yet to read it. */
+  const deliver = (request: PeerRequest, forAgent?: { name: string; finished: boolean }): boolean => {
     const from = peerFromValue(request.from.session, request.from.name, cachedPeers);
-    host.pi.sendMessage(
-      {
-        customType: AGENT_MESSAGE_TYPE,
-        content: crossSessionFrame(from, request.text, { ...originOf(request), forAgent }),
-        display: true,
-        details: { from },
-      },
-      // accept starts a turn in an idle session and steers a busy one; hold parks the frame, because there is no
-      // queue of ours: pi appends it to an idle session and flushes it at the running turn's end.
-      { triggerTurn: policy === "accept", deliverAs: "steer" },
-    );
+    const message = {
+      customType: AGENT_MESSAGE_TYPE,
+      content: crossSessionFrame(from, request.text, { ...originOf(request), forAgent }),
+      display: true,
+      details: { from },
+    };
+    // accept starts a turn in an idle session and steers a busy one; hold parks the frame, because there is no
+    // queue of ours: pi appends it to an idle session and flushes it at the running turn's end.
+    if (policy === "accept") return steerMain(host.pi, message);
+    host.pi.sendMessage(message, { triggerTurn: false });
+    return true;
   };
 
   const answer = (socket: Socket, response: PeerResponse): void => {
@@ -663,8 +664,7 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     }
     const { request } = decoded;
     if (request.toAgent === undefined) {
-      deliver(request);
-      answer(socket, { v: 1, ok: true });
+      answer(socket, { v: 1, ok: true, waits: deliver(request) });
       return;
     }
     const agent = host.agents.find(request.toAgent);
@@ -674,14 +674,13 @@ function bindPeerListener(host: PeerListenerHost): PeerListener {
     }
     // `hold` parks what comes in, and a working agent can't park: the main session's owner sees it first.
     if (policy === "hold") {
-      deliver(request, { name: agent.name, finished: false });
-      answer(socket, { v: 1, ok: true });
+      answer(socket, { v: 1, ok: true, waits: deliver(request, { name: agent.name, finished: false }) });
       return;
     }
     const from = peerFromValue(request.from.session, request.from.name, cachedPeers);
     const works = await host.agents.deliver(agent.id, request.text, from, originOf(request));
-    if (!works) deliver(request, { name: agent.name, finished: true });
-    answer(socket, { v: 1, ok: true, agent: { name: agent.name, works } });
+    const waits = works || deliver(request, { name: agent.name, finished: true });
+    answer(socket, { v: 1, ok: true, waits, agent: { name: agent.name, works } });
   };
 
   const server = createServer((socket) => {
@@ -880,5 +879,5 @@ export async function sendToPeer(
   // The peer answered, so it has the frame; only a decoded refusal may claim nothing was delivered.
   if ("error" in decoded) return { text: peerUnreadableAnswerText(peer, decoded.error), ok: false };
   if (!decoded.response.ok) return { text: peerRefusedText(peer, decoded.response.error), ok: false };
-  return { text: peerDeliveredText(peer, toAgent, decoded.response.agent), ok: true };
+  return { text: peerDeliveredText(peer, decoded.response, toAgent), ok: true };
 }

@@ -1,11 +1,12 @@
 // A message an agent sends, as a card like the one a received message gets: whom it went to, the message as Markdown,
-// and whether it arrived. Whom it went to is a link to that chat, or to that agent's own tab. Also for messages sent
+// and whether it was read ("Waiting", then "Delivered"). Whom it went to is a link to that chat, or to that agent's own tab. Also for messages sent
 // with Pi Roam's own tool, before agents had only SendMessage.
 // Not the CLI's row (src/ui/tool-renderers.ts): on a page a sent message reads as a received one does.
 import { Message } from "@earendil-works/elanor-react";
 import type { FacetSelf, JsonObject, SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import * as agentToAgent from "@earendil-works/pi-roam/v1/agent-to-agent";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { navigate, SmartToyIcon, useMessages, useWorkspace } from "@earendil-works/pi-roam/v1/web";
+import { navigate, SmartToyIcon, useHeld, useMessages, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import * as transcript from "@earendil-works/pi-roam/v1/web/transcript";
 import { type CardArgs, type CardCall, type ItemCall, type ToolCall, type ToolCard, toolCard, useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -39,6 +40,8 @@ type Sent = {
   readonly cut: boolean;
   /** What came of it, when that is more than "it arrived". */
   readonly state?: string;
+  /** No turn had read it when it was sent: the id Pi Roam says of when one has. */
+  readonly waits?: string;
   /** Why it didn't arrive, in the engine's words for a person. */
   readonly why?: string;
 };
@@ -76,12 +79,13 @@ function sentOf(call: CardCall & Pick<ItemCall, "details">): Sent {
   const { args, cut } = argsOf(call.args);
   // A script's settled call keeps its subject, any other call its details: the engine writes the same into both.
   const kept = { ...fieldsOf((call as { subject?: unknown }).subject), ...fieldsOf(call.details) };
-  const [state, why] = [textOf(kept.state), textOf(kept.why)];
+  const [state, waits, why] = [textOf(kept.state), textOf(kept.waits), textOf(kept.why)];
   return {
     whom: whomOf(call.name, args, kept),
     message: textOf(args.message) ?? "",
     cut,
     ...(state === undefined ? {} : { state }),
+    ...(waits === undefined ? {} : { waits }),
     ...(why === undefined ? {} : { why }),
   };
 }
@@ -165,9 +169,29 @@ function failedWords(call: ItemCall & Partial<Pick<ToolCall, "diagnostics">>, ke
 /** The chat's own drawing of an answer (patch 0141); a Pi Roam without it shows the text as it was written. */
 const Markdown = (transcript as { AnswerMarkdown?: ComponentType<{ readonly text: string }> }).AnswerMarkdown;
 
+/** That a turn has read it, and what came of it when that is more. */
+function Arrived({ state }: { readonly state: string | undefined }) {
+  const t = useWords();
+  if (state === undefined) return <div className={`${styles.state} ${styles.arrived}`}>{t("arrived")}</div>;
+  return <div className={styles.state}>{HAD_FINISHED.test(state) ? t("hadFinished") : state}</div>;
+}
+
+const READING = ["reading"] as const;
+
+/** Message `waits`, unread when it was sent, as it is now. Its id names the chat that sent it, also in a copy of that chat. */
+function Reading({ waits, state }: { readonly waits: string; readonly state: string | undefined }) {
+  const t = useWords();
+  const message = useHeld(agentToAgent.SentMessage, { session: waits.split(":")[1] as SessionId, request: waits }, READING);
+  // Nothing is said, in a line of the same height, before Pi Roam has answered.
+  const reading = message.kind === "ready" ? message.held.data.reading : undefined;
+  if (reading === "read") return <Arrived state={state} />;
+  if (reading === "gone") return <div className={styles.state}>{t("failedWhy", t("gone"))}</div>;
+  return <div className={`${styles.state} ${styles.arrived}`}>{reading === undefined ? "\u00a0" : t("waiting")}</div>;
+}
+
 function MessageCard({ call }: { readonly call: ItemCall }) {
   const t = useWords();
-  const { whom, message, cut, state, why } = sentOf(call);
+  const { whom, message, cut, state, waits, why } = sentOf(call);
   const failed = call.status === "error";
   let to: ReactNode = t("to", nameOf(whom, t));
   if (whom.kind === "chat" && whom.id !== undefined) to = <ToChat agent={whom.agent} id={whom.id} />;
@@ -189,8 +213,10 @@ function MessageCard({ call }: { readonly call: ItemCall }) {
           <div className={styles.state} data-failed="">
             {failedWords(call, why, t)}
           </div>
+        ) : waits === undefined ? (
+          <Arrived state={state} />
         ) : (
-          <div className={state === undefined ? `${styles.state} ${styles.arrived}` : styles.state}>{state === undefined ? t("arrived") : HAD_FINISHED.test(state) ? t("hadFinished") : state}</div>
+          <Reading state={state} waits={waits} />
         )}
       </Message.Bubble>
     </Message.Root>

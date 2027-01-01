@@ -6,7 +6,7 @@
  *
  * A `Record` here is one agent as this host knows it: its conversation, its name, who started it and what it is doing.
  */
-import { matchesPattern, noMatchText, stopYourselfText } from "../shared/delivery-text.js";
+import { matchesPattern, noMatchText, stopYourselfText, waitingText } from "../shared/delivery-text.js";
 import { safeTruncate } from "../shared/text-safety.js";
 import { MIN_AGENT_ID_PREFIX, queuedInBackgroundText } from "../shared/tool-texts.js";
 
@@ -348,18 +348,20 @@ export const nowhereText = (asked: string, list: ChatList | undefined): string |
         .map((chat) => (chat.name.trim() === "" ? `one without a title (${chat.id})` : `"${chatTitle(chat)}" (${chat.id.slice(0, 8)})`))
         .join(", ")}${list.more || list.chats.length > CHATS_SHOWN ? ", and more" : ""}. Nothing was delivered.`;
 
-/** What the sender reads once another chat has its message. */
-export const chatDeliveredText = ({ id, name }: { readonly id: string; readonly name?: string }): string =>
-  `Message delivered to chat ${name ? `"${name}" (${id.slice(0, 8)})` : id}.`;
+/** What the sender reads once another chat has its message; `waits`: no turn of it has read it yet. */
+export const chatDeliveredText = ({ id, name }: { readonly id: string; readonly name?: string }, waits = false): string => {
+  const chat = `chat ${name ? `"${name}" (${id.slice(0, 8)})` : id}`;
+  return waits ? waitingText(chat) : `Message delivered to ${chat}.`;
+};
 
 /** The agent of another chat a message named, as Roam found it there; `works`: it has the message itself. */
 export type ReachedAgent = { readonly conversation: string; readonly name: string; readonly works: boolean };
 
 /** What the sender reads once a message to an agent of another chat arrived: at that agent, or at its chat when it had finished. */
-export const agentDeliveredText = (chat: { readonly id: string; readonly name?: string }, { name, works }: ReachedAgent): string => {
+export const agentDeliveredText = (chat: { readonly id: string; readonly name?: string }, { name, works }: ReachedAgent, waits = false): string => {
   const where = `chat ${chat.name ? `"${chat.name}" (${chat.id.slice(0, 8)})` : chat.id}`;
   return works
-    ? `Message delivered to agent "${name}" in ${where}.`
+    ? waits ? waitingText(`agent "${name}" in ${where}`) : `Message delivered to agent "${name}" in ${where}.`
     : `Agent "${name}" in ${where} has finished and was not woken. The main conversation of that chat has your message, and was told it was for "${name}".`;
 };
 
@@ -403,7 +405,7 @@ export function hostRefusal(
 }
 
 /** What the page's card says of a sent message (`roam/message-row.tsx`), besides its arguments. */
-export type SentNote = { readonly chat?: string; readonly conversation?: string; readonly name?: string; readonly state?: string; readonly why?: string };
+export type SentNote = { readonly chat?: string; readonly conversation?: string; readonly name?: string; readonly state?: string; readonly waits?: string; readonly why?: string };
 
 /** Roam drops a script's note of a call whole when its JSON is longer than this. */
 const LONGEST_SUBJECT = 1024;

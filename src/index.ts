@@ -77,6 +77,7 @@ import { capturedInteractiveMode, captureInteractiveMode, NativeTranscriptView, 
 import { isProfileEditorFactory, markProfileEditorFactory, ProfileEditor, profilePicker } from "./ui/profile-editor.js";
 import { showSchedulesMenu } from "./ui/schedule-menu.js";
 import { agentRenderers, type SendOutcome, sendMessageRenderers } from "./ui/tool-renderers.js";
+import { keepUnread, noteRead, startUnread, steerMain } from "./unread-messages.js";
 import { addUsage, bookedSubagentUsage, excessUsage, formatSessionContext, getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, SUBAGENT_USAGE_KIND, toReportedByModel, toReportedUsage, UNATTRIBUTED_NOTE, UNATTRIBUTED_USAGE_KEY } from "./usage.js";
 import { isLegacyUsageFile, legacySeeds, walkUsageTotals } from "./usage-recovery.js";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
@@ -417,6 +418,8 @@ export default function (pi: ExtensionAPI) {
   // without draining the steering queue again.
   pi.on("turn_start", () => { mainTurnActive = true; });
   pi.on("message_end", () => { releaseParkedNudges(); });
+  pi.on("message_start", ({ message }) => { if (rootActivation && message.role === "custom") noteRead(message.details); });
+  pi.on("agent_settled", () => { if (rootActivation) keepUnread(pi); });
 
   /** One record as booking needs it: the id its note names, and the model spend with no account is filed under. */
   type SpendRecord = Pick<AgentRecord, "id" | "invocation">;
@@ -1353,6 +1356,7 @@ export default function (pi: ExtensionAPI) {
     currentCtx = ctx;
     // What this session IS, before anything below acts as the root: the route it claimed at factory time depends on it.
     const root = verifyRootRole(ctx);
+    if (root) startUnread(ctx);
     if (root && event.reason === "startup") noteStartTrust(ctx);
     // Only the root TUI has a FleetView row a human can answer a parked dialog from. Print, JSON and
     // RPC hosts must not queue one at all: the child's await would never settle and the process could
@@ -1415,10 +1419,7 @@ export default function (pi: ExtensionAPI) {
       manager.onPeerMissed = (id, text, from, origin) => {
         const record = manager.getRecord(id);
         const forAgent = { name: record ? agentRef(record) : shortAgentId(id), finished: true };
-        pi.sendMessage(
-          { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text, { ...origin, forAgent }), display: true, details: { from } },
-          { triggerTurn: true, deliverAs: "steer" },
-        );
+        steerMain(pi, { customType: AGENT_MESSAGE_TYPE, content: crossSessionFrame(from, text, { ...origin, forAgent }), display: true, details: { from } });
       };
       if (peerSettings.peerMessaging === false) {
         notePeerMessagingOff();
